@@ -13,6 +13,7 @@ List the LTE towers around you with their operator, level and place, and compare
 - Keeps every cell in one list with its best level, first and last time heard and the GPS position where it was strongest. The list is saved to `/sdcard/cell/cells.txt` and comes back after a restart.
 - Marks a cell CHECK when something about it is worth a look, and says what was measured.
 - Sweeps one cellular downlink band, plots the power across it, learns a baseline for the site from three complete passes, and flags power that rises and stays.
+- Writes a survey report to the SD card: when, which receiver, the bands searched, the bands not searched, the cells and what changed since the last visit.
 - Can send short reports over LoRa to a chosen MeshCore contact.
 - Gives its cells to WARDRIVE, which searches them during a drive.
 
@@ -23,16 +24,31 @@ CELL WATCH only listens to broadcast downlink signals. It does not read subscrib
 | Receiver | Sees | Reads |
 |---|---|---|
 | RTL-SDR | The middle 1.4 MHz of a cell, 600 to 960 MHz | Channel, PCI, bandwidth, antenna ports, level |
-| LR2021 | The middle 513 kHz of a cell, 600 to 960 MHz and the 1900 and 2100 MHz bands | Channel, PCI, level; bandwidth and antenna ports on stronger cells |
-| HackRF, in HIGH RATE | 10 MHz of a cell, 600 to 2200 MHz | The same, and operator, area and cell number |
+| LR2021 | The middle 513 kHz of a cell, 600 to 960 MHz and 1800 to 2690 MHz | Channel, PCI, level; bandwidth and antenna ports on stronger cells |
+| HackRF, in HIGH RATE | 10 MHz of a cell, 600 to 3700 MHz | The same, and operator, area and cell number |
 
 With the RTL-SDR or the LR2021 the screen says that names need HIGH RATE. A cell HIGH RATE has named keeps its name when either of them hears it again nearby.
 
 RADIO in OPTIONS opens the radio picker. A board with an LR2021 and no RTL-SDR plugged in searches with the LR2021 by itself, and the picker chooses when both are there. A cell has to be a few dB stronger for the LR2021 than for the RTL-SDR. MeshCore uses the same chip, so it receives nothing while the LR2021 searches, and a message that has to go out pauses the search for a moment.
 
-ALL BANDS covers 600 to 960 MHz. With the LR2021, BAND also offers B2, B4, B25 and B66.
+### Regions
 
-Bands (the RTL-SDR windows BAND offers):
+REGION in OPTIONS says whose bands a search takes, in which order, and what a frequency is called when several bands hold it. AUTO, the default, goes by the country code of the cells heard, then by where the board is, and takes every band while neither is known.
+
+| Region | Bands |
+|---|---|
+| US | 12, 13, 5, 26, 14, 17, 71, 29, 2, 4, 25, 66, 30, 70, 41, 48 |
+| CANADA | 12, 13, 5, 26, 17, 71, 29, 2, 4, 25, 66, 30, 7, 38, 41, 42 |
+| LATIN AM. | 28, 5, 8, 2, 4, 66, 3, 1, 7, 38 |
+| EUROPE (with Africa and the Middle East) | 20, 8, 28, 3, 1, 7, 38, 40, 42 |
+| ASIA PAC. | 28, 5, 8, 3, 1, 40, 7, 38, 41, 42 |
+| JAPAN | 8, 26 (holds 18 and 19), 28, 3, 1, 41, 42 |
+| CHINA | 5, 8, 3, 1, 34, 39, 40, 41 |
+| ALL | every band above |
+
+A search takes the bands of the region the receiver in use can tune. The RTL-SDR stops at 960 MHz here, the LR2021 at 2690 MHz, and bands 42 and 48 need the HackRF. A band that lies whole inside another one of the list is searched once. Band 29 only adds downlink to other bands, so a cell found there may not say whose it is.
+
+The windows the RTL-SDR takes, one by one:
 
 | Band | Window | EARFCN | Where it is a downlink |
 |---|---|---|---|
@@ -47,6 +63,7 @@ Bands (the RTL-SDR windows BAND offers):
 | 600 DL / B71 | 617-652 MHz | 68586-68935 | US |
 | 700 DL / B28 lo | 758-783 MHz | 9210-9459 | APT 700: Argentina, Brazil, Chile and others |
 | 700 DL / B28 hi | 778-803 MHz | 9410-9659 | APT 700 |
+| 700 DL / B29 | 717-728 MHz | 9660-9769 | US, Canada |
 
 B28 is 45 MHz, wider than one survey window holds, so it is two windows that share 778-783 MHz. In Argentina the B28 carriers are Movistar 758-768, Personal 768-778 and Claro 778-793 MHz; survey B28 lo and B28 hi, not B20. In the Americas 791-803 MHz is B28 and 806-821 MHz is phones transmitting (uplink), so B20 EU there shows bursts of uplink, not cells.
 
@@ -76,7 +93,10 @@ For the survey, hold the board still and press LEARN. Later, press START at the 
 O opens CELL OPTIONS. BACK goes up one level.
 
 - BAND, CELL SEARCH and HIGH RATE.
+- REGION: whose bands a search takes. It is kept across restarts.
 - LIST ORDER: newest, strongest or channel.
+- SURVEY REPORT writes this visit to the SD card, `cell/survey_<time>.txt` to read and the same as `.csv` for a spreadsheet. The bands nobody searched have their own list with the reason, so an empty place in the report is not taken for an empty band.
+- PLACE IN REPORT: LEFT OUT or IN IT. It is LEFT OUT after every start. The cell numbers in a report are in public lists, so a report without the position can still tell roughly where it was made.
 - WHAT EACH RADIO READS: what the LR2021, the RTL-SDR and the HackRF can tell of a cell, and how many cells here have a name.
 - LOG IN WARDRIVE opens WARDRIVE, which logs cells along a drive.
 - ALL CHECKED clears every CHECK mark. CLEAR CELLS empties the list, the saved one too.
@@ -124,3 +144,18 @@ A visit ends when you go 400 m away or hear nothing for half an hour, and one sh
 - [Cell Watch](../CELL_WATCH.md)
 - [Controls and navigation](../UI_CONTROLS.md)
 - [All apps](README.md)
+
+## Short looks at a recording
+
+After a successful `celliq replay-end` checksum check, run `celliq looks`.
+Use a complete CU8 recording centred on one channel. The decoder takes
+separate windows of about 1 ms with varying gaps. At 16 MS/s each window
+contains 16,380 I/Q pairs before filtering. Every window is filtered on
+its own. The command leaves the live survey and receiver calibration alone.
+
+Two windows must agree on PCI, duplex, timing and frequency offset. The
+command gives the latest sync level per SSS tone in dBFS. Multipath and
+receiver gain affect it. The command reports resource blocks and antenna ports only after two matching
+broadcasts with advancing frame numbers. Zero for either field means unread.
+Short recordings can miss both sync symbols or the broadcast. A count of
+zero gives no evidence that the band is empty. This mode reads no SIB1.

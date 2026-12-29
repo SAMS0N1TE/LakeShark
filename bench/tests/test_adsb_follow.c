@@ -203,6 +203,19 @@ LS_CASE(fit_all_leaves_out_a_position_past_the_horizon)
     LS_CHECK(all_inside(&v, NEAR_HOME, N_NEAR, FIT));
 }
 
+/* The table holds 64: the last of them is framed like the first. */
+LS_CASE(fit_all_frames_a_full_table)
+{
+    ls_follow_pt_t air[64];
+    for (int i = 0; i < 64; i++) air[i] = (ls_follow_pt_t){ 0x100u + i, HOME_LAT + i * 0.03, HOME_LON - i * 0.02 };
+    ls_follow_view_t v;
+    ls_follow_clear(&v);
+    ls_follow_in_t in = input(LS_FOLLOW_ALL, air, 64);
+    ls_follow_step(&v, &in);
+    LS_EQ_INT(v.count, 64);
+    LS_CHECK(all_inside(&v, air, 64, FIT));
+}
+
 LS_CASE(fit_all_holds_still_while_the_aircraft_move_about_inside_it)
 {
     ls_follow_pt_t air[N_NEAR];

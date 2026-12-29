@@ -97,6 +97,7 @@ assert csv[1].startswith('A77000,N55EM,3500,-900,120,140,') and ',7700,EMERGENCY
 c = run('page', OPEN + ',@enter,~3')
 assert ' File  View  Window  Help' in c[1]          # the desk's bar, where the app's own was
 assert 'A1B2C3' in c[3] and 'CALLSIGN' in c[4] and 'RX CRC' in c[row_of(c, 'RX CRC')]
+assert has(c, 'SIGNAL') and has(c, 'TRUST') and has(c, 'MINI MAP')
 # Only the links that heard it, as ages; never "-1s". The chart carries its ft scale.
 assert re.search(r'1090 \d+s ago', c[row_of(c, 'SOURCE')]) and not has(c, '-1s')
 assert has(c, '33600 ft') and has(c, '34375 ft')

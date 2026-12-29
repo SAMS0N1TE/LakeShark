@@ -1,4 +1,6 @@
 /* See rx_fm_data.h. The decoding is apps/fm and apps/acars, unchanged. */
+#include "adsb_state.h"
+#include "ls_air_id.h"
 #include "rx_fm_data.h"
 #include "ls_rx_head.h"
 #include "fm_state.h"
@@ -205,6 +207,28 @@ static void acars_reset_fn(void *st, ls_rx_reset_t why)
     acars_rs_init(&a->rs);
 }
 
+/* The aircraft that sent it, into the table ADS-B fills. The block of a message
+   from the air is a digit, and its text begins with four characters of number
+   and six of flight; one from the ground says nothing about who was heard. */
+static void acars_aircraft(const acars_msg_out_t *m)
+{
+    if (m->block_id < '0' || m->block_id > '9') return;
+    char flight[7] = "";
+    if (m->text_len >= 10) {
+        int digits = 0;
+        for (int i = 0; i < 6; i++) {
+            const char c = m->text[4 + i];
+            if (!((c >= '0' && c <= '9') || (i < 2 && c >= 'A' && c <= 'Z'))) { flight[0] = 0; digits = 0; break; }
+            flight[i] = c;
+            digits += c >= '0' && c <= '9';
+        }
+        if (digits < 4) flight[0] = 0;
+    }
+    const char *reg = m->reg;
+    while (*reg == '.' || *reg == ' ') reg++;
+    adsb_state_heard_text(ls_air_icao_of(reg), reg, flight, ADSB_BY_ACARS, m->ts_us);
+}
+
 /* The 32 kHz envelope resampled to ACARS_SAMP_RATE 19.2 kHz (exactly 3:5),
    admitted through FM's lifecycle gate so a stop never frees it mid-call. */
 static void acars_process_fn(void *st, const ls_rx_block_t *b)
@@ -223,6 +247,7 @@ static void acars_process_fn(void *st, const ls_rx_block_t *b)
             snprintf(d.from, sizeof(d.from), "%s", m->reg);
             snprintf(d.text, sizeof(d.text), "%.*s", (int)sizeof(d.text) - 1, m->text);
             ls_rx_emit(a->head, &d);
+            acars_aircraft(m);
         }
     }
     fm_lifecycle_acars_leave();

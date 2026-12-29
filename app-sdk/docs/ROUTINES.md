@@ -112,7 +112,7 @@ ENABLED yes|no
 | `detect camera bodycam flock axon tracker drone police [for 10m] [moving]` | | E |
 | `p25 talkgroup 1201`, `p25 emergency` | | |
 | `page contains "words"` | | |
-| `aircraft within 3mi [below 2000ft]`, `aircraft squawk 7700` | | E |
+| `aircraft within 3mi [below 2000ft] [of place]`, `aircraft squawk 7700` | | E |
 | `mesh message contains "words"`, `mesh heard "node" [after 1h]` | | |
 | `weather alert [with "words"]` | | |
 | `pressure falls 2mb in 3h` | C | E |

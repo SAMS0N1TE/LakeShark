@@ -16,6 +16,7 @@
 #include "../../ls_input_ev.h"
 #include "../../ls_hills.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_key_face.h"
 #include "../../ls_radio_panel.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_usba_port.h"
@@ -1098,11 +1099,10 @@ static void detail_errors(tui_surface *sf, tui_rect a, uint8_t val,
    say how it does, and a tap opens what is known about it. */
 static tui_rect s_sq_key[3], s_sq_parts;
 static char s_sq_do[3];
-static void sq_foot(tui_surface *sf, tui_rect a, int i, int x, int w, char what, const char *label, const char *value, uint8_t hue)
+static void sq_foot(tui_surface *sf, tui_rect a, int i, int count, char what, const char *label, const char *value, uint8_t hue)
 {
-    s_sq_key[i] = tui_rect_make(a.x + x, a.y + a.h - 4, w, 4);
     s_sq_do[i] = what;
-    sq_key(sf, a, s_sq_key[i], label, value, hue, false);
+    s_sq_key[i] = sq_footer_key(sf, a, i, count, label, value, hue, false);
 }
 /* A pool's last minutes, each sample a stem in the window's own scale. */
 static void sq_trend(tui_surface *sf, tui_rect g, const ls_trend_t *t, uint8_t hue)
@@ -1148,17 +1148,17 @@ static bool sq_detail_keys(tui_surface *sf, tui_rect a)
     switch (s_detail) {
     case D_ERRORS:
         if (s_err_page < n) snprintf(t, sizeof(t), "%d of %d", s_err_page + 1, n); else snprintf(t, sizeof(t), "this run");
-        sq_foot(sf, a, 0, 1, 14, 'n', "NEXT", t, TUI_CYAN);
+        sq_foot(sf, a, 0, 3, 'n', "NEXT", t, TUI_CYAN);
         snprintf(t, sizeof(t), "all %d", n);
-        sq_foot(sf, a, 1, 16, 12, 'c', "CLEAR", s_clear_armed ? "sure?" : t, s_clear_armed ? TUI_RED : TUI_YELLOW);
-        sq_foot(sf, a, 2, 29, a.w - 30, 'p', "REPORT", "to the team", TUI_MAGENTA);
+        sq_foot(sf, a, 1, 3, 'c', "CLEAR", s_clear_armed ? "sure?" : t, s_clear_armed ? TUI_RED : TUI_YELLOW);
+        sq_foot(sf, a, 2, 3, 'p', "REPORT", "to the team", TUI_MAGENTA);
         return true;
-    case D_ENDPOINT: sq_foot(sf, a, 0, 1, a.w - 2, 'T', "TRIAL", "before and after a change", TUI_CYAN); return true;
-    case D_ALERTS:   sq_foot(sf, a, 0, 1, a.w - 2, 't', "TEST ALERT", sq_alerts(), TUI_YELLOW); return true;
+    case D_ENDPOINT: sq_foot(sf, a, 0, 1, 'T', "TRIAL", "before and after a change", TUI_CYAN); return true;
+    case D_ALERTS:   sq_foot(sf, a, 0, 1, 't', "TEST ALERT", sq_alerts(), TUI_YELLOW); return true;
     case D_TRIAL:
-        sq_foot(sf, a, 0, 1, 14, 'b', "BEFORE", "keep now", TUI_GREEN);
-        sq_foot(sf, a, 1, 16, 14, 'c', "COMPARE", "with now", TUI_CYAN);
-        sq_foot(sf, a, 2, 31, a.w - 32, 'x', "RESET", "start over", TUI_YELLOW);
+        sq_foot(sf, a, 0, 3, 'b', "BEFORE", "keep now", TUI_GREEN);
+        sq_foot(sf, a, 1, 3, 'c', "COMPARE", "with now", TUI_CYAN);
+        sq_foot(sf, a, 2, 3, 'x', "RESET", "start over", TUI_YELLOW);
         return true;
     default: return false;
     }
@@ -1426,8 +1426,8 @@ static void sq_overview(tui_surface *sf, tui_rect a)
     const bool crash = ls_report_offer_pending();
     memset(s_sq_key, 0, sizeof(s_sq_key));
     snprintf(v, sizeof(v), n ? "%d: %.17s" : "none saved", n, last ? last->reason : "?");
-    sq_foot(sf, a, 0, 1, 24, 'l', "ERRORS", v, n ? TUI_RED : TUI_GREEN);
-    sq_foot(sf, a, 1, 26, a.w - 27, 'p', "SEND REPORT", crash ? "after a crash" : "to the team", crash ? TUI_YELLOW : TUI_MAGENTA);
+    sq_foot(sf, a, 0, 2, 'l', "ERRORS", v, n ? TUI_RED : TUI_GREEN);
+    sq_foot(sf, a, 1, 2, 'p', "SEND REPORT", crash ? "after a crash" : "to the team", crash ? TUI_YELLOW : TUI_MAGENTA);
 }
 static bool diag_nav(char ch);
 static bool sq_touch(int col, int row)
@@ -1951,7 +1951,7 @@ static void draw_page(tui_surface *sf, tui_rect area)
                                       : tui_rect_make(right.x + 1, right.y + ry, right.w - 2, 3);
             const bool crash = ls_report_offer_pending();
             if (!desk) ls_panel_box(sf, rep, NULL, crash ? TUI_YELLOW | TUI_BRIGHT : TUI_MAGENTA | TUI_BRIGHT);
-            row(sf, right, desk ? 23 : ry + 1, desk ? "report" : "P REPORT", crash ? "a crash is waiting: send it" : desk ? "send this to the team..." : "send this to the team", crash ? bad : val);
+            row(sf, right, desk ? 23 : ry + 1, desk ? "report" : "P REPORT", crash ? "send the restart report" : desk ? "send this to the team..." : "send this to the team", crash ? bad : val);
             s_rep_hit = rep;
         } else s_rep_hit = tui_rect_make(0, -1, 0, 0);
     }
@@ -2282,7 +2282,8 @@ static void draw_board(tui_surface *sf, tui_rect area)
     s_test_hit.h = s_sd_hit.h = s_err_hit.h = s_rep_hit.h = s_back_hit.h = 0;
     parts_read();
     const bool beside = area.w >= 76;
-    const int art = area.h >= 18 ? 18 : area.h;
+    const int room = beside && s_detail == D_NONE && area.h >= 12 ? area.h - 4 : area.h;
+    const int art = room >= 18 ? 18 : room;
     tui_rect rest;
     if (beside) {
         const int w = (area.w - 1) / 2;
@@ -2319,10 +2320,12 @@ static void draw_board(tui_surface *sf, tui_rect area)
         { .label = "ERROR", .value = "LOG", .key = 'l' }, { .label = "SEND", .value = "REPORT", .key = 'p', .on = crash },
     };
     tui_rect bar = tui_rect_make(rest.x, rest.y + rest.h - (rest.h >= 30 ? 6 : 4), rest.w, rest.h >= 30 ? 6 : 4);
-    if (beside && area.h - art >= 5) { bar.y = area.y + art + 1; bar.x = area.x; bar.w = (area.w - 1) / 2; bar.h = 4; }
-    else rest.h -= bar.h;
+    if (beside) bar = tui_rect_make(area.x, area.y + area.h - 4, area.w, 4);
+    rest.h -= bar.h;
     if (bar.y < area.y) bar.h = 0;                               /* no room for keys */
-    ls_btn_bar_raised_slot(sf, bar, keys, 4, -1, LS_BTN_SLOT_SCREEN);
+    if (bar.h && !ls_tui_compact() && !ls_tui_keyboard_mode())
+        ls_btn_bar_grid_slot(sf,bar,keys,4,-1,LS_BTN_SLOT_SCREEN,1,NULL);
+    else ls_btn_bar_raised_slot(sf,bar,keys,4,-1,LS_BTN_SLOT_SCREEN);
     int y = rest.y, left = rest.h;
     const int n = ls_errlog_count(), logs = 3 + (n < 1 ? 1 : n > 4 ? 4 : n);
     /* The graph takes what is left, up to a third of the glass; then what
@@ -2608,7 +2611,7 @@ static void draw(tui_surface *sf, tui_rect area)
     s_dk_on = !s_boot_log && ls_tui_compact() && area.w >= 78 && area.h >= 20;
     if (s_dk_on) s_page_nav = false;
 #endif
-    if (s_page_nav) area = ls_btn_page_bar(sf, area, pages);
+    if (s_page_nav) area = ls_btn_page_bar(sf, ls_key_clear_camera(area), pages);
     if (s_boot_log) {
         snprintf(s_hint, sizeof(s_hint), "J diagnostics  K options  T choose boot  E next warning");
         ls_scr_bootlog.draw(sf, area);

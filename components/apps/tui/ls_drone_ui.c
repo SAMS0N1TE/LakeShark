@@ -9,9 +9,15 @@
  * Nothing here moves on a timer. The rotors turn one step per real
  * measurement, cursors sit where the radio last measured, bars and
  * sparklines are the watch's own RSSI history. */
+#include "ls_rf_panel.h"
+static const char gain_owner;
 #include "ls_drone_watch.h"
 #include "ls_rid_ui.h"
+#include "ls_rid_lent.h"
 #include "ls_rid.h"
+#include "ls_rid_wifi.h"
+#include "../../../app-sdk/lib/lap_drone.h"
+#include "ls_drone_wide.h"
 #include "ls_options.h"
 #include "ls_tui_ui.h"
 #include "ls_slide.h"
@@ -27,6 +33,8 @@
 #include <string.h>
 #include "ls_textpack.h"
 #include "ls_gps.h"
+#include "ls_mesh.h"
+#include "ls_radios_stop.h"
 #include <errno.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -41,10 +49,13 @@ static struct tm *gmtime_r(const time_t *t, struct tm *m) { return gmtime_s(m, t
 enum { PG_WATCH, PG_BANDS, PG_RID, PG_FIND, PG_LOG, PG_N };
 
 /* PSRAM .bss is zeroed at boot: no initializers on these. */
-static EXT_RAM_BSS_ATTR ls_drone_watch_entry_t s_view[LS_DW_ENTRIES];
+#define VIEW_N (LS_DW_ENTRIES + LS_RID_GEAR + LS_DRONE_WIDES)
+static EXT_RAM_BSS_ATTR ls_drone_watch_entry_t s_view[VIEW_N];
 static EXT_RAM_BSS_ATTR ls_dot_t s_dots[112 * 66];
-static int s_count, s_links, s_order[LS_DW_ENTRIES];     /* s_links: those of s_count that may be a drone */
-static int s_page, s_pick, s_rows = 1;
+static int s_count, s_links, s_order[VIEW_N], s_row_y[VIEW_N];     /* s_links: those of s_count that may be a drone's own signal */
+static int s_page, s_pick;
+static const char *s_has;          /* the app that has the LoRa radio and keeps the watch from it */
+static bool s_let_go;              /* nobody has it any more; the watch finds that out source by source */
 static uint64_t s_pick_id;
 static int64_t s_refreshed;
 EXT_RAM_BSS_ATTR static ls_drone_watch_status_t s_status;
@@ -213,8 +224,8 @@ static void log_save(void)
 static const char *label(ls_dw_source_t s)
 {
     static const char *const L[] = { "ELRS 900", "ELRS 2.4", "900 HOPPER",
-                                     "2.4 WIDEBAND", "5.8 ANALOG FPV", "REMOTE ID" };
-    return (unsigned)s < LS_DW_SOURCES ? ls_tr(L[s]) : "?";
+                                     "2.4 WIDEBAND", "5.8 ANALOG FPV", "REMOTE ID", "WI-FI" };
+    return (unsigned)s <= LS_DW_GEAR ? ls_tr(L[s]) : "?";
 }
 static uint8_t conf_hue(ls_dw_confidence_t c)
 {
@@ -222,7 +233,19 @@ static uint8_t conf_hue(ls_dw_confidence_t c)
 }
 static const char *conf_word(ls_dw_confidence_t c)
 {
-    return ls_tr(c == LS_DW_CONFIRMED ? "CONFIRMED" : c == LS_DW_LIKELY ? "LIKELY" : c == LS_DW_SEEN ? "SIGNAL" : "POSSIBLE");
+    return ls_tr(c == LS_DW_CONFIRMED ? "NAMED" : c == LS_DW_LIKELY ? "LIKELY" : c == LS_DW_SEEN ? "SIGNAL" : "POSSIBLE");
+}
+
+/* WATCH's three groups, and for each entry why it stands where it does. */
+_Static_assert((int)LS_DW_RID == LAP_DRONE_RID && (int)LS_DW_GEAR == LAP_DRONE_GEAR, "watch source order");
+static lap_drone_group_t group(const ls_drone_watch_entry_t *e)
+{
+    return lap_drone_group((lap_drone_source_t)e->source, e->identity[0] != 0, e->confidence != LS_DW_SEEN);
+}
+static const char *reason(const ls_drone_watch_entry_t *e)
+{
+    return lap_drone_reason((lap_drone_source_t)e->source, group(e), e->confidence >= LS_DW_LIKELY,
+                            e->link_rate_hz != 0, e->link_hits == LAP_WIDE_NARROW);
 }
 
 /* ----------------------------------------------------------- data */
@@ -230,7 +253,7 @@ static const char *conf_word(ls_dw_confidence_t c)
 static bool closer(int a, int b)
 {
     const ls_drone_watch_entry_t *x = &s_view[a], *y = &s_view[b];
-    if ((x->confidence == LS_DW_SEEN) != (y->confidence == LS_DW_SEEN)) return x->confidence != LS_DW_SEEN;
+    if (group(x) != group(y)) return group(x) < group(y);
     const bool ax = x->trend == LS_DW_APPROACHING, ay = y->trend == LS_DW_APPROACHING;
     if (ax != ay) return ax;
     if (!!x->link_rate_hz != !!y->link_rate_hz) return !x->link_rate_hz;
@@ -242,6 +265,34 @@ static void ears(int64_t now);
 static void cover_note(int src, uint32_t lo_mhz, uint32_t hi_mhz, int64_t now);
 static void cover_box(tui_surface *sf, tui_rect r, int64_t now);
 static bool covered(void);
+
+/* An app left running keeps the LoRa radio until something stops it, and then four of the six sources hear nothing.
+   RADIOS knows whose task has it, and how to switch that app off. */
+#define HELD "another app holds the radio"
+static bool radio_taken(char owner[32], const char **app)
+{
+    static EXT_RAM_BSS_ATTR ls_mesh_socket_t so;
+    ls_mesh_socket_get(&so);
+    snprintf(owner, 32, "%s", so.owner);
+    s_let_go = !so.held || !strncmp(so.owner, "drone", 5);
+    return !s_let_go && ls_radios_who(so.owner, app) && *app;
+}
+static void has_it(void)
+{
+    char owner[32];
+    const char *app = NULL;
+    bool said = false;
+    for (int i = 0; i < LS_DW_SOURCES; i++) said |= !strcmp(s_status.reason[i], HELD);
+    s_has = s_status.enabled && said && radio_taken(owner, &app) ? app : NULL;
+}
+static void take_radio(void)
+{
+    char owner[32];
+    const char *app = NULL;
+    if (radio_taken(owner, &app)) (void)ls_radios_stop(owner, &app);
+    s_has = NULL;
+}
+static bool take_shown(void) { return s_has && (s_page == PG_WATCH || s_page == PG_BANDS); }
 
 static void refresh(int64_t now)
 {
@@ -257,12 +308,24 @@ static void refresh(int64_t now)
     if (now - s_refreshed < 250000) return;
     s_refreshed = now;
     size_t n = ls_drone_watch_snapshot(s_view, LS_DW_ENTRIES);
-    if (n != (size_t)-1) s_count = (int)(n > LS_DW_ENTRIES ? LS_DW_ENTRIES : n);
+    if (n != (size_t)-1) {
+        s_count = (int)(n > LS_DW_ENTRIES ? LS_DW_ENTRIES : n);
+        /* A drone that sends its number over Bluetooth and Wi-Fi is one drone. */
+        for (int i = 0; i < s_count; i++) for (int j = i + 1; j < s_count; j++) {
+            if (s_view[i].source != LS_DW_RID || s_view[j].source != LS_DW_RID || !s_view[i].identity[0] ||
+                strcmp(s_view[i].identity, s_view[j].identity)) continue;
+            if (s_view[j].last_us > s_view[i].last_us) s_view[i] = s_view[j];
+            s_view[j--] = s_view[--s_count];
+        }
+        s_count += ls_rid_wifi_gear(s_view + s_count, VIEW_N - s_count, now);
+        s_count += ls_drone_wide(s_view + s_count, VIEW_N - s_count, now);
+    }
     ls_drone_watch_status_t st;
     if (ls_drone_watch_status(&st)) s_status = st;
+    has_it();
     ears(now);
     s_links = 0;
-    for (int i = 0; i < s_count; i++) { s_order[i] = i; s_links += s_view[i].confidence != LS_DW_SEEN; }
+    for (int i = 0; i < s_count; i++) { s_order[i] = i; s_links += s_view[i].confidence != LS_DW_SEEN && s_view[i].source != LS_DW_GEAR; }
     for (int i = 1; i < s_count; i++) {
         int v = s_order[i], j = i;
         while (j > 0 && closer(v, s_order[j - 1])) { s_order[j] = s_order[j - 1]; j--; }
@@ -309,12 +372,21 @@ static const char *why_silent(int src, const char *none)
         { -1, "LR2021 HF RSSI input unavailable", "this LoRa radio has no 2.4 GHz" },
         { -1, "RSSI_INST unavailable", "this LoRa radio cannot measure" },
         { -1, "BLE hardware unavailable", "no Bluetooth receiver" },
+        { -1, "radio lease busy", "the radio is not free yet" },
     };
     const char *said = s_status.reason[src];
+    if (s_has && !strcmp(said, HELD)) {
+        static char t[40];
+        snprintf(t, sizeof(t), ls_tr("used by %s"), s_has);
+        return t;
+    }
+    if (s_let_go && !strcmp(said, HELD)) return ls_tr("waiting for its turn");
     for (unsigned i = 0; i < sizeof(WORD) / sizeof(WORD[0]); i++)
         if ((WORD[i].src < 0 || WORD[i].src == src) && !strcmp(said, WORD[i].said)) return ls_tr(WORD[i].means);
     return said[0] ? ls_tr(said) : none;
 }
+/* Remote ID is switched on here and an app has its radio (ls_drone_watch.c's words). */
+static bool rid_lent(void) { return s_status.enabled && !strncmp(s_status.reason[LS_DW_RID], "paused: Wi-Fi", 13); }
 /* The most that can be said of a sky without a link in it, in the colour it
    deserves, and what is missing from it. */
 static const char *quiet_word(char *t, size_t n, const char **miss, uint8_t *ink)
@@ -322,6 +394,8 @@ static const char *quiet_word(char *t, size_t n, const char **miss, uint8_t *ink
     *ink = BRIGHT(TUI_YELLOW);
     if (!s_status.enabled) { *miss = LS_KEYS("Tap WATCH or press W to listen.", "Tap WATCH to listen."); return "WATCH OFF"; }
     *miss = "";
+    /* A watch that is deaf says so before anything it did not hear. */
+    if (rid_lent()) { static char who[64]; ls_rid_lent_text(who, sizeof(who)); *miss = who; return "REMOTE ID NOT LISTENING"; }
     if (!s_ears) return "NO RADIO LISTENING";
     if (s_ears == 1u << LS_DW_RID) { *miss = "Hears drones that say who they are."; return "REMOTE ID ONLY"; }
     if (s_ears == EARS_ALL) { *miss = "No drone link heard on any band."; *ink = BRIGHT(TUI_GREEN); return "SKY QUIET"; }
@@ -388,7 +462,9 @@ static int header(tui_surface *sf, tui_rect a, int64_t now, bool slim)
         static const char *const PAGE[] = { "WATCH", "BANDS", "REMOTE ID", "FIND", "LOG" };
         const int ap = approaching();
         char t[96];
-        snprintf(t, sizeof(t), ap ? "DRONE WATCH %s  %d heard  %d CLOSING" : "DRONE WATCH %s  %d heard", s_status.enabled ? "ON" : "OFF", s_links, ap);
+        /* RID counts all broadcasters. WATCH counts links, on its own scan cycle. */
+        if (s_page == PG_RID) snprintf(t, sizeof(t), "DRONE WATCH %s", s_status.enabled ? "ON" : "OFF");
+        else snprintf(t, sizeof(t), ap ? "DRONE WATCH %s  %d heard  %d CLOSING" : "DRONE WATCH %s  %d heard", s_status.enabled ? "ON" : "OFF", s_links, ap);
         put(sf, a, a.x + 1, a.y, t, ap ? BRIGHT(TUI_RED) : s_status.enabled ? BRIGHT(TUI_GREEN) : LS_ATTR_DIM);
         if (s_page < (int)(sizeof(PAGE) / sizeof(PAGE[0])) && a.w - 2 > (int)(strlen(t) + strlen(PAGE[s_page]))) put(sf, a, a.x + a.w - 1 - (int)strlen(PAGE[s_page]), a.y, PAGE[s_page], BRIGHT(TUI_CYAN));
         return 1;
@@ -403,7 +479,8 @@ static int header(tui_surface *sf, tui_rect a, int64_t now, bool slim)
     if (s_status.enabled) {
         snprintf(s, sizeof(s), ls_tr("%d/%d sources  cycle %.1fs"), running_sources(), (int)LS_DW_SOURCES,
                  s_status.cycle_ms / 1000.0);
-        put(sf, a, tx, a.y + 1, s, LS_ATTR_DIM);
+        const bool lent = rid_lent();
+        put(sf, a, tx, a.y + 1, lent ? ls_tr("REMOTE ID NOT LISTENING") : s, lent ? BRIGHT(TUI_YELLOW) : LS_ATTR_DIM);
         put(sf, a, tx, a.y + 2, scanning_now(now), INK(TUI_CYAN));
     } else {
         put(sf, a, tx, a.y + 1, ls_tr("receive only, nothing sent"), LS_ATTR_DIM);
@@ -448,14 +525,77 @@ static void trend_words(const ls_drone_watch_entry_t *e, char *out, size_t n, ui
     else { snprintf(out, n, "%s", ls_tr("steady")); *ink = LS_ATTR_DIM; }
 }
 
+static void sources(tui_surface *sf, tui_rect a, int64_t now, int top, bool rid)
+{
+    static const char *const BAND[LS_DW_SOURCES] = { "902-928 MHz", "2400-2480 MHz", "902-928 MHz", "2400-2480 MHz", "5650-5925 MHz", "Wi-Fi, Bluetooth" };
+    /* Each source: its name and band, what it hears or what is missed without it, and how it stands. Two rows
+       where it is tight, one line in columns where it is wide, and with room to spare its place on a dial that is
+       the same for all of them. */
+    static const uint16_t MHZ[LS_DW_SOURCES][2] = { { 902, 928 }, { 2400, 2480 }, { 902, 928 }, { 2400, 2480 }, { 5650, 5925 }, { 2402, 2480 } };
+    static const char *const HEARS[LS_DW_SOURCES] = { "controls of long range drones", "controls of racing drones", "other controls and telemetry",
+        "wide signals, video or Wi-Fi", "analog video to FPV goggles", "number and place sent by law" };
+    const bool cols = a.w >= 96;
+    int per = (a.h - top - 1) / (LS_DW_SOURCES - !rid);
+    per = per < 2 ? 2 : per > (cols ? 3 : 7) ? (cols ? 3 : 7) : per;
+    for (int i = 0, row = 0; i < LS_DW_SOURCES; i++) {
+        if (i == LS_DW_RID && !rid) continue;
+        char s[128];
+        const int y = a.y + top + row * per, room = cols ? a.w - 80 : a.w - 8;
+        if (y + (cols ? 0 : 1) >= a.y + a.h - 1) break;
+        const bool on = s_ears >> i & 1;
+        tui_put_char(sf, a, a.x + 2, y, on ? '*' : '.', on ? BRIGHT(TUI_GREEN) : LS_ATTR_FAINT);
+        put(sf, a, a.x + 4, y, label((ls_dw_source_t)i), on ? BRIGHT(TUI_CYAN) : INK(TUI_WHITE));
+        put(sf, a, a.x + a.w - 2 - (int)strlen(BAND[i]), y, BAND[i], on ? INK(TUI_CYAN) : LS_ATTR_DIM);
+        if (cols || per > 2) {
+            snprintf(s, sizeof(s), "%s %s", ls_tr(on ? "hears" : "misses"), ls_tr(HEARS[i]));
+            put(sf, a, a.x + (cols ? 22 : 6), y + (cols ? 0 : 1), s, on ? INK(TUI_GREEN) : INK(TUI_YELLOW));
+        }
+        if (on && !s_status.running[i]) snprintf(s, sizeof(s), "%s %d s", ls_tr("shares the radio, last listened"), (int)((now - s_cur_seen[i]) / 1000000));
+        else snprintf(s, sizeof(s), "%.*s", room > 0 ? room : 0, why_silent(i, "-"));
+        put(sf, a, a.x + (cols ? 61 : 6), y + (cols ? 0 : per > 2 ? 2 : 1), s, LS_ATTR_DIM);
+        for (int k = 0, w = a.w - 16; per > 4 && !cols && k < w; k++) {
+            const int lo = (MHZ[i][0] - 800) * w / 5200, hi = (MHZ[i][1] - 800) * w / 5200;
+            const bool in = k >= lo && k <= hi;
+            tui_put_char(sf, a, a.x + 6 + k, y + 3, in ? '=' : '-', in ? on ? BRIGHT(TUI_CYAN) : BRIGHT(TUI_YELLOW) : LS_ATTR_FAINT);
+            if (!k) put(sf, a, a.x + 7 + w, y + 3, "6 GHz", LS_ATTR_FAINT);
+        }
+        row++;
+    }
+}
+/* Without the chip Remote ID needs, its page says so and shows who listens meanwhile. */
+static void rid_page(tui_surface *sf, tui_rect a, int64_t now)
+{
+    ls_rid_draw_body(sf, a);
+    if (!ls_rid_lent_page() || a.h < LS_RID_LENT_ROWS + 5) return;
+    a.y += LS_RID_LENT_ROWS; a.h -= LS_RID_LENT_ROWS;
+    const int n = __builtin_popcount(s_ears & ~(1u << LS_DW_RID));
+    char s[40];
+    ls_panel_box(sf, a, "STILL LISTENING", n ? TUI_GREEN : TUI_YELLOW);
+    snprintf(s, sizeof(s), ls_tr("%d of %d"), n, (int)LS_DW_SOURCES - 1);
+    put(sf, a, a.x + a.w - 3 - (int)strlen(s), a.y, s, n ? BRIGHT(TUI_GREEN) : BRIGHT(TUI_YELLOW));
+    sources(sf, a, now, 1, false);
+}
+/* Entry i on a page that begins with entry `first`: four rows, one more for the name of its group or, where there is room,
+   for a gap to the entry above. */
+static bool heads(int i, int first) { return i == first || group(&s_view[s_order[i]]) != group(&s_view[s_order[i - 1]]); }
+static int entry_rows(int i, int first, int gap) { return 4 + (heads(i, first) ? 1 : gap); }
+static int list_rows(int gap)
+{
+    int n = 2;
+    for (int i = 0; i < s_count; i++) n += entry_rows(i, 0, gap);
+    return n;
+}
+
 static void watch_page(tui_surface *sf, tui_rect a, int64_t now)
 {
     /* The list takes the rows it needs; LISTENED, where the watch has
        actually measured, takes what is left when that is enough to read.
        Nothing measured: the sources have the page to themselves. */
+    int gap = 1;
     if (!covered()) {
     } else if (!ls_tui_is_wide() && a.w >= 40) {
-        const int need = s_count ? 2 + s_count * 4 : 6 + LS_DW_SOURCES * 2;
+        gap = a.h - list_rows(1) >= 15;
+        const int need = s_count ? list_rows(gap) : 6 + LS_DW_SOURCES * 2;
         if (a.h - need >= 15) {
             cover_box(sf, tui_rect_make(a.x, a.y + need, a.w, a.h - need), now);
             a.h = need;
@@ -465,11 +605,11 @@ static void watch_page(tui_surface *sf, tui_rect a, int64_t now)
         cover_box(sf, tui_rect_make(a.x + w, a.y, a.w - w, a.h), now);
         a.w = w;
     }
-    ls_panel_box(sf, a, s_links ? "LINKS HEARD / CLOSEST FIRST" : s_count ? "2.4 GHz SIGNAL, NO DRONE BY ITSELF" : "SKY",
+    ls_panel_box(sf, a, s_links ? "LINKS HEARD / BY GROUP" : s_count && group(&s_view[s_order[0]]) == LAP_DRONE_PROBABLE ? "GEAR OF A DRONE MAKER" :
+                 s_count ? "2.4 GHz SIGNAL, NO DRONE BY ITSELF" : "SKY",
                  s_links ? TUI_RED : s_count ? TUI_WHITE : TUI_GREEN);
     s_list = a;
     if (!s_count) {
-        static const char *const BAND[LS_DW_SOURCES] = { "902-928 MHz", "2400-2480 MHz", "902-928 MHz", "2400-2480 MHz", "5650-5925 MHz", "Wi-Fi, Bluetooth" };
         char word[40];
         const char *miss;
         uint8_t ink;
@@ -481,48 +621,38 @@ static void watch_page(tui_surface *sf, tui_rect a, int64_t now)
             snprintf(word, sizeof(word), "for %d:%02d", sec / 60, sec % 60);
             put(sf, a, a.x + a.w - 2 - (int)strlen(word), a.y + 2, word, BRIGHT(TUI_WHITE));
         }
-        /* Each source: its name and band, what it hears or what is missed without it, and how it stands. Two rows
-           where it is tight, one line in columns where it is wide, and with room to spare its place on a dial that is
-           the same for all of them. */
-        static const uint16_t MHZ[LS_DW_SOURCES][2] = { { 902, 928 }, { 2400, 2480 }, { 902, 928 }, { 2400, 2480 }, { 5650, 5925 }, { 2402, 2480 } };
-        static const char *const HEARS[LS_DW_SOURCES] = { "controls of long range drones", "controls of racing drones", "other controls and telemetry",
-            "wide signals, video or Wi-Fi", "analog video to FPV goggles", "number and place sent by law" };
-        const bool cols = a.w >= 96;
-        int per = (a.h - 6) / LS_DW_SOURCES;
-        per = per < 2 ? 2 : per > (cols ? 3 : 7) ? (cols ? 3 : 7) : per;
-        for (int i = 0; i < LS_DW_SOURCES; i++) {
-            char s[128];
-            const int y = a.y + 5 + i * per, room = cols ? a.w - 80 : a.w - 8;
-            if (y + (cols ? 0 : 1) >= a.y + a.h - 1) break;
-            const bool on = s_ears >> i & 1;
-            tui_put_char(sf, a, a.x + 2, y, on ? '*' : '.', on ? BRIGHT(TUI_GREEN) : LS_ATTR_FAINT);
-            put(sf, a, a.x + 4, y, label((ls_dw_source_t)i), on ? BRIGHT(TUI_CYAN) : INK(TUI_WHITE));
-            put(sf, a, a.x + a.w - 2 - (int)strlen(BAND[i]), y, BAND[i], on ? INK(TUI_CYAN) : LS_ATTR_DIM);
-            if (cols || per > 2) {
-                snprintf(s, sizeof(s), "%s %s", ls_tr(on ? "hears" : "misses"), ls_tr(HEARS[i]));
-                put(sf, a, a.x + (cols ? 22 : 6), y + (cols ? 0 : 1), s, on ? INK(TUI_GREEN) : INK(TUI_YELLOW));
-            }
-            if (on && !s_status.running[i]) snprintf(s, sizeof(s), "%s %d s", ls_tr("shares the radio, last listened"), (int)((now - s_cur_seen[i]) / 1000000));
-            else snprintf(s, sizeof(s), "%.*s", room > 0 ? room : 0, why_silent(i, "-"));
-            put(sf, a, a.x + (cols ? 61 : 6), y + (cols ? 0 : per > 2 ? 2 : 1), s, LS_ATTR_DIM);
-            for (int k = 0, w = a.w - 16; per > 4 && !cols && k < w; k++) {
-                const int lo = (MHZ[i][0] - 800) * w / 5200, hi = (MHZ[i][1] - 800) * w / 5200;
-                const bool in = k >= lo && k <= hi;
-                tui_put_char(sf, a, a.x + 6 + k, y + 3, in ? '=' : '-', in ? on ? BRIGHT(TUI_CYAN) : BRIGHT(TUI_YELLOW) : LS_ATTR_FAINT);
-                if (!k) put(sf, a, a.x + 7 + w, y + 3, "6 GHz", LS_ATTR_FAINT);
-            }
-        }
-        s_rows = 1;
+        sources(sf, a, now, 5, true);
         return;
     }
-    const int per = 4;
-    s_rows = (a.h - 2) / per;
-    if (s_rows < 1) s_rows = 1;
-    const int start = s_pick / s_rows * s_rows;
-    for (int i = start; i < s_count && i < start + s_rows; i++) {
+    /* The page that holds the picked one. */
+    if (list_rows(1) > a.h) gap = 0;
+    int first = 0, i;
+    for (int k = 0, at = 0; k <= s_pick; k++) {
+        if (at && at + entry_rows(k, first, gap) > a.h - 2) { first = k; at = 0; }
+        at += entry_rows(k, first, gap);
+    }
+    for (i = 0; i < s_count; i++) s_row_y[i] = -1;
+    int y = a.y + 1;
+    for (i = first; i < s_count; i++, y += 4) {
         const ls_drone_watch_entry_t *e = &s_view[s_order[i]];
-        const int y = a.y + 1 + (i - start) * per;
+        const int g = group(e);
+        if (y + entry_rows(i, first, gap) > a.y + a.h - 1 && i > first) break;
         const uint8_t hue = conf_hue(e->confidence);
+        if (!heads(i, first)) y += gap;
+        else {
+            static const char *const NAME[] = { "IDENTIFIED", "PROBABLE", "UNKNOWN" };
+            static const uint8_t HUE[] = { TUI_MAGENTA, TUI_RED, TUI_WHITE };
+            int k = 0;
+            for (int j = 0; j < s_count; j++) k += group(&s_view[j]) == g;
+            char t[16];
+            snprintf(t, sizeof(t), " %d ", k);
+            const char *name = ls_tr(NAME[g]);
+            for (int x = a.x + 3 + (int)strlen(name); x < a.x + a.w - 2; x++) tui_put_char(sf, a, x, y, '-', INK(HUE[g]));
+            put(sf, a, a.x + 2, y, name, BRIGHT(HUE[g]));
+            put(sf, a, a.x + a.w - 3 - (int)strlen(t), y, t, BRIGHT(HUE[g]));
+            y++;
+        }
+        s_row_y[i] = y;
         char s[96], t[40];
         uint8_t tink;
         snprintf(s, sizeof(s), "%c%s", i == s_pick ? '>' : ' ', conf_word(e->confidence));
@@ -537,22 +667,28 @@ static void watch_page(tui_surface *sf, tui_rect a, int64_t now)
         /* A Remote ID serial is 20 letters: on 48 columns it gives way to its age. */
         put(sf, tui_rect_make(a.x, a.y, age_x - 1 - a.x, a.h), a.x + 13, y, s, BRIGHT(TUI_CYAN));
         put(sf, a, age_x, y, t, LS_ATTR_DIM);
+        put(sf, tui_rect_make(a.x, a.y, a.w - 1, a.h), a.x + 13, y + 1, ls_tr(reason(e)), LS_ATTR_DIM);
         float v = (e->rssi_dbm + 110.0f) / 80.0f;
         if (e->link_rate_hz) {
             snprintf(s, sizeof(s), "%u Hz  %u ch  %u hits  %u/100", e->link_rate_hz,
                      e->link_channels, e->link_hits, e->link_score);
-            put(sf, a, a.x + 2, y + 1, s, BRIGHT(hue));
+            put(sf, a, a.x + 2, y + 2, s, BRIGHT(hue));
             continue;
         }
         snprintf(s, sizeof(s), e->calibrated ? "%4.0f dBm" : "%4.0f dB", e->rssi_dbm);
-        put(sf, a, a.x + 2, y + 1, s, BRIGHT(TUI_WHITE));
-        ls_meter_ascii(sf, a, a.x + 12, y + 1, a.w / 3, v < 0 ? 0 : v > 1 ? 1 : v, hue);
+        put(sf, a, a.x + 2, y + 2, s, BRIGHT(TUI_WHITE));
+        ls_meter_ascii(sf, a, a.x + 12, y + 2, a.w / 3, v < 0 ? 0 : v > 1 ? 1 : v, hue);
         trend_words(e, t, sizeof(t), &tink);
-        put(sf, a, a.x + 13 + a.w / 3, y + 1, t, tink);
+        put(sf, a, a.x + 13 + a.w / 3, y + 2, t, tink);
         /* the history line is a graph: a black strip of its own on the desk */
-        ls_dab_art_strip(sf, tui_rect_make(a.x + 2, y + 2, a.w - 4, 1));
-        spark(sf, tui_rect_make(a.x + 2, y + 2, a.w - 4, 1), e, hue);
+        ls_dab_art_strip(sf, tui_rect_make(a.x + 2, y + 3, a.w - 4, 1));
+        spark(sf, tui_rect_make(a.x + 2, y + 3, a.w - 4, 1), e, hue);
         ls_dab_art_end();
+    }
+    if (i - first < s_count) {
+        char t[32];
+        snprintf(t, sizeof(t), " %d-%d of %d ", first + 1, i, s_count);
+        put(sf, a, a.x + a.w - 2 - (int)strlen(t), a.y + a.h - 1, t, BRIGHT(TUI_WHITE));
     }
 }
 
@@ -1035,6 +1171,7 @@ static void desk_fill(int menu, ls_dui_menu_t *m)
 {
     if (menu == 0) {
         ls_dui_menu_item(m, s_status.enabled ? "Stop watching" : "Start watching", "W", LS_DAB_CH('w'), 0);
+        ls_dui_menu_item(m, "Take the LoRa radio", "T", LS_DAB_CH('t'), take_shown() ? 0 : LS_DUI_OFF);
         ls_dui_menu_rule(m);
         ls_dui_menu_item(m, "Options...", "O", LS_DAB_CH('o'), 0);
     } else {
@@ -1075,7 +1212,8 @@ static void desk_draw(tui_surface *sf, tui_rect a, int64_t now)
                     ls_ink_hue(s_status.enabled ? BRIGHT(TUI_GREEN) : BRIGHT(TUI_RED)));
         if (s_status.enabled) {
             snprintf(t, sizeof(t), ls_tr("%d/%d sources  cycle %.1fs"), running_sources(), (int)LS_DW_SOURCES, s_status.cycle_ms / 1000.0);
-            tui_put_str(sf, g, g.x + 1, g.y + 1, t, ls_ink(LS_INK_TEXT, LS_ATTR_DIM));
+            const bool lent = rid_lent();
+            tui_put_str(sf, g, g.x + 1, g.y + 1, lent ? ls_tr("REMOTE ID NOT LISTENING") : t, lent ? ls_ink_hue(BRIGHT(TUI_YELLOW)) : ls_ink(LS_INK_TEXT, LS_ATTR_DIM));
             tui_put_str(sf, g, g.x + 1, g.y + 2, scanning_now(now), ls_ink(LS_INK_STRONG, INK(TUI_CYAN)));
         } else {
             tui_put_str(sf, g, g.x + 1, g.y + 1, ls_tr("receive only, nothing sent"), ls_ink(LS_INK_TEXT, LS_ATTR_DIM));
@@ -1088,7 +1226,7 @@ static void desk_draw(tui_surface *sf, tui_rect a, int64_t now)
     const tui_rect body = tui_rect_make(a.x, a.y + 5, a.w, a.h - 5);
     switch (s_page) {
     case PG_BANDS: bands_page(sf, body, now); break;
-    case PG_RID:   ls_rid_draw_body(sf, body); break;
+    case PG_RID:   rid_page(sf, body, now); break;
     case PG_FIND:  find_page(sf, body, now); break;
     case PG_LOG:   log_page(sf, body, now); break;
     default:       watch_page(sf, body, now); break;
@@ -1097,26 +1235,35 @@ static void desk_draw(tui_surface *sf, tui_rect a, int64_t now)
     const char *miss;
     uint8_t ink;
     const char *quiet = quiet_word(word, sizeof(word), &miss, &ink);
-    ls_tui_status_set(s_links ? (s_links == 1 ? "1 drone link heard" : "Drone links heard, closest first") :
-                      s_count ? "A 2.4 GHz signal, no drone by itself" :
+    ls_tui_status_set(rid_lent() ? quiet : s_links ? (s_links == 1 ? "1 drone link heard" : "Drone links by group") :
+                      s_count ? (group(&s_view[s_order[0]]) == LAP_DRONE_PROBABLE ? "Gear of a drone maker, no link heard" : "A 2.4 GHz signal, no drone by itself") :
                       s_status.enabled ? quiet : "Watch off: receive only, nothing is sent", NULL);
     ls_dab_end(sf, whole, &DAB);
 }
 #endif
 
-static void draw(tui_surface *sf, tui_rect a)
+static void draw_content(tui_surface *sf, tui_rect area);
+static void draw(tui_surface *sf, tui_rect area)
+{
+    tui_rect body=ls_rf_aux_begin(area,LS_GAIN_DRONE,&gain_owner);
+    draw_content(sf,body);
+    ls_rf_aux_draw(sf,area);
+}
+
+static void draw_content(tui_surface *sf, tui_rect a)
 {
     const int64_t now = esp_timer_get_time();
+    ls_rid_wifi_step(now,ls_rid_wifi_check_gear);
     refresh(now);
     if (a.w < 30 || a.h < 16) { ls_panel_notice(sf, a, NULL, LS_TEXT(t_ls_drone_ui_more_screen_space_needed, "More screen space needed"), "Use a smaller font"); return; }
     const bool wide = ls_tui_is_wide();
     /* Portrait: two rows of thumb-sized keys. Square: the bottom sheet. Sideways with the keyboard on: its keys, and the
        page has the rows. */
     const bool typed = wide && ls_tui_keyboard_mode();
-    const int bar_h = ls_tui_is_square() || typed ? 0 : wide ? 3 : 8;
+    const int bar_h = ls_tui_is_square() || typed ? 0 : wide ? 4 : 8;
     ls_btn_t b[] = {
         {"WATCH", s_status.enabled ? "ON" : "OFF", 'w', s_page == PG_WATCH, false, false},
-        {"BANDS", "900/2.4/5.8", '2', s_page == PG_BANDS, false, false},
+        {"BANDS", ls_tui_is_square() ? "3 bands" : "900/2.4/5.8", '2', s_page == PG_BANDS, false, false},
         {"REMOTE", "ID", '3', s_page == PG_RID, false, false},
         {"FIND", s_count ? "LINK" : "--", '4', s_page == PG_FIND, false, false},
         ls_opt_button(&CTX),
@@ -1138,10 +1285,17 @@ static void draw(tui_surface *sf, tui_rect a)
         static const ls_btn_t go = { "START", NULL, 'w', true, false, false };
         body.h -= 5;
         ls_btn_bar_slot(sf, tui_rect_make(a.x + 8, body.y + body.h + 1, a.w - 16, 4), &go, 1, -1, LS_BTN_SLOT_QUICK);
+    } else if (take_shown() && !ls_tui_compact()) {
+        char t[32];
+        snprintf(t, sizeof(t), ls_tr("%s HAS IT"), s_has);
+        const ls_btn_t take = { ls_tr("TAKE THE LORA RADIO"), t, 't', true, false, false };
+        const int h = 4;
+        body.h -= h;
+        ls_btn_bar_slot(sf, tui_rect_make(a.x + a.w / 8, body.y + body.h, a.w - a.w / 4, h), &take, 1, -1, LS_BTN_SLOT_QUICK);
     }
     switch (s_page) {
     case PG_BANDS: bands_page(sf, body, now); break;
-    case PG_RID:   ls_rid_draw_body(sf, body); break;
+    case PG_RID:   rid_page(sf, body, now); break;
     case PG_FIND:  find_page(sf, body, now); break;
     case PG_LOG:   log_page(sf, body, now); break;
     default:       watch_page(sf, body, now); break;
@@ -1157,6 +1311,7 @@ static void select_step(int d)
 
 static bool key(ls_tk_t k, char ch)
 {
+    if (ls_rf_aux_key(&gain_owner,k,ch)) return true;
 #if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
@@ -1175,6 +1330,7 @@ static bool key(ls_tk_t k, char ch)
         return true;
     }
     if (ch == 'w' || ch == 'W') { if (s_page == PG_WATCH) watch_toggle(); s_page = PG_WATCH; return true; }
+    if ((ch == 't' || ch == 'T') && take_shown()) { take_radio(); return true; }
     if (ch == '1') { s_page = PG_WATCH; return true; }
     if (ch == '2') { s_page = PG_BANDS; return true; }
     if (ch == '3') { s_page = PG_RID; return true; }
@@ -1198,10 +1354,12 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int x, int y)
 {
+    if (ls_rf_aux_touch(&gain_owner,x,y)) return true;
 #if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && ls_dab_touch(&DAB, x, y)) return true;
 #endif
     if (ls_tui_is_square() && s_page == PG_WATCH && !s_status.enabled && ls_btn_hit_slot(x, y, LS_BTN_SLOT_QUICK) == 0) { watch_toggle(); return true; }
+    if (take_shown() && !ls_tui_compact() && ls_btn_hit_slot(x, y, LS_BTN_SLOT_QUICK) == 0) { take_radio(); return true; }
     const int hit = ls_btn_hit(x, y);
     if (hit == 0) { if (s_page == PG_WATCH) watch_toggle(); s_page = PG_WATCH; return true; }
     if (hit == 1) { s_page = PG_BANDS; return true; }
@@ -1216,7 +1374,8 @@ static bool touch(int x, int y)
     if (s_page == PG_RID) return ls_rid_touch_body(x, y);
     if (s_page == PG_WATCH && s_count && x >= s_list.x && x < s_list.x + s_list.w &&
         y > s_list.y && y < s_list.y + s_list.h - 1) {
-        const int i = s_pick / s_rows * s_rows + (y - s_list.y - 1) / 4;
+        int i = 0;
+        while (i < s_count && (s_row_y[i] < 0 || y < s_row_y[i] || y >= s_row_y[i] + 4)) i++;
         if (i < s_count) { s_pick = i; s_pick_id = s_view[s_order[i]].id; s_page = PG_FIND; }
         return true;
     }

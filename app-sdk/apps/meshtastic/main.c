@@ -20,6 +20,7 @@
    Meshtastic LLC and contributors, GPL-3.0). This file is GPL-3.0. */
 #include "lakeshark_app.h"
 #include "lakeshark_ui.h"
+#include "lap_tabs.h"
 #include "lap_scroll.h"
 #include "mt_pki.h"
 #include "lap_crypt.h"
@@ -2790,7 +2791,7 @@ static void opt_build(void)
     else snprintf(lbl[4], sizeof(lbl[4]), "FIXED POSITION off");
     snprintf(slot_unit, sizeof(slot_unit), "of %d, 0 by name", slots);
     for (int c = 0; c < NCH; c++) {
-        if (c && chans[c].role != CH_SECONDARY && !chans[c].name[0]) snprintf(ch_names[c], sizeof(ch_names[c]), "(unused)");
+        if (c && chans[c].role != CH_SECONDARY && !chans[c].name[0]) snprintf(ch_names[c], sizeof(ch_names[c]), "%d unused", c + 1);
         else if (chans[c].name[0]) snprintf(ch_names[c], sizeof(ch_names[c]), "%s", chans[c].name);
         else snprintf(ch_names[c], sizeof(ch_names[c]), "(%.11s)", preset_name());
         ch_name_ptr[c] = ch_names[c];
@@ -3519,7 +3520,11 @@ static void title_bar(void)
     else if (rxh > 0) { snprintf(st, sizeof(st), " LISTENING "); sa = LAP_ATTR(LAP_BLACK, LAP_GREEN | LAP_BRIGHT); }
     else { snprintf(st, sizeof(st), " STARTING "); sa = LAP_ATTR(LAP_BLACK, LAP_WHITE); }
     const int sl = (int)strlen(st);
-    put(16, 0, W - 17 - sl, tb, "!%08x  %u heard", (unsigned)cfg.node, (unsigned)heard);
+    char count[32];
+    snprintf(count, sizeof(count), "!%08x  %u heard", (unsigned)cfg.node, (unsigned)heard);
+    if ((int)strlen(count) > W - 17 - sl)
+        snprintf(count, sizeof(count), "!%08x %u RX", (unsigned)cfg.node, (unsigned)heard);
+    put(16, 0, W - 17 - sl, tb, "%s", count);
     put(W - sl, 0, sl, sa, "%s", st);
     if (status_line[0] && now_ms - status_ms < 5000u) {
         const uint8_t a = LAP_ATTR(LAP_BLACK, LAP_WHITE | LAP_BRIGHT);
@@ -3678,16 +3683,24 @@ static void header(void)
     if (region_state) put(ix, fy + 2, iw, A(LAP_UI_WARN), "%s", region_state == 1 ? "BAND NOT ON THIS RADIO" : "PRESET TOO WIDE FOR BAND");
 }
 
-/* Three keys, < name >, drawn in the look of the board's key bar (see
-   lap_art.h: one lap_ui_keys a frame). */
+/* Draw the page controls first. The action bar owns lap_ui_key_hit. */
 static void strip(int x, int y, int w, int h, const char *label, const char *value, bool badge)
 {
-    const uint8_t fr = A(LAP_CYAN | LAP_BRIGHT), fill = A(LAP_CYAN), face = A(LAP_WHITE | LAP_BRIGHT), val = A(LAP_YELLOW | LAP_BRIGHT);
+    const uint8_t fr = A(LAP_CYAN | LAP_BRIGHT), face = A(LAP_WHITE | LAP_BRIGHT), val = A(LAP_YELLOW | LAP_BRIGHT);
     if (h < 3 || w < 12) return;
+    if (lap_ui_keys_rows(3)) {
+        const lap_btn_t pages[] = {
+            { "<", NULL, 0, false, false, false },
+            { label, value, 0, false, false, badge },
+            { ">", NULL, 0, false, false, false },
+        };
+        lap_ui_keys(x, y, w, h, pages, 3, -1);
+        return;
+    }
     for (int i = 0; i < 3; i++) {
         const int x0 = x + i * w / 3, x1 = x + (i + 1) * w / 3, bx = x0 + (i ? 1 : 0), bwid = x1 - x0 - (i ? 1 : 0) - (i < 2 ? 1 : 0);
         lap_box(bx, y, bwid, h, NULL, fr);
-        lap_fill(bx + 1, y + 1, bwid - 2, h - 2, compact ? ' ' : LAP_SHADE_25, compact ? A(LAP_WHITE) : fill);
+        lap_fill(bx + 1, y + 1, bwid - 2, h - 2, ' ', A(LAP_WHITE));
         char t[40];
         if (i != 1) {
             snprintf(t, sizeof(t), " %s ", i ? ">" : "<");
@@ -5133,15 +5146,15 @@ static void layout(void)
     if (tr > 5) tr = 5;                 /* finger-sized, without eating the chat */
     if (tr < 3) tr = 3;
     compact = !wide && H < 40;
-    if (compact) tr = 3;
+    if (compact) tr = 4;
     if (!wide) {
         hx = 0; hy = 1; hw = W; hh = compact ? 4 : 10;
         sx = 0; sw = W; ty = hy + hh + (compact ? 0 : 1);
         py = ty + tr; px = 0; pw = W; ph = H - kr - py;
     } else {
-        hw = 40; hx = 1; hy = 1; hh = H - kr - 1;
-        sx = hw + 2; sw = W - sx; ty = 1;
-        py = ty + tr; px = sx; pw = sw; ph = H - kr - py;
+        sx = 0; sw = W; ty = 1;
+        hw = 40; hx = 1; hy = ty + tr; hh = H - kr - hy;
+        py = hy; px = hw + 2; pw = W - px; ph = hh;
     }
 }
 
@@ -5886,7 +5899,7 @@ static void draw(void)
     clip0 = 0; clip1 = H;
     title_bar();
     header();
-    if (wide) lap_vline(hw + 1, 1, H - kr - 1, ':', LAP_UI_FAINT);
+    if (wide) lap_vline(hw + 1, hy, hh, ':', LAP_UI_FAINT);
     /* the strip: < name >, with the count of what is new */
     const int un = unread_total();
     unread = (uint32_t)un;
@@ -6133,7 +6146,8 @@ static bool touch(int col, int row)
         return true;
     }
     if (row >= ty && row < ty + tr && col >= sx && col < sx + sw) {
-        const int t = (col - sx) * 3 / (sw > 0 ? sw : 1);
+        const int t = lap_ui_tab_hit(col - sx, sw, 3);
+        if (t < 0) return true;
         if (t == 0) to_tab(tab - 1);
         else if (t == 2) to_tab(tab + 1);
         else back();
@@ -6144,8 +6158,9 @@ static bool touch(int col, int row)
         else more();
         return true;
     }
-    if (col >= hx && col < hx + hw && row >= hy && row < hy + hh && !(wide && row >= py)) {
-        if (!wide || row < hy + hh) { to_tab(TAB_RADAR); return true; }
+    if (col >= hx && col < hx + hw && row >= hy && row < hy + hh) {
+        to_tab(TAB_RADAR);
+        return true;
     }
     if (dragging) return true;
     /* The panel. A tap here is used even when it lands on nothing: unused,

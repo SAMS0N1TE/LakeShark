@@ -84,10 +84,8 @@ LS_CASE(dmr_fixture_survives_with_fm_tone_enabled)
         /* Both slots at once, each on its lane. */
         LS_CHECK(strstr(output, "DMR / RECEIVER"));
         LS_CHECK(strstr(output, "SLOT 1 / LISTENING"));
-        LS_CHECK(strstr(output, wide ? "TALKGROUP 2051" : "TG 2051"));
-        LS_CHECK(strstr(output, "FROM 1234567"));
-        LS_CHECK(strstr(output, wide ? "TALKGROUP 16777215" : "TG 16777215"));
-        LS_CHECK(strstr(output, "FROM 1234568"));
+        LS_CHECK(strstr(output, "TG 2051  FROM 1234567"));
+        LS_CHECK(strstr(output, "TG 16777215  FROM 1234568"));
         /* One of the two is encrypted, the other is not. */
         LS_CHECK(strstr(output, "CLEAR"));
         const char *enc = strstr(output, "SLOT 2");
@@ -119,6 +117,13 @@ LS_CASE(labs_options_step_frequency_and_fsk_send_stays_on_the_screen)
         LS_CHECK(strstr(output, "GFSK"));
         LS_CHECK(strstr(output, "SEND ONE LORA PACKET") == NULL);
         run("labs", "-k 2o", wide, "13");
+        LS_CHECK(strstr(output, "GFSK OPTIONS"));
+        LS_CHECK(strstr(output, "INVERT IQ") == NULL);
+        if (!wide) {
+            LS_CHECK(strstr(output, "1/3"));
+            run("labs", "-k 2o -x \"S45:66>8:66\"", wide, "13");
+            LS_CHECK(strstr(output, "2/3"));
+        }
         LS_CHECK(strstr(output, "SYNC WORD"));
         LS_CHECK(strstr(output, "INVERT IQ") == NULL);
     }

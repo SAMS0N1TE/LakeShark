@@ -22,6 +22,14 @@
 /* ls_tui_ui.c asks the router about orientation and the panel about its
    rounded corner. The shared stub pins wide to true; this test needs both, so
    it brings its own. */
+static int g_ch = 17;
+void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch)
+{
+    if (cols) *cols = 160;
+    if (rows) *rows = 40;
+    if (cw) *cw = 10;
+    if (ch) *ch = g_ch;
+}
 static bool g_wide = true;
 bool ls_tui_is_wide(void) { return g_wide; }
 bool ls_tui_keyboard_mode(void) { return false; }
@@ -67,8 +75,9 @@ static bool ink_span(int x, int y, int w, int *first, int *last)
     return true;
 }
 
-/* Gaps either side of the lettering differ by at most one, because an odd
-   remainder cannot be split evenly and one cell is invisible. */
+/* Plain strips align to cells. Framed faces keep sub-cell insets and a
+   glyph shift in the background nibble. Measure those in pixels, including
+   the half-cell shift a text dump cannot show. */
 static int check_interior(const char *where)
 {
     int seen = 0;
@@ -84,7 +93,22 @@ static int check_interior(const char *where)
         for (int r = r0; r <= r1; r++) {
             int first = 0, last = 0;
             if (!ink_span(x, r, w, &first, &last)) continue;
-            const int left = first, right = w - 1 - last;
+            int left = first, right = w - 1 - last;
+            const tui_cell *row = &s_sf.back[r * s_sf.w + x];
+            if (row[0].face & TUI_FACE) {
+                int cw;
+                ls_tui_geometry(NULL, NULL, &cw, NULL);
+                LS_CHECK(row[0].face & TUI_LEFT);
+                LS_CHECK(row[w - 1].face & TUI_RIGHT);
+                const int shift = TUI_ATTR_BG(row[first ? first : 1].attr);
+                for (int k = first; k <= last; ++k) {
+                    LS_EQ_INT(row[k].face & TUI_TEXT, TUI_TEXT);
+                    if (k) LS_EQ_INT(TUI_ATTR_BG(row[k].attr), shift);
+                }
+                left = first * cw + shift - TUI_ATTR_BG(row[0].attr);
+                right = (w - 1 - last) * cw - shift - TUI_ATTR_BG(row[w - 1].attr);
+                LS_CHECK(left >= cw / 2 && right >= cw / 2);
+            }
             const int skew = left > right ? left - right : right - left;
             seen++;
             LS_CHECK_MSG(skew <= 1,
@@ -288,16 +312,21 @@ LS_CASE(a_key_grid_fits_the_rounded_corners_and_takes_its_colours)
     g_corner_row = 1 << 20; g_corner_pad = 0;
     int x = 0, y = 0, w = 0, h = 0;
     LS_CHECK(ls_btn_rect_slot(LS_BTN_SLOT_SCREEN, 3, &x, &y, &w, &h));
-    LS_CHECK_MSG(x <= 1, "BACK starts at %d: the rows above the curve are full width", x);
+    LS_EQ_INT(x,3);
     LS_EQ_INT(21, y + h - 1);
-    /* above the curve the frame is at the edge */
-    LS_CHECK(cell_at(x, 19) == '|');
-    /* in it, the edge is three cells in and nothing is drawn outside it */
-    for (int r = 20; r <= 21; r++) {
-        for (int c = 0; c < 3; c++) LS_CHECK_MSG(cell_at(c, r) == ' ', "row %d col %d is under the curve", r, c);
-        LS_CHECK_MSG(cell_at(3, r) == '|' || cell_at(3, r) == '+', "row %d: the frame steps in to col 3 (got '%c')", r, cell_at(3, r));
-        for (int c = W - 3; c < W; c++) LS_CHECK_MSG(cell_at(c, r) == ' ', "row %d col %d is under the curve", r, c);
-        LS_CHECK_MSG(cell_at(W - 4, r) == '|' || cell_at(W - 4, r) == '+', "row %d: the right frame steps in to col %d (got '%c')", r, W - 4, cell_at(W - 4, r));
+    /* Upper keys keep the full width. Both edges of the last row move
+       together, including the part above the curve. */
+    LS_CHECK(cell_at(0, 12) == '|');
+    for (int r = y; r <= 21; r++) {
+        for (int c = 0; c < 3; c++) {
+            LS_CHECK(cell_at(c, r) == ' ');
+            LS_CHECK(cell_at(W-1-c, r) == ' ');
+        }
+        LS_EQ_INT(cell_at(3, r), r==y || r==21 ? '+' : '|');
+        const unsigned flags = s_sf.back[r*W+3].face;
+        LS_CHECK(flags & TUI_LEFT);
+        LS_EQ_INT(flags & TUI_TEXT, r==y ? TUI_TOP : r==21 ? TUI_BOTTOM : 0);
+        LS_EQ_INT(cell_at(W-4, r), cell_at(3, r));
     }
     /* colours: BACK's frame is red, ZOOM -'s blue */
     LS_EQ_INT(TUI_RED, TUI_ATTR_FG(s_sf.back[(size_t)19 * s_sf.w + x].attr) & 7);
@@ -342,6 +371,9 @@ LS_CASE(the_compact_bar_is_offered_only_where_the_longest_pair_fits)
         {"SCAN","OFF",'n',false,false},
         {"CAPTURE","MENU",'c',false,false},
     };
+    g_ch=17;
+    LS_CHECK(!ls_btn_compact_fits(tui_rect_make(1,2,113,3),bar,5)); /* 43 px */
+    g_ch=18;
     LS_CHECK(ls_btn_compact_fits(tui_rect_make(1,2,113,3),bar,5));
     LS_CHECK(!ls_btn_compact_fits(tui_rect_make(1,2,56,3),bar,5));
     /* And what the renderer does with each answer, measured rather than
@@ -351,14 +383,14 @@ LS_CASE(the_compact_bar_is_offered_only_where_the_longest_pair_fits)
         const bool fits = ls_btn_compact_fits(tui_rect_make(1,2,w,3),bar,5);
         surface();
         ls_btn_bar_raised(&s_sf, tui_rect_make(0,0,w,3), bar, 5, -1);
-        /* Words now borrow columns from short neighbours, so the answer is
-           about the whole row: every pair on one line, none abbreviated. */
+        /* Every pair must fit its own equal slot in full. */
         const bool drawn = grid_has("SETUP CAPTURE") && grid_has("CAPTURE MENU") &&
                            grid_has("WATCH OFF") && grid_has("TUNE MHz");
         LS_CHECK_MSG(fits == drawn,
                      "w=%d: compact_fits said %d, the bar drew %d",
                      w, (int)fits, (int)drawn);
     }
+    g_ch=17;
 }
 
 /* A button with no value needs no room for one, and an empty or impossible
@@ -369,9 +401,15 @@ LS_CASE(the_compact_bar_refuses_what_it_should_not_get)
         {"HOME",NULL,'h',false,false},
         {"BACK",NULL,'b',false,false},
     };
+    g_ch=17;
+    LS_CHECK(!ls_btn_compact_fits(tui_rect_make(0,0,40,3),labels,2));
+    g_ch=18;
     LS_CHECK(ls_btn_compact_fits(tui_rect_make(0,0,40,3),labels,2));
-    /* Nine characters plus a frame needs twelve columns a side. */
-    LS_CHECK(!ls_btn_compact_fits(tui_rect_make(0,0,12,3),labels,2));
+    /* Two four-letter labels with half a cell on either side and
+       a gap need eleven columns. */
+    LS_CHECK(ls_btn_compact_fits(tui_rect_make(0,0,11,3),labels,2));
+    LS_CHECK(!ls_btn_compact_fits(tui_rect_make(0,0,10,3),labels,2));
+    g_ch=17;
     LS_CHECK(!ls_btn_compact_fits(tui_rect_make(0,0,113,3),NULL,5));
     LS_CHECK(!ls_btn_compact_fits(tui_rect_make(0,0,113,3),labels,0));
     LS_CHECK(!ls_btn_compact_fits(tui_rect_make(0,0,2,3),labels,2));

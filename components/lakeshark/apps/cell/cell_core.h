@@ -13,15 +13,40 @@
 #define CELL_MISSING (-128)
 /* LTE FDD downlink bands, TS 36.101 tables 5.5-1 and 5.7.3-1. `band` is the
  * E-UTRA band number and `offs` its N_offs-DL; the downlink carrier of
- * EARFCN n is low + 100 kHz * (n - offs). A row is one survey window: a band
- * wider than a baseline holds (CELL_MAX_BINS x CELL_BIN, 35 MHz) is two rows
- * with the same band number. The first cell_band_count rows are inside the
- * RTL-SDR tuner and keep their positions, because saved baselines name a
- * window by index; the rest need the HackRF. */
+ * EARFCN n is low + 100 kHz * (n - offs). A row is one survey window: an
+ * RTL-SDR band wider than a baseline holds (CELL_MAX_BINS x CELL_BIN, 35 MHz)
+ * is two rows with the same band number. No row may ever move: baselines,
+ * visits, LoRa reports and apps all name a window by its index. A new band
+ * goes to the end, and there is room for 32 (a search is a mask of rows). */
 typedef struct { const char *name; uint32_t low, high; uint16_t band; uint32_t offs; } cell_band_t;
 extern const cell_band_t cell_bands[];
-extern const unsigned cell_band_count;   /* RTL-SDR scannable */
-extern const unsigned cell_band_total;   /* plus the ones above its tuner: HackRF or LR2021 */
+extern const unsigned cell_band_total;
+/* Which receivers tune the whole of a row; 0 past the end of the table. */
+enum { CELL_REACH_RTL=1, CELL_REACH_LR=2, CELL_REACH_HACKRF=4 };
+unsigned cell_row_reach(unsigned row);
+static inline bool cell_row_rtl(unsigned row){return (cell_row_reach(row)&CELL_REACH_RTL)!=0;}
+
+/* Where in the world: the bands a search takes there, in that order, and the
+ * band a frequency is named by when several hold it. Saved by number, so a new
+ * one goes to the end. AUTO is not a profile: it is worked out from the
+ * country code of a cell already read, else from where the board is, else ALL. */
+enum { CELL_REGION_AUTO, CELL_REGION_US, CELL_REGION_CANADA, CELL_REGION_LATIN, CELL_REGION_EUROPE,
+       CELL_REGION_ASIA, CELL_REGION_JAPAN, CELL_REGION_CHINA, CELL_REGION_ALL, CELL_REGIONS };
+const char *cell_region_name(unsigned region);      /* "US", "EUROPE" */
+const char *cell_region_where(unsigned region);     /* "Europe, Africa, Middle East" */
+/* The profile for a mobile country code, or for a place as ls_location_region
+ * writes it ("US-FL", "DE"); AUTO when it says nothing. */
+unsigned cell_region_for_mcc(unsigned mcc);
+unsigned cell_region_for_place(const char *place);
+/* The one in force. Anything that is not a profile counts as ALL. */
+void cell_region_use(unsigned region);
+unsigned cell_region(void);
+uint32_t cell_region_rows(unsigned region);         /* its rows, a bit each */
+/* The rows a search of the region takes with a receiver that reaches so far,
+ * in order. A row that lies whole inside another one of them is left out: the
+ * wider one covers it. Returns how many; out holds 32. */
+unsigned cell_region_walk(unsigned region,unsigned reach,uint8_t *out);
+uint32_t cell_rows_mask(const uint8_t *row,unsigned n);
 #define CELL_RASTER_HZ 100000u
 bool cell_earfcn_to_hz(unsigned band, unsigned earfcn, uint32_t *hz);
 /* False when hz is outside the band or off the 100 kHz channel raster. */
@@ -32,9 +57,10 @@ int cell_band_for_hz(uint32_t hz);
 /* The row of a band by its number where it holds hz, or -1. */
 int cell_band_row(unsigned band, uint32_t hz);
 /* The rows whose downlink holds hz, one per band number: `selected` first
- * when it holds hz, then the table's order. -1 selects nothing. Returns how
- * many went into out. Bands overlap across regions (758-768 is B14 in the US
- * and B28 in APT 700 countries), so the first answer alone can be wrong. */
+ * when it holds hz, then the region's in its order; the whole table only when
+ * the region has none there. -1 selects nothing. Returns how many went into
+ * out. Bands overlap across regions (758-768 is B14 in the US and B28 in APT
+ * 700 countries), so without a region the first answer alone can be wrong. */
 unsigned cell_bands_at(uint32_t hz, int selected, unsigned *out, unsigned max);
 /* "B28 / EARFCN 9260" by the selected window when it holds hz; otherwise
  * every band that does, up to two, each with its EARFCN: "B14 5330/B28 9260".
@@ -42,11 +68,14 @@ unsigned cell_bands_at(uint32_t hz, int selected, unsigned *out, unsigned max);
  * outside every band. */
 bool cell_band_label(uint32_t hz, int selected, char *out, size_t n);
 
+/* Every row whose downlink holds hz, whatever the region: a bit each. */
+uint32_t cell_rows_at(uint32_t hz);
+
 /* What a downlink at hz can be: bit 0 FDD, bit 1 TDD (TS 36.101 bands 34, 38
- * to 41 and 53, inside the HackRF's range here). Both where they overlap. */
+ * to 43, 48 and 53). Both where they overlap. */
 unsigned cell_duplex(uint32_t hz);
 
-/* The channel centres US networks commonly use in a band row, added to the n
+/* The channel centres networks commonly use in a band row, added to the n
  * already in out without repeats; returns the new count. A cell reads well
  * below the level that lifts a carrier out of the occupancy pass, so these
  * are tried whether that pass shows them or not. */

@@ -43,6 +43,8 @@ esp_err_t ls_spi_device(ls_spi_bus_id_t id, int cs_gpio, uint8_t mode,
 /* Hold the bus across several transactions that are logically one. Always
    pair them, and keep the held region short - nothing else on the bus can
    move until release. */
+/* Includes clients registering with the driver so an exclusive stream can yield. */
+unsigned ls_spi_client_count(ls_spi_bus_id_t id);
 esp_err_t ls_spi_hold(spi_device_handle_t dev);
 void      ls_spi_release(spi_device_handle_t dev);
 esp_err_t ls_spi_remove(ls_spi_bus_id_t id, spi_device_handle_t dev);

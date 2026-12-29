@@ -8,6 +8,7 @@
 #include "wardrive/wd_feed.h"
 #include <assert.h>
 #include <direct.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,8 +57,11 @@ static void use_dir(const char *leaf)
 
 static void settle(void)
 {
-    for (int i = 0; i < 20000 && wd_atlas_pending(); i++) { clk += 250; wd_atlas_step(clk); }
-    assert(!wd_atlas_pending());
+    for (int i = 0; i < 20000 && wd_busy(); i++) {
+        clk += 250;
+        wd_store(clk);
+    }
+    assert(!wd_busy());
 }
 
 static void build(void)
@@ -197,16 +201,16 @@ static void put_file(const char *name, const char *text)
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    snprintf(root, sizeof(root), "%s/test_wd_atlas", getenv("TEMP") ? getenv("TEMP") : ".");
-    _mkdir(root);
-    /* fresh directories every run */
-    static const char *const leaves[] = { "a", "b", "c", "d" };
-    for (int i = 0; i < 4; i++) {
-        static const char *const files[] = { "log.bin", "state.bin", "state.tmp", "dev.idx", "dev.tmp", "atlas.id" };
-        for (int k = 0; k < 6; k++) { char p[300]; snprintf(p, sizeof(p), "%s/%s/atlas/%s", root, leaves[i], files[k]); remove(p); _rmdir(p); }
-        char p[300]; snprintf(p, sizeof(p), "%s/%s/WD_20261101_080000.gpx", root, leaves[i]); remove(p);
-        snprintf(p, sizeof(p), "%s/%s/WD_20261101_080000.csv", root, leaves[i]); remove(p);
-    }
+    /* The card worker leaves drive files, so each run gets a fresh card. */
+    const char *temp = getenv("TEMP");
+    unsigned attempt = 0;
+    int created;
+    do {
+        const int len = snprintf(root, sizeof(root), "%s/test_wd_atlas-%u", temp ? temp : ".", attempt++);
+        assert(len > 0 && (size_t)len < sizeof(root));
+        created = _mkdir(root);
+        assert(created == 0 || errno == EEXIST);
+    } while (created != 0);
     build();
     bool heard[NDEV];
     wd_atlas_info_t in;

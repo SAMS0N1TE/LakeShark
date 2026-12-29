@@ -10,12 +10,36 @@
 #include "settings.h"
 
 static uint32_t s_opts;
+static int s_us;
+static bool s_prefer_lr;
+
+void fm_wfm_prefer_lr(bool on)
+{
+    __atomic_store_n(&s_prefer_lr, on, __ATOMIC_RELEASE);
+}
+
+bool fm_wfm_lr_preferred(void)
+{
+    return __atomic_load_n(&s_prefer_lr, __ATOMIC_ACQUIRE);
+}
+
+void fm_wfm_set_us(int us)
+{
+    __atomic_store_n(&s_us, us == 50 || us == 75 ? us : 0, __ATOMIC_RELEASE);
+}
+
+int fm_wfm_us(void)
+{
+    int us = __atomic_load_n(&s_us, __ATOMIC_ACQUIRE);
+    return us ? us : fm_bcast_opt(FM_BC_DE50) ? 50 : 75;
+}
 
 uint32_t fm_bcast_options(void) { return __atomic_load_n(&s_opts, __ATOMIC_ACQUIRE); }
 bool fm_bcast_opt(uint32_t bit) { return (fm_bcast_options() & bit) != 0; }
 
 void fm_bcast_set_opt(uint32_t bit, bool on)
 {
+    if (bit == FM_BC_DE50) fm_wfm_set_us(0);
     uint32_t v = fm_bcast_options();
     v = on ? (v | bit) : (v & ~bit);
     __atomic_store_n(&s_opts, v, __ATOMIC_RELEASE);
@@ -323,4 +347,135 @@ bool fm_ct_trust(fm_ct_trust_t *t, int64_t ct_unix, int64_t uptime_us)
     t->last_ct = ct_unix;
     t->last_uptime_us = uptime_us;
     return t->agree > 0;
+}
+
+/* The receiver owns the dial, the checked-block consumer owns the
+   integrator. A channel number travels with each measurement so that a
+   stale block can never supply a result for the next tune. */
+#include <stdatomic.h>
+static atomic_int request, channel, measured;
+static atomic_uint generation;
+static atomic_uchar quality[FM_BAND_COUNT];
+static atomic_uint elapsed;
+static atomic_int checked;
+static atomic_bool failed;
+
+void fm_band_request(bool start) { atomic_store(&request, start ? 1 : -1); }
+bool fm_band_busy(void) { return atomic_load(&channel) != 0; }
+
+void fm_band_snapshot(fm_band_t *out)
+{
+    out->running = fm_band_busy();
+    out->failed = atomic_load(&failed);
+    out->elapsed_ms = atomic_load(&elapsed);
+    out->checked = atomic_load(&checked);
+    for (int i = 0; i < FM_BAND_COUNT; ++i) out->quality[i] = atomic_load(&quality[i]);
+}
+
+void fm_band_measure(uint32_t hz, const int16_t *disc, int n, float noise, bool lr)
+{
+    static unsigned epoch;
+    static int last, seen;
+    static float hiss, sum, power, adjacent, prev;
+    static float p1, p2;
+    int ch = atomic_load(&channel);
+    if (!ch || hz != FM_BAND_HZ(ch - 1)) { last = 0; return; }
+    unsigned scan = atomic_load(&generation);
+    if (ch != last || epoch != scan) {
+        epoch = scan;
+        last = ch;
+        seen = 0;
+        hiss = sum = power = adjacent = prev = 0;
+        p1 = p2 = 0;
+    }
+    /* Discard at least one USB block after the retune. Integrate the
+       following 64 ms. Reject unmodulated LO leakage and the same strong
+       carrier visible again 100 kHz away. */
+    if (seen < 8192) {
+        int skip = n < 8192 - seen ? n : 8192 - seen;
+        seen += skip;
+        if (n == skip) return;
+        disc += skip;
+        n -= skip;
+    }
+    if (seen >= 24576) return;
+    if (n > 24576 - seen) n = 24576 - seen;
+    /* A weak station may have a usable pilot even when noise masks the
+       correlation. One Goertzel bin at 19 kHz, before resampling.
+       Coefficient = 2 cos(2 pi 19000 / sample rate). */
+    const float coeff = lr ? 1.7762729f : 1.7864486f;
+    for (int i = 0; i < n; ++i) {
+        float next = disc[i] + coeff * p1 - p2;
+        p2 = p1;
+        p1 = next;
+    }
+    /* Limiting or quantisation can give pure noise a quiet envelope.
+       Broadcast modulation is correlated across neighbouring samples,
+       unlike random phase or the jitter of a steady oscillator. */
+    for (int i = (3 - (seen & 3)); i < n; i += 4) {
+        float x = disc[i];
+        sum += x;
+        power += x*x;
+        adjacent += x * (i ? disc[i-1] : prev);
+    }
+    if (n) prev = disc[n-1];
+    seen += n;
+    hiss += noise * n;
+    if (seen == 24576) {
+        const float mean = sum / 4096, variance = power / 4096 - mean * mean;
+        const float covariance = adjacent / 4096 - mean * mean;
+        const float quiet = hiss / 16384;
+        /* Squared peak deviation in discriminator units. Require at
+           least about 2.5 kHz and 20 times the mean white-noise bin
+           power. The pilot lamp still requires the tracking PLL. */
+        float pilot2 = (p1*p1 + p2*p2 - coeff*p1*p2) / (8192.0f * 8192.0f);
+        bool pilot = pilot2 > 320*320 && pilot2 > variance * (80.0f/16384);
+        bool carrier = quiet < 0.45f && covariance > 0.10f * variance;
+        int q = 0;
+        if (fabsf(mean) < 5200 && variance > 10000 && (carrier || pilot)) {
+            q = (int)(100 - 100 * quiet);
+            if (q < 1) q = 1; /* zero is reserved for an empty channel */
+        }
+        atomic_store(&measured, (ch << 8) | q);
+    }
+}
+
+uint32_t fm_band_poll(uint32_t dial, uint32_t ms, bool allowed)
+{
+    static uint32_t origin, start, hop;
+    int cmd = atomic_exchange(&request, 0);
+    int ch = atomic_load(&channel);
+    if (!ch && (cmd != 1 || !allowed)) return 0;
+    if (!ch) {
+        origin = dial;
+        start = hop = ms;
+        atomic_store(&elapsed, 0);
+        atomic_store(&checked, 0);
+        atomic_store(&failed, false);
+        for (int i = 0; i < FM_BAND_COUNT; ++i) atomic_store(&quality[i], 0);
+        atomic_fetch_add(&generation, 1);
+        atomic_store(&measured, 0);
+        atomic_store(&channel, 1);
+        return FM_BAND_HZ(0);
+    }
+    atomic_store(&elapsed, ms - start);
+    if (dial != FM_BAND_HZ(ch - 1) || !allowed || cmd < 0) {
+        atomic_store(&channel, 0);
+        return dial == FM_BAND_HZ(ch - 1) ? origin : 0;
+    }
+    int result = atomic_load(&measured);
+    if ((result >> 8) != ch) {
+        if (ms - hop < 1500) return 0;
+        atomic_store(&failed, true);
+    } else {
+        atomic_store(&quality[ch - 1], (uint8_t)result);
+        atomic_store(&checked, ch);
+        if (ch < FM_BAND_COUNT) {
+            hop = ms;
+            atomic_store(&channel, ch + 1);
+            return FM_BAND_HZ(ch);
+        }
+    }
+    atomic_store(&channel, 0);
+    return origin;
 }

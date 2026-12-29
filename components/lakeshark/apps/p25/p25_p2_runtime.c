@@ -30,6 +30,7 @@ extern void audio_write_p25_voice(const int16_t *, int);
 
 bool p25_p2_enabled(void) { return __atomic_load_n(&wanted, __ATOMIC_ACQUIRE); }
 void p25_p2_enable(bool on) {
+  if (on && P25.lora_rx && !P25.lr_iq_active) return;
   __atomic_store_n(&wanted, on, __ATOMIC_RELEASE);
 }
 bool p25_p2_config(uint32_t wacn, uint16_t system, uint16_t nac,

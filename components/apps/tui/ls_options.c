@@ -3,6 +3,7 @@
 #include "ls_options.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_attr.h"
@@ -17,7 +18,8 @@
 /* The context the list was opened on, and which table row each list row is.
    The tables are the apps' and const; this is only where the list is. */
 static const ls_opt_ctx_t *s_ctx;
-static EXT_RAM_BSS_ATTR uint8_t s_row_opt[LS_PICKER_MAX];
+static EXT_RAM_BSS_ATTR const ls_opt_t *s_row_opt[LS_PICKER_MAX];
+static bool s_flat;
 static int s_rows;
 /* Settings are telemetry, not a frame clock. Edits still update immediately. */
 static int64_t s_values_us;
@@ -28,6 +30,7 @@ static int s_back = -1;
 static int s_screen = -1;
 /* The row a keypad or keyboard is writing to. */
 static int s_edit = -1;
+static int s_choice = -1;
 /* The lists above the one up now, and the row of each that opened the next:
    where BACK goes. */
 #define DEPTH 4
@@ -35,6 +38,7 @@ static const ls_opt_ctx_t *s_up[DEPTH];
 static int s_up_row[DEPTH];
 static int s_depth;
 static void (*s_root_back)(void);
+static void (*s_root_tray)(void);
 
 /* ------------------------------------------------------------ the rows -- */
 
@@ -123,7 +127,10 @@ static void detail(const ls_opt_t *o, char *out, size_t n)
     if (o->unit && !o->show && ls_tui_is_square() && (o->kind == LS_OPT_NUMBER || o->kind == LS_OPT_LEVEL)) {
         const char *u = ls_tr(o->unit);
         const size_t at = strlen(out);
-        snprintf(out + at, n - at, " %.*s", (int)strcspn(u, "(:,;"), u);
+        /* The keypad keeps the full explanation. Units on a key end
+           before remarks such as "ms per retune" or "feet a side". */
+        if (*u && !strchr("0123456789-", *u))
+            snprintf(out + at, n - at, " %.*s", (int)strcspn(u, " (:,;"), u);
     }
     if (!out[0] && o->kind == LS_OPT_ACTION && ls_tui_is_square()) snprintf(out, n, ">");      /* it does something */
 }
@@ -137,6 +144,60 @@ static void dlg_begin(const ls_opt_ctx_t *ctx);
 static void dlg_end(void);
 static void go_up(void);
 static void navigate(int row,int dir);
+
+static void option_state(int row, const ls_opt_t *o)
+{
+    const bool off = o->why_not && o->why_not(o);
+    ls_picker_off(row, off);
+    ls_picker_option(row, o->kind == LS_OPT_MENU,
+                     o->kind == LS_OPT_CYCLE && o->names && o->n <= LS_PICKER_MAX,
+                     !off && o->kind == LS_OPT_TOGGLE && o->get && o->get(o));
+}
+
+/* Put nested categories beside their parent. Keep the original option
+   pointers, so callbacks retain their context and each child uses its own
+   radio mask. Preserve the hierarchy if the root would overflow. */
+static int tray_rows(const ls_opt_ctx_t *ctx, int depth, int n)
+{
+    const ls_rsel_radio_t radio = ls_opt_radio(ctx);
+    for (int i=0; i<ctx->n; ++i) {
+        const ls_opt_t *o=&ctx->opt[i];
+        if (!row_for(o,radio)) continue;
+        if (depth && o->kind!=LS_OPT_MENU) continue;
+        if (!depth && s_flat && s_depth && o->kind==LS_OPT_MENU) continue;
+        if (n==LS_PICKER_MAX) return n+1;
+        s_row_opt[n++]=o;
+    }
+    if (s_flat && !s_depth && depth<DEPTH) {
+        for (int i=0; i<ctx->n; ++i) {
+            const ls_opt_t *o=&ctx->opt[i];
+            if (o->kind!=LS_OPT_MENU || !row_for(o,radio)) continue;
+            n=tray_rows(o->sub,depth+1,n);
+            if (n>LS_PICKER_MAX) break;
+        }
+    }
+    return n;
+}
+
+#ifdef LSSIM_AIR
+/* Inspect tables only. Do not enter a submenu or invoke a setter to
+   measure a path. Dynamic action pickers report their own frames. */
+static void trace_options(const ls_opt_ctx_t *ctx, int depth)
+{
+    if (!ctx || depth>DEPTH) return;
+    const ls_rsel_radio_t radio=ls_opt_radio(ctx);
+    for (int i=0;i<ctx->n;++i) {
+        const ls_opt_t *o=&ctx->opt[i];
+        if (!row_for(o,radio)) continue;
+        int choices=o->kind==LS_OPT_CYCLE && o->names ? o->n : 0;
+        const bool picker=choices>=5;
+        int taps=depth+1+picker;
+        if (s_flat) taps=o->kind==LS_OPT_MENU ? 1 : 1+!!depth+picker;
+        printf("layout-option %d %d %d\t%s\n",taps,o->kind,choices,o->label);
+        if (o->kind==LS_OPT_MENU) trace_options(o->sub,depth+1);
+    }
+}
+#endif
 
 static void fill(const ls_opt_ctx_t *ctx)
 {
@@ -156,32 +217,40 @@ static void fill(const ls_opt_ctx_t *ctx)
         snprintf(title, sizeof(title), ls_tr("%s OPTIONS"), ls_tr(ctx->name));
     }
     ls_picker_open(title, picked);
+    ls_picker_options(s_depth, true);
     const ls_opt_ctx_t *root=s_depth?s_up[0]:ctx;
     ls_picker_header(root->draw_header);
     ls_picker_preview(ctx->preview ? ctx->preview : root->preview);
     if (ctx->fixed_rows) ls_picker_fixed_rows();
-    /* On the square a list's first page has CLOSE alone: BACK would do the same. */
     if (s_depth > 0 || s_root_back || (ctx->back_to_screen && !ls_tui_is_square())) ls_picker_back(go_up);
     s_ctx = ctx;
     s_values_us = esp_timer_get_time();
     if(ctx->menu_arrows) ls_picker_navigation(navigate);
-    s_rows = 0;
+    if (!s_depth) s_flat=!ls_tui_compact();
+    s_rows=tray_rows(ctx,0,0);
+    if (s_rows>LS_PICKER_MAX || !s_rows) {
+        s_flat=false;
+        s_rows=tray_rows(ctx,0,0);
+        if (s_rows>LS_PICKER_MAX) s_rows=LS_PICKER_MAX;
+    }
     char d[LS_PICKER_DETAIL];
-    for (int i = 0; i < ctx->n && s_rows < LS_PICKER_MAX; i++) {
-        const ls_opt_t *o = &ctx->opt[i];
-        if (!row_for(o, radio)) continue;
+    for (int row=0; row<s_rows; ++row) {
+        const ls_opt_t *o=s_row_opt[row];
         detail(o, d, sizeof(d));
         /* "Minimum move, metres" over "10 metres": the value says the unit. */
         const char *cut = o->unit && ls_tui_is_square() ? strchr(ls_tr(o->label), ',') : NULL;
         char l[LS_PICKER_TEXT];
         if (cut) snprintf(l, sizeof(l), "%.*s", (int)(cut - ls_tr(o->label)), ls_tr(o->label));
         ls_picker_add(cut ? l : o->label, d);
-        ls_picker_off(s_rows, o->why_not && o->why_not(o));
-        if ((o->kind == LS_OPT_LEVEL || (o->kind == LS_OPT_CYCLE && o->step > 0)) &&
-            !(o->why_not && o->why_not(o)))
-            ls_picker_stepper(s_rows, stepped);
-        s_row_opt[s_rows++] = (uint8_t)i;
+        option_state(row, o);
+        if (o->kind==LS_OPT_CYCLE && o->step>0) {
+            if (o->names) ls_picker_stepper_words(row,stepped);
+            else ls_picker_stepper(row,stepped);
+        } else if (o->kind==LS_OPT_LEVEL || (o->kind==LS_OPT_NUMBER && o->step>0)) {
+            ls_picker_stepper(row,stepped);
+        }
     }
+    if (!s_depth && s_root_tray && !ls_tui_compact()) s_root_tray();
     dlg_form_on();                       /* a desk window: the standard dialog over the list */
 }
 
@@ -202,7 +271,7 @@ static void go_up(void)
 static void navigate(int row,int dir)
 {
     if(dir<0) { go_up(); return; }
-    if(row>=0 && row<s_rows && s_ctx->opt[s_row_opt[row]].kind==LS_OPT_MENU)
+    if(row>=0 && row<s_rows && s_row_opt[row]->kind==LS_OPT_MENU)
         picked(row);
 }
 
@@ -221,7 +290,7 @@ static void reopen(int row, const char *note)
 static const ls_opt_t *row_opt(int row)
 {
     if (!s_ctx || row < 0 || row >= s_rows) return NULL;
-    return &s_ctx->opt[s_row_opt[row]];
+    return s_row_opt[row];
 }
 
 /* A level's < or >: one step, held to its range, and the list stays up. */
@@ -282,6 +351,20 @@ static bool overlay_up(void)
     return ls_picker_active() || ls_numpad_active() || ls_keyboard_active();
 }
 
+/* BACK returns to the parent. Dismissing the whole tray can leave it closed
+   without triggering the reopen used by an editor or a separate list. */
+static void choice_done(int value)
+{
+    const int row=s_choice;
+    s_choice=-1;
+    const ls_opt_t *o = row_opt(row);
+    if (o && value >= 0 && value < o->n && o->set && !(o->why_not && o->why_not(o)))
+        o->set(o, value);
+    if (row>=0) reopen(row,NULL);
+}
+
+static void choice_back(void) { choice_done(-1); }
+
 static void picked(int row)
 {
     const ls_opt_t *o = row_opt(row);
@@ -298,6 +381,17 @@ static void picked(int row)
     case LS_OPT_CYCLE:
         if (o->set && o->n > 0) {
             const int v = o->get ? o->get(o) : -1;
+            if (ls_picker_tapped() && o->names && o->n>=5 && o->n<=LS_PICKER_MAX) {
+                char title[LS_PICKER_DETAIL];
+                snprintf(title,sizeof(title),"%s > %s",ls_tr(s_ctx->name),ls_tr(o->label));
+                s_choice=row;
+                ls_picker_open(title,choice_done);
+                ls_picker_options(s_depth + 1, false);
+                ls_picker_back(choice_back);
+                for (int i = 0; i < o->n; ++i) ls_picker_add(o->names[i], NULL);
+                ls_picker_select(v);
+                return;
+            }
             o->set(o, v >= 0 && v + 1 < o->n ? v + 1 : 0);
         }
         reopen(row, NULL);
@@ -340,11 +434,15 @@ static void picked(int row)
     }
 }
 
-void ls_opt_open(const ls_opt_ctx_t *ctx)
+void ls_opt_open(const ls_opt_ctx_t *ctx) { ls_opt_open_tray(ctx, NULL); }
+
+void ls_opt_open_tray(const ls_opt_ctx_t *ctx, void (*tray)(void))
 {
     if (ls_opt_count(ctx) <= 0) return;
+    s_root_tray = tray;
     s_back = -1;
     s_edit = -1;
+    s_choice = -1;
     s_depth = 0;s_root_back=NULL;
     s_screen = ls_tui_screen_current();
     fill(ctx);
@@ -368,11 +466,12 @@ bool ls_opt_returning(void)
 
 void ls_opt_close(void)
 {
-    if (s_ctx && ls_picker_is(picked)) ls_picker_close();
+    if (s_ctx && (ls_picker_is(picked) || ls_picker_is(choice_done))) ls_picker_close();
     s_back = -1;
     s_edit = -1;
+    s_choice = -1;
     s_depth = 0;
-    s_ctx = NULL;s_root_back=NULL;
+    s_ctx = NULL;s_root_back=NULL;s_root_tray=NULL;
     dlg_end();
 }
 
@@ -386,6 +485,9 @@ void ls_opt_poll(void)
 {
     if (!s_ctx) return;
     if (ls_picker_is(picked)) {
+#ifdef LSSIM_AIR
+        if (getenv("LSSIM_LAYOUT")) trace_options(s_depth ? s_up[0] : s_ctx, 0);
+#endif
         const int64_t now = esp_timer_get_time();
         const ls_opt_ctx_t *root = s_depth > 0 ? s_up[0] : s_ctx;
         if (now >= s_values_us && now - s_values_us < (int64_t)root->refresh_ms * 1000) return;
@@ -394,10 +496,10 @@ void ls_opt_poll(void)
            are requests a worker takes a moment to carry out. */
         char d[LS_PICKER_DETAIL];
         for (int r = 0; r < s_rows; r++) {
-            const ls_opt_t *o = &s_ctx->opt[s_row_opt[r]];
+            const ls_opt_t *o = s_row_opt[r];
             detail(o, d, sizeof(d));
             ls_picker_set_detail(r, d);
-            ls_picker_off(r, o->why_not && o->why_not(o));
+            option_state(r, o);
         }
         return;
     }
@@ -551,7 +653,7 @@ static void dlg_go_cat(int i)
     s_up[0] = s_dlg_root;
     s_up_row[0] = row[i];
     s_depth = 1;
-    fill(s_dlg_root->opt[s_row_opt[row[i]]].sub);
+    fill(s_row_opt[row[i]]->sub);
     s_dlg_focus = dlg_first();
 }
 
@@ -891,6 +993,14 @@ static void dlg_end(void) {}
 static void dlg_form_on(void) {}
 static void dlg_begin(const ls_opt_ctx_t *ctx) { (void)ctx; }
 #endif
+
+void ls_opt_cancel(void)
+{
+#if LS_TUI_HAS_COMPACT
+    if (s_dlg_root) { dlg_cancel(); return; }
+#endif
+    ls_opt_close();
+}
 
 void ls_opt_forget(void)
 {

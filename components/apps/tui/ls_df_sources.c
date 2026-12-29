@@ -98,6 +98,10 @@ static int s_sdr_flush;            /* captures still to drop: they predate a cha
    fixed 29.7 dB at full scale in every direction, which leaves no bearing
    to find. Levels are reported with the gain taken off, so a step does
    not move the lobe. */
+/* Zero follows the level-compensated search loop. Keep manual settings
+   separate by tuner so a channel hop can reapply the same hardware step. */
+static int find_step[2], find_applied;
+int *ls_find_gain(int radio) { return &find_step[radio==LS_RSEL_SDR_HACKRF]; }
 static int s_sdr_gain;
 static int64_t s_sdr_gain_us;
 /* The last capture with anything strong in it. A keyed transmitter's gaps
@@ -668,20 +672,30 @@ static void step_sdr(int k, const slot_t *c, bool hackrf, bool retune)
             }
             return;
         }
+        find_applied = __atomic_load_n(&find_step[hackrf],__ATOMIC_ACQUIRE);
         if (!s_sdr_gain) s_sdr_gain = hackrf ? 400 : 297;
         ls_radio_iq_config_t cfg = { .center_hz = centre, .sample_rate_hz = rate, .bandwidth_hz = rate,
-            .gain_mode = LS_RADIO_GAIN_MANUAL, .gain_tenths_db = s_sdr_gain }, actual;
+            .gain_mode = LS_RADIO_GAIN_MANUAL, .gain_tenths_db = find_applied ? find_applied : s_sdr_gain }, actual;
         if (ls_radio_iq_configure(s_session, &cfg, &actual) != LS_RADIO_OK || ls_radio_iq_start(s_session) != LS_RADIO_OK) {
             status(k, LS_TEXT(t_ls_df_sources_the_sdr_would_not, "The SDR would not tune there")); sdr_close(); return;
         }
         s_streaming = true; s_sdr_centre = centre;
-        s_sdr_gain = actual.gain_tenths_db > 0 ? actual.gain_tenths_db : s_sdr_gain;
+        s_sdr_gain = actual.gain_tenths_db;
         s_sdr_gain_us = esp_timer_get_time();
         s_sdr_flush = 2;                   /* the tuner settles after a start */
         w[k].dwell_until = esp_timer_get_time() + (int64_t)c->dwell_ms * 1000;
         if (!s_iq) s_iq = ls_mem_plain(heap_caps_malloc(2 * SDR_PAIRS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         status(k, LS_TEXT(t_ls_df_sources_measuring_the_channel, "Measuring the channel"));
     }
+    const int manual = __atomic_load_n(&find_step[hackrf],__ATOMIC_ACQUIRE);
+    if (manual && manual != find_applied) {
+        int applied;
+        if (ls_radio_iq_set_gain(s_session,LS_RADIO_GAIN_MANUAL,manual,&applied)==LS_RADIO_OK) {
+            s_sdr_gain = applied;
+            find_applied = manual;
+            s_sdr_flush = 1;
+        }
+    } else if (!manual) find_applied = 0;
     if (!s_iq) { status(k, LS_TEXT(t_ls_df_sources_no_memory_for_samples, "No memory for samples")); return; }
     size_t got = 0, n = 0;
     while (got < 2 * SDR_PAIRS) {
@@ -719,7 +733,7 @@ static void step_sdr(int k, const slot_t *c, bool hackrf, bool retune)
     else if (now - s_sdr_warm_us > SDR_UP_US && s_sdr_gain < max_gain && now - s_sdr_gain_us > SDR_UP_US) want = s_sdr_gain + SDR_GAIN_STEP;
     if (want < 0) want = 0;
     if (want > max_gain) want = max_gain;
-    if (want != s_sdr_gain) {
+    if (!manual && want != s_sdr_gain) {
         int got = want;
         if (ls_radio_iq_set_gain(s_session, LS_RADIO_GAIN_MANUAL, want, &got) == LS_RADIO_OK) {
             s_sdr_gain = got; s_sdr_flush = 1;

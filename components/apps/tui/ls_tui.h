@@ -75,6 +75,20 @@ void ls_tui_changes_print(void);
 
 /* Force the next present to redraw every cell. */
 void ls_tui_invalidate(void);
+void ls_tui_shell_handle(bool show);
+
+typedef struct {
+    uint32_t tray_us, copy_us, write_us, present_us;
+    uint16_t rows;
+    bool moving, frozen;
+} ls_tui_tray_cost_t;
+void ls_tui_tray_note(uint32_t draw_us);
+ls_tui_tray_cost_t ls_tui_tray_cost(void);
+void ls_tui_tray_fast(bool enabled);
+/* Before drawing the app, reuse its last presented underlay during a pull.
+   A fresh app draw saves its underlay before adding tray cells. */
+bool ls_tui_tray_freeze(tui_surface *sf, tui_rect area, const void *owner, bool moving);
+void ls_tui_tray_save(void);
 /* The rows whose shown cells changed since the last call, one bit a row
    (bit r&7 of rows[r>>3]); false when anything may have changed (a new grid,
    an invalidate) and the caller must look at every row. Clears the record.
@@ -101,6 +115,24 @@ bool ls_tui_pixels_off(void);
    again the vertical resolution and dots nearly square on this font. Bit
    (row * 2 + col), rows from the top. The printable stand-in is '#'. */
 #define LS_TUI_SEXT(bits)   ((char)(0xC0 | ((bits) & 0x3F)))
+/* A key caption keeps its byte glyph. The face colour is the background
+   nibble, at quarter intensity unless reversed. A pair of cells can show
+   the two halves of one centred glyph, each independently repaintable. */
+enum { LS_FACE_TEXT = 0x4000, LS_FACE_TOP = 0x4100, LS_FACE_BOTTOM = 0x4200 };
+/* A caption starting partway into a cell. Store both printable ASCII
+   neighbours so the dirty-cell renderer can redraw either half alone. */
+enum { LS_FACE_PAIR = 0x8000, LS_FACE_STEP = 96 * 96, LS_FACE_END = LS_FACE_PAIR + 3 * LS_FACE_STEP };
+static inline bool ls_tui_caption_pair(int16_t ch)
+{
+    return (uint16_t)ch >= LS_FACE_PAIR && (uint16_t)ch < LS_FACE_END;
+}
+static inline int16_t ls_tui_caption_byte(int16_t ch)
+{
+    if (ls_tui_caption_pair(ch)) return 32 + ((uint16_t)ch - LS_FACE_PAIR) % 96;
+    if (ch < LS_FACE_TEXT || ch >= LS_FACE_BOTTOM + 256) return ch;
+    return ch >= LS_FACE_BOTTOM ? ' ' : (uint8_t)ch;
+}
+
 #define LS_TUI_SHADE_25     ((char)0x90)
 #define LS_TUI_SHADE_50     ((char)0x91)
 #define LS_TUI_SHADE_75     ((char)0x92)
@@ -190,6 +222,18 @@ void ls_tui_set_cutout(int cx, int cy, int radius);
 /* The cells the hole covers in the current grid and rotation. False, and a
    zero rect, when there is no hole or it misses the grid. */
 bool ls_tui_cutout(tui_rect *cells);
+/* Keep the first content row below a camera that extends past the title. */
+static inline tui_rect ls_tui_below_camera(tui_rect area)
+{
+    tui_rect h;
+    if (area.h > area.w && ls_tui_cutout(&h) && h.y <= area.y &&
+        h.y + h.h > area.y && h.y + h.h < area.y + area.h &&
+        h.x < area.x + area.w && h.x + h.w > area.x) {
+        area.h -= h.y + h.h - area.y;
+        area.y = h.y + h.h;
+    }
+    return area;
+}
 /* Landscape handedness, default clockwise. Apply before begin for safe insets. */
 void ls_tui_set_rotation_cw(bool clockwise);
 /* How the grid sits on the native portrait framebuffer now: 0 portrait,

@@ -50,7 +50,11 @@ int main(int argc, char **argv) {
     assert(ls_lap_fields_valid(&capability, why, sizeof(why)));
     capability.api_major = 2; capability.api_minor = 5;
     assert(ls_lap_fields_valid(&capability, why, sizeof(why)));
-    capability.api_minor = LS_LAP_API2_MINOR + 1; /* past this firmware (2.5) */
+    capability.api_minor = LAP_API_MINOR;
+    capability.flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX;
+    assert(ls_lap_fields_valid(&capability, why, sizeof(why)));
+    capability.flags = LAP_CAP_NETWORK;
+    capability.api_minor = LS_LAP_API2_MINOR + 1;
     assert(!ls_lap_fields_valid(&capability, why, sizeof(why)));
     capability.flags = LAP_CAP_RADIO_RX;
     assert(!ls_lap_fields_valid(&capability, why, sizeof(why)));

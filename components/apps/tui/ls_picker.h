@@ -51,6 +51,17 @@ void ls_picker_note(const char *text);
 /* Put the cursor on the row added at `index`, so a list reopened in place
    keeps it where it was. */
 void ls_picker_select(int index);
+/* A named section of choices, applied to the last entry added. Names
+   are borrowed until close. A single entry remains directly tappable. */
+void ls_picker_group(const char *name);
+/* Settings have live values. A choice list has one filled selection. */
+void ls_picker_options(int depth, bool settings);
+void ls_picker_option(int row, bool submenu, bool choice, bool active);
+bool ls_picker_tapped(void);
+void ls_picker_swipe(int dx, int dy);
+int ls_picker_tray_top(void);
+void ls_picker_pull(int dy, int finger, bool lift, int ch);
+void ls_picker_panel(tui_surface *sf, tui_rect area);
 /* The index (as added) of the row the cursor is on, -1 when none shows. */
 int  ls_picker_current(void);
 
@@ -70,6 +81,7 @@ void ls_picker_back(void (*on_back)(void));
    list stays up; `on_step` is handed the row and -1 or +1. ls_picker_open
    clears every row's. */
 void ls_picker_stepper(int index, void (*on_step)(int index, int dir));
+void ls_picker_stepper_words(int index, void (*on_step)(int index, int dir));
 /* Optional menu navigation for LEFT/RIGHT on rows without value steppers. */
 void ls_picker_navigation(void (*navigate)(int index, int dir));
 /* Keep cursor, page and filter while a switch callback updates details. */
@@ -82,10 +94,20 @@ bool ls_picker_is(ls_picker_done_t on_done);
 
 bool ls_picker_key(ls_tk_t key, char ch);
 bool ls_picker_touch(int col, int row);
+/* Keep the app above a bottom list interactive. The owner supplies the list
+   rectangle each draw and the ink of each unfiltered item (-1 for the title).
+   Reset on open. */
+void ls_picker_dock(tui_rect area, uint8_t (*ink)(int));
 /* Optional instrument header; reset on open. Enables generous level keys. */
 void ls_picker_header(void (*draw)(tui_surface *, tui_rect));
 void ls_picker_fixed_rows(void); /* use normal touch height even with a short list */
+bool ls_picker_docked(void);
+/* First row of keys on the last rendered tray, after the title and grip. */
+int ls_picker_body_top(void);
+bool ls_picker_has_form(void);
+#ifndef ESP_PLATFORM
 void ls_picker_draw(tui_surface *sf, tui_rect area);
+#endif
 /* Optional read-only context art beside/below the rows; reset by open.
  * Never receives a touch target and must not perform I/O or allocate. */
 void ls_picker_preview(void (*draw)(tui_surface *, tui_rect));
@@ -100,6 +122,8 @@ typedef struct {
     bool (*touch)(int col, int row);
 } ls_picker_form_t;
 void ls_picker_form(const ls_picker_form_t *form);
+/* Custom tray forms use the same option callbacks and return stack. */
+void ls_picker_choose(int index);  /* negative goes back */
 
 #ifdef __cplusplus
 }

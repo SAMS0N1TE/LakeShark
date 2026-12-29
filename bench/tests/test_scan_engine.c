@@ -354,7 +354,7 @@ static void run(int which, int ms)
         mock_lr_radio = true;
         mock_saved_radio = which == 30 ? LS_RSEL_NONE : LS_RSEL_LORA;
         FM.lr_iq_active = true;
-        if (which == 30) channels[0].freq_hz = 83987500;
+        if (which == 30) channels[0].freq_hz = 84987500;
     }
     scenario = which;
     phase = tune_count = 0;
@@ -373,7 +373,7 @@ static void run(int which, int ms)
     if (which == 13) channels[0].flags |= SCAN_FLAG_PRIORITY;
     if (which == 13) scan_engine_set_priority_ms(500);
     if (which == 29) {
-        scan_engine_set_band(83987500,84025000,12500);
+        scan_engine_set_band(84987500,85025000,12500);
         scan_engine_set_source(SCAN_SRC_BAND);
     }
     if (autosq_only) s_autosq_req = true;
@@ -838,12 +838,13 @@ LS_CASE(lr_list_scan_stops_on_published_squelch_not_iq_level)
     LS_EQ_INT(scan_engine_phase(),SCAN_PHASE_HELD);
     nfm_reset();
 }
-LS_CASE(lr_band_scan_skips_below_84mhz_and_holds_open)
+/* FM needs 85 MHz for lock even though the general radio limit is lower. */
+LS_CASE(lr_band_scan_skips_below_85mhz_and_holds_open)
 {
-    nfm_reset(); nfm_open_hz=84012500;
+    nfm_reset(); nfm_open_hz=85012500;
     run(29,1200);
     LS_EQ_INT(tune_count,2);
-    LS_EQ_UINT(tuned[0],84000000); LS_EQ_UINT(tuned[1],84012500);
+    LS_EQ_UINT(tuned[0],85000000); LS_EQ_UINT(tuned[1],85012500);
     LS_EQ_INT(scan_engine_phase(),SCAN_PHASE_HELD); nfm_reset();
 }
 LS_CASE(lr_fallback_without_saved_picker_choice_filters_receive_range)
@@ -875,9 +876,9 @@ LS_CASE(lr_seek_quiet_lap_wraps_once_in_both_directions)
 LS_CASE(lr_seek_skips_below_receive_range_and_wraps_to_open_carrier)
 {
     seek_lr=true;
-    run_seek_range(-1,84000000,84012500,83987500,84012500);
+    run_seek_range(-1,85000000,85012500,84987500,85012500);
     seek_lr=false;
-    LS_EQ_INT(tune_count,1); LS_EQ_UINT(tuned[0],84012500);
+    LS_EQ_INT(tune_count,1); LS_EQ_UINT(tuned[0],85012500);
     LS_CHECK(!scan_engine_active()); LS_CHECK(seek_locked); nfm_reset();
 }
 

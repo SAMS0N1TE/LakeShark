@@ -144,6 +144,7 @@ typedef struct {
        both since boot, so `tui cost` can give them as rates. */
     uint32_t pix_updates;
     uint32_t pix_lines;
+    uint32_t last_push_ms; /* uptime of last accepted row */
 } ls_wf_stats_t;
 
 /* Claim the instrument. A different owner clears the history, because two
@@ -168,6 +169,22 @@ void ls_wf_preview(ls_wf_owner_t owner, const float *bins, int n,
 /* The whole instrument: spectrum, waterfall, frequency scale, marker readout
    and the control bar. `area` is everything it may use. */
 void ls_wf_draw(tui_surface *sf, tui_rect area);
+
+typedef struct {
+    uint32_t dial_hz;
+    const char *mode;
+    int level_pct;                  /* negative uses the waterfall peak */
+    uint8_t level_colour;
+    tui_rect *dial_hit;             /* optional keypad target */
+} ls_wf_header_t;
+
+void ls_wf_draw_header(tui_surface *sf, tui_rect area, const ls_wf_header_t *header);
+/* Frequency already visible in the current header, or zero. */
+uint32_t ls_wf_header_frequency(void);
+/* FALLS' instrument. On the square, face_keys are the letters of the app
+   keys drawn below it. Returns the touchable plot for drag tuning. */
+tui_rect ls_wf_draw_falls(tui_surface *sf, tui_rect area, const char *face_keys);
+tui_rect ls_wf_draw_falls_header(tui_surface *sf, tui_rect area, const ls_wf_header_t *header);
 /* UI frame marker: a full instrument was drawn, rather than a mini preview. */
 uint32_t ls_wf_full_draw_sequence(void);
 /* Mark an embedded full instrument even when it is showing an idle notice.
@@ -176,6 +193,7 @@ void ls_wf_note_full_view(void);
 
 /* A spectrum and waterfall with no chrome and no controls, for a screen that
    wants one among other panels. Same history, same settings. */
+tui_rect ls_wf_draw_live(tui_surface *sf, tui_rect area, const ls_wf_header_t *header, bool footer);
 void ls_wf_draw_mini(tui_surface *sf, tui_rect area);
 
 /* The palette slot level 0..15 is drawn in, for scale `palette`
@@ -196,6 +214,7 @@ bool ls_wf_key(ls_tk_t key, char ch);
    doing what its button does, for a screen where the waterfall is the app. */
 struct ls_opt_ctx_s;
 const struct ls_opt_ctx_s *ls_wf_options(void);
+void ls_wf_clear_hits(void);
 bool ls_wf_touch(int col, int row);
 
 /* Marker frequency, or 0 when there is no marker or no known span. */
@@ -220,6 +239,10 @@ uint32_t ls_wf_seq(void);
    no row, or when `n` is not the row's own bin count. */
 bool ls_wf_newest(float *bins, int n, uint32_t *center_hz, uint32_t *span_hz, uint32_t *seq);
 
+/* Set before each interactive RF draw. The pending mark survives a zoom. */
+void ls_wf_scope(uint32_t dial, uint32_t step, int bottom);
+bool ls_wf_window(uint32_t *left, uint32_t *width);
+uint32_t ls_wf_pending(void);
 void ls_wf_stats(ls_wf_stats_t *out);
 
 /* Why there is nothing to draw, or NULL when there is. */

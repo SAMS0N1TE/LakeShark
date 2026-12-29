@@ -177,7 +177,7 @@ static EXT_RAM_BSS_ATTR struct {
     char name[33];
     uint8_t data[TX_BYTES];
     lap_io_status_t status;
-    bool cancel;
+    atomic_bool cancel;
     unsigned vga; bool amp;
     lap_bits_config_t bits;
     lap_bits_result_t bits_result;
@@ -1261,7 +1261,12 @@ static void scan_listen(const ls_lap_io_backend_t *be, int id, int radio, lap_pa
     }
 }
 
+#include "ls_lap_nfm_tx.inc"
+#include "ls_lap_dmr_bench.inc"
 static int tx_service(const ls_lap_io_backend_t *be) {
+#if defined(ESP_PLATFORM) && CONFIG_LS_TDP4_UNIVERSAL
+    if(nfm_service()) return 1;
+#endif
     if (bits_work(be))
         return p4_w.tx_id;
     /* TX copies are immutable once queued. The backend retains only tx_work. */
@@ -1269,6 +1274,11 @@ static int tx_service(const ls_lap_io_backend_t *be) {
     int th = p4_tx.id, ts = p4_tx.status.state;
     bool cancel = p4_tx.cancel;
     int tr = p4_tx.radio, tf = p4_tx.format;
+#if defined(ESP_PLATFORM) && CONFIG_LS_TDP4_UNIVERSAL
+    if(th && tf==DMR_BENCH_FORMAT && (ts==LAP_IO_QUEUED || ts==LAP_IO_RUNNING)) {
+        ul();return 1; /* The bench task owns this handle. */
+    }
+#endif
     unsigned tn = p4_tx.bytes, rate = p4_tx.rate, vga=p4_tx.vga; bool amp=p4_tx.amp;
     lap_packet_config_t tc = p4_tx.cfg;
     char name[33], owner[32];

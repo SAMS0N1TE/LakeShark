@@ -68,7 +68,8 @@ for shape in SHAPES:
     g = page("nomem", "~90")
     assert "No memory free for the picture" in g and "listening" not in g, (shape, g)
     g = page("nomem", "~99,~99,~99")
-    assert "No memory free" not in g and "listening on 915 MHz" in g, (shape, g)
+    # The channel readout carries the frequency and the picture carries the listening state.
+    assert "No memory free" not in g and "listening" in g and "915 MHz" in g and "listening on 915 MHz" not in g, (shape, g)
 print("PASS a refused start says why and comes back when there is room")
 
 # A station too far away sends broken packets only: that is said, and a silent channel does not say it.
@@ -76,5 +77,6 @@ for shape in SHAPES:
     for weak in (True, False):
         g = subprocess.check_output([exe, "tv", "--no-tabs", *SHAPES[shape], "-d", "-A", "100", "-x", "~99", "-o", str(out / f"weak-{shape}.bmp")],
                                     env={**{k: v for k, v in base.items() if k != "LSSIM_TURN"}, "LSSIM_TV": "nosignal", "LSSIM_TV_WEAK": "01"[weak]}, text=True)
-        assert ("TOO WEAK" in g and "only broken packets on 915 MHz" in g) == weak and ("listening on 915 MHz" in g) != weak, (shape, weak, g)
+        assert "915 MHz" in g and "packets on 915 MHz" not in g, (shape, weak, g)
+        assert ("TOO WEAK" in g and "only broken packets" in g) == weak and ("listening" in g) != weak, (shape, weak, g)
 print("PASS broken packets alone are called too weak, silence is not")

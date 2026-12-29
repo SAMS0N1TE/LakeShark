@@ -37,7 +37,8 @@ assert "USE RTL-SDR" in g, g
 assert "USE RTL-SDR" not in grid("subghz", "30:19,~2,22:9,~2", LSSIM_SUBGHZ_SRC="lora")
 # A swipe goes to the next place, and stays put while a recording is armed.
 assert "RECORD RAW" in grid("subghz", "S35:15>10:15,~2,S35:15>10:15,~2")
-assert "RECORD RAW" in grid("subghz", "30:19,~2,38:25,~2,S35:15>10:15,~2")
+g = grid("subghz", "30:19,~2,38:24,~2,S35:15>10:15,~2")
+assert all(label in g for label in ("RECORD RAW", "RECORDING", "STOP", "ARMED")), g
 print("PASS SUB-GHZ on the square face")
 
 # SWEEP: one START, what the last session held, and a tap on a contact hunts it.
@@ -65,7 +66,7 @@ air = {"LSSIM_LABS_AIR": "1"}
 g = grid("labs", **air)
 assert "MESH HAS THE RADIO" in g and "mesh US" in g and "Six labs" not in g, g
 g = grid("labs", "20:9,~3", **air)
-assert "PACKETS MESH HAS" in g and "pauses the mesh" in g, g
+assert "PACKETS MESH HAS" in g and "pauses mesh" in g, g
 assert "GFSK MESH HAS" in grid("labs", "20:9,~3,S30:10>10:10,~3", **air)
 heard = "20:9,~3,38:24,~120"
 g = grid("labs", heard, **air)
@@ -80,14 +81,15 @@ assert "MESH HAS THE RADIO" in grid("labs", heard + ",38:24,~2,`l,~2", **air)
 assert "COMPASS SETUP" in grid("labs", "20:23,~3,5:24,~3", **air)
 lr = {"LSSIM_LORA": "lr2021", "LSSIM_LR2021": "1", "LSSIM_LRIQ": "1", "LSSIM_LR_AIR": "1"}
 g = grid("lorasniff", "~4", **lr)
-assert "8 CHANNELS" in g and "STOP" in g and "PLAN" in g and "MORE" in g, g
-sheet = grid("lorasniff", "~4,40:24,~20,`p360:440,~20", **lr)   # MORE: the sheet has OPTIONS
-assert "SNIFF OPTIONS" in sheet and "CLOSE" in sheet, sheet
+assert "8 CHANNELS" in g and "STOP" in g and "PLAN" in g and "SAVE" in g and "MORE" not in g, g
+sheet = grid("lorasniff", "~4,`b,`p360:440,~20", **lr)   # OPTIONS is in the overflow sheet
+assert "SNIFF OPTIONS" in sheet and "SIGNAL FLOOR" in sheet, sheet
+assert re.search(r"\| *SAVE *\|.*\n *\d+ .*\| *off *\|", sheet), sheet
 assert "|  SENDERS" in grid("lorasniff", "S35:12>10:12,~3", **lr)     # sideways: the next page
 g = grid("lorasniff", "~2,20:8,~2")
 assert "channel 3 of 8" in g and "918.875" in g, g          # a tap picks the SX1262's channel
 g = grid("zigbee", "~200", **lr)
-assert "ENERGY ON EVERY CHANNEL" in g and "STOP" in g and "MORE" in g, g
+assert "ENERGY ON EVERY CHANNEL" in g and "STOP" in g and "CH >" in g and "MORE" not in g, g
 assert "|  NETWORKS" in grid("zigbee", "~200,S35:12>10:12,~3", **lr)
 g = grid("zigbee")
 assert "ZIGBEE needs the LR2021 radio" in g, g
@@ -182,24 +184,45 @@ g = grid("mixrf", LSSIM_MIXRF="none")
 assert g.count("no answer") == 3 and "not found" in g and "LOOK" in g, g
 print("PASS MIX-RF on the square face")
 
-# The shared lists: ruled rows and outlined keys, dragged rather than paged; a
-# level steps in place; nothing fitted is never named as the one in use.
-g = grid("rfsurvey", "+o,~3")
-assert "1-7 of 14" in g and "PAGE" not in g and "::::" not in g and "< BACK" not in g and "CLOSE" in g, g
-assert "GROUND" in grid("rfsurvey", "+o,~3,30:25,~3")
-down = "+o,~3,S20:20>20:6,~5"
-g = grid("rfsurvey", down)
-assert "5-11 of 14" in g and "66 feet" in g and "82 feet a side" in g and "10 dB" in g, g
-assert "92 feet" in grid("rfsurvey", down + ",40:9,~3") and "72 feet" in grid("rfsurvey", down + ",31:9,~3")
-assert "20 metres" in grid("rfsurvey", down, LSSIM_UNITS="m")
+# Check a toggle, both directions of the level control, units and paging.
+opened = "+o,~3"
+g = grid("rfsurvey", opened)
+opts = g.split("RF SURVEY OPTIONS", 1)[1]
+assert all(label in opts for label in ("1/3", "ROW EVERY", "66 feet", "GROUND")), g
+assert all(word not in g for word in ("PAGE UP", "PAGE DN", "::::", "< BACK")), g
+g = grid("rfsurvey", opened + ",30:20,~3")
+assert re.search(r"\| *GROUND *\|.*\n *\d+ .*\| *off *\|.*WALKED", g), g
+more = opened + ",S40:20>8:20,~5"
+g = grid("rfsurvey", more)
+opts = g.split("RF SURVEY OPTIONS", 1)[1]
+assert all(label in opts for label in ("2/3", "HEAT CELL", "82 feet", "DWELL", "CUSTOM LOW", "10 dB")), g
+g = grid("rfsurvey", more + ",S40:20>8:20,~5")
+opts = g.split("RF SURVEY OPTIONS", 1)[1]
+assert "3/3" in opts and "USE CUSTOM" in opts and "10 dB" not in opts, g
+assert "GROUND" in grid("rfsurvey", more + ",S8:20>40:20,~5")
+assert "92 feet" in grid("rfsurvey", more + ",20:20,~3")
+assert "72 feet" in grid("rfsurvey", more + ",2:20,~3")
+assert "20 metres" in grid("rfsurvey", opened, LSSIM_UNITS="m")
 g = grid("rfsurvey", "+r,~3")
 assert "SX1262" in g and "selected" in g and "split" not in g, g
 g = grid("rfsurvey", "+r,~3", **bare)
-assert "LoRa" in g and "LR2021" not in g and "SX1262" not in g and "selected" not in g, g
+# The LoRa slot and both survey modes are visible together, all unavailable.
+rows = {int(s[:3]): s[4:] for s in g.splitlines() if s[:3].strip().isdigit()}
+for y, col, label, reason in ((20, 24, "LoRa", "No chip"),
+                              (24, 24, "LORA SWEEP", "No LoRa"),
+                              (24, 36, "LR2021 IQ", "No LoRa")):
+    assert rows[y][col:col+11].strip("| ") == label, g
+    assert rows[y+1][col:col+11].strip("| ") == reason, g
+assert "SX1262" not in g and "selected" not in g, g
 assert "OPTIONS / RTL-SDR" in grid("falls", "+o,~3")
 g = grid("falls", "+o,~3", **bare)
 assert "FALLS OPTIONS" in g and "RTL-SDR" not in g, g
-assert "16 cells, 450.000-470.000 MHz" in grid("rfsurvey", "+b,~3")
+g = grid("rfsurvey", "+b,~3,@down,@down")
+assert re.search(r"\| *PUBLIC UHF\|.*\n *\d+ .*\|16 cells \|", g), g
+g = grid("rfsurvey", "+b,~3,@down,@down,@enter")
+assert "PUBLIC UHF" in g and "PLAN    16 ch" in g and "SPAN    451-469" in g, g
+g = grid("rfsurvey", "+b,~3,@down,@down,@enter,+2,~3")
+assert all(label in g for label in ("CHANNELS", "450.0-470.0", "450.6250", "1250.0 kHz")), g
 for app in ("labs", "sweep"):
     assert "SX1262" not in grid(app, **bare), app
 print("PASS the shared lists on the square face")

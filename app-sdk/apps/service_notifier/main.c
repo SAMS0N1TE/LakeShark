@@ -25,7 +25,7 @@ static void draw(void) {
     char row[80]; lap_clear(LAP_ATTR(LAP_WHITE,LAP_BLACK));
     snprintf(row,sizeof(row),"NOTIFIER: %lu records; logger %s",(unsigned long)received,found==1?"running":"absent");
     lap_put_str(1,2,row,LAP_ATTR(LAP_GREEN,LAP_BLACK));
-    lap_put_str(1,4,"Both services keep running when another app opens.",LAP_ATTR(LAP_WHITE,LAP_BLACK));
+    lap_put_str(1,4,"Both services run in the background.",LAP_ATTR(LAP_WHITE,LAP_BLACK));
 }
 LAP_ICON_PX("....................", "..............aaaa..", ".............aaafaa.", ".............aaafaa.",
             ".............aaafaa.", ".7fffffffffffaaaaaa.", ".f77ffffffffffaafa..", ".fff7ffffffff7ff....",

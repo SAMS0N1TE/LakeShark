@@ -32,6 +32,8 @@
 #include "audio/audio_out.h"
 #include "audio/audio_events.h"
 #include "../../ls_voice_opts.h"
+#include "../../ls_key_face.h"
+#include "../../ls_picker.h"
 #include "../../ls_app.h"
 #include "../../ls_value.h"
 #include "../../ls_i18n.h"
@@ -238,14 +240,16 @@ static void keydim_next(void) { display_ctl_set_keyboard_dim(!display_ctl_keyboa
 
 static void voice_show(char *b, size_t n)
 {
+    char used[SPEECH_VOICE_NAME_MAX];
+    speech_voice_used(used, sizeof(used));
     if (speech_available())
-        snprintf(b, n, "%s %d%%", speech_voice_name(speech_voice_get()), speech_volume_get());
+        snprintf(b, n, "%s %d%%", used, speech_volume_get());
     else
         snprintf(b, n, "%s", ls_tr("off"));
 }
 static void voice_next(void)
 {
-    ls_opt_open(&ls_voice_ctx_all);
+    ls_voice_settings();
 }
 
 /* ---- font --------------------------------------------------------------- */
@@ -685,7 +689,7 @@ static const item_t NETWORK_ITEMS[] = {
     { .label = "Update packs",        .show = autodata_show, .next = autodata_next, .on = autodata_on },
 };
 /* SEND REPORT, the sheet DIAG has too: what goes, a note, to the team. */
-static void report_show(char *b, size_t n) { snprintf(b, n, "%s", ls_report_offer_pending() ? "crash waiting" : "send"); }
+static void report_show(char *b, size_t n) { snprintf(b, n, "%s", ls_report_offer_pending() ? "report waiting" : "send"); }
 /* Time zone: AUTO (from the last fix), UTC, then the named zones, stepped
    with < > or ENTER; Clock: 12 or 24 hours. Both apply at once. */
 static void tz_show(char *b, size_t n) { ls_tz_show(b, n); }
@@ -954,6 +958,13 @@ static void hit_add(tui_rect r, int item, int page)
 
 static void lower(char *s) { for (; *s; s++) if (*s >= 'A' && *s <= 'Z') *s = (char)(*s + 32); }
 
+/* The wide Sound pane is made odd in draw_page. Upright and square
+   panes have the parity of the grid, regardless of font and insets. */
+static bool sound_split(const tui_surface *sf)
+{
+    return !ls_tui_is_wide() && !(sf->w & 1);
+}
+
 /* A choice whole: every answer a key, the one in force lit. False when they
    do not fit `f`; the row then steps with < and >. */
 static bool answers_draw(tui_surface *sf, tui_rect f, const item_t *it, int k, uint8_t hue)
@@ -980,6 +991,17 @@ static bool answers_draw(tui_surface *sf, tui_rect f, const item_t *it, int k, u
     for (int l = 0, i = 0; l < lines; l++) {
         const int in = end[l] - i, y = f.y + f.h * l / lines, h = f.y + f.h * (l + 1) / lines - y;
         int spare = f.w - (in - 1), x = f.x;
+        if (s_page == SETP_SOUND && lines == 1) {
+            for (int j = 0; j < in; j++, i++) {
+                const tui_rect r = ls_key_slot(f, in, j);
+                const int split = ls_key_split(f.w, in, j);
+                const char *label = w[i];
+                if ((int)strlen(label) > ls_key_room(r,split) && !strcmp(label, "RADIO KEY")) label = "RF KEY";
+                ls_key_paint(sf, r, label, NULL, HUE_HI(hue), i == at, "setting", split);
+                s_ans[s_ans_n].r = r; s_ans[s_ans_n].k = (int8_t)k; s_ans[s_ans_n++].i = (int8_t)i;
+            }
+            continue;
+        }
         for (int j = i; j < end[l]; j++) spare -= (int)strlen(w[j]) + 2;
         for (int j = 0; j < in; j++, i++) {
             const int len = (int)strlen(w[i]) + 2 + spare * (j + 1) / in - spare * j / in;
@@ -1030,6 +1052,12 @@ static void value_draw(tui_surface *sf, tui_rect f, const item_t *it, int k, uin
         }
         return;
     }
+    if (s_page == SETP_SOUND && it->show == voice_show) {
+        char label[68];
+        snprintf(label, sizeof(label), "%s >", buf);
+        ls_key_face(sf, f, label, NULL, HUE_HI(hue), sel, "setting");
+        return;
+    }
     if (it->on) {
         const bool on = it->on() != 0;
         lower(buf);
@@ -1041,8 +1069,20 @@ static void value_draw(tui_surface *sf, tui_rect f, const item_t *it, int k, uin
                                       : TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK | TUI_BRIGHT);
         const int pw = f.h == 1 && w > 24 ? (int)strlen(buf) + 4 : w, tw = (int)strlen(buf);
         const tui_rect p = tui_rect_make(x + w - pw, f.y, pw, f.h);
-        tui_fill(sf, p, ' ', face);
-        tui_put_str(sf, p, p.x + (pw > tw ? (pw - tw) / 2 : 0), y, buf, face);
+        if (s_page == SETP_SOUND && p.h >= 3) {
+            const int side = sound_split(sf) ? (it->on == ring_on ? 1 : -1) : 0;
+            tui_rect key = p;
+            int cw;
+            ls_tui_geometry(NULL,NULL,&cw,NULL);
+            if (cw<=0 || cw>15) cw=10;
+            if (side < 0) { --key.x; ++key.w; }
+            if (side > 0) ++key.w;
+            ls_key_paint(sf, key, buf, NULL, it->warn ? TUI_RED|TUI_BRIGHT : TUI_GREEN|TUI_BRIGHT,
+                         on, "setting", side < 0 ? cw/2 : side > 0 ? (cw/2)<<4 : 0);
+        } else {
+            tui_fill(sf, p, ' ', face);
+            tui_put_str(sf, p, p.x + (pw > tw ? (pw - tw) / 2 : 0), y, buf, face);
+        }
         return;
     }
     if ((int)strlen(buf) > w - (it->go ? 2 : 0)) short_value(it, buf, sizeof(buf), w - (it->go ? 2 : 0));
@@ -1063,7 +1103,10 @@ static void row_draw(tui_surface *sf, tui_rect a, int k, uint8_t hue, bool sel)
     if (lv_of(it) >= 0 && a.h >= 5 && !ls_tui_compact()) { lv_draw(sf, a, it, lv_of(it), hue); return; }
     const ls_app_t *app = it ? NULL : ls_app_at(s_vis[k].app);
     if (!it && !app) return;
-    ls_panel_box(sf, a, NULL, sel ? HUE_HI(hue) : hue);
+    /* The square shares one rule between adjoining three-row faces. */
+    tui_rect frame = a;
+    if (s_page == SETP_SOUND && a.h == 4 && a.y + a.h < sf->h) ++frame.h;
+    ls_panel_box(sf, frame, NULL, sel ? HUE_HI(hue) : hue);
     char lb[40];
     const char *whole = it ? ls_tr(it->label) : app->name;
     snprintf(lb, sizeof(lb), (int)strlen(whole) + 2 > a.w - 2 ? "%s" : " %s ", whole);
@@ -1078,7 +1121,12 @@ static void row_draw(tui_surface *sf, tui_rect a, int k, uint8_t hue, bool sel)
         const int n = (int)strlen(from);
         if (n + (int)strlen(lb) + 6 < a.w) tui_put_str(sf, a, a.x + a.w - n - 2, a.y, from, ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
     }
-    const tui_rect f = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
+    tui_rect f = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
+    if (s_page == SETP_SOUND && a.h >= 4) {
+        f.h = a.h >= 7 ? 5 : a.h >= 5 ? 4 : 3;
+        if (it && it->on == ring_on && !sound_split(sf)) ++f.w;
+        if (it && it->show == voice_show) { value_draw(sf, f, it, k, hue, sel); return; }
+    }
     if (f.h < 1) return;
     if (it && it->opt) {
         /* the row's own word for it when that says more than the lit key */
@@ -1186,7 +1234,10 @@ static int lines_first(int rows)
 static void kv(tui_surface *sf, tui_rect r, int x, int y, const char *k, const char *v, uint8_t hue)
 {
     tui_put_str(sf, r, x, y, k, ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
-    tui_put_str(sf, r, x + 11, y, v, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    const int room = r.x + r.w - x - (int)strlen(v) - 1;
+    int tab = room < 11 ? room : 11;
+    if (tab <= (int)strlen(k)) tab = (int)strlen(k) + 1;
+    tui_put_str(sf, r, x + tab, y, v, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
 }
 
 /* What the panel does when it is left alone: how bright, for how long, from
@@ -1585,10 +1636,16 @@ static void card_draw(tui_surface *sf, tui_rect a, int p, bool sel, int art)
         if (!shown(it)) continue;
         char v[64];
         it->show(v, sizeof(v));
-        const tui_rect ln = tui_rect_make(in.x, y, in.w, 1);
+        tui_rect ln = tui_rect_make(in.x, y, in.w, 1), hole;
         const char *label = ls_tr(it->label);
-        tui_put_str(sf, ln, in.x + ((int)strlen(label) < in.w), y, label, ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
-        int room = in.w - (int)strlen(label) - 3, n = (int)strlen(v);
+        if (ls_tui_cutout(&hole) && y >= hole.y && y < hole.y + hole.h &&
+            hole.x > in.x && hole.x < in.x + in.w) {
+            ln.w = hole.x - in.x;
+            if (it->show == loraport_show) label = ls_tr("LoRa");
+            if (it->show == loramod_show) label = ls_tr("Module");
+        }
+        tui_put_str(sf, ln, in.x + ((int)strlen(label) < ln.w), y, label, ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
+        int room = ln.w - (int)strlen(label) - 3, n = (int)strlen(v);
         uint8_t va = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
         if (it->on) {
             /* a switch is on or off here, whatever it calls it on its page */
@@ -1602,7 +1659,7 @@ static void card_draw(tui_surface *sf, tui_rect a, int p, bool sel, int art)
         if (!it->on) { short_value(it, v, sizeof(v), room); n = (int)strlen(v); }
         if (n > room && room < 10) room = 0;          /* half a short word says nothing: the page has it */
         if (n > room && room > 3) { v[room - 2] = v[room - 1] = '.'; v[room] = 0; n = room; }
-        if (room > 3) tui_put_str(sf, ln, in.x + in.w - 1 - n, y, v, va);
+        if (room > 3) tui_put_str(sf, ln, in.x + ln.w - 1 - n, y, v, va);
         hit_add(ln, k++, p);
         y++;
     }
@@ -1797,6 +1854,14 @@ static int list_draw(tui_surface *sf, tui_rect list, int rh)
     if (s_first > lines - fit) s_first = lines - fit;
     if (s_first < 0) s_first = 0;
     const int w = list.w - (more ? 2 : 0);
+#ifdef LSSIM_AIR
+    if (s_page==SETP_SOUND && getenv("LSSIM_LAYOUT")) {
+        int ox,oy,cw;
+        ls_tui_geometry(NULL,NULL,&cw,NULL);
+        ls_tui_inset(&ox,&oy);
+        printf("layout-pane %d,%d\n",ox+list.x*cw,ox+(list.x+w)*cw);
+    }
+#endif
     for (int k = 0; k < s_vis_n; k++) {
         const int at = s_at[k].line - s_first, half = w / 2;
         int tall = !ls_tui_compact() && lv_of(s_vis[k].it) >= 0 ? LV_LINES(rh) : 1;
@@ -1804,6 +1869,9 @@ static int list_draw(tui_surface *sf, tui_rect list, int rh)
         if (at < 0 || at + tall > fit) continue;
         const tui_rect a = tui_rect_make(list.x + (s_at[k].side == 2 ? half : 0), list.y + at * rh,
                                          s_at[k].side == 0 ? w : s_at[k].side == 1 ? half : w - half, rh * tall);
+        /* A bottom picker owns the lower half. Don't leave a slice of
+           the next setting between a complete row and the grip. */
+        if (s_page == SETP_SOUND && ls_picker_active() && a.y + a.h > sf->h/2 + 1) continue;
         row_draw(sf, a, k, s_vis[k].it ? SET_PAGES[s_vis[k].page].hue : TUI_WHITE, s_sel == k);
         hit_add(a, k, -1);
     }
@@ -1885,7 +1953,14 @@ static void draw_page(tui_surface *sf, tui_rect body, const set_page_t *pg)
     tui_rect head = body, list = body;
     if (wide) {
         head.w = body.w * 2 / 5 > 46 ? 46 : body.w * 2 / 5;
+        /* A full card name and its volume share the line with the icon.
+           Keep the same head width on camera glass in both rotations. */
+        if (s_page == SETP_SOUND && body.w >= 100) head.w = 46;
         list = tui_rect_make(body.x + head.w + 1, body.y, body.w - head.w - 1, body.h);
+        tui_rect hole;
+        if (s_page == SETP_SOUND && ls_tui_cutout(&hole) && hole.x >= list.x)
+            list.w = hole.x - list.x;
+        if (s_page == SETP_SOUND && !(list.w & 1)) { ++head.w; ++list.x; --list.w; }
     }
     /* BACK, the page's name in its colour, and the way to everything else */
     const tui_rect top = back_draw(sf, head, hue);
@@ -1914,8 +1989,9 @@ static void draw_page(tui_surface *sf, tui_rect body, const set_page_t *pg)
         list.h -= nav;
     }
     if (rh > 6) rh = 6;
+    if (s_page == SETP_SOUND && !wide && lines && list.h >= 7*lines) rh = 7;
     if (rh < 3) rh = 3;
-    pages_draw(sf, rest);
+    if (s_page != SETP_SOUND || !wide || !ls_picker_active()) pages_draw(sf, rest);
     /* the live panel: the page's art and what its settings act on */
     const tui_rect pb = tui_rect_make(head.x, head.y + 3, head.w, ph);
     if (pb.h >= 4) {
@@ -2005,7 +2081,7 @@ static void draw_square(tui_surface *sf, tui_rect a, const set_page_t *pg)
                 sq_card(sf, r, ls_tr("FIND"), LS_ICON_EXPERIMENT, ls_tr("by name"), TUI_YELLOW, keys && s_sel == E_FIND);
                 s_findkey = r;
             } else if (c == 8) {
-                snprintf(v, sizeof(v), "%s", ls_report_offer_pending() ? "a crash" : "send");
+                snprintf(v, sizeof(v), "%s", ls_report_offer_pending() ? "restart" : "send");
                 sq_card(sf, r, ls_tr("REPORT"), LS_ICON_BOOTLOG, v, TUI_RED, false);
                 hit_add(r, 0, HIT_REPORT);
             }
@@ -2025,6 +2101,7 @@ static void draw_square(tui_surface *sf, tui_rect a, const set_page_t *pg)
     if (left >= LS_ICON_ROWS + 2 && pg->panel) {
         int ph = left;
         if (ph > pg->panel_rows + 2) ph = pg->panel_rows + 2;
+        if (s_page == SETP_SOUND && left >= lines + 7) ph = 7;
         const tui_rect pb = tui_rect_make(a.x, y, a.w, ph);
         ls_panel_box(sf, pb, NULL, hue);
         ls_icon_draw(sf, pb, pb.x + 2, y + (ph - LS_ICON_ROWS) / 2, pg->icon, hi);

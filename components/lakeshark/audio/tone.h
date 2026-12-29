@@ -57,6 +57,7 @@ void audio_tone(float freq, float dur_s, float amp);
 void snd_p25_chirp(void);
 
 void snd_boot(void);
+void snd_boot_with_tail(void);
 
 void snd_moto_power_on(void);
 void snd_moto_alert(void);

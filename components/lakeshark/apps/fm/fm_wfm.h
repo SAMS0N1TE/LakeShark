@@ -16,7 +16,7 @@ extern "C" {
 /* Mode entry and every retune: PLL, filters and card start over. */
 void fm_wfm_reset(void);
 /* One I/Q block in, 16 kHz mono out (at most `max`). */
-int fm_wfm_block(fm_dsp_t *dsp, const uint8_t *iq, int iq_len,
+int fm_wfm_block(fm_dsp_t *dsp, bool lr, uint32_t hz, const uint8_t *iq, int iq_len,
                  int16_t *pcm, int max);
 /* Leaving WFM: the screen stops showing a station. */
 void fm_wfm_idle(void);

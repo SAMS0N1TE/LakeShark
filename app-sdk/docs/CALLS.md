@@ -1,4 +1,4 @@
-# Every call of API 2.15 to 2.21, in a program that runs
+# Runnable examples for API 2.15 through 2.23
 
 Each block is a whole app but for its first and last lines. Put these around
 one and `lsdk sim` runs it:
@@ -27,6 +27,9 @@ simulator and looks for the words under **Shows**.
 - [What MAP has heard (2.20)](#what-map-has-heard-api-220)
 - [How far another board is (2.21)](#how-far-another-board-is-api-221)
 - [The Wi-Fi switch (2.21)](#the-wi-fi-switch-api-221)
+- [How an aircraft is heard (2.22)](#how-an-aircraft-is-heard-api-222)
+- [A short C6 recording (2.22)](#a-short-c6-recording-api-222)
+- [Spoken alerts (2.23)](#spoken-alerts-api-223)
 
 Since API 2.21 `lap_cols` and `lap_rows` also answer outside `draw()`, with the
 size of the last picture (0 before the first). Older firmware answers 0 there,
@@ -897,3 +900,115 @@ static void draw(void)
 ```
 
 **Shows** `Wi-Fi is on`
+
+## How an aircraft is heard, API 2.22
+
+### lap_aircraft_heard
+
+Which link hears an aircraft that `lap_aircraft` lists, and what its position is
+worth. The made-up aircraft here are the board's own demo; leave that line out
+for real ones. The rules: [AIRCRAFT.md](AIRCRAFT.md).
+
+```c
+static void draw(void)
+{
+    static lap_aircraft_t air[8];
+    static bool asked;
+    if (!asked) { asked = true; lap_aircraft_demo(true); }
+    const int n = lap_aircraft(air, 8);
+    lap_clear(LAP_UI_DIM);
+    for (int i = 0; i < n; i++) {
+        lap_aircraft_heard_t h;
+        if (!lap_aircraft_heard(air[i].icao, &h)) continue;
+        const char *place = h.place == LAP_AIR_AGREED ? "place agreed" : h.place == LAP_AIR_NO_PLACE ? "no place" : "place not sure";
+        if (h.age_ms[LAP_AIR_1090] != UINT32_MAX)
+            lap_printf(0, i, LAP_UI_TEXT, "%s 1090 %lu s ago, %s", h.tail, (unsigned long)(h.age_ms[LAP_AIR_1090] / 1000), place);
+    }
+}
+```
+
+**Shows** `1090 0 s ago, place`
+
+### lap_air_picture
+
+Read up to eight recent fixes without starting a receiver. The count is
+zero during aircraft replay. A negative result means the call failed.
+
+```c
+static void draw(void)
+{
+    lap_air_fix_t fixes[8];
+    int n = lap_air_picture(fixes, 8);
+    lap_clear(LAP_UI_DIM);
+    lap_put_str(0, 0, "Recent air fixes", LAP_UI_TEXT);
+    if (n < 0) lap_printf(0, 1, LAP_UI_TEXT, "Receiver error %d", n);
+    if (!n) lap_put_str(0, 1, "No recent fixes", LAP_UI_DIM);
+    for (int i = 0; i < n; i++)
+        lap_printf(0, i+1, LAP_UI_TEXT, "%s  %lu ms ago", fixes[i].label,
+                   (unsigned long)fixes[i].age_ms);
+}
+```
+
+**Shows** `Recent air fixes`
+
+## A short C6 recording, API 2.22
+
+### lap_c6_start, lap_c6_read, lap_c6_stop
+
+The simulator has no Hosted radio. On a board with the receiver image
+this example asks for one buffer at 2442 MHz. It releases the radio
+after the first complete burst or an error. Samples are interleaved
+signed I and Q pairs. The buffer belongs in app memory, outside the stack.
+
+```c
+static void draw(void)
+{
+    static int16_t iq[2 * LAP_C6_PAIRS];
+    static bool asked, waiting;
+    static int result;
+    if (!asked) {
+        lap_c6_plan_t p = { .center_hz = 2442000000u, .steps = 1,
+                            .rate_hz = 16000000, .gain = -1 };
+        asked = true;
+        result = lap_c6_start(&p);
+        waiting = result == 0;
+    }
+    if (waiting) {
+        lap_c6_look_t look;
+        result = lap_c6_read(iq, LAP_C6_PAIRS, &look);
+        if (result != 0) {
+            lap_c6_stop();
+            waiting = false;
+        }
+    }
+    lap_clear(LAP_UI_DIM);
+    lap_put_str(0, 0, "C6 burst", LAP_UI_TEXT);
+    lap_printf(0, 1, LAP_UI_TEXT, result < 0 ? "Error %d" : "%d pairs", result);
+}
+```
+
+**Shows** `C6 burst`
+
+## Spoken alerts, API 2.23
+
+### lap_say_voice, lap_say_ranked
+
+Offer the message once. If APP ALERTS is off or the board is muted the app can still show its reading.
+
+```c
+static void draw(void)
+{
+    static bool offered, queued;
+    char id[17];
+    if (!offered) {
+        offered = true;
+        queued = lap_say_ranked("Radar contact N123AB at 2 miles.", LAP_SAY_NORMAL);
+    }
+    lap_clear(LAP_UI_DIM);
+    lap_put_str(0, 0, "Radar contact N123AB", LAP_UI_TEXT);
+    if (lap_say_voice(id, sizeof id))
+        lap_printf(0, 1, LAP_UI_TEXT, "Voice %s  %s", id, queued ? "queued" : "skipped");
+}
+```
+
+**Shows** `Radar contact N123AB`

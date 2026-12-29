@@ -180,13 +180,21 @@ static void draw(void) {
     }
     lap_clear(LAP_ATTR(LAP_WHITE, LAP_BLACK));
     lap_put_str(1, 1, "HTTPS / UDP PROBE", LAP_ATTR(LAP_CYAN | LAP_BRIGHT, LAP_BLACK));
-    snprintf(line, sizeof(line), "Wi-Fi %.32s %.15s %d dBm", wifi.ssid, wifi.ip, wifi.rssi);
+    if (wifi.connected) {
+        snprintf(line, sizeof(line), "Wi-Fi %.32s", wifi.ssid);
+        lap_put_str(1, 2, line, LAP_ATTR(LAP_WHITE, LAP_BLACK));
+        snprintf(line, sizeof(line), "%.15s  %d dBm", wifi.ip, wifi.rssi);
+    } else {
+        snprintf(line, sizeof(line), "Wi-Fi %s", wifi.ap_running ? "access point" :
+                 (caps.hardware & LAP_HW_WIFI) ? "disconnected" : "unavailable");
+    }
     lap_put_str(1, 3, line, LAP_ATTR(LAP_WHITE, LAP_BLACK));
     lap_put_str(1, 5, message, LAP_ATTR(LAP_WHITE, LAP_BLACK));
     snprintf(line, sizeof(line), "UDP packets %d  result %d  time source %u", datagrams, result, ts.source);
     lap_put_str(1, 7, line, LAP_ATTR(LAP_WHITE, LAP_BLACK));
     lap_put_str(1, 9, "H HTTPS U loopback S scan W join K saved", LAP_ATTR(LAP_YELLOW, LAP_BLACK));
-    lap_put_str(1, 10, "D disconnect A/X AP T time M/N multicast V advert", LAP_ATTR(LAP_YELLOW, LAP_BLACK));
+    lap_put_str(1, 10, "D disconnect A/X AP T time", LAP_ATTR(LAP_YELLOW, LAP_BLACK));
+    lap_put_str(1, 11, "M/N multicast V advert", LAP_ATTR(LAP_YELLOW, LAP_BLACK));
 }
 LAP_ICON_PX("....................", "..........ffff......", "........ffffffff....", ".......ffffffffff...",
             ".......ffffffffff...", "...ffffffffffffff...", "..ffffffff3fffffff..", "..ffffff33333ffffff.",

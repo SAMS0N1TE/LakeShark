@@ -369,6 +369,24 @@ LS_CASE(aircraft_and_p25)
     ev((rt_event_t){ .kind = RT_EV_P25, .id = 1234, .on = true }); run(6); LS_CHECK(count("Tg:beep") == 2 && count("Em:beep") == 1);
 }
 
+LS_CASE(aircraft_round_a_saved_place_need_no_fix)
+{
+    begin(600);
+    const rt_place_t p = { .name = "field", .lat = 1.0, .lon = 2.0, .r = { 200, RT_U_M } };
+    rt_engine_places(&E, &p, 1);
+    add("ROUTINE Field\nWHEN aircraft within 3mi below 3000ft of field\nDO beep\nCOOLDOWN 5m\n");
+    add("ROUTINE Lost\nWHEN aircraft within 3mi of nowhere\nDO beep\nCOOLDOWN 5m\n");
+    on(); listening = 1 << RT_S_AIR;
+    rt_event_t a = { .kind = RT_EV_AIR, .id = 0xF00001, .on = true, .lat = 1.02, .lon = 2.0, .high = true, .alt = 9000, .text = "TEST1" };
+    for (int i = 0; i < 5; i++) { ev(a); run(2); }
+    LS_CHECK(!did[0]);                              /* over the field, but high */
+    a.alt = 1200; a.lat = 1.2; for (int i = 0; i < 5; i++) { ev(a); run(2); }
+    LS_CHECK(!did[0]);                              /* low, 14 miles off */
+    a.lat = 1.02; for (int i = 0; i < 5; i++) { ev(a); run(2); }
+    LS_CHECK(count("Field:beep") == 1 && strstr(last()->why, "1200ft up from field"));
+    LS_CHECK(!count("Lost"));
+}
+
 /* A made-up fortnight of comings and goings, for the two cases below. */
 static uint32_t seed = 7;
 static uint32_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; }

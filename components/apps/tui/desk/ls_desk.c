@@ -1014,12 +1014,18 @@ void dk_do(int act, int arg)
     case A_WIN_RESTORE: ls_desk_restore(arg); break;
     case A_WIN_MIN: ls_desk_minimize(arg); break;
     case A_KEYBOARD: dk_keyboard_open(true); break;
+    case A_BT_ON: dk_bt_on(); break;
     case A_PHONE: dk_open_shell(DK_SHELL_PHONE, "PHONE TRACKPAD", 42, 21); break;
     case A_WIN_MAX: ls_desk_maximize(arg); break;
     case A_WIN_CLOSE: ls_desk_close(arg); break;
     case A_WIN_FULL: ls_desk_raise(arg); ls_desk_fullscreen(true); break;
     case A_WIN_FOCUS: ls_desk_raise(arg); ls_desk_focus(true); break;
-    case A_BACK: if (w) { ls_desk_raise(arg); dk_compat_key(LS_TK_ESC, 0); } break;
+    case A_BACK:
+        if (w) {
+            ls_desk_raise(arg);
+            if (!dk_compat_key(LS_TK_ESC, 0) && ls_tui_screen_cell_back()) ls_desk_close(arg);
+        }
+        break;
     case A_OPTIONS: if (w) { ls_desk_raise(arg); dk_compat_key(LS_TK_CHAR, 'o'); } break;
     case A_LOCK: ls_tui_set_locked(true); break;
     case A_PARK: ls_tui_radio_want(NULL); break;
@@ -1722,6 +1728,7 @@ static int tray_build(seg_t *s, int cap_n)
         item = TR_BT;
         SEG(bt_up ? dk_attr(R_INFO) : bt ? dk_attr(R_WARN) : dk_attr(R_SHADOW), " \xe2\x80\xa2");
         SEG(tx, "KBD");
+        if (dk_bt_off()) SEG(dk_attr(R_WARN), " off");
     }
     item = TR_NONE;
     SEG(sh, " \xe2\x94\x82");
@@ -2277,7 +2284,7 @@ static bool tip_text(int col, int row, char *buf, size_t n)
         case TR_GPS: return snprintf(buf, n, s_gps.fix ? "GPS fix, %d satellites" : "GPS: no fix yet", s_gps.sats_used) > 0;
         case TR_RX: { const char *r = ls_tui_radio_claimed(); return snprintf(buf, n, r ? "Receiving: %s" : "Receiver parked", r) > 0; }
         case TR_MESH: return snprintf(buf, n, "Mesh chat") > 0;
-        case TR_BT: return snprintf(buf, n, "Bluetooth keyboards") > 0;
+        case TR_BT: return snprintf(buf, n, dk_bt_off() ? "Bluetooth is off: no keyboard connects" : "Bluetooth keyboards") > 0;
         case TR_LINK: return snprintf(buf, n, s_lat_last >= 0 ? "Round trip to the board: %d ms" : "The link to this viewer", s_lat_last) > 0;
         default: return false;
         }
@@ -2415,6 +2422,7 @@ static bool desk_key(ls_tk_t k, char ch, uint8_t mods)
         if (front->kind == DK_SHELL) took = dk_shell_key(front, k, ch);
         else took = dk_compat_key(k, ch);
         if (!took && k == LS_TK_ESC) {
+            if (ls_tui_screen_cell_back()) { ls_desk_close(front->id); return true; }
             /* An Esc nobody wanted is the right button: the window's menu. */
             tui_rect c;
             dk_win_rects(front, NULL, &c);

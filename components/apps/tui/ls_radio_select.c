@@ -9,6 +9,7 @@
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "ls_lora.h"
+#include "fm_lr_dsp.h"
 #include "ls_picker.h"
 #include "ls_slide.h"
 #include "settings.h"
@@ -144,10 +145,10 @@ const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
         if (is_sdr(r)) return NULL;
         if (r == LS_RSEL_LORA) {
             if (hw()->lora_lr20xx
-                    ? (s_fm_hz < LS_LORA_RX_EXT_MIN_HZ || s_fm_hz > LS_LORA_RX_EXT_MAX_HZ)
+                    ? (s_fm_hz < FM_LR_MIN_HZ || s_fm_hz > LS_LORA_RX_EXT_MAX_HZ)
                     : (s_fm_hz < LS_LORA_RX_MIN_HZ || s_fm_hz > LS_LORA_RX_NARROW_MAX_HZ))
-                return hw()->lora_lr20xx ? "LR tunes 84-2740 MHz" : "LoRa tunes 150-960 MHz";
-            if (!s_fm_nfm) return "LR IQ: NFM AM pager APRS SAME ACARS";
+                return hw()->lora_lr20xx ? "85-2740 MHz" : "LoRa tunes 150-960 MHz";
+            if (!s_fm_nfm) return "LR IQ: WFM 87.5-108, NFM AM and data";
             return hw()->lora_lr20xx ? NULL : "NFM IQ needs LR2021";
         }
         return kind ? kind : "No IQ stream to demodulate audio";
@@ -163,8 +164,9 @@ const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
         if (r == LS_RSEL_LORA && hw()->lora_lr20xx) return NULL;
         return kind ? kind : "No AM receiver for 131 MHz";
     case LS_RSEL_P25:
-        /* Only the LR2021 has the continuous raw IQ source used for P25. */
+        /* T-Display SX1262 feeds C4FM directly from its slope detector. */
         if (is_sdr(r)) return NULL;
+        if (r == LS_RSEL_LORA && hw()->sx_p25 && !strcmp(ls_rsel_name(r), "SX1262")) return NULL;
         if (r == LS_RSEL_LORA) return !strcmp(ls_rsel_name(LS_RSEL_LORA), "LR2021") ? NULL : "P25 IQ needs the LR2021";
         return kind ? kind : "No IQ stream to decode P25";
     case LS_RSEL_ADSB:
@@ -583,6 +585,8 @@ int ls_rsel_sdr_missing_draw(tui_surface *sf, tui_rect a, int x, int y, int w, i
         else snprintf(line, sizeof(line), "NO RTL-SDR - tap to use %s", lora);
         if (cant || (int)strlen(line) > w) snprintf(line, sizeof(line), "%s", head);
     }
+    if (job == LS_RSEL_FM && hw()->lora_lr20xx && s_fm_hz < FM_LR_MIN_HZ)
+        snprintf(line, sizeof(line), "LR2021 min 85 MHz");
     if ((int)strlen(line) > w) line[w] = 0;
     tui_put_str(sf, a, x, y, line, cant ? warn : tap);
     if (!cant) s_missing_hit = tui_rect_make(x, y, w, 1);

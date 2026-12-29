@@ -166,6 +166,7 @@ uint32_t ls_console_quiet_ms(void) { return s_quiet; }
 #define ls_rsel_untrack_in(p, n) ((void)0)
 typedef struct { char id[8]; uint32_t size, mem; uint8_t preload; const char *stays; } info_t;
 static info_t LS_MODS[N];
+static atomic_uint users[N];
 #define LS_MOD_COUNT N
 #define LS_MOD_SCREEN_COUNT N
 static struct { int mod; } LS_MOD_SCREENS[N];

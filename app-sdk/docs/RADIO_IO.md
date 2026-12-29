@@ -7,6 +7,106 @@ unchanged. `LAP_TARGET_API_23` retains the previous SDK declarations/target.
 Direct imports of these calls require API 2.4 firmware, independently of hardware.
 One API 2.4 `.lap` handles optional boards using `lap_caps` and `lap_radio_modes`.
 
+## Receiver squelch
+
+An app with `LAP_CAP_RADIO_RX` and radio control can set the active receiver's squelch through
+`fm.sql`. The worker applies it to the speaker and the live receiver audio
+tap. Read `fm.squelch` for the actual gate, including any required tone.
+`fm.sql` reads back the requested setting, which can change before the next
+block reaches the worker.
+
+```c
+char reply[24];
+float setting, open;
+lap_action("fm.rx", "wfm", reply, sizeof(reply));
+lap_action("fm.sql", "25", reply, sizeof(reply));
+/* In a later callback, while the receiver is streaming */
+if (lap_value_float("fm.sql", &setting) && lap_value_float("fm.squelch", &open)) {
+    /* open is 1 for OPEN and 0 for SHUT */
+}
+```
+
+Zero bypasses the noise or level gate. At 100 the speaker stays shut. Each
+family retains its setting in RAM across retunes and app changes. On reboot
+NFM starts at 30, WFM at 0 and the AM family at 0. The console uses the same
+actions, for example `call fm.sql 25`.
+
+| Mode | Settings 1 through 99 |
+| --- | --- |
+| NFM, pager voice, continuous weather audio | Discriminator noise below 0.70 + (30 - setting) times 0.003 up to 30, then (100 - setting) times 0.01 |
+| WFM | Envelope noise below 0.92 minus 0.004 times the setting through 50, then below (100 - setting) times 0.0144 |
+| AM and HF | Level at or above -110 + 0.9 times setting dBFS on the HF meter. The onboard narrow AM path uses tenths of a percent of carrier level. |
+
+WFM checks adjacent I/Q samples for correlation when clipping could make hiss look like a carrier.
+The old NFM thresholds for 30 through 100 are unchanged. For an app that
+stored a lower value to pass hiss, use 0. The previous thresholds above
+0.789 have no exact equivalent. Stereo, RDS and data decoders receive input
+even with the speaker shut. Weather alerts-only mode follows the alert.
+
+## Receiver gain on handhelds
+
+The host adds a gain tray to a foreground app with a running hardware
+`lap_rx_open` session. Pull up at the bottom of the screen or press the menu
+key. Tap or hold either end, drag the track, or use `-` and `+`. The AUTO
+button and the `a` key return control to the receiver. Closing a session
+releases its control. A replay has no tuner. Burst capture has its own
+`lap_burst_gain` boundary so a burst keeps the same gain throughout.
+
+A control app with `LAP_CAP_RADIO_RX` can use the same control for the
+built-in receiver through `lap_action`. Select the receiver that owns the
+stream. This call leaves its tuning and the current screen alone.
+
+```c
+char status[160];
+int rc = lap_action("rx.gain", "fm.read", status, sizeof status);
+if (rc == LAP_ACT_OK) {
+    /* Preview step index 4. Send fm.4 on release to keep it. */
+    rc = lap_action("rx.gain", "fm.~4", status, sizeof status);
+}
+```
+
+Use `fm`, `p25` or `adsb` before the dot. After the dot use `read`, `auto`,
+`up`, `down` or a zero-based index below `count`. The optional `~` previews
+a change without saving it. Query again after a radio change because the
+indexes belong to the attached driver. An unavailable gain table or invalid
+index returns `LAP_ACT_BADARG`. A successful edit queues a request. Poll
+`read` after the next sample block to see the receiver's answer.
+
+The reply starts with the radio name followed by space-separated fields.
+`index` is the request (-1 for AUTO). Check `live=1` before using `auto`,
+`applied`, `level`, `noise` or `clips`. USB gains are in tenths of a dB.
+Manual RTL uses the tuner's gain table. On R82xx tuners a nonnegative
+`reg` gives the active mixer and LNA codes. Other tuners and failed reads
+use the driver's last accepted setting (SET, `reg=-1`). RTL AUTO uses
+tuner AGC and reports zero because the driver has no live AGC gain readout.
+HackRF reports the total of the accepted stages. AUTO adjusts the stages
+with sample peaks and respects fixed stages.
+
+For LR2021 I/Q, `applied` is step 1 through 13. A nonzero `reg` is the step
+read back from the chip. SET means only the command was confirmed. The
+relative display uses the burst API's nominal 3.8 dB per step above step 1.
+AUTO follows the I/Q peak controller. LR Mode S has no continuous I/Q meter
+and uses its maximum preset for the short preamble.
+
+`level` is peak component magnitude and `noise` is the mean absolute change
+between adjacent samples of each component. Both use percent of full scale.
+For weak signals, `levelpm` and `noisepm` give parts per thousand of full scale.
+A carrier can affect both values. `clips` counts sampled components at a
+rail during the last display interval (about 125 ms, up to 64 I/Q pairs
+per block). OVERLOAD appears when that count is nonzero.
+
+For RTL-SDR, wait for `live=1`. Manual `applied` is the supported step in
+tenths of a dB accepted by the tuner driver. For example, a 12 dB request
+selects 12.5 dB on an R820T. The R82xx monitor byte appears in `reg` only
+when it matches the programmed LNA and mixer codes. Otherwise `reg=-1`.
+This byte cannot measure analog gain.
+
+For RTL-SDR, wait for `live=1`. Manual `applied` is the supported step in
+tenths of a dB accepted by the tuner driver. For example, a 12 dB request
+selects 12.5 dB on an R820T. The R82xx monitor byte appears in `reg` only
+when it matches the programmed LNA and mixer codes. Otherwise `reg=-1`.
+This byte cannot measure analog gain.
+
 ## Execution and ownership
 
 Every API is called from an app callback and copies synchronous buffers before
@@ -472,3 +572,50 @@ last 200 pages, until a restart. An app reads copies, newest first, with
 The logs fill while the receiver's own page is open; an app with its own
 session (`lap_rx_open`) does not add to them. P25 calls the board was only told
 about by the control channel are in the log without `LAP_TALK_HEARD`.
+
+## Broadcast FM in RECEIVER
+
+An app with `LAP_CAP_RADIO_RX` can use `lap_action("fm.broadcast", ...)` while RECEIVER runs WFM. The actions share the dial and the current station card with the operator. They take no new radio lease. Use `fm.submode` with `wfm` for the receiver's last WFM frequency, or `fm.rx` with `wfm` to keep the current dial. Use `fm.freq_hz` for a specific frequency.
+
+```c
+char station[96], text[96];
+if (lap_action("fm.broadcast", "ps", station, sizeof station) == LAP_ACT_OK &&
+    lap_action("fm.broadcast", "text", text, sizeof text) == LAP_ACT_OK)
+    lap_printf(1, 3, 7, "%.8s  %.32s", station, text);
+```
+
+Arguments and replies use ASCII. Check the return value before reading a reply. The action can be absent on older firmware, and a busy radio, a dial lock or a scanner can prevent a search.
+
+| Argument | Reply or effect |
+| --- | --- |
+| `status` | State (idle, live, search or timeout), centres checked, elapsed search ms and de-emphasis in us, separated by spaces |
+| `source` | Current WFM input (`lr`, `usb` or `idle`). Wait for this to change after a radio request. |
+| `lr`, `radio` | Prefer the onboard LR2021 in the broadcast band, or return to the operator's radio choice. This override ends on a manual RADIO choice, mode exit or receiver shutdown. The saved choice stays intact. |
+| `search`, `stop` | Request or cancel a single pass. Poll status on later ticks. The pass visits 87.5 through 108.0 MHz every 100 kHz and returns to the original dial unless someone retunes. |
+| `hit0` through `hit205` | Nth candidate in ascending frequency order, Hz and quieting score (1 to 100), or empty at the end. The score estimates carrier quality from envelope variance. The search checks tuning offset and accepts correlated FM samples or a distinct 19 kHz pilot. |
+| `mem0` through `mem11` | WFM preset in that RECEIVER memory, Hz and optional name. Empty for other modes or unused slots. Use SAVE on the station page for shared presets or `lap_file_write` for private ones. |
+| `50`, `75`, `default` | Override the audio time constant for this WFM session or return to the saved setting. |
+| `pilot` | Two flags for 19 kHz pilot lock and stereo decoding. The speaker uses the mono sum. |
+| `ps`, `pty`, `text` | Station name, programme type number and regional label, or RadioText. These require RDS sync. A message may be incomplete. |
+| `errors` | Counts of clean, corrected and rejected RDS blocks. |
+
+Select a hit and wait for RDS. The search dwell is shorter than a full station name. On LR2021 the 250 kS/s path uses a 192 kHz filter, so modulation near the channel edges can lose sidebands. The decoder reports pilot lock but stays mono on LR. The 256 kS/s RTL-SDR and HackRF inputs support stereo separation when locked. All three use the same RDS block checks and burst correction.
+
+To compare sample rates, run `test_wfm_rds` in the host bench. Its four-second synthetic station has the same programme and noise seed at both rates. At 12 dB carrier-to-noise ratio the 250 kS/s decoder recovered 41 RDS groups against 44 at 256 kS/s. A separate 250 kS/s run with a model 192 kHz filter recovered 42. All three decoded the name, programme type and RadioText at 12, 18 and 24 dB. None recovered the name or text at 6 dB. These results describe this waveform. The filter model does not measure the LR2021 response or predict antenna sensitivity.
+
+
+## Leaving a receiver app
+
+Return `false` for `LAP_KEY_BACK` on the receiver's tabs. A genuine detail
+page or app-owned modal can use Back to close one level. Shared keyboards,
+pickers, and menus handle their own Back.
+
+The radio template leaves receiver cleanup to the host. After the next
+screen is drawn, the worker releases the closing app's radio sessions.
+The app can still call `lap_rx_close()` while it is running to switch
+receivers. A service that stays active can keep its sessions.
+
+Keep `leave()` free of waits and work that drains a receiver or card job.
+In `draw()`, read one ready snapshot or work through a bounded batch.
+For IQ that needs continuous processing, use a DSP worker and display
+its latest completed result.

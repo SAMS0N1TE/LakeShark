@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../../../app-sdk/lib/lap_wide.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -65,9 +66,14 @@ void ls_drone_watch_step(int64_t now_us); /* worker only; bounded radio pass */
 int ls_drone_watch_command(int argc, char **argv);
 /* Producer API; all calls below are serialized on the RF worker. Useful for
  * recorded/fake feeds too. Packet activity is preamble/header only. */
-void ls_drone_watch_lora900(unsigned band, unsigned channel, float dbm, int64_t us);
+void ls_drone_watch_lora900(unsigned band, unsigned channel, unsigned sf, float dbm, int64_t us);
 /* One look for ELRS 2.4 is over: a quarter of a second on one channel at SF5 + sf, dbm the strongest answer, 0 for none. */
 void ls_drone_watch_elrs24(uint64_t hz, unsigned sf, float dbm, int64_t us);
+/* What the wide source swept in this round: a copy, the time of its last sweep, and the round's number. A round has
+ * LS_DW_WIDE_ROWS sweeps or more and is over when the radio went on to another source, or at LS_DW_WIDE_FULL. */
+#define LS_DW_WIDE_ROWS 24
+#define LS_DW_WIDE_FULL 120
+unsigned ls_drone_watch_wide(lap_wide_t *out, int64_t *last_us);
 /* Contiguous RSSI bins, each pass's actual measurement timestamp, not a timer.
  * Sequential sweeps are heuristic evidence, never proof of modulation. */
 void ls_drone_watch_spectrum(ls_dw_source_t source, const float *dbm, size_t n,

@@ -6,6 +6,7 @@
 #include "tui/ls_seen.h"
 #include "ble_link.h"
 #include "settings.h"
+#include "c6_sdr.h"
 #include "sdkconfig.h"
 #if CONFIG_LS_C6_LINK
 #include "esp_hosted.h"
@@ -341,6 +342,28 @@ void ls_wireless_drone_rid(bool on)
     portEXIT_CRITICAL(&s_mux);
     if(changed || on)start_worker();
 }
+const char *ls_wireless_rid_watcher(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    const char *who = s_drone_rid ? "DRONES" : s_rid_requested ? "Remote ID" : NULL;
+    portEXIT_CRITICAL(&s_mux);
+    return who;
+}
+bool ls_wireless_lent(char who[32], int64_t *since_us)
+{
+    /* UI task only. One pause has one owner, so it is looked up once. */
+    static EXT_RAM_BSS_ATTR ls_radio_endpoint_info_t ep;
+    static char last[32];
+    static uint64_t of;
+    ls_c6_sdr_status_t st;
+    ls_c6_sdr_status(&st);
+    if (st.paused_us != of) { of = st.paused_us; last[0] = 0; }
+    if (of && !last[0] && ls_radio_endpoint_try_get(LS_RADIO_ENDPOINT_COPROCESSOR, &ep) == LS_RADIO_OK && ep.leased)
+        snprintf(last, sizeof(last), "%.31s", ep.owner);
+    snprintf(who, 32, "%s", last);
+    *since_us = (int64_t)st.paused_us;
+    return st.paused_us != 0;
+}
 ls_rid_rx_t ls_wireless_rid_status(void)
 {
 #if !CONFIG_LS_BLE_HEAD
@@ -349,6 +372,7 @@ ls_rid_rx_t ls_wireless_rid_status(void)
     portENTER_CRITICAL(&s_mux);
     bool starting=(s_rid_requested || s_drone_rid) && !s_rid_owned, failed=s_rid_failed;
     portEXIT_CRITICAL(&s_mux);
+    if(ls_c6_sdr_pausing()) return LS_RID_RX_LENT;
     bool running,scanning,scan_failed; ble_link_receiver(&running,&scanning,&scan_failed);
     if(scanning) return LS_RID_RX_LISTENING;
     if(starting) return LS_RID_RX_STARTING;

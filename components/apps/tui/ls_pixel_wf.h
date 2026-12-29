@@ -62,6 +62,7 @@ typedef struct {
        renderer has none), and its colour. */
     int mark1;
     uint16_t mark_colour;
+    int16_t dial1;        /* one-based RF dial, in the existing alignment gap */
     /* Retained colour inputs, in the owner's PSRAM context. Larger palettes
        still work through the uncached path; existing RF/audio maps use <=16. */
     ls_pwf_stop_t colour_stops[16];

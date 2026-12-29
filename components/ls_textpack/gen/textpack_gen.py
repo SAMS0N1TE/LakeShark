@@ -1,7 +1,7 @@
 """Build-time text packs: long read-only text moved out of the image's
 string literals into zstd frames the firmware decodes on first use.
 
-Two jobs, both run by the build (components/ls_textpack, components/apps):
+Run by the build (components/ls_textpack, components/apps):
 
   text  OUT_DIR SRC_DIR...
         Finds every LS_TEXT(id, "...") and LS_TXT(id, "...") in the C/C++
@@ -16,6 +16,10 @@ Two jobs, both run by the build (components/ls_textpack, components/apps):
   i18n  TABLE OUT_C OUT_H
         Reads ls_i18n_uk.h's { "English", "Ukrainian" } pairs and writes the
         same pairs, in order, as frames (ls_i18n.c's LS_I18N_PACKED build).
+  fonts OUT_DIR SOURCES...
+        Replaces each source's glyph bitmaps with a frame decoded at startup.
+  icons ENUM_H ART_INC OUT_INC
+        Packs the built-in PX table in enum order for the same startup decoder.
 
 Authors keep writing plain string literals; the literal is parsed here with
 C's rules (adjacent literals join, escapes as the compiler reads them) and the
@@ -447,6 +451,16 @@ _BYTES_ARRAY = re.compile(
     r'static\s+const\s+uint8_t\s+(?P<name>\w+)\s*\[\s*(?P<n>\d*)\s*\]\s*=\s*\{(?P<body>[^}]*)\};')
 
 
+def startup_frame_c(name, raw, z):
+    n = len(raw)
+    return (f'\nstatic const uint8_t {name}_z[{len(z)}] = {{\n{c_bytes(z)}\n}};\n'
+            f'static const ls_text_frame_t {name}_frame = {{ {name}_z, {len(z)}, {n} }};\n'
+            '/* Before app_main (PSRAM and the heap are up by then), so the\n'
+            '   splash and every later draw find the bitmaps in place. */\n'
+            f'__attribute__((constructor)) static void {name}_unpack(void)\n'
+            f'{{\n    (void)ls_text_unpack_into(&{name}_frame, {name}, {n});\n}}\n')
+
+
 def job_fonts(out_dir, sources):
     """Glyph bitmaps (and any other big static const uint8_t table in these
     files) moved to one PSRAM array per file, filled from a frame by a
@@ -500,15 +514,55 @@ def job_fonts(out_dir, sources):
                 '#include "ls_textpack.h"\n#include "core/ls_mem_plain.h"\n'
                 'EXT_RAM_BSS_ATTR static uint8_t %s[%d];\nLS_PLAIN_STATIC(%s);\n'
                 % (os.path.basename(src), len(raw), len(z), arr, len(raw), arr))
-        tail = ('\nstatic const uint8_t %s_z[%d] = {\n%s\n};\n'
-                'static const ls_text_frame_t %s_frame = { %s_z, %d, %d };\n'
-                '/* Before app_main (PSRAM and the heap are up by then), so the\n'
-                '   splash and every later draw find the bitmaps in place. */\n'
-                '__attribute__((constructor)) static void %s_unpack(void)\n'
-                '{\n    (void)ls_text_unpack_into(&%s_frame, %s, %d);\n}\n'
-                % (arr, len(z), c_bytes(z), arr, arr, len(z), len(raw), arr, arr, arr, len(raw)))
-        write_if_changed(os.path.join(out_dir, os.path.basename(src)), head + body + tail)
+        write_if_changed(os.path.join(out_dir, os.path.basename(src)), head + body + startup_frame_c(arr, raw, z))
         print('ls_fontpack: %s %d bytes -> %d' % (os.path.basename(src), len(raw), len(z)))
+
+
+def job_icons(enum_h, art_inc, out_inc):
+    def read_c(path):
+        with open(path, encoding='utf-8') as f:
+            return re.sub(r'/\*.*?\*/|//[^\n]*', ' ', f.read(), flags=re.S)
+
+    header = read_c(enum_h)
+    enum = re.search(r'typedef\s+enum\s*\{([^{}]*)\}\s*ls_icon_t\s*;', header)
+    cols = re.search(r'^#define\s+LS_ICON_COLS\s+(\d+)[ \t]*$', header, re.M)
+    rows = re.search(r'^#define\s+LS_ICON_ROWS\s+(\d+)[ \t]*$', header, re.M)
+    if not (enum and cols and rows):
+        raise GenError(f'{enum_h}: missing icon enum or dimensions')
+    names = [name.strip() for name in enum[1].strip().rstrip(',').split(',')]
+    if (not re.fullmatch(r'LS_ICON_NONE\s*=\s*0', names[0]) or names[-1] != 'LS_ICON__COUNT'
+            or not all(re.fullmatch(r'LS_ICON_[A-Z0-9_]+', name) for name in names[1:-1])
+            or len(set(names[1:])) != len(names) - 1 or 'LS_ICON_NONE' in names[1:]):
+        raise GenError(f'{enum_h}: expected LS_ICON_NONE = 0 followed by implicit icon indices')
+    dots = int(cols[1]) * int(rows[1]) * 3
+
+    table = re.fullmatch(r'\s*static\s+const\s+ls_icon_packed_t\s+PX\[LS_ICON__COUNT\]'
+                         r'\s*=\s*\{(.*)\}\s*;\s*', read_c(art_inc), re.S)
+    if not table:
+        raise GenError(f'{art_inc}: expected a PX initializer')
+    entry = re.compile(r'\s*\[(LS_ICON_\w+)\]\s*=\s*\{\s*\{([^{}]*)\}\s*,\s*\{([^{}]*)\}\s*\}\s*,')
+    values = {}
+    body = table[1].rstrip()
+    pos = 0
+    while pos < len(body):
+        match = entry.match(body, pos)
+        if not match or match[1] not in names[1:-1] or match[1] in values:
+            raise GenError(f'{art_inc}: invalid or duplicate PX entry near {body[pos:pos + 40].strip()}')
+        palette, bitmap = ([v.strip() for v in group.strip().rstrip(',').split(',')]
+                           for group in match.groups()[1:])
+        if (len(palette) != 16 or len(bitmap) != dots
+                or not all(re.fullmatch(r'0x[0-9a-fA-F]{2}', v) for v in palette + bitmap)):
+            raise GenError(f'{art_inc}: invalid palette or bitmap for {match[1]}')
+        values[match[1]] = bytes(int(v, 16) for v in palette + bitmap)
+        pos = match.end()
+
+    # C zero-fills entries without a designator, including LS_ICON_NONE.
+    blank = bytes(16 + dots)
+    raw = blank + b''.join(values.get(name, blank) for name in names[1:-1])
+    z = encode_frame(raw)
+    check = f'_Static_assert(sizeof(PX) == {len(raw)}, "packed PX size");\n'
+    write_if_changed(out_inc, HEAD + check + startup_frame_c('PX', raw, z))
+    print(f'ls_iconpack: {len(raw)} bytes -> {len(z)}')
 
 
 def job_words(src, name, out_h):
@@ -561,6 +615,8 @@ def main(argv):
             job_i18n(argv[2], argv[3], argv[4])
         elif len(argv) >= 4 and argv[1] == 'fonts':
             job_fonts(argv[2], argv[3:])
+        elif len(argv) == 5 and argv[1] == 'icons':
+            job_icons(argv[2], argv[3], argv[4])
         elif len(argv) == 5 and argv[1] == 'words':
             job_words(argv[2], argv[3], argv[4])
         else:

@@ -48,6 +48,46 @@ LS_CASE(one_unbacked_sight_is_not_listed)
     LS_EQ_INT(cell_book_list(&book,CELL_ORDER_NEWEST,CELL_SHOW_ALL,list,8),1);
     LS_EQ_INT(cell_book_list(&book,CELL_ORDER_NEWEST,CELL_SHOW_NAMED,list,8),0);
 }
+LS_CASE(targeted_name_is_kept_through_another_sweep_and_in_the_saved_book)
+{
+    cell_book_init(&book,room,32);
+    cell_place_t at=place(2123700000u,0);
+    at.source=CELL_BY_RTL;
+    cell_heard_t heard[2]={
+        {.pci=47,.level10=-690,.n_rb=25,.ports=2,.mib_sure=true},
+        {.pci=48,.level10=-970,.n_rb=25,.ports=2,.mib_sure=true},
+    };
+    cell_book_look(&book,&at,heard,2,NULL);
+    LS_EQ_INT(cell_book_counts(&book,0).named,0);
+    const lte_sib1_t broadcast={.plmns=1,.plmn={{901,98,2,false}},.cell_id=417,.tac=203};
+    cell_heard_t name=heard[0];
+    name.level10=CELL_LEVEL_NONE;name.sib1=&broadcast;
+    at.uptime_s++;at.identity_only=true;
+    LS_EQ_INT(cell_book_look(&book,&at,&name,1,NULL),0);
+    LS_EQ_INT(book.channel[0].looks,1);
+    LS_EQ_INT(book.cell[0].level10,-690);
+    at.identity_only=false;at.uptime_s+=30;
+    cell_book_look(&book,&at,heard,2,NULL);
+    LS_EQ_INT(cell_book_counts(&book,0).named,1);
+    char line[CELL_LINE_MAX];
+    cell_entry_line(&book.cell[0],line,sizeof(line));
+    cell_entry_t saved;
+    LS_CHECK(cell_entry_parse(line,&saved));
+    cell_book_init(&book,room,32);
+    LS_CHECK(cell_book_restore(&book,&saved));
+    LS_EQ_INT(cell_book_counts(&book,at.uptime_s).now,0);
+    LS_EQ_INT(cell_book_counts(&book,at.uptime_s).named,1);
+    LS_EQ_INT(book.cell[0].eci,broadcast.cell_id);
+    LS_EQ_INT(book.cell[0].plmn[0].mnc,broadcast.plmn[0].mnc);
+    /* A saved cell and a fresh sight with no location join after a new read. */
+    heard[0].level10=-630;at.uptime_s+=30;
+    LS_EQ_INT(cell_book_look(&book,&at,heard,1,NULL),1);
+    at.uptime_s++;at.identity_only=true;
+    LS_EQ_INT(cell_book_look(&book,&at,&name,1,NULL),0);
+    LS_EQ_INT(book.n,1);
+    LS_EQ_INT(book.cell[0].level10,-630);
+    LS_EQ_INT(book.cell[0].best10,-630);
+}
 LS_CASE(changes_of_operator_area_and_number_say_what_they_were)
 {
     char text[80];lte_sib1_t s=att(17945873);
@@ -201,4 +241,28 @@ LS_CASE(a_full_book_lets_the_nameless_and_oldest_go)
     look(740000000,0,1,-900,&s);look(740000000,10,2,-900,NULL);look(740000000,20,3,-900,NULL);
     look(740000000,30,4,-900,NULL);
     LS_EQ_INT(book.n,3);LS_EQ_INT(book.cell[0].pci,1);LS_EQ_INT(book.cell[1].pci,4);LS_EQ_INT(book.cell[2].pci,3);
+}
+
+LS_CASE(low_band_and_c6_share_a_book_without_merging_nr_with_lte)
+{
+    cell_book_init(&book,room,32);
+    lte_sib1_t id=att(1);
+    cell_place_t at=place(740000000,0);
+    at.source=CELL_BY_LR;
+    cell_heard_t h={.pci=95,.level10=-870,.sib1=&id};
+    cell_book_look(&book,&at,&h,1,NULL);
+    at.hz=2150000000u;at.source=CELL_BY_C6;
+    id=att(2);h.level10=CELL_LEVEL_NONE;
+    cell_book_look(&book,&at,&h,1,NULL);
+    at.source|=CELL_BY_NR;h.sib1=NULL;h.nr_sfn=990;h.nr_scs=15;h.nr_mib=123;
+    cell_book_look(&book,&at,&h,1,NULL);
+    h.pci=901;
+    cell_book_look(&book,&at,&h,1,NULL);
+    LS_EQ_INT(book.n,4);
+    LS_CHECK(book.cell[0].named && book.cell[1].named && !book.cell[2].named);
+    char line[CELL_LINE_MAX];cell_entry_t back;
+    LS_CHECK(cell_entry_line(&book.cell[3],line,sizeof(line))>0);
+    LS_CHECK(cell_entry_parse(line,&back));
+    LS_EQ_INT(back.nr_sfn,990);LS_EQ_INT(back.pci,901);
+    LS_CHECK(!back.named && back.sources==(CELL_BY_C6|CELL_BY_NR));
 }

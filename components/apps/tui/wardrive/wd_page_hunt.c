@@ -601,6 +601,17 @@ static EXT_RAM_BSS_ATTR int s_ord[TGT_MAX], s_nord;
 
 /* The alerts raised so far, newest first, from y down to bottom: one row
    each when w has room, else the tag and when over the text. */
+/* Preserve the complete signal reading at the end of a long alert. */
+static void alert_summary(char *out, size_t cap, const char *text, int room)
+{
+    int len=(int)strlen(text);
+    const char *tail=strstr(text,"  ");
+    if (len<=room || room<5) snprintf(out,cap,"%.*s",room,text);
+    else if (tail && len-(int)(tail-text)+4<=room)
+        snprintf(out,cap,"%.*s...%s",room-(len-(int)(tail-text))-3,text,tail);
+    else snprintf(out,cap,"%.*s...",room-3,text);
+}
+
 static void recent(tui_surface *sf, tui_rect c, int x, int y, int w, int bottom)
 {
     char t[80], u[24];
@@ -615,7 +626,7 @@ static void recent(tui_surface *sf, tui_rect c, int x, int y, int w, int bottom)
         if (one) {
             put(sf, c, x + 1, y, u, DIM);
             put(sf, c, x + 10, y, CLS[e->cls].word, LIT(hue));
-            snprintf(t, sizeof(t), "%.*s", nz(w - 23), e->text);
+            alert_summary(t, sizeof(t), e->text, nz(w - 23));
             put(sf, c, x + 20, y, t, TEXT);
             put(sf, c, x + w - 1, y++, mk, LIT(hue));
             continue;
@@ -623,7 +634,7 @@ static void recent(tui_surface *sf, tui_rect c, int x, int y, int w, int bottom)
         put(sf, c, x + 1, y, CLS[e->cls].word, LIT(hue));
         put(sf, c, x + 1 + (int)strlen(CLS[e->cls].word), y, mk, LIT(hue));
         put(sf, c, x + w - (int)strlen(u), y++, u, DIM);
-        snprintf(t, sizeof(t), "%.*s", nz(w - 2), e->text);
+        alert_summary(t, sizeof(t), e->text, nz(w - 2));
         put(sf, c, x + 1, y++, t, TEXT);
     }
 }
@@ -1399,7 +1410,7 @@ static void sq_draw(tui_surface *sf, tui_rect a, uint32_t now)
         { "VEHICLES", n[1], TUI_CYAN, 1, 'v', s_tab == 1 },
         { "ALERTS", n[2], TUI_YELLOW, 1, 'a', s_tab == 2 },
     };
-    square_bar(sf, tui_rect_make(a.x, a.y + a.h - 4, a.w, 4), b, 3, &s_sq_bar);
+    square_grid(sf, tui_rect_make(a.x, a.y + a.h - 4, a.w, 4), b, 3, &s_sq_bar);
     a.h -= 4;
     if (s_tab == 1) vehicles(sf, a, now);
     else if (s_tab == 2) sq_alerts(sf, a);

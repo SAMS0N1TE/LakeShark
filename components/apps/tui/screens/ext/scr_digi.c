@@ -1065,7 +1065,7 @@ static void draw_square(tui_surface *sf, tui_rect a)
     tui_rect r = tui_rect_make(a.x, a.y + 1, a.w, a.h - 1 - LS_SQ_KEY_H);
     if (gone || (s_v.running && s_v.source != DIGI_SRC_TEST && !on_dial())) {
         const bool asked = s_sq_asked_us && now_us() - s_sq_asked_us < 6000000;
-        s_sq_fix = tui_rect_make(r.x + 1, r.y + r.h - LS_SQ_KEY_H, r.w - 2, LS_SQ_KEY_H);
+        s_sq_fix = tui_rect_make(r.x, r.y + r.h - LS_SQ_KEY_H, r.w, LS_SQ_KEY_H);
         snprintf(on, sizeof(on), "%.3f MHz USB", s_v.dial_hz / 1e6);
         if (gone) ls_sq_key(sf, s_sq_fix, "PICK RADIO", ls_rsel_sdr_need(true), TUI_GREEN, true);
         else ls_sq_key(sf, s_sq_fix, asked ? "STARTING" : "LISTEN", on, TUI_GREEN, true);

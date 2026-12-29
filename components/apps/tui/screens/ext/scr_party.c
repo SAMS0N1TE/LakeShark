@@ -2231,7 +2231,12 @@ static ls_drag_scroll_t s_drag;
 static const uint8_t TAB_PAGE[PG_COUNT] = { PG_RADAR, PG_ROSTER, PG_PINGS, PG_TALK, PG_FILES };
 static void sq_hit(tui_surface *sf, tui_rect a, tui_rect r, int what, const char *label, const char *value, uint8_t hue, bool on)
 {
-    sq_key(sf, a, r, label, value, hue, on);
+    if (what == SQ_IN || what == SQ_OUT)
+        ls_key_face(sf, r, label, value, hue, on, "edge");
+    else if (r.y + r.h == a.y + a.h && r.h == 4)
+        ls_key_face(sf, r, ls_tr(label), value, hue, on, "page");
+    else
+        sq_key(sf, a, r, label, value, hue, on);
     hit_add(r.x, r.y, r.w, r.h, T_WIZ, what);
 }
 static void sq_right(tui_surface *sf, tui_rect r, int y, const char *t, uint8_t at) { put(sf, r, r.x + r.w - (int)strlen(t), y, t, at); }
@@ -2558,9 +2563,9 @@ static void sq_lobby(tui_surface *sf, tui_rect a)
         }
         putf(sf, in, in.x + 1, y + 1, SQ_INK(TUI_WHITE), "%d find%s, %lu heard, %lu sent", found, found == 1 ? "" : "s", (unsigned long)s_snap.pings_in, (unsigned long)s_snap.pings_out);
     }
-    if (p->code[0]) { snprintf(t, sizeof(t), "join %s", p->party); sq_hit(sf, a, tui_rect_make(a.x + 1, keys, 25, 4), SQ_START, "START", t, TUI_GREEN, false); }
-    else sq_hit(sf, a, tui_rect_make(a.x + 1, keys, 25, 4), SQ_CODE, "CODE", "none yet", TUI_YELLOW, false);
-    sq_hit(sf, a, tui_rect_make(a.x + 27, keys, a.w - 28, 4), SQ_SETUP, "SETUP", "step by step", TUI_CYAN, false);
+    if (p->code[0]) { snprintf(t, sizeof(t), "join %s", p->party); sq_hit(sf, a, ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 0), SQ_START, "START", t, TUI_GREEN, false); }
+    else sq_hit(sf, a, ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 0), SQ_CODE, "CODE", "none yet", TUI_YELLOW, false);
+    sq_hit(sf, a, ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 1), SQ_SETUP, "SETUP", "step by step", TUI_CYAN, false);
 }
 static void sq_grid(tui_surface *sf, tui_rect a, int y, const ls_btn_t *b, int n, int per)
 {
@@ -2652,8 +2657,8 @@ static void sq_wiz(tui_surface *sf, tui_rect a)
         break;
     }
     }
-    sq_hit(sf, a, tui_rect_make(a.x + 1, keys, 15, 4), 200, s_wiz ? "BACK" : "CLOSE", s_wiz ? W_HEAD[s_wiz - 1] : "no party", TUI_CYAN, false);
-    const tui_rect nk = tui_rect_make(a.x + 17, keys, a.w - 18, 4);
+    sq_hit(sf, a, ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 0), 200, s_wiz ? "BACK" : "CLOSE", s_wiz ? W_HEAD[s_wiz - 1] : "no party", TUI_CYAN, false);
+    const tui_rect nk = ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 1);
     if (s_wiz < W_READY) sq_hit(sf, a, nk, 201, "NEXT", W_HEAD[s_wiz + 1], TUI_GREEN, false);
     else if (p->code[0]) sq_hit(sf, a, nk, 0, "START", "join the party", TUI_GREEN, false);
     else sq_hit(sf, a, nk, SQ_CODE, "CODE", "none yet", TUI_YELLOW, false);
@@ -2689,12 +2694,12 @@ static void draw_square(tui_surface *sf, tui_rect a, uint32_t now)
     const char *tab[PG_COUNT];
     tui_rect hit[PG_COUNT];
     int cur = 0;
-    snprintf(nm[0], sizeof(nm[0]), "WHO %d", nmem); snprintf(nm[1], sizeof(nm[1]), "FINDS %d", npings);
+    snprintf(nm[0], sizeof(nm[0]), "WHO %d", nmem); snprintf(nm[1], sizeof(nm[1]), npings < 10 ? "FINDS %d" : "FIND %d", npings);
     for (int i = 0; i < PG_COUNT; i++) { tab[i] = i == 1 || i == 2 ? nm[i - 1] : NAME[i]; if (s_page == TAB_PAGE[i]) cur = i; }
     sq_tabs(sf, a, tab, PG_COUNT, cur, NULL, hit);
     for (int i = 0; i < PG_COUNT; i++) hit_add(hit[i].x, hit[i].y, hit[i].w, hit[i].h, T_WIZ, SQ_TAB + TAB_PAGE[i]);
     sq_hear();
-    a.y += 2; a.h -= 2;
+    a.y += SQ_TAB_ROWS - 1; a.h -= SQ_TAB_ROWS - 1;
     /* what just happened, else the party and what carries it */
     const tui_rect r = tui_rect_make(a.x + 1, a.y + 2, a.w - 2, a.h - 6);
     char t[48];
@@ -2718,12 +2723,12 @@ static void draw_square(tui_surface *sf, tui_rect a, uint32_t now)
         put(sf, a, r.x + 1, r.y + 1, s_range < 0 ? "auto" : "fixed", LS_ATTR_DIM);
         hit_add(r.x, r.y, 8, 4, T_WIZ, SQ_AUTO);
         if (s_radar_rot != 0) sq_right(sf, r, r.y, "heading up", LS_ATTR_DIM); else sq_right(sf, r, r.y, "north up", LS_ATTR_DIM);
-        for (int i = 0; i < 2; i++) sq_hit(sf, a, tui_rect_make(a.x + a.w - 7, r.y + r.h - 7 + i * 3, 6, 3), i ? SQ_OUT : SQ_IN, i ? "-" : "+", NULL, TUI_CYAN, false);
+        for (int i = 0; i < 2; i++) sq_hit(sf, a, tui_rect_make(a.x + a.w - 6, r.y + r.h - 8 + i * 4, 6, 4), i ? SQ_OUT : SQ_IN, i ? "-" : "+", NULL, TUI_CYAN, false);
         break;
     }
     }
     const int keys = a.y + a.h - 4;
-    sq_hit(sf, a, tui_rect_make(a.x + 1, keys, 21, 4), SQ_MARK, "MARK", s_snap.help ? "HELP is on" : "tell the others", s_snap.help ? TUI_RED : TUI_MAGENTA, s_snap.help);
+    sq_hit(sf, a, ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 0), SQ_MARK, "MARK", s_snap.help ? "HELP is on" : "tell the others", s_snap.help ? TUI_RED : TUI_MAGENTA, s_snap.help);
     if (s_snap.find_kind) {
         const party_member_t *m = s_snap.find_kind == 1 ? member_by_id(s_snap.find_id) : NULL;
         char d[16];
@@ -2732,8 +2737,8 @@ static void draw_square(tui_surface *sf, tui_rect a, uint32_t now)
         else snprintf(t, sizeof(t), "%s %s", d, compass8(s_snap.find_brg));
         char l[24];
         snprintf(l, sizeof(l), "FIND %.10s", m ? m->call : s_snap.find_id < PARTY_PINGS ? party_class_name(s_snap.ping[s_snap.find_id].cls) : "");
-        sq_hit(sf, a, tui_rect_make(a.x + 23, keys, a.w - 24, 4), SQ_FIND, l, t, TUI_YELLOW, true);
-    } else sq_hit(sf, a, tui_rect_make(a.x + 23, keys, a.w - 24, 4), SQ_FIND, "FIND", "one of them", TUI_YELLOW, false);
+        sq_hit(sf, a, ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 1), SQ_FIND, l, t, TUI_YELLOW, true);
+    } else sq_hit(sf, a, ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 1), SQ_FIND, "FIND", "one of them", TUI_YELLOW, false);
 }
 
 static void draw(tui_surface *sf, tui_rect area)
@@ -2886,7 +2891,7 @@ static bool key(ls_tk_t k, char ch)
     if (k == LS_TK_UP) { s_top--; return true; }
     if (k == LS_TK_DOWN) { s_top++; return true; }
     if (k == LS_TK_LEFT || k == LS_TK_RIGHT) { s_page = (s_page + (k == LS_TK_LEFT ? PG_COUNT - 1 : 1)) % PG_COUNT; s_top = 0; return true; }
-    if (k == LS_TK_ESC || ch == 'b' || ch == 'B') {
+    if (ch == 'b' || ch == 'B') {
         if (s_page != PG_RADAR) { s_page = PG_RADAR; return true; }
         return false;
     }

@@ -39,6 +39,9 @@ static mast_t CELL[N_CELL];
 static bool s_built, s_src[WD_KINDS];
 static uint32_t s_t0, s_last_ble, s_last_rid;
 static double s_len;
+static bool s_measure, s_drawing;
+static uint64_t s_gap, s_wall_gap, s_last_tick, s_last_wall, s_lock_at, s_draw_lock;
+uint64_t lssim_wd_wall_us(void);
 
 static uint32_t rnd(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
 static double frand(uint32_t *s) { return (rnd(s) & 0xFFFF) / 65535.0; }
@@ -70,6 +73,8 @@ static void build(void)
 {
     if (s_built) return;
     s_built = true;
+    const bool synthetic = getenv("LSSIM_WD_SYNTHETIC") != NULL;
+    if (synthetic) { origin_lat = 1.0/50; origin_lon = -origin_lat; }
     s_len = route_len();
     static const char *const SSID[] = { "NETGEAR%02u", "xfinitywifi", "HOME-%04X", "Linksys%05u", "TP-Link_%04X",
                                         "ATT%uwXy", "DIRECT-roku-%u", "Library Guest", "", "MySpectrumWiFi%02X",
@@ -90,6 +95,7 @@ static void build(void)
         static const uint8_t CH[] = { 1, 6, 11, 1, 6, 11, 3, 9 };
         t->ch = CH[rnd(&s) & 7];
         snprintf(t->name, sizeof(t->name), SSID[rnd(&s) % 16], (unsigned)(rnd(&s) & 0xFFFF));
+        if (synthetic) snprintf(t->name, sizeof(t->name), "Fixture AP %03d", i);
         if (!strcmp(t->name, "xfinitywifi") || !strcmp(t->name, "Library Guest") || !strcmp(t->name, "CoffeeHouse")) t->auth = WD_AUTH_OPEN;
     }
     for (int i = 0; i < N_BLE; i++) {
@@ -99,6 +105,7 @@ static void build(void)
         t->e = e + (frand(&s) - 0.5) * 60; t->n = n + (frand(&s) - 0.5) * 60;
         for (int k = 0; k < 6; k++) t->mac[k] = (uint8_t)rnd(&s);
         snprintf(t->name, sizeof(t->name), BTN[rnd(&s) % 12], (unsigned)(rnd(&s) % 900 + 100));
+        if (synthetic) snprintf(t->name, sizeof(t->name), "Fixture BT %03d", i);
     }
     static const struct { uint32_t khz, earfcn; uint16_t pci, mcc, mnc, tac; uint8_t digits; uint32_t cell; const char *op; } C[N_CELL] = {
         { 740000, 5120, 95, 310, 410, 4121, 3, 104204801, "AT&T" }, { 751000, 5230, 140, 311, 480, 24680, 3, 104208386, "Verizon" },
@@ -138,6 +145,13 @@ bool wd_feed_has(int kind)
 
 bool wd_feed_fix(wd_fix_t *f, uint32_t now)
 {
+    if (s_measure) {
+        const uint64_t wall = lssim_wd_wall_us();
+        if (s_last_tick && now - s_last_tick > s_gap) s_gap = now - s_last_tick;
+        if (s_last_wall && wall - s_last_wall > s_wall_gap) s_wall_gap = wall - s_last_wall;
+        s_last_tick = now;
+        s_last_wall = wall;
+    }
     build();
     double e, n, course;
     car(now, &e, &n, &course);
@@ -411,7 +425,7 @@ int wd_feed_poll(wd_obs_t *out, int cap, uint32_t now, unsigned *scans)
     {
         /* HUNT's targets along the road (lssim_wd_hunt_seed.c) */
         extern int lssim_wd_hunt_obs(wd_obs_t *out, int cap, uint32_t now, double e, double n);
-        if (k < cap) k += lssim_wd_hunt_obs(out + k, cap - k, now, e, n);
+        if (k < cap && !getenv("LSSIM_WD_NO_HUNT")) k += lssim_wd_hunt_obs(out + k, cap - k, now, e, n);
     }
     /* PARTY's members' finds, when a party runs in the same simulator (every 3 s). */
     {
@@ -431,9 +445,32 @@ int wd_feed_poll(wd_obs_t *out, int cap, uint32_t now, unsigned *scans)
 bool wd_feed_spawn(void) { return false; }
 bool wd_feed_worker_alive(void) { return false; }
 bool wd_feed_run(void (*job)(void)) { (void)job; return false; }
-bool wd_try_lock(void) { return true; }
-void wd_lock(void) { }
-void wd_unlock(void) { }
+bool wd_try_lock(void)
+{
+    if (s_drawing) s_lock_at = lssim_wd_wall_us();
+    return true;
+}
+void wd_lock(void) { if (s_drawing) s_lock_at = lssim_wd_wall_us(); }
+void wd_unlock(void)
+{
+    if (!s_drawing || !s_lock_at) return;
+    const uint64_t elapsed = lssim_wd_wall_us() - s_lock_at;
+    if (elapsed > s_draw_lock) s_draw_lock = elapsed;
+    s_lock_at = 0;
+}
+void lssim_wd_measure_frame(bool drawing) { s_drawing = s_measure && drawing; }
+void lssim_wd_measure_begin(void)
+{
+    s_measure = true;
+    s_gap = s_wall_gap = s_last_tick = s_last_wall = s_draw_lock = 0;
+}
+void lssim_wd_measure_end(void)
+{
+    printf("WD targets=%d trail=%d rows=%u logger_gap_ms=%llu host_gap_us=%llu draw_lock_us=%llu\n",
+           wd_dev_count(), wd_trail_count(), wd_stats()->rows,
+           (unsigned long long)s_gap, (unsigned long long)s_wall_gap, (unsigned long long)s_draw_lock);
+    s_measure = false;
+}
 void *wd_feed_alloc(size_t bytes) { return calloc(1, bytes); }
 void wd_feed_free(void *p) { free(p); }
 void wd_feed_end(void) {}
@@ -460,9 +497,10 @@ void lssim_wardrive_seed(void)
     ls_shim_time_set((int64_t)T_END_MS * 1000);
     if (m && !strcmp(m, "idle")) return;
     build();
-    s_t0 = T_END_MS - SEED_MS;
+    const bool synthetic = getenv("LSSIM_WD_SYNTHETIC") != NULL;
+    s_t0 = T_END_MS - (synthetic && getenv("LSSIM_WD_TIMING") ? 10000 : SEED_MS);
     s_last_ble = s_last_rid = s_t0 - 5000;
-    const bool src[WD_KINDS] = { true, true, true, true, true, true, true };
+    const bool src[WD_KINDS] = { true, true, !synthetic, !synthetic, !synthetic, !synthetic, !synthetic };
     wd_lock();
     wd_begin(s_t0, src, false);
     wd_unlock();

@@ -29,13 +29,16 @@ void fm_lr_set_dc_block(fm_lr_dsp_t *s, bool on);
    ACARS. (The chip's own FSK engine heard nothing of a +61 dB pager at
    152.6 MHz that this path decodes.) */
 static inline bool fm_lr_mode(int mode) {
-    return mode == FM_MODE_LISTEN || mode == FM_MODE_AM || mode == FM_MODE_APRS ||
+    return mode == FM_MODE_WFM || mode == FM_MODE_LISTEN || mode == FM_MODE_AM || mode == FM_MODE_APRS ||
            mode == FM_MODE_SAME || mode == FM_MODE_ACARS ||
            mode == FM_MODE_POCSAG || mode == FM_MODE_FLEX;
 }
+/* RECEIVER lost lock at 84.0 to 84.6 MHz. Leave the other radio
+   applications on their own tuning limits. */
+#define FM_LR_MIN_HZ 85000000u
 static inline bool fm_lr_supported(uint32_t hz, int mode) {
-    /* The LR2021's measured receive range (LS_LORA_RX_EXT_*, ls_lora.h). */
-    return fm_lr_mode(mode) && hz >= 84000000u && hz <= 2740000000u;
+    if (mode == FM_MODE_WFM) return hz >= 87500000u && hz <= 108000000u;
+    return fm_lr_mode(mode) && hz >= FM_LR_MIN_HZ && hz <= 2740000000u;
 }
 void fm_lr_reset(fm_lr_dsp_t *s);
 void fm_lr_init(fm_lr_dsp_t *s, unsigned channel_hz);

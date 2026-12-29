@@ -8,7 +8,7 @@
 
 /* What the search is doing now, for the head of the page. */
 typedef struct {
-    bool busy, bad;             /* bad: note is a fault */
+    bool busy, bad, reading_name;   /* bad: note is a fault */
     const char *radio, *phase, *note;
     uint32_t hz;                /* 0: idle */
     unsigned at, stops, round;  /* channel at of stops; round from 0 */
@@ -34,6 +34,7 @@ bool cell_list_turn(int by);
 /* The cell whose page is open, NULL on the list. */
 const cell_entry_t *cell_list_open(void);
 void cell_list_back(void);
+bool cell_list_close_reads(void);
 /* Where MAP should go for it: its tower when bearings cross, else where it was
    strongest. */
 bool cell_list_place(double *lat, double *lon, bool *tower);

@@ -394,7 +394,7 @@ bool ls_pager_draw(tui_surface *sf, tui_rect r)
         {.label = "OLDER", .key = '>'},
     };
     const bool side = r.w >= 90, deck = ls_btn_deck_on();
-    const int kh = deck || (r.h < 14 && !side) ? 0 : ls_tui_compact() ? 1 : side ? 3 : 4;
+    const int kh = deck || (r.h < 14 && !side) ? 0 : ls_tui_compact() ? 1 : 4;
     s_keys_at = tui_rect_make(r.x, r.y + r.h - kh, r.w, kh);
     if (kh || deck) ls_btn_bar_raised_slot(sf, s_keys_at, b, 5, -1, LS_BTN_SLOT_WATERFALL);
     r.h -= kh;

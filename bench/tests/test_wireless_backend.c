@@ -2,7 +2,32 @@
 #include "../../main/ls_wireless.c"
 
 static int starts, scans, leaves, rid_starts, rid_stops;
-static bool running, scanning, scan_failed;
+static bool running, scanning, scan_failed, lent;
+bool ls_c6_sdr_pausing(void) { return lent; }
+static uint64_t lent_us;
+static const char *lent_to;
+void ls_c6_sdr_status(ls_c6_sdr_status_t *o) { memset(o, 0, sizeof(*o)); o->paused_us = lent_us; }
+ls_radio_err_t ls_radio_endpoint_try_get(const char *id, ls_radio_endpoint_info_t *o)
+{
+    if (!lent_to) return LS_RADIO_ERR_BUSY;
+    memset(o, 0, sizeof(*o)); o->leased = true; snprintf(o->owner, sizeof(o->owner), "%s", lent_to);
+    return LS_RADIO_OK;
+}
+LS_CASE(the_app_that_has_the_chip_is_named)
+{
+    char who[32]; int64_t since;
+    LS_CHECK(!ls_wireless_lent(who, &since) && !who[0]);
+    lent_us = 5000000;
+    LS_CHECK(ls_wireless_lent(who, &since) && !who[0] && since == 5000000);   /* registry busy: no name yet */
+    lent_to = "SPECTRE";
+    LS_CHECK(ls_wireless_lent(who, &since) && !strcmp(who, "SPECTRE"));
+    lent_to = NULL;
+    LS_CHECK(ls_wireless_lent(who, &since) && !strcmp(who, "SPECTRE"));       /* busy again: the name stays */
+    lent_us = 9000000; lent_to = "SWEEP";
+    LS_CHECK(ls_wireless_lent(who, &since) && !strcmp(who, "SWEEP") && since == 9000000);
+    lent_us = 0; lent_to = NULL;
+    LS_CHECK(!ls_wireless_lent(who, &since) && !who[0]);
+}
 static esp_err_t rid_result;
 static char saved_join[33];
 bool ls_sweep_pending(void) { return false; }
@@ -85,6 +110,9 @@ LS_CASE(drones_receiver_request_runs_on_worker_and_reports_real_state) {
     running=true;LS_EQ_INT(ls_wireless_rid_status(),LS_RID_RX_PAUSED);
     scan_failed=true;LS_EQ_INT(ls_wireless_rid_status(),LS_RID_RX_FAILED);scan_failed=false;
     scanning=true;LS_EQ_INT(ls_wireless_rid_status(),LS_RID_RX_LISTENING);
+    /* While the coprocessor records for an app nothing else may claim to listen. */
+    lent=true;LS_EQ_INT(ls_wireless_rid_status(),LS_RID_RX_LENT);lent=false;
+    LS_EQ_INT(ls_wireless_rid_status(),LS_RID_RX_LISTENING);
     ls_wireless_rid_request(false);rid_tick();LS_EQ_INT(rid_stops,1);
     LS_EQ_INT(leaves,initial_leaves);LS_EQ_INT(ls_wireless_rid_status(),LS_RID_RX_LISTENING);
     running=scanning=false;rid_result=ESP_FAIL;

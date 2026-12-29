@@ -1,4 +1,8 @@
 #include "ls_lap_context.h"
+#include "../../../app-sdk/include/lap_nfm.h"
+#if defined(ESP_PLATFORM) && CONFIG_LS_TDP4_UNIVERSAL
+#include "ls_sx_slope.h"
+#endif
 #include "ls_lap_dsp.h"
 #include "ls_lap_features.h"
 #include "ls_lap_system.h"
@@ -44,6 +48,7 @@
 #endif
 
 #define SLOTS LS_LAP_RX_SLOTS
+#define LR_SLOTS (2u * SLOTS)
 #define SLOT_PAIRS LS_LAP_RX_SLOT_PAIRS
 #define SPEC_N SPEC_FFT_N
 #define SPEC_LINES_PER_S 10u
@@ -55,14 +60,18 @@ typedef struct {
     uint32_t rate, pairs, flags;
 } meta_t;
 
+typedef struct {
+    meta_t meta;
+    int16_t iq[SLOT_PAIRS * 2];
+} rx_slot_t;
+
 /* All PSRAM, one allocation per session. */
 typedef struct {
     rx24_t *v24;
     uint32_t token;
     atomic_uint head, tail;             /* published / consumed slots */
     atomic_uint dropped_lo, overflows, gaps;
-    meta_t meta[SLOTS];
-    int16_t iq[SLOTS][SLOT_PAIRS * 2];
+    unsigned mask;
     /* producer only */
     uint32_t fill, pending_flags, source_flags, spec_fill, spec_skip;
     uint64_t next_sample, center;
@@ -81,6 +90,7 @@ typedef struct {
     /* consumer only */
     uint32_t read_off;
     uint64_t delivered;
+    rx_slot_t slots[];
 } queue_t;
 
 enum { ST_IDLE = 100, ST_OPENING = LAP_RX_OPENING, ST_RUNNING = LAP_RX_RUNNING, ST_CLOSING = 101 };
@@ -167,7 +177,7 @@ void ls_lap_radio_caps(lap_caps_t *out) {
 
 static void publish(queue_t *b) {
     const unsigned h = atomic_load_explicit(&b->head, memory_order_relaxed);
-    b->meta[h & (SLOTS - 1)].pairs = b->fill;
+    b->slots[h & b->mask].meta.pairs = b->fill;
     atomic_store_explicit(&b->head, h + 1, memory_order_release);
     b->fill = 0;
 }
@@ -224,13 +234,16 @@ static void push_for(uint32_t token,const int16_t *iq, size_t pairs) {
     atomic_fetch_sub(&producing, 1);
 }
 static void push(queue_t *b, const int16_t *iq, size_t pairs) {
-    rx24_push(b->v24, iq, pairs, b->next_sample, b->center, b->rate);
-    if (p4_spec_wanted) spec_take(b, iq, pairs);
+    if (!(p4_mail.cfg.flags & LAP_RX_NFM16)) {
+        rx24_push(b->v24, iq, pairs, b->next_sample, b->center, b->rate);
+        if (p4_spec_wanted) spec_take(b, iq, pairs);
+    }
     if (b->no_iq) { b->next_sample += pairs; return; }
     while (pairs) {
         const unsigned h = atomic_load_explicit(&b->head, memory_order_relaxed);
+        rx_slot_t *slot = &b->slots[h & b->mask];
         if (!b->fill) {
-            if (h - atomic_load_explicit(&b->tail, memory_order_acquire) >= SLOTS) {
+            if (h - atomic_load_explicit(&b->tail, memory_order_acquire) > b->mask) {
                 /* Full: the app is behind. Drop the newest, say so once. */
                 atomic_fetch_add(&b->dropped_lo, (unsigned)pairs);
                 if (!b->overflowing) { b->overflowing = true; atomic_fetch_add(&b->overflows, 1); }
@@ -240,7 +253,7 @@ static void push(queue_t *b, const int16_t *iq, size_t pairs) {
                 return;
             }
             b->overflowing = false;
-            meta_t *m = &b->meta[h & (SLOTS - 1)];
+            meta_t *m = &slot->meta;
             m->first = b->next_sample;
             m->center = b->center;
             m->rate = b->rate;
@@ -249,7 +262,7 @@ static void push(queue_t *b, const int16_t *iq, size_t pairs) {
         }
         uint32_t k = SLOT_PAIRS - b->fill;
         if (k > pairs) k = (uint32_t)pairs;
-        memcpy(b->iq[h & (SLOTS - 1)] + 2 * b->fill, iq, 4u * k);
+        memcpy(slot->iq + 2 * b->fill, iq, 4u * k);
         b->fill += k; b->next_sample += k; iq += 2 * k; pairs -= k;
         if (b->fill == SLOT_PAIRS) publish(b);
     }
@@ -354,17 +367,20 @@ int lap_rx_open(int radio, const lap_rx_config_t *cfg) {
     if(radio>=0 && ls_lap_io_radio_busy() && !ls_lap_usb_sdr(r.kind))return LAP_RX_EBUSY;
     if (!r.present) return LAP_RX_ENODEV;
     if (ls_lap_burst_radio_busy(radio)) return LAP_RX_EBUSY;
-    if (!(r.features & LAP_RXF_IQ)) return LAP_RX_EUNSUPPORTED;
+    const bool fm16=c.flags==LAP_RX_NFM16;
+    if (fm16 ? !(r.features & LAP_RXF_NFM16) : !(r.features & LAP_RXF_IQ)) return LAP_RX_EUNSUPPORTED;
     if (r.busy) return LAP_RX_EBUSY;
     if (!c.rate_hz) c.rate_hz = r.min_rate;
-    if (!in_range(&r, c.center_hz) || c.rate_hz < r.min_rate || c.rate_hz > r.max_rate ||
+    if (!in_range(&r, c.center_hz) || (fm16 ? c.rate_hz!=LAP_NFM_RATE || c.center_hz>959990000u :
+        c.rate_hz < r.min_rate || c.rate_hz > r.max_rate) ||
         (c.gain_tenths_db != LAP_GAIN_AUTO && (c.gain_tenths_db < r.gain_min || c.gain_tenths_db > r.gain_max)))
         return LAP_RX_ERANGE;
-    if ((c.flags & ~(LAP_RX_WIDE | LAP_RX_SPECTRUM_ONLY)) || ((c.flags & LAP_RX_WIDE) && !(r.features & LAP_RXF_WIDE)))
+    if (!fm16 && ((c.flags & ~(LAP_RX_WIDE | LAP_RX_SPECTRUM_ONLY)) || ((c.flags & LAP_RX_WIDE) && !(r.features & LAP_RXF_WIDE))))
         return LAP_RX_EUNSUPPORTED;
     lk();
     p4_mail.radio = radio;
     p4_mail.cfg = c;
+    p4_mail.gain = c.gain_tenths_db;
     p4_mail.actual = (ls_lap_rx_actual_t){c.center_hz, c.rate_hz, c.gain_tenths_db};
     ulk();
     serial = serial_seed = serial_seed % 0x3fffffff + 1;
@@ -388,6 +404,7 @@ int lap_rx_status(int h, lap_rx_status_t *out) {
     out->capacity = SLOTS;
     queue_t *b = st == ST_RUNNING ? atomic_load_explicit(&p4_q, memory_order_acquire) : NULL;
     if (b) {
+        out->capacity = b->mask + 1;
         out->queued = atomic_load(&b->head) - atomic_load(&b->tail);
         out->delivered = b->delivered;
         out->dropped = atomic_load(&b->dropped_lo);
@@ -425,6 +442,31 @@ int lap_rx_gain(int h, int tenths_db) {
     ask(R_GAIN);
     return 0;
 }
+/* The handheld host offers a tray only for the visible application's
+   running hardware session. Recheck its handle and grant on each edit. */
+#include "../../lakeshark/core/radio_choice.h"
+int ls_lap_gain_target(int *value)
+{
+    lap_radio_info_t r;
+    if (check(serial) != ST_RUNNING || change(serial, &r)) return -1;
+    lk();
+    int v = p4_mail.gain;
+    ulk();
+    *value = v == LAP_GAIN_AUTO ? 0 : v == 0 ? 1 : v;
+    if (r.kind == LAP_RADIO_KIND_LR2021) return LS_RSEL_LORA;
+    if (!(r.features & LAP_RXF_GAIN)) return -1;
+    if (r.kind == LAP_RADIO_KIND_RTL) return LS_RSEL_SDR_RTL;
+    if (r.kind == LAP_RADIO_KIND_HACKRF) return LS_RSEL_SDR_HACKRF;
+    return -1;
+}
+
+void ls_lap_gain_edit(int radio, int setting)
+{
+    int v;
+    if (radio == ls_lap_gain_target(&v) && radio != LS_RSEL_LORA)
+        lap_rx_gain(serial, setting == 0 ? LAP_GAIN_AUTO : setting == 1 ? 0 : setting);
+}
+
 int lap_rx_rate(int h, uint32_t rate_hz) {
     lap_radio_info_t r;
     int rc = change(h, &r);
@@ -445,10 +487,11 @@ int lap_rx_read(int h, int16_t *iq, int max_pairs, lap_iq_meta_t *meta) {
     if (!b) return 0;
     const unsigned t = atomic_load_explicit(&b->tail, memory_order_relaxed);
     if (t == atomic_load_explicit(&b->head, memory_order_acquire)) return 0;
-    const meta_t *m = &b->meta[t & (SLOTS - 1)];
+    const rx_slot_t *slot = &b->slots[t & b->mask];
+    const meta_t *m = &slot->meta;
     uint32_t n = m->pairs - b->read_off;
     if (n > (uint32_t)max_pairs) n = (uint32_t)max_pairs;
-    memcpy(iq, b->iq[t & (SLOTS - 1)] + 2 * b->read_off, 4u * n);
+    memcpy(iq, slot->iq + 2 * b->read_off, 4u * n);
     if (meta)
         *meta = (lap_iq_meta_t){m->first + b->read_off, m->center, m->rate, b->read_off ? 0 : m->flags};
     b->read_off += n;
@@ -522,7 +565,7 @@ void ls_lap_radio_describe(void (*line)(const char *text)) {
     line(t);
     if (b) {
         LS_SNPRINTF(t_ls_lap_radio_app_ok_rx_queued, t, sizeof(t), "APP OK rx queued=%u/%u dropped=%u overflows=%u gaps=%u lines=%u spectrum_only=%d",
-                 atomic_load(&b->head) - atomic_load(&b->tail), (unsigned)SLOTS, atomic_load(&b->dropped_lo),
+                 atomic_load(&b->head) - atomic_load(&b->tail), b->mask + 1, atomic_load(&b->dropped_lo),
                  atomic_load(&b->overflows), atomic_load(&b->gaps), atomic_load(&b->line_seq) / 2, b->no_iq);
         line(t);
     }
@@ -602,6 +645,12 @@ static void open_now(void) {
     lk();
     const int radio = p4_mail.radio;
     const lap_rx_config_t cfg = p4_mail.cfg;
+    unsigned slots = SLOTS;
+    /* The touch task can own the display through a drag and its settle.
+       Keep about a second of LR I/Q until the app draws again. */
+    if (cfg.rate_hz == 125000 && !(cfg.flags & LAP_RX_SPECTRUM_ONLY) &&
+        radio >= 0 && radio < atomic_load(&radio_count) && radios[radio].kind == LAP_RADIO_KIND_LR2021)
+        slots = LR_SLOTS;
     ulk();
     lr211_route_reset();
     if(radio>=0 && !ls_lap_resource_claim(LS_LAP_LEASE_IQ,true)) {
@@ -609,8 +658,13 @@ static void open_now(void) {
     }
     queue_t *b = atomic_load(&p4_q);
     if (!b) {
-        b = BIG_ALLOC(sizeof(*b));
+        b = BIG_ALLOC(sizeof(*b) + slots * sizeof(rx_slot_t));
+        if (!b && slots != SLOTS) {
+            slots = SLOTS;
+            b = BIG_ALLOC(sizeof(*b) + slots * sizeof(rx_slot_t));
+        }
         if (!b) { atomic_store(&p4_state, LAP_RX_ENOMEM); return; }
+        b->mask = slots - 1;
         b->v24 = rx24_create();
         if (!b->v24) { BIG_FREE(b); atomic_store(&p4_state, LAP_RX_ENOMEM); return; }
         rx24_gain(b->v24,cfg.gain_tenths_db);
@@ -694,6 +748,22 @@ bool ls_lap_radio_service(void) {
            now == ST_CLOSING || atomic_load(&p4_requests) != 0;
 }
 
+#if defined(ESP_PLATFORM) && CONFIG_LS_TDP4_UNIVERSAL
+/* The IO worker is the only producer here. Share the lease and queue,
+   never tag discriminator data as I/Q for recordings, FFT or decoders. */
+void ls_lap_nfm_publish(const int16_t *pairs,int n,bool gap) {
+    queue_t *b=atomic_load(&p4_q);
+    if(!b || p4_mail.cfg.flags!=LAP_RX_NFM16 || n<=0) return;
+    if(gap) { b->pending_flags|=LAP_IQ_GAP; atomic_fetch_add(&b->gaps,1); }
+    push(b,pairs,n);
+    if(b->fill) publish(b);
+}
+int ls_lap_sx_filter(int h,int bw,int offset) {
+    if(check(h)!=ST_RUNNING || p4_mail.cfg.flags!=LAP_RX_NFM16)return LAP_RX_ENODEV;
+    return ls_sx_request_filter(bw,offset)?1:LAP_RX_ERANGE;
+}
+#endif
+
 /* Radio RX API 2.4; compiled with this session owner on board and bench. */
 #include "ls_lap_rx24.inc"
 /* API 2.11: LR2021 frequency fields, transmit offset and receive route. */
@@ -741,6 +811,6 @@ void ls_lap_rx_gain_token(uint32_t token,int gain) {
 ls_lap_usage_t ls_lap_radio_usage(unsigned s) {
     lk();
     queue_t *b=atomic_load(&p4_q_slots[s]);
-    ls_lap_usage_t v={b?sizeof(*b)+sizeof(rx24_t):0,b?1u+(b->v24->channel>0)+(b->v24->decoder>0):0};
+    ls_lap_usage_t v={b?sizeof(*b)+(b->mask+1)*sizeof(rx_slot_t)+sizeof(rx24_t):0,b?1u+(b->v24->channel>0)+(b->v24->decoder>0):0};
     ulk(); return v;
 }

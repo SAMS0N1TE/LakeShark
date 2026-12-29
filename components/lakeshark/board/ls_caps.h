@@ -53,6 +53,23 @@
 #define LS_HAS_CARTOCORE 0
 #endif
 
+/* MAP leaves more DMA space for the SD bounce buffer on the square handheld.
+   Its image also carries the coastline for offline use (apps/CMakeLists.txt). */
+#if defined(CONFIG_LS_BOARD_M5_COREP4X)
+#define LS_MAP_DMA_KEEP_KB 36
+#define LS_HAS_EMBEDDED_COAST 1
+#else
+#define LS_MAP_DMA_KEEP_KB 24
+#define LS_HAS_EMBEDDED_COAST 0
+#endif
+
+/* The Wi-Fi 6 profile can afford an unpacked priority plane. */
+#if defined(CONFIG_LS_BOARD_P4_WIFI6) && CONFIG_LS_BOARD_P4_WIFI6
+#define LS_MAP_BYTE_PRIORITY 1
+#else
+#define LS_MAP_BYTE_PRIORITY 0
+#endif
+
 /* LAKE TV, the FLRC television receiver (scr_tv.c). The packets come from
    the board's own LR2021 (board/lr2021_tv.inc, the T-Display-P4 family) or,
    with LS_TV_RX_USB, from a Meshnology W16 on the USB host port
@@ -181,6 +198,20 @@
 #define LS_HAS_SDIO          0
 #endif
 
+/* Both handhelds reset the digital system on shutdown to recover SDMMC. */
+#if LS_HAS_SDIO && (CONFIG_LS_BOARD_T_DISPLAY_P4 || CONFIG_LS_BOARD_M5_COREP4X)
+#define LS_HAS_SDIO_SYSTEM_RESET 1
+#else
+#define LS_HAS_SDIO_SYSTEM_RESET 0
+#endif
+
+/* Guard the shared card and radio boot sequence on the T-Display. */
+#if LS_HAS_SDIO && defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4
+#define LS_HAS_SDIO_BOOT_WATCHDOG 1
+#else
+#define LS_HAS_SDIO_BOOT_WATCHDOG 0
+#endif
+
 /* I2C GPIO expander holding rails and resets.
 
    A board declares one by giving both an address and a bus.  On the
@@ -191,6 +222,13 @@
 #define LS_HAS_IO_EXPANDER   1
 #else
 #define LS_HAS_IO_EXPANDER   0
+#endif
+
+#if CONFIG_LS_C6_SDR && CONFIG_ESP_HOSTED_SLAVE_RESET_ONLY_IF_NECESSARY && \
+    ((LS_HAS_IO_EXPANDER && defined(LS_BOARD_XL_C6_EN)) || CONFIG_LS_BOARD_M5_COREP4X)
+#define LS_HAS_C6_HOST_REJOIN 1
+#else
+#define LS_HAS_C6_HOST_REJOIN 0
 #endif
 
 /* Second I2C bus.  The shared LS_BOARD_I2C_* pins are one bus; a

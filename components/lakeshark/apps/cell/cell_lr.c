@@ -147,6 +147,7 @@ static ls_radio_err_t sweep(uint32_t low,uint32_t high,unsigned n,unsigned rows)
 static bool sink(void *ctx,const uint8_t *iq,size_t bytes,uint64_t first,uint32_t rate,lr20xx_iq_format_t format)
 {
     (void)ctx;
+    if(cancelled())return false;
     if(format!=LR20XX_IQ8 || rate!=LTE_UPSAMPLE_RATE || first!=s.bytes/2){s.gap=true;return false;}
     size_t n=RAW_BYTES-s.bytes;
     if(n>bytes)n=bytes;
@@ -184,6 +185,7 @@ static ls_radio_err_t capture(void)
         const esp_err_t got=lr20xx_stream(&cfg,STREAM_MS,sink,NULL,&res);
         vTaskPrioritySet(NULL,prio);
         if(res.recovery_error!=ESP_OK)return LS_RADIO_ERR_IO;
+        if(cancelled())return LS_RADIO_ERR_STOPPED;
         s.whole=s.bytes==RAW_BYTES && !s.gap;
         if(!s.whole && got==ESP_ERR_INVALID_STATE && tries==2)return LS_RADIO_ERR_BUSY;
         if(!s.whole && got==ESP_ERR_NO_MEM && tries==2)return LS_RADIO_ERR_NO_MEMORY;

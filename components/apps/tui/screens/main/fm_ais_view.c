@@ -1,4 +1,5 @@
 #include "fm_ais_view.h"
+#include "../../ls_key_face.h"
 #include "apps/fm/ais_store.h"
 #include "ls_gps.h"
 #include "../../ls_motion.h"
@@ -77,6 +78,7 @@ static const ls_opt_t options_rows[] = {
     { .label = "DISPLAY", .kind = LS_OPT_MENU, .sub = &display }
 };
 const ls_opt_ctx_t fm_ais_options = { .name = "AIS", .job = LS_RSEL_FM, LS_OPT_ROWS(options_rows) };
+const ls_opt_ctx_t *fm_ais_settings(void) { return &fm_ais_options; }
 static void move(int step)
 {
     if (detail && step) for (int i = 0; i < row_count; ++i)
@@ -441,6 +443,7 @@ void fm_ais_draw(tui_surface *sf, tui_rect a)
     const int h = ls_btn_raised_height(a, 3);
     buttons = tui_rect_make(a.x, a.y + a.h - h, a.w, h);
     ls_btn_bar_raised_slot(sf, buttons, controls, 3, -1, LS_BTN_SLOT_WATERFALL);
+    a = ls_clear_side_camera(a);
     const int room = a.h - h;
     const bool wide = a.w >= 76;
     const int cw = wide ? a.w * 11 / 20 : a.w, least = detail ? 20 : 2 + 2 * (row_count > 3 ? row_count : 3);

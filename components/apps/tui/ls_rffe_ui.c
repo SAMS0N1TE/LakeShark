@@ -44,7 +44,7 @@ static void o_set_ppm(const ls_opt_t *o, double v)
 static void o_show_ppm(const ls_opt_t *o, char *out, size_t n)
 {
     const int v = ls_rffe_value(dev_of(o), LS_RADIO_FE_PPM);
-    snprintf(out, n, "%+d ppm%s", v, dev_of(o) == LS_RFFE_RTL ? "  this dongle" : "");
+    snprintf(out, n, "%+d", v);
 }
 static const char *o_ppm_why(const ls_opt_t *o)
 {

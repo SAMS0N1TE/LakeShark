@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * GT9895 protocol adapted from LILYGO_L cpp_bus_driver gt9895.cpp.
- * Read-only runtime discovery and single-finger input; no firmware upload.
+ * Read-only runtime discovery and contact input; no firmware upload.
  */
 #include "ls_touch.h"
 #include "ls_board.h"
@@ -69,6 +69,7 @@ static esp_err_t gt9895_init(void)
     if (n-2-off < 48) { e=ESP_ERR_INVALID_SIZE; goto fail; }
     gt_data=le32(info+off+44);
     if (!gt_data) { e=ESP_ERR_INVALID_RESPONSE; goto fail; }
+    touch_multi_ready=true;
     ESP_LOGI("gt9895", "touch ready at 0x%lx", (unsigned long)gt_data);
     return ESP_OK;
 fail:
@@ -78,28 +79,37 @@ fail:
 static bool gt9895_read(uint16_t *x, uint16_t *y, bool *pressed)
 {
     if (!gt_data) return false;
-    uint8_t p[18];
+    uint8_t p[8 + 10 * 8 + 2];
     /* Only a zero status is idle; a ready report with no contacts is a
        release and must still pass the full checksum and ack path below. */
     if (read_reg(gt_data,p,1) != ESP_OK) return bus_fault();
     if (!p[0]) return false;
-    if (read_reg(gt_data,p,sizeof(p)) != ESP_OK) return bus_fault();
+    if (read_reg(gt_data,p,18) != ESP_OK) return bus_fault();
     if (!p[0]) return false;
     if (!checksum(p,8)) return bus_fault();
     unsigned count=p[2]&15;
     if (count>10) return bus_fault();
     bool down=(p[0]&0x80) && count;
-    if (down && count==1 && !checksum(p+8,10)) return bus_fault();
+    if (down && count > 1) {
+        /* The first read includes the start of the second record. Read
+           the complete report again before acknowledging the controller. */
+        if (read_reg(gt_data,p,10 + count*8) != ESP_OK || !checksum(p,8) ||
+            !(p[0]&0x80) || (p[2]&15)!=count) return bus_fault();
+    }
+    if (down && !checksum(p+8,count*8+2)) return bus_fault();
     uint8_t ack[]={gt_data>>24,gt_data>>16,gt_data>>8,gt_data,0};
     if (i2c_master_transmit(gt_dev,ack,sizeof(ack),30)!=ESP_OK) return bus_fault();
-    if (down) {
+    ls_touch_contact_t contacts[5] = {0};
+    unsigned n = down ? (count < 5 ? count : 5) : 0;
+    for (unsigned i = 0; i < n; ++i) {
+        const uint8_t *q = p + 8 + i*8;
         /* Vendor a47cf73e: raw 1060x2400 maps to native 568x1232. */
-        unsigned nx=(uint32_t)le16(p+10)*t_pd->w/1060;
-        unsigned ny=(uint32_t)le16(p+12)*t_pd->h/2400;
-        gt_last_x=nx<t_pd->w ? nx : t_pd->w-1;
-        gt_last_y=ny<t_pd->h ? ny : t_pd->h-1;
+        unsigned nx=(uint32_t)le16(q+2)*t_pd->w/1060;
+        unsigned ny=(uint32_t)le16(q+4)*t_pd->h/2400;
+        contacts[i]=(ls_touch_contact_t){q[0]>>4, nx<t_pd->w ? nx : t_pd->w-1, ny<t_pd->h ? ny : t_pd->h-1};
     }
-
+    if (ls_touch_frame) ls_touch_frame(contacts,n);
+    if (n) { gt_last_x=contacts[0].x; gt_last_y=contacts[0].y; }
     *x=gt_last_x;
     *y=gt_last_y;
     *pressed=down;
@@ -124,6 +134,7 @@ static bool gt9895_read(uint16_t *x, uint16_t *y, bool *pressed)
 #define MAX_CONTACTS    10
 static i2c_master_dev_handle_t hi_dev;
 static uint32_t s_report;
+static bool s_two;
 static uint16_t s_res_x, s_res_y;
 static uint16_t hi_last_x, hi_last_y;
 static esp_err_t read_mem(uint32_t a, uint8_t *p, size_t n)
@@ -195,6 +206,8 @@ static esp_err_t hi8561_touch_init(void)
     }
     s_report = addr;
     read_resolution(dsram_count);
+    s_two = len >= 13;
+    touch_multi_ready=s_two;
     ESP_LOGI("hi8561", "touch ready at 0x%lx, range %ux%u", (unsigned long)s_report,
              s_res_x ? s_res_x : t_pd->w, s_res_y ? s_res_y : t_pd->h);
     return ESP_OK;
@@ -212,14 +225,22 @@ static bool hi8561_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
     if (!s_report) return false;
     /* count, sequence, gesture, then the first contact: x, y big-endian,
        pressure. All-ones coordinates mark an edge contact, not a point. */
-    uint8_t p[8];
-    if (read_eram(s_report, p, sizeof(p)) != ESP_OK || p[0] > MAX_CONTACTS) return bus_fault();
+    uint8_t p[13];
+    if (read_eram(s_report, p, s_two ? 13 : 8) != ESP_OK || p[0] > MAX_CONTACTS) return bus_fault();
     const uint16_t rx = (uint16_t)p[3] << 8 | p[4], ry = (uint16_t)p[5] << 8 | p[6];
     const bool down = p[0] && !(rx == 0xFFFF && ry == 0xFFFF);
     if (down) {
         hi_last_x = scale(rx, s_res_x, t_pd->w);
         hi_last_y = scale(ry, s_res_y, t_pd->h);
     }
+    ls_touch_contact_t pair[2] = {{0,hi_last_x,hi_last_y}};
+    unsigned n = down;
+    if (s_two && down && p[0] == 2) {
+        const uint16_t x2 = (uint16_t)p[8]<<8 | p[9], y2 = (uint16_t)p[10]<<8 | p[11];
+        if (x2 != 0xffff && y2 != 0xffff)
+            pair[n++] = (ls_touch_contact_t){1, scale(x2,s_res_x,t_pd->w), scale(y2,s_res_y,t_pd->h)};
+    }
+    if (ls_touch_frame) ls_touch_frame(pair,n);
     *x=hi_last_x;
     *y=hi_last_y;
     *pressed=down;

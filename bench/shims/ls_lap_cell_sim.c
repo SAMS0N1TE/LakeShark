@@ -36,6 +36,12 @@ static cell_book_t *the_book(void)
     if (!book.max) { cell_book_init(&book, room, CELL_BOOK_MAX); cell_book_samples(&book, levels, CELL_BOOK_SAMPLES); }
     return &book;
 }
+
+void ls_lap_cell_sim_rtl_broadcast(uint32_t hz, const cell_heard_t *heard)
+{
+    const cell_place_t at = { .hz = hz, .uptime_s = ls_lap_av_now()/1000 + 1, .source = CELL_BY_RTL };
+    cell_book_look(the_book(), &at, heard, 1, NULL);
+}
 static bool receiver(void)
 {
     const char *r = getenv("LAPSIM_RADIO");
@@ -76,6 +82,13 @@ static void look(uint32_t hz, uint32_t now)
     S.found = (uint16_t)(S.found + n);
     S.looks++;
 }
+static int next_row(int r)
+{
+    uint8_t rows[32];
+    const unsigned n = cell_region_walk(cell_region(), CELL_REACH_RTL, rows);
+    for (unsigned i = 0; i < n; i++) if (r == (i ? rows[i-1] : -1)) return rows[i];
+    return -1;
+}
 /* The channels of a band that carry anything here, and one that does not. */
 static unsigned channels(int row, uint32_t *out)
 {
@@ -98,7 +111,7 @@ static void advance(void)
         if (S.hz) { S.step = S.steps = 1; S.found = 0; look(S.hz, S.last); continue; }
         S.steps = (uint16_t)channels(S.row, ch);
         if (S.step < S.steps) look(ch[S.step++], S.last);
-        else if (S.all && S.row + 1 < (int)cell_band_count) { S.row++; S.step = 0; }
+        else if (S.all && next_row(S.row) >= 0) { S.row = next_row(S.row); S.step = 0; }
         else S.on = false;
     }
 }
@@ -108,7 +121,7 @@ bool ls_lap_cell_be_request(int band, uint32_t hz)
     const bool out = S.out;
     memset(&S, 0, sizeof(S));
     S.out = out; S.on = true; S.all = band < 0 && !hz; S.hz = hz;
-    S.row = hz ? cell_band_for_hz(hz) : band < 0 ? 0 : band;
+    S.row = hz ? cell_band_for_hz(hz) : band < 0 ? next_row(-1) : band;
     S.t0 = S.last = ls_lap_av_now();
     return true;
 }

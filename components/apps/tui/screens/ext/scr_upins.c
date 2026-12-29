@@ -721,18 +721,24 @@ static void draw_roles(tui_surface *sf, tui_rect area)
        Landscape: roles over the test on the left, the header on the right. */
     const bool wide = body.w >= 90;
     tui_rect left = body, right = body;
+    if (!desk) {
+        draw_parts(sf,tui_rect_make(body.x,body.y,body.w,4));
+        body.y += 4; body.h -= 4;
+        left = right = body;
+    }
     if (wide) {
         left.w = body.w * 46 / 100;
         right.x += left.w; right.w -= left.w;
     }
     int in_part = 0;
     for (int i = 0; i < LS_UPIN_ROLES; i++) in_part += group_of(i) == group_of(s_sel);
-    const int all = wide ? 18 : 20, want = 7 + in_part * 3 < all ? 7 + in_part * 3 : all;   /* the parts, and a card a role */
+    const int parts_h = desk ? 4 : 0;
+    const int all = wide ? 18 : 20, needed = 3 + parts_h + in_part * 3;
+    const int want = needed < all ? needed : all;   /* the parts, and a card a role */
     const int roles_h = left.h < want + 6 ? left.h - 6 : want;
     const tui_rect roles = tui_rect_make(left.x, left.y, left.w, roles_h);
     const tui_rect in = panel(sf, roles, "01 / ROLES", TUI_CYAN | TUI_BRIGHT);
-    const int parts_h = 4;
-    draw_parts(sf, tui_rect_make(in.x, in.y, in.w, parts_h));
+    if (parts_h) draw_parts(sf, tui_rect_make(in.x, in.y, in.w, parts_h));
     s_cards = tui_rect_make(in.x, in.y + parts_h + 1, in.w, in.h - parts_h - 1);
     draw_cards(sf, s_cards);
     tui_rect test, map;
@@ -758,7 +764,7 @@ static void draw_roles(tui_surface *sf, tui_rect area)
 /* The parts with how many of their roles have a pin, the open part's roles
    as cards, and under them only the pins the chosen role may have. A test
    takes the pins' place while it runs. */
-static tui_rect s_sq_part, s_sq_card[4], s_sq_foot[2];
+static tui_rect s_sq_part[7], s_sq_card[4], s_sq_foot[2];
 static sq_grid_t s_sq_grid;
 EXT_RAM_BSS_ATTR static sq_pin_t s_sq_pin[LS_UPIN_GPIO_MAX + 2];
 
@@ -848,12 +854,12 @@ static void draw_square(tui_surface *sf, tui_rect a)
     const int cur = group_of(s_sel), n = part_len(cur), first = first_of(cur);
     char t[64], v[12];
 
-    s_sq_part = tui_rect_make(a.x + 1, a.y, 42, 4);
+    const tui_rect tabs = tui_rect_make(a.x + 1, a.y, a.w - 2, 4);
     for (int p = 0; p < 7; p++) {
         int m = 0;
         for (int i = 0; i < LS_UPIN_ROLES; i++) m += group_of(i) == p && s_stage.g[i] >= 0;
         snprintf(v, sizeof(v), "%d/%d", m, part_len(p));
-        sq_key(sf, a, tui_rect_make(s_sq_part.x + p * 6, a.y, 6, 4), GROUP[p], v, GHUE[p], p == cur);
+        sq_slot(sf, tabs, 7, p, &s_sq_part[p], GROUP[p], v, GHUE[p], p == cur);
     }
 
     int y = a.y + 4;
@@ -871,7 +877,7 @@ static void draw_square(tui_surface *sf, tui_rect a)
 
     const int foot = a.y + a.h - 4;
     const uint8_t hue = hue_of(s_sel) & 7;
-    const tui_rect body = tui_rect_make(a.x + 1, y + 1, a.w - 1, foot - y - 1);
+    const tui_rect body = tui_rect_make(a.x + 1, y + 1, a.w - 2, foot - y - 1);
     int np = 0;
     if (s_test_g < 0) {
         s_sq_pin[np++] = (sq_pin_t){ LS_UPIN_NONE, TUI_WHITE, "none" };
@@ -898,27 +904,26 @@ static void draw_square(tui_surface *sf, tui_rect a)
     else if (s_test_g >= 0) { s_sq_grid.cw = 0; sq_test(sf, body); }
     else s_sq_grid = sq_pins(sf, body, s_sq_pin, np, s_stage.g[s_sel], hue, false);
 
-    s_sq_foot[0] = tui_rect_make(a.x + 1, foot, 25, 4);
-    s_sq_foot[1] = tui_rect_make(a.x + 27, foot, a.w - 28, 4);
+    const tui_rect keys = tui_rect_make(a.x + 1, foot, a.w - 2, 4);
     const ls_upin_kind_t k = ls_upin_kind(s_sel);
     if (s_watch) {
-        sq_key(sf, a, s_sq_foot[0], "STOP", "watching", TUI_YELLOW, true);
-        sq_key(sf, a, s_sq_foot[1], "FROM ZERO", "", TUI_CYAN, false);
+        sq_slot(sf, keys, 2, 0, &s_sq_foot[0], "STOP", "watching", TUI_YELLOW, true);
+        sq_slot(sf, keys, 2, 1, &s_sq_foot[1], "FROM ZERO", "", TUI_CYAN, false);
         return;
     }
     if (s_test_g >= 0) {
         const bool bus = k == LS_UPK_SDA || k == LS_UPK_SCL;      /* a scan is over as soon as it ran */
-        sq_key(sf, a, s_sq_foot[0], bus ? "PINS" : "STOP", bus ? "choose again" : "test", bus ? TUI_GREEN : TUI_YELLOW, !bus);
-        if (s_test_out >= 0) sq_key(sf, a, s_sq_foot[1], "FLIP", s_test_out ? "to LOW" : "to HIGH", TUI_CYAN, false);
-        else if (bus) sq_key(sf, a, s_sq_foot[1], "SCAN", "again", TUI_CYAN, false);
-        else if (k == LS_UPK_ADC) sq_key(sf, a, s_sq_foot[1], "SAVE", dirty() ? "changed" : "saved", dirty() ? TUI_GREEN : TUI_WHITE, false);
-        else sq_key(sf, a, s_sq_foot[1], "PULL", PULLS[s_pull], TUI_CYAN, false);
+        sq_slot(sf, keys, 2, 0, &s_sq_foot[0], bus ? "PINS" : "STOP", bus ? "choose again" : "test", bus ? TUI_GREEN : TUI_YELLOW, !bus);
+        if (s_test_out >= 0) sq_slot(sf, keys, 2, 1, &s_sq_foot[1], "FLIP", s_test_out ? "to LOW" : "to HIGH", TUI_CYAN, false);
+        else if (bus) sq_slot(sf, keys, 2, 1, &s_sq_foot[1], "SCAN", "again", TUI_CYAN, false);
+        else if (k == LS_UPK_ADC) sq_slot(sf, keys, 2, 1, &s_sq_foot[1], "SAVE", dirty() ? "changed" : "saved", dirty() ? TUI_GREEN : TUI_WHITE, false);
+        else sq_slot(sf, keys, 2, 1, &s_sq_foot[1], "PULL", PULLS[s_pull], TUI_CYAN, false);
         return;
     }
     if (s_stage.g[s_sel] >= 0) snprintf(t, sizeof(t), "GPIO%d", s_stage.g[s_sel]);
     else snprintf(t, sizeof(t), "no pin yet");
-    sq_key(sf, a, s_sq_foot[0], k == LS_UPK_SDA || k == LS_UPK_SCL ? "SCAN THE BUS" : "TEST", t, s_stage.g[s_sel] >= 0 ? TUI_CYAN : TUI_WHITE, false);
-    sq_key(sf, a, s_sq_foot[1], "SAVE", dirty() ? "changed" : "saved", dirty() ? TUI_GREEN : TUI_WHITE, dirty());
+    sq_slot(sf, keys, 2, 0, &s_sq_foot[0], k == LS_UPK_SDA || k == LS_UPK_SCL ? "SCAN THE BUS" : "TEST", t, s_stage.g[s_sel] >= 0 ? TUI_CYAN : TUI_WHITE, false);
+    sq_slot(sf, keys, 2, 1, &s_sq_foot[1], "SAVE", dirty() ? "changed" : "saved", dirty() ? TUI_GREEN : TUI_WHITE, dirty());
 }
 static void part(int p);
 static void pick(int g);
@@ -931,7 +936,7 @@ static bool sq_touch(int x, int y)
     if (b == 3) { watch_start(); if (s_watch) s_msg[0] = 0; return true; }
     const bool said = s_msg[0];
     s_msg[0] = 0;
-    if (tui_rect_contains(s_sq_part, x, y)) { part((x - s_sq_part.x) / 6); return true; }
+    for (int p = 0; p < 7; p++) if (tui_rect_contains(s_sq_part[p], x, y)) { part(p); return true; }
     const int first = first_of(group_of(s_sel));
     for (int i = 0; i < 4; i++)
         if (tui_rect_contains(s_sq_card[i], x, y)) { if (first + i != s_sel) { test_stop(); s_sel = first + i; } return true; }
@@ -969,7 +974,7 @@ static void draw(tui_surface *sf, tui_rect area)
         tui_rect hit[2];
         sq_tabs(sf, area, (const char *const[2]){"ROLES", "WIRING"}, 2, s_page ? 1 : 0, NULL, hit);
         s_tab_x = hit[1].x;
-        area.y += 2; area.h -= 2;
+        area.y += SQ_TAB_ROWS - 1; area.h -= SQ_TAB_ROWS - 1;
     }
     area.y++; area.h--;
     if (s_page) { ls_scr_pins.draw(sf, area); return; }
@@ -1059,7 +1064,7 @@ static bool key(ls_tk_t k, char ch)
 static bool touch(int col, int row)
 {
 #if WIRING
-    if (ls_tui_is_square() && row >= s_tabs.y && row < s_tabs.y + 3) {
+    if (ls_tui_is_square() && row >= s_tabs.y && row < s_tabs.y + SQ_TAB_ROWS) {
         if ((col >= s_tab_x) != (s_page != 0)) page_flip();
         return true;
     }

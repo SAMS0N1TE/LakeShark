@@ -17,7 +17,7 @@ void fm_rds_glass_line(char *out, int n);
 void fm_rds_station(char *out, int n);
 bool fm_rds_stereo(void);
 bool fm_rds_synced(void);
-extern const ls_opt_ctx_t fm_wfm_options;
+const ls_opt_ctx_t *fm_wfm_settings(void);
 
 #ifdef __cplusplus
 }

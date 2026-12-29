@@ -132,3 +132,25 @@ LS_CASE(saved_gains_on_the_rtl_scale_reach_the_hackrf_twice_as_high)
     }
     LS_EQ_INT(ls_hackrf_gain_from_setting(320), 640);   /* cell_iq's HackRF capture */
 }
+
+#include "hackrf_gain.h"
+LS_CASE(hackrf_tray_reports_unique_stages_and_follows_samples)
+{
+    int steps[64], l, v, quiet = 0, prev = -1;
+    bool amp;
+    int n = ls_hackrf_steps(0,-1,-1,steps,64);
+    LS_CHECK(n > 50 && n < 64);
+    for (int i=0; i<n; i++) {
+        int db = ls_hackrf_split(0,-1,-1,ls_hackrf_gain_from_setting(steps[i]),&l,&v,&amp);
+        LS_CHECK(db > prev && l % 80 == 0 && v % 20 == 0);
+        LS_EQ_INT(db,l+v+(amp ? 110 : 0));
+        prev = db;
+    }
+    LS_EQ_INT(prev,1130);
+    LS_EQ_INT(ls_hackrf_steps(1,16,24,steps,64),1);
+    LS_EQ_INT(ls_hackrf_auto_step(480,100,&quiet),420);
+    LS_EQ_INT(ls_hackrf_auto_step(420,10,&quiet),420);
+    LS_EQ_INT(ls_hackrf_auto_step(420,10,&quiet),420);
+    LS_EQ_INT(ls_hackrf_auto_step(420,10,&quiet),440);
+    LS_EQ_INT(ls_hackrf_auto_step(20,90,&quiet),0);
+}

@@ -13,4 +13,13 @@ endif()
 set(EXTRA_COMPONENT_DIRS "${FLASHER_SOURCE}")
 set(COMPONENTS main)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# The ROM tools share a project name. Make the app descriptor say which
+# one is about to run, even in a source archive without Git metadata.
+if(C6_PROOF AND C6_RECOVER)
+    message(FATAL_ERROR "Proof and recovery are separate applications")
+elseif(C6_PROOF)
+    set(PROJECT_VER "1.0-read-only")
+elseif(C6_RECOVER)
+    set(PROJECT_VER "1.0-restore-app")
+endif()
 project(c6_setup)

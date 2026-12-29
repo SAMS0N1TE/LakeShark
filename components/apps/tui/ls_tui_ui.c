@@ -1,9 +1,11 @@
 /* See ls_tui_ui.h for why buttons are blocks of cells. */
 #include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_tui_ui.h"
+#include "ls_key_face.h"
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "ls_icons.h"
 #include "ls_i18n.h"
@@ -136,6 +138,7 @@ static bool fit_label(char *dst, size_t cap, const char *src, int w)
     snprintf(dst, cap, "%s", src ? src : "");
     int n = (int)strlen(dst);
     if (n <= w) return false;
+    if (w>=5 && !strcmp(dst,"SPECTRUM")) { strcpy(dst,"SPECT"); return false; }
     int head = 0;
     while (dst[head] && dst[head] != '-' && dst[head] != ' ' && dst[head] != '/') head++;
     if (head >= 3 && head < n && head <= w) { dst[head] = 0; return false; }
@@ -641,6 +644,8 @@ void ls_slider1_draw(tui_surface *sf, tui_rect r, const char *label,
 #if LS_HAS_SLIDES
 static bool s_deck_on;
 static int s_deck_n;
+static int s_label_n;
+EXT_RAM_BSS_ATTR static char s_visible_label[LS_DECK_MAX][sizeof(((ls_deck_key_t *)0)->label)];
 static uint32_t s_deck_hits;      /* keys an app has looked up from the sheet */
 uint32_t ls_btn_deck_hits(void) { return s_deck_hits; }
 EXT_RAM_BSS_ATTR static ls_deck_key_t s_deck[LS_DECK_MAX];
@@ -656,9 +661,27 @@ bool ls_tui_is_square(void) { return s_deck_on && !ls_tui_compact(); }
 #endif
 int ls_btn_deck_count(void) { return s_deck_n; }
 const ls_deck_key_t *ls_btn_deck_at(int i) { return i >= 0 && i < s_deck_n ? &s_deck[i] : NULL; }
+
+void ls_btn_note_visible(const char *label)
+{
+    if (label && *label && s_label_n < LS_DECK_MAX) {
+        char *dst = s_visible_label[s_label_n++];
+        const size_t n = strnlen(label, sizeof(s_visible_label[0]) - 1);
+        memcpy(dst, label, n);
+        dst[n] = 0;
+    }
+}
+
+bool ls_btn_label_visible(const char *label, size_t n)
+{
+    if (!n) return false;
+    for (int i = 0; i < s_label_n; i++)
+        if (strlen(s_visible_label[i]) == n && !strncasecmp(s_visible_label[i], label, n)) return true;
+    return false;
+}
 /* A deck with no rows: its keys are kept here, and their hits lie on rows no
    screen has, so the app's own touch() answers for them unchanged. */
-static void deck_take(const ls_btn_t *btn, int n, int slot, const uint8_t *hues)
+static void deck_take(const ls_btn_t *btn, int n, int slot, const uint8_t *hues, int first)
 {
     for (int i = 0; i < n && i < MAX_HITS; i++) {
         const int row = LS_DECK_ROW + slot * MAX_HITS + i;
@@ -666,7 +689,7 @@ static void deck_take(const ls_btn_t *btn, int n, int slot, const uint8_t *hues)
         s_btn_keys[slot][i] = btn[i].key;
         s_btn_hit[slot][i] = (hit_t){0, (int16_t)row, 0, (int16_t)row};
         s_btn_n[slot] = i + 1;
-        if (s_deck_n >= LS_DECK_MAX) continue;
+        if (i < first || s_deck_n >= LS_DECK_MAX) continue;
         ls_deck_key_t *k = &s_deck[s_deck_n++];
         snprintf(k->label, sizeof(k->label), "%s", btn[i].label ? btn[i].label : "");
         snprintf(k->value, sizeof(k->value), "%s", btn[i].value ? btn[i].value : "");
@@ -677,94 +700,102 @@ static void deck_take(const ls_btn_t *btn, int n, int slot, const uint8_t *hues)
         k->row = (int16_t)row;
     }
 }
+#else
+/* Shared views keep their buttons on screen when there is no sheet. */
+bool ls_btn_deck_on(void) { return false; }
 #endif
 
+static bool s_grid_fit;
 #if LS_HAS_SLIDES
-/* A store app's keys on the square glass: one row. More than four and the
-   fourth is MORE, the bottom sheet, which has them all either way. */
+/* The first four keys fit on the square glass. The rest are on the sheet. */
 #define SQ_KEYS 4
 static hit_t s_sq_hit[SQ_KEYS];
 static int s_sq_n, s_sq_slot;
-static bool s_sq_more;
 void ls_btn_bar_square(tui_surface *sf, tui_rect r, const ls_btn_t *btn, int n, int focus, int slot)
 {
     ls_btn_t tr_copy[TR_BTN_MAX];
     btn = tr_buttons(btn, n, tr_copy);
     if (slot < 0 || slot >= BTN_SLOTS || n < 1) return;
-    deck_take(btn, n, slot, NULL);
     s_sq_slot = slot;
-    s_sq_more = n > SQ_KEYS;
-    s_sq_n = s_sq_more ? SQ_KEYS : n;
+    s_sq_n = 0;
     static const uint8_t HUE[SQ_KEYS] = {TUI_CYAN, TUI_YELLOW, TUI_MAGENTA, TUI_BLUE};
-    const ls_btn_t more = {"MORE", NULL, 0, false, false, false};
-    const ls_btn_t *k[SQ_KEYS];
-    int w[SQ_KEYS], sum = 0;
+    s_sq_n = n < SQ_KEYS ? n : SQ_KEYS;
+    deck_take(btn, n, slot, NULL, s_sq_n);
     for (int i = 0; i < s_sq_n; i++) {
-        k[i] = s_sq_more && i == SQ_KEYS - 1 ? &more : &btn[i];
-        const int a = k[i]->label ? (int)strlen(k[i]->label) : 0, b = k[i]->value ? (int)strlen(k[i]->value) : 0;
-        sum += w[i] = (a > b ? a : b) + 3;
+        const tui_rect b = ls_key_slot(r, s_sq_n, i);
+        const ls_btn_t *k = btn + i;
+        ls_btn_note_visible(k->label);
+        const bool on = !k->dim && (k->on || focus == i);
+        const uint8_t hue = k->dim ? LS_FAINT_FG : (k->on ? TUI_GREEN : HUE[i]) | TUI_BRIGHT;
+        char label[48], value[48];
+        const int split = ls_key_split(r.w, s_sq_n, i);
+        const int room = ls_key_room(b,split);
+        fit_label(label, sizeof(label), k->label, room - !!k->badge);
+        if (k->badge && strlen(label) + 1 < sizeof(label)) strcat(label, "*");
+        fit_label(value, sizeof(value), k->value, room);
+        ls_key_paint(sf, b, label, value, hue, on, "app", split);
+        s_sq_hit[i] = (hit_t){(int16_t)b.x, (int16_t)b.y, (int16_t)(b.x + b.w - 1), (int16_t)(b.y + b.h - 1)};
     }
-    while (sum > r.w + 1) { int m = 0; for (int i = 1; i < s_sq_n; i++) if (w[i] > w[m]) m = i; w[m]--; sum--; }
-    for (int i = 0; sum < r.w + 1; i = (i + 1) % s_sq_n, sum++) w[i]++;
-    int x = r.x;
-    for (int i = 0; i < s_sq_n; i++) {
-        const tui_rect b = tui_rect_make(x, r.y, w[i] - 1, r.h);
-        const bool dim = k[i]->dim, on = k[i]->on || (focus >= 0 && i == focus);
-        const uint8_t hue = TUI_ATTR(dim ? LS_FAINT_FG : (k[i]->on ? TUI_GREEN : HUE[i]) | TUI_BRIGHT, TUI_BLACK);
-        const char *v = k[i]->value && k[i]->value[0] && r.h > 3 ? k[i]->value : NULL;
-        const int y = r.y + (r.h - (v ? 2 : 1)) / 2;
-        tui_fill(sf, b, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
-        ls_rframe(sf, b, b, on && !dim ? '=' : '-', hue);
-        for (int line = 0; line < (v ? 2 : 1); line++) {
-            char t[48];
-            fit_label(t, sizeof(t), line ? v : k[i]->label ? k[i]->label : "", b.w - 2);
-            tui_put_str(sf, b, b.x + (b.w - (int)strlen(t)) / 2, y + line, t,
-                        dim ? TUI_ATTR(LS_DIM_FG, TUI_BLACK) : line ? hue : TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-        }
-        if (k[i]->badge) tui_put_char(sf, b, b.x + b.w - 2, r.y + 1, '*', TUI_ATTR(TUI_MAGENTA | TUI_BRIGHT, TUI_BLACK));
-        s_sq_hit[i] = (hit_t){(int16_t)(b.x - (i > 0)), (int16_t)b.y, (int16_t)(b.x + b.w - 1), (int16_t)(b.y + b.h - 1)};
-        x += w[i];
-    }
-}
-/* MORE was tapped: the bottom sheet is wanted. */
-bool ls_btn_square_more(int col, int row)
-{
-    return s_sq_n && s_sq_more && hit_find(&s_sq_hit[SQ_KEYS - 1], 1, col, row) == 0;
 }
 static int sq_find(int col, int row, int slot)
 {
     if (!s_sq_n || slot != s_sq_slot || row >= LS_DECK_ROW) return -1;
-    return hit_find(s_sq_hit, s_sq_more ? SQ_KEYS - 1 : s_sq_n, col, row);
+    return hit_find(s_sq_hit, s_sq_n, col, row);
+}
+
+static char key_fold(char ch) { return ch >= 'A' && ch <= 'Z' ? (char)(ch + 'a' - 'A') : ch; }
+
+bool ls_btn_key_visible(char ch)
+{
+    if (!ch) return false;
+    ch = key_fold(ch);
+    for (int slot = 0; slot < BTN_SLOTS; slot++) {
+        for (int i = 0; i < s_btn_n[slot]; i++) {
+            if (key_fold(s_btn_keys[slot][i]) != ch) continue;
+            if (s_btn_hit[slot][i].y0 < LS_DECK_ROW || (slot == s_sq_slot && i < s_sq_n)) return true;
+        }
+    }
+    return false;
 }
 #endif
 
 static int s_force_rows;
+static bool s_app_row;
 /* A key grid lays its rows out full width and fits the corners after (grid_fit_corners). */
-static bool s_grid_fit;
 static const uint8_t *s_btn_hues;
+enum { BTN_RAISED = 1, BTN_RADIO = 2 };
 #if defined(ESP_PLATFORM) && defined(CONFIG_COMPILER_OPTIMIZATION_SIZE)
 /* Key layout is independent of the hot cell and glyph rendering paths. */
 __attribute__((optimize("Os")))
 #endif
 static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n,
-                        int focus, int slot, bool raised, bool stretch, bool single_row)
+                        int focus, int slot, unsigned style, bool stretch, bool single_row)
 {
     ls_btn_t tr_copy[TR_BTN_MAX];
     btn = tr_buttons(btn, n, tr_copy);
     if (slot < 0 || slot >= BTN_SLOTS) slot = 0;
     hit_clear(s_btn_hit[slot], &s_btn_n[slot]);
 #if LS_HAS_SLIDES
-    if (s_deck_on && bar.h < 1 && n > 0) { deck_take(btn, n, slot, s_btn_hues); return; }
+    if (bar.h == 0 && n > 0) { deck_take(btn, n, slot, s_btn_hues, 0); return; }
 #endif
     if (!sf || n <= 0 || bar.w < 6 || bar.h < 1) return;
     if (ls_tui_compact()) { compact_bar(sf, bar, btn, n, focus, slot); return; }
     const bool key_hints = ls_tui_keyboard_mode();
+    const bool raised = style & BTN_RAISED;
+#if defined(ESP_PLATFORM) && !defined(CONFIG_LS_BOARD_T_DISPLAY_P4)
+    const bool radio = false;
+#else
+    const bool radio = (style & BTN_RADIO) && !ls_tui_is_square();
+#endif
 
     /* Rows follow the height the caller gave us, columns follow from that.
        Portrait passes two or four rows and gets fat targets without this
        file knowing which orientation it is in. */
     int per_row = n;
-    int corner = ls_tui_corner_pad(bar.y);
+    /* The title keeps the upper arc clear. A tall key's first text
+       line is one row below its top rule. Keep both rows on that grid. */
+    const int first_text = bar.y + (bar.h >= 4 && !key_hints);
+    int corner = ls_tui_corner_pad(first_text);
     int bottom_corner = ls_tui_corner_pad(bar.y + bar.h - 1);
     if (bottom_corner > corner) corner = bottom_corner;
     if (corner > 0 && !stretch) {
@@ -780,6 +811,7 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
         rows++;
         per_row = (n + rows - 1) / rows;
     }
+    if (s_app_row && rows*4>bar.h && bar.w/n>=7) rows=1;
     if (s_force_rows > 0) rows = s_force_rows;
     if (rows > bar.h) rows = bar.h;
     if (rows < 1) rows = 1;
@@ -804,8 +836,11 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
            The bottom row must not shrink every row above it. */
         int row_x=bar.x,row_w=bar.w;
         if(stretch) {
-            int pad=s_grid_fit?0:ls_tui_corner_pad(bar.y+r*row_h);
-            int end_pad=s_grid_fit?0:ls_tui_corner_pad(bar.y+(r+1)*row_h-1);
+            /* Inset a whole key row together. Cutting the last cells
+               off the face leaves its lettering off centre. */
+            const bool stepped=s_grid_fit && (key_hints || row_h<3);
+            int pad=stepped?0:ls_tui_corner_pad(first_text+r*row_h);
+            int end_pad=stepped?0:ls_tui_corner_pad(bar.y+(r+1)*row_h-1);
             if(end_pad>pad)pad=end_pad;
             int right=bar.x+bar.w,cols=tui_surface_rect(sf).w;
             if(row_x<pad)row_x=pad;
@@ -838,10 +873,27 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
         }
         int xoff = 0, used = 0;
         for (int k = 0; k < count && k < MAX_HITS; k++) { if (k < c) xoff += cw[k]; used += cw[k]; }
-        const int x0 = row_x + (row_w - (used - 1)) / 2 + xoff;
+        /* The same row can contain actions, readings and badges. Assign
+           their slots together before fitting the individual captions. */
+        const bool panel = row_h >= 4 && !key_hints;
+        /* QUICK also carries single actions, user grids and menus. Only
+           redistribute a complete navigation strip that fits at equal widths. */
+        bool tabs = ((slot==LS_BTN_SLOT_QUICK && (rows==1 || (s_grid_fit && row_h>=4))) ||
+                     ((slot==LS_BTN_SLOT_SCREEN || slot==LS_BTN_SLOT_WATERFALL) && s_grid_fit)) &&
+                    count>=2 && row_h>=3 && !key_hints && (!s_btn_hues || (s_grid_fit && row_h>=4));
+        for (int k=0; tabs && k<count; k++) {
+            const int capacity=ls_key_slot(tui_rect_make(row_x,0,row_w,row_h),count,k).w;
+            tabs = !btn[first+k].badge && button_want(&btn[first+k],row_h)<=capacity+2;
+        }
+        tabs |= panel || (row_h==3 && !key_hints);
+        const tui_rect tile = ls_key_slot(tui_rect_make(row_x, bar.y+r*row_h,row_w,row_h),count,c);
+        const int x0 = tabs ? tile.x : row_x + (row_w - (used - 1)) / 2 + xoff;
         const int y0 = bar.y + r * row_h;
-        const int w = c < MAX_HITS ? cw[c] : cell_w;
+        const int w = tabs ? tile.w+1 : c < MAX_HITS ? cw[c] : cell_w;
         const int h = row_h;
+#if LS_HAS_SLIDES
+        ls_btn_note_visible(btn[i].label);
+#endif
 
         /* A dithered field and a border, not a slab of colour. */
 
@@ -881,6 +933,32 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
                            : TUI_ATTR(btn[i].dim ? LS_DIM_FG : (TUI_WHITE | TUI_BRIGHT), TUI_BLACK);
 
         tui_rect box = tui_rect_make(x0, y0, w - 1, h);
+        if (panel && box.w >= 4) {
+            const int split=ls_key_split(row_w,count,c);
+            char label[48], value[48];
+            fit_label(label, sizeof(label), btn[i].label, ls_key_room(box,split) - !!btn[i].badge);
+            if (btn[i].badge && strlen(label) + 1 < sizeof(label)) strcat(label, "*");
+            fit_label(value, sizeof(value), btn[i].value, ls_key_room(box,split));
+            ls_key_paint_frame(sf, box, label, value, hue, lit && !btn[i].dim && !radio,
+                               corner ? "corner" : "app", split, radio);
+            goto record_hit;
+        }
+        if (tabs && box.w>=4) {
+            const int split=ls_key_split(row_w,count,c);
+            const int room=ls_key_room(box,split)-!!btn[i].badge;
+            char word[48];
+            fit_label(word,sizeof(word),btn[i].label,room);
+            const int nlabel=(int)strlen(word);
+            if (btn[i].value && *btn[i].value && nlabel+1<room && (size_t)nlabel+2<sizeof(word)) {
+                word[nlabel]=' ';
+                fit_label(word+nlabel+1,sizeof(word)-nlabel-1,btn[i].value,room-nlabel-1);
+            }
+            if (btn[i].badge && strlen(word)+1<sizeof(word)) strcat(word,"*");
+            ls_key_paint_frame(sf,box,word,NULL,hue,lit && !btn[i].dim && !radio,
+                               corner ? "corner" : slot==LS_BTN_SLOT_SCREEN ? "card" : "page",
+                               split,radio);
+            goto record_hit;
+        }
         if (plain) tui_fill(sf, box, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
         else ls_fill_dither(sf, box, density, hue);
         const bool tall = raised && h >= 5 && box.w >= 5;
@@ -960,7 +1038,8 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
             if (vx + vw < box.x + box.w - 1)
                 tui_put_char(sf, box, vx + vw, ly + 1, ' ', vattr);
             tui_put_str(sf, box, vx, ly + 1, vc, vattr);
-        }
+            ls_layout_key("row", box, lx, ly, lw, vx, vw);
+        } else ls_layout_key(corner ? "corner" : "row", box, lx, ly, lw, 0, 0);
 
         if (tall) {
             const uint8_t edge = TUI_ATTR(hue, TUI_BLACK);
@@ -990,6 +1069,7 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
                 if (dx + 1 <= box.x + box.w - 2) tui_put_char(sf, box, dx + 1, ly, ' ', face);
             }
         }
+record_hit:
         s_btn_enabled[slot][s_btn_n[slot]] = !btn[i].dim;
         s_btn_keys[slot][s_btn_n[slot]] = btn[i].key;
         hit_t *hit = &s_btn_hit[slot][s_btn_n[slot]];
@@ -1031,18 +1111,17 @@ bool ls_btn_compact_fits(tui_rect bar, const ls_btn_t *btn, int n)
     const int corner = ls_tui_corner_pad(bar.y);
     const int w = bar.w - 2 * corner;
     if (w < 6) return false;
-    /* Words borrow columns from buttons with room to spare, so the question
-       is whether the row as a whole has them: each button wants its lettering
-       plus a frame and a gap, and never gives up below six columns. */
-    int total = 0;
+    int ch = 0;
+    ls_tui_geometry(NULL, NULL, NULL, &ch);
+    if (ch && 3 * ch - 8 < (ls_tui_is_square() ? 48 : 44)) return false;
+    bar.w = w;
     for (int i = 0; i < n; i++) {
         const char *lab = btn[i].label ? btn[i].label : "";
         int want = (int)strlen(lab);
         if (btn[i].value) want += 1 + (int)strlen(btn[i].value);
-        want += 3;
-        total += want > 6 ? want : 6;
+        want += !!btn[i].badge;
+        if (want > ls_key_room(ls_key_slot(bar,n,i),ls_key_split(w,n,i))) return false;
     }
-    if (total > w) return false;
     return true;
 }
 
@@ -1051,6 +1130,7 @@ int ls_btn_bar_height(int rows)
 #if LS_HAS_SLIDES
     if (s_deck_on) return 0;
 #endif
+    if (rows == 3 && !ls_tui_compact() && !ls_tui_keyboard_mode()) return 4;
     return rows;
 }
 
@@ -1069,7 +1149,10 @@ int ls_btn_raised_height_shown(tui_rect area, int n)
     if (n < 1 || area.w < 1 || area.h < 1) return 0;
     /* One-row keys average about twelve columns with their gap. */
     if (ls_tui_compact()) return area.w >= n * 12 || area.h < 8 ? 1 : 2;
-    int columns = area.w / 10;
+    /* Reserve the same corner insets that the painter has to use.
+       Otherwise five keys fit on paper and wrap into two 43 px rows. */
+    const int inset = ls_tui_corner_pad(area.y + area.h - 1);
+    int columns = (area.w - 2 * inset) / 10;
     if (columns < 1) columns = 1;
     const int rows = (n + columns - 1) / columns;
     /* Landscape without a keyboard is driven by thumbs alone, so its keys
@@ -1077,6 +1160,7 @@ int ls_btn_raised_height_shown(tui_rect area, int n)
     const bool wide = area.w > area.h * 2;
     int height = wide ? (!ls_tui_keyboard_mode() && area.h >= 20 ? 4 : 3)
                       : area.h >= 48 ? 7 : 5;
+    if (rows > 1 && height > 4) height = 4;
     if (height * rows > area.h / 3) height = area.h / (3 * rows);
     if (height < 1) height = 1;
     return height * rows < area.h ? height * rows : area.h;
@@ -1124,6 +1208,7 @@ static void grid_fit_corners(tui_surface *sf, tui_rect bar, int slot)
         for (int i = 0; i < s_btn_n[slot]; i++) {
             const hit_t *r = &s_btn_hit[slot][i];
             if (y < r->y0 || y > r->y1) continue;
+            if (r->x0>=0 && r->x0<sf->w && (row[r->x0].face&TUI_FACE)) continue;
             if (r->x0 < p && p < r->x1 - 2) {
                 row[p] = row[r->x0 < 0 ? 0 : r->x0];
                 for (int x = r->x0 < 0 ? 0 : r->x0; x < p; x++) row[x] = blank;
@@ -1137,23 +1222,49 @@ static void grid_fit_corners(tui_surface *sf, tui_rect bar, int slot)
     }
 }
 
-void ls_btn_bar_grid_slot(tui_surface *sf,tui_rect bar,const ls_btn_t *btn,int n,int focus,int slot,int rows,
-                          const uint8_t *hues)
+static void button_grid(tui_surface *sf,tui_rect bar,const ls_btn_t *btn,int n,int focus,int slot,int rows,
+                         const uint8_t *hues, unsigned style)
 {
 #if LS_HAS_SLIDES
     if (ls_tui_is_square() && bar.h > 0 && n > 0) {
+        s_grid_fit=true;
         ls_btn_bar_square(sf, tui_rect_make(bar.x + 1, bar.y, bar.w - 2, bar.h), btn, n, focus, slot);
+        s_grid_fit=false;
         return;
     }
 #endif
     s_force_rows=rows;
     s_btn_hues=hues;
     s_grid_fit=true;
-    button_bar(sf,bar,btn,n,focus,slot,true,true,false);
+    button_bar(sf,bar,btn,n,focus,slot,style,true,false);
     s_grid_fit=false;
     s_btn_hues=NULL;
     s_force_rows=0;
     grid_fit_corners(sf,bar,slot);
+}
+
+void ls_btn_bar_grid_slot(tui_surface *sf,tui_rect bar,const ls_btn_t *btn,int n,int focus,int slot,int rows,
+                          const uint8_t *hues)
+{
+    button_grid(sf,bar,btn,n,focus,slot,rows,hues,BTN_RAISED);
+}
+
+void ls_btn_bar_radio(tui_surface *sf,tui_rect bar,const ls_btn_t *btn,int n,int focus,int slot,
+                      ls_btn_radio_layout_t layout,int rows,const uint8_t *hues)
+{
+    if (rows > 0 || (layout==LS_BTN_RADIO_RAISED && slot==LS_BTN_SLOT_WATERFALL &&
+                     bar.h>=4 && !ls_tui_compact() && !ls_tui_is_square())) {
+        if (!rows) rows=bar.w<10*n && bar.h>=8 ? 2 : 1;
+        button_grid(sf,bar,btn,n,focus,slot,rows,hues,BTN_RAISED|BTN_RADIO);
+        return;
+    }
+    s_btn_hues=hues;
+    s_app_row=layout==LS_BTN_RADIO_APP;
+    unsigned style=BTN_RADIO;
+    if (layout!=LS_BTN_RADIO_BAR) style|=BTN_RAISED;
+    button_bar(sf,bar,btn,n,focus,slot,style,layout==LS_BTN_RADIO_TRANSPORT,false);
+    s_app_row=false;
+    s_btn_hues=NULL;
 }
 
 void ls_btn_bar_transport(tui_surface *sf,tui_rect bar,const ls_btn_t *btn,int n,int focus)
@@ -1169,7 +1280,20 @@ void ls_btn_bar_transport_slot(tui_surface *sf,tui_rect bar,const ls_btn_t *btn,
 void ls_btn_bar_raised_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn,
                             int n, int focus, int slot)
 {
+    if (slot==LS_BTN_SLOT_WATERFALL && bar.h>=4 && !ls_tui_compact() && !ls_tui_is_square()) {
+        int rows=bar.w<10*n && bar.h>=8 ? 2 : 1;
+        ls_btn_bar_grid_slot(sf,bar,btn,n,focus,slot,rows,NULL);
+        return;
+    }
     button_bar(sf, bar, btn, n, focus, slot, true, false, false);
+}
+
+void ls_btn_bar_app_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn,
+                          int n, int focus, int slot)
+{
+    s_app_row = true;
+    button_bar(sf, bar, btn, n, focus, slot, true, false, false);
+    s_app_row = false;
 }
 
 void ls_btn_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n,
@@ -1242,11 +1366,54 @@ int ls_btn_shortcut(char ch, int slot)
     return -1;
 }
 
+#ifdef LSSIM_AIR
+#include <stdlib.h>
+void ls_layout_overflow(const char *kind, const char *name, const char *value, int capacity)
+{
+    if (getenv("LSSIM_LAYOUT"))
+        printf("layout-overflow %s %d\t%s\t%s\n",kind,capacity,name,value);
+}
+
+void ls_layout_split(const char *kind, tui_rect r, int x, int y, int n, int x2, int n2,int split)
+{
+    if (!getenv("LSSIM_LAYOUT")) return;
+    int cw, ch, ox, oy;
+    ls_tui_geometry(NULL, NULL, &cw, &ch);
+    ls_tui_inset(&ox, &oy);
+    const bool face = strcmp(kind,"row");
+    const int dy = face && (r.h-1-!!n2)%2 ? ch/2 : 0;
+    int left=ox+r.x*cw+(split&15);
+    int width=r.w*cw-(split&15)-(split>>4);
+    printf("layout-key {\"kind\":\"%s\",\"box\":[%d,%d,%d,%d],\"labels\":[[%d,%d,%d,%d]",
+           kind,left,oy+r.y*ch+4*face,width,r.h*ch-8*face,
+           face ? left+(width-n*cw)/2 : ox+x*cw,oy+y*ch+dy,n*cw,ch);
+    if (n2) printf(",[%d,%d,%d,%d]",face ? left+(width-n2*cw)/2 : ox+x2*cw,oy+(y+1)*ch+dy,n2*cw,ch);
+    if (!strcmp(kind,"setting") || !strcmp(kind,"widget")) printf("],\"hit_height\":%d}\n",r.h*ch);
+    else puts("]}");
+}
+void ls_layout_key(const char *kind, tui_rect r, int x, int y, int n, int x2, int n2)
+{
+    ls_layout_split(kind,r,x,y,n,x2,n2,0);
+}
+#endif
+
 void ls_btn_clear_hits(void)
 {
+#ifdef LSSIM_AIR
+    if (getenv("LSSIM_LAYOUT")) {
+        int cw, ch, ox, oy;
+        ls_tui_geometry(NULL, NULL, &cw, &ch);
+        ls_tui_inset(&ox, &oy);
+        printf("layout-frame %d,%d,%d,%d\n", ox, oy, cw, ch);
+        tui_rect hole;
+        if (ls_tui_cutout(&hole))
+            printf("layout-hole %d,%d,%d,%d\n",ox+hole.x*cw,oy+hole.y*ch,hole.w*cw,hole.h*ch);
+    }
+#endif
 #if LS_HAS_SLIDES
     s_deck_n = 0;
     s_sq_n = 0;
+    s_label_n = 0;
 #endif
     memset(s_btn_n,0,sizeof(s_btn_n));
 }
@@ -1352,7 +1519,8 @@ void ls_tile_grid(tui_surface *sf, tui_rect area, const ls_tile_t *tile,
     /* the air after the last one may lie beyond the edge of a square glass */
     int tw = (area.w + (ls_tui_is_square() ? 1 : 0)) / cols;
     int th = area.h / rows;
-    if (th == LS_ICON_ROWS + 3 && (area.h + 1) / rows > th) th++;
+    if ((th == LS_ICON_ROWS + 3 || (ls_tui_is_square() && th == LS_ICON_ROWS + 4)) &&
+        (area.h + 1) / rows > th) th++;
     if (th > TILE_MAX_H) th = TILE_MAX_H;
     if (th < 4) {
 
@@ -1692,22 +1860,37 @@ tui_rect ls_kv_col(tui_surface *sf, tui_rect r, int row, const char *label,
     return in;
 }
 
+static void meter_ascii(tui_surface *sf, tui_rect clip, int x, int y, int w,
+                        int lit, bool pointer, uint8_t hue)
+{
+    if (w < 3) return;
+    const int span = w - 2;
+    const uint8_t ink = TUI_ATTR(hue, TUI_BLACK);
+    tui_put_char(sf, clip, x, y, '[', ink);
+    for (int i = 0; i < span; ++i) {
+        bool tick = i == span/4 || i == span/2 || i == span*3/4;
+        char ch = i < lit ? (tick ? '|' : '=') : (tick ? '+' : '-');
+        if (i == lit-1 && (lit < span || pointer)) ch = '>';
+        tui_put_char(sf, clip, x+1+i, y, ch, i < lit ? ink : LS_ATTR_FAINT);
+    }
+    tui_put_char(sf, clip, x+w-1, y, ']', ink);
+}
+
 void ls_meter_ascii(tui_surface *sf, tui_rect clip, int x, int y, int w,
                     float fraction, uint8_t hue)
 {
     if (w < 3) return;
     if (!(fraction > 0)) fraction = 0;
     if (fraction > 1) fraction = 1;
-    const int span = w - 2, lit = (int)(fraction * span);
-    const uint8_t ink = TUI_ATTR(hue, TUI_BLACK);
-    tui_put_char(sf, clip, x, y, '[', ink);
-    for (int i = 0; i < span; ++i) {
-        bool tick = i == span/4 || i == span/2 || i == span*3/4;
-        char ch = i < lit ? (tick ? '|' : '=') : (tick ? '+' : '-');
-        if (i == lit-1 && lit < span) ch = '>';
-        tui_put_char(sf, clip, x+1+i, y, ch, i < lit ? ink : LS_ATTR_FAINT);
-    }
-    tui_put_char(sf, clip, x+w-1, y, ']', ink);
+    meter_ascii(sf, clip, x, y, w, (int)(fraction * (w - 2)), false, hue);
+}
+
+void ls_meter_steps(tui_surface *sf, tui_rect clip, int x, int y, int w,
+                    int index, int count, uint8_t hue)
+{
+    if (w < 3) return;
+    const int lit = count > 1 && index >= 0 && index < count ? 1 + index * (w - 3) / (count - 1) : 0;
+    meter_ascii(sf, clip, x, y, w, lit, true, hue);
 }
 
 void ls_bar(tui_surface *sf, tui_rect r, int row, int x, int w, float v)

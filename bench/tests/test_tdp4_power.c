@@ -5,6 +5,8 @@
 #include "ls_xl9535.h"
 #include "ls_board.h"
 #include "freertos/task.h"
+#include "esp_system.h"
+#include "../../main/ls_sdio_boot.h"
 #include <stdbool.h>
 
 /* No IQ stream on the host: the power path never sees one running. */
@@ -13,6 +15,10 @@ bool lr20xx_stream_source2_active(void) { return false; }
 static bool levels[16], outputs[16], ready;
 static unsigned low_delay, high_delay;
 static esp_err_t init_result;
+static unsigned c6_pulses, restarts;
+static esp_reset_reason_t reason;
+esp_reset_reason_t esp_reset_reason(void) { return reason; }
+void esp_restart(void) { restarts++; }
 /* Settings > GPS as stored, read before settings_init(). */
 static bool gps_on = true;
 bool settings_peek_gps_on(void) { return gps_on; }
@@ -64,7 +70,12 @@ esp_err_t ls_xl9535_set(int pin, bool high)
 esp_err_t ls_xl9535_set_dir(int pin, bool output)
 { outputs[pin] = output; return ESP_OK; }
 esp_err_t ls_xl9535_out(int pin, bool high)
-{ levels[pin] = high; outputs[pin] = true; return ESP_OK; }
+{
+    if (pin == LS_BOARD_XL_C6_EN && !high) c6_pulses++;
+    levels[pin] = high;
+    outputs[pin] = true;
+    return ESP_OK;
+}
 esp_err_t ls_xl9535_get(int pin, bool *high)
 { *high = levels[pin]; return ESP_OK; }
 void vTaskDelay(TickType_t ticks)
@@ -97,6 +108,50 @@ LS_CASE(boot_enables_active_low_rails_and_releases_resets)
                  "boot drove IO5 - that is the Ethernet PHY reset");
     LS_CHECK(low_delay >= pdMS_TO_TICKS(30));
     LS_CHECK(high_delay >= pdMS_TO_TICKS(100));
+}
+
+LS_CASE(trial_rejoin_spares_c6_only_on_the_next_software_restart)
+{
+    init_result = ESP_OK;
+    c6_pulses = restarts = 0;
+    ls_board_hw_c6_restart_host();
+    LS_EQ_INT(restarts, 1);
+    reason = ESP_RST_SW;
+    LS_EQ_INT(ls_board_hw_early_init(), ESP_OK);
+    LS_CHECK(ls_board_hw_c6_rejoining());
+    LS_EQ_INT(c6_pulses, 0);
+    LS_CHECK(!outputs[12] && levels[12]);
+    LS_EQ_INT(ls_board_hw_early_init(), ESP_OK);
+    LS_CHECK(!ls_board_hw_c6_rejoining());
+    LS_EQ_INT(c6_pulses, 1);
+    ls_board_hw_c6_restart_host();
+    reason = ESP_RST_POWERON;
+    LS_EQ_INT(ls_board_hw_early_init(), ESP_OK);
+    LS_CHECK(!ls_board_hw_c6_rejoining());
+    LS_EQ_INT(c6_pulses, 2);
+}
+
+LS_CASE(sdio_watchdog_retries_a_rejoin_once_with_c6_reset)
+{
+    init_result = ESP_OK;
+    c6_pulses = 0;
+    ls_board_hw_c6_restart_host();
+    reason = ESP_RST_SW;
+    LS_EQ_INT(ls_board_hw_early_init(), ESP_OK);
+    const unsigned first = boot_sdio_c6_stage(ls_board_hw_c6_rejoining());
+    LS_EQ_INT(first, BOOT_C6_REJOIN);
+    LS_EQ_INT(c6_pulses, 0);
+    LS_EQ_INT(boot_sdio_skip((first << 4) | BOOT_CARD), BOOT_CARD);
+
+    reason = ESP_RST_WDT;
+    LS_EQ_INT(ls_board_hw_early_init(), ESP_OK);
+    const unsigned retry = boot_sdio_c6_stage(ls_board_hw_c6_rejoining());
+    LS_EQ_INT(retry, BOOT_C6);
+    LS_EQ_INT(c6_pulses, 1);
+    LS_EQ_INT(boot_sdio_skip(retry << 4), BOOT_C6);
+    LS_EQ_INT(boot_sdio_skip((retry << 4) | BOOT_CARD), BOOT_CARD | BOOT_C6);
+    LS_EQ_INT(boot_sdio_skip(BOOT_CARD << 4), BOOT_CARD);
+    LS_EQ_INT(boot_sdio_skip(0), 0);
 }
 
 LS_CASE(gps_off_in_settings_leaves_the_module_in_standby_at_boot)

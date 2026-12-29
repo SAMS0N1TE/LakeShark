@@ -10,7 +10,7 @@ import tempfile
 from map_seen import seen
 
 
-def replay(grid, zoom, look, *, app='map', frames=30, keys='~20,+x,~25', **flags):
+def replay(grid, zoom, look, *, app='map', frames=30, keys='~20,~25', **flags):
     env = {k: v for k, v in os.environ.items() if not k.startswith('LSSIM_')}
     centre = '40.7549,-73.9840'
     env.update(LSSIM_NYC='1', LSSIM_HOME=centre, LSSIM_GPS_AT=centre, LSSIM_MAP_AT=centre,
@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(grid, 'regional names and first frame passed')
 
     rows, cell = replay('52x70', 13, 5, LSSIM_NYC='2', LSSIM_HEAT='2',
-                        keys='~20,+x,~25,37:32,~10')
+                        keys='~20,~25,37:32,~10')
     assert any('mean ' in row for row in rows[:8]) and rows[32][37] == '+'
     assert cell(37, 32).most_common(1)[0][0] != cell(36, 32).most_common(1)[0][0]
 

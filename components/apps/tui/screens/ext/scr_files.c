@@ -844,14 +844,15 @@ static void more_open(void)
 {
     s_menu_n = 0;
     ls_picker_open("OPTIONS", more_done);
+    ls_picker_options(0, true);
     menu_add('S', "SORT", SORT_NAME_TEXT[s_sort]);
-    ls_picker_stepper(0, option_step);
+    ls_picker_stepper_words(0, option_step);
     menu_add('1', "CAPTURES", LS_TEXT(t_scr_files_rec_recordings_what_the, "REC recordings, Flipper format"));
     menu_add('2', "SUB-GHZ", LS_TEXT(t_scr_files_watch_exports_and_archives, "Watch exports and archives"));
     menu_add('3', "JOURNAL", LS_TEXT(t_scr_files_field_notes_and_tracks, "Field notes and tracks"));
-    menu_add('0', "CARD ROOT", ROOT);
+    menu_add('0', "CARD ROOT", NULL);
     menu_add('F', "SHOW", FILTER_LABEL[s_filter]);
-    ls_picker_stepper(s_menu_n - 1, option_step);
+    ls_picker_stepper_words(s_menu_n - 1, option_step);
     menu_add('R', "REFRESH", LS_TEXT(t_scr_files_read_the_folder_again, "Read the folder again"));
     menu_add('C', "CARD SPACE", "How full it is");
     menu_add('L', "LOCKER", "Link, refresh, or delete");
@@ -1408,11 +1409,10 @@ static int sq_type(const entry_t *e)
     return e->dir ? SQ_DIR : !strcasecmp(ext_of(e->name), "sub") ? SQ_CAPTURE : is_audio(e->name) ? SQ_AUDIO
          : is_image(e->name) ? SQ_IMAGE : is_map(e->name) ? SQ_MAP : is_text(e->name) ? SQ_TEXT : SQ_OTHER;
 }
-static void sq_foot(tui_surface *sf, tui_rect a, int i, int x, int w, char what, const char *label, const char *value, uint8_t hue)
+static void sq_foot(tui_surface *sf, tui_rect a, int i, int count, char what, const char *label, const char *value, uint8_t hue)
 {
-    s_key[i] = tui_rect_make(a.x + x, a.y + a.h - 4, w, 4);
     s_key_do[i] = (uint8_t)what;
-    sq_key(sf, a, s_key[i], label, value, hue, false);
+    s_key[i] = sq_footer_key(sf, a, i, count, label, value, hue, false);
 }
 /* What went wrong or was done, in the place of a rule. */
 static int sq_said(tui_surface *sf, tui_rect a, int y)
@@ -1512,7 +1512,7 @@ static void sq_list(tui_surface *sf, tui_rect a)
         const char *m = root ? "no card to read" : "this folder cannot be read";
         tui_put_str(sf, a, a.x + (a.w - (int)strlen(m)) / 2, a.y + a.h / 2 - 2, m, SQ_INK(TUI_WHITE));
         sq_said(sf, a, a.y + a.h - 5);
-        sq_foot(sf, a, 0, 1, a.w - 2, 'c', root ? "READ THE CARD" : "BACK TO THE CARD", NULL, TUI_YELLOW);
+        sq_foot(sf, a, 0, 1, 'c', root ? "READ THE CARD" : "BACK TO THE CARD", NULL, TUI_YELLOW);
         return;
     }
     const entry_t *at = s_selected < s_count ? &s_entry[s_selected] : NULL;
@@ -1522,8 +1522,8 @@ static void sq_list(tui_surface *sf, tui_rect a)
         const int ty = sq_type(at);
         end -= 4;
         const bool info = ty == SQ_IMAGE || ty == SQ_OTHER;
-        sq_foot(sf, a, 0, 1, 25, info ? 'i' : 'o', ty == SQ_AUDIO ? "PLAY" : ty == SQ_MAP ? "OPEN IN MAP" : info ? "INFO" : "OPEN", SQ_TYPE[ty], SQ_HUE[ty]);
-        sq_foot(sf, a, 1, 27, a.w - 28, 'a', "ACTIONS", "send, rename", TUI_CYAN);
+        sq_foot(sf, a, 0, 2, info ? 'i' : 'o', ty == SQ_AUDIO ? "PLAY" : ty == SQ_MAP ? "OPEN IN MAP" : info ? "INFO" : "OPEN", SQ_TYPE[ty], SQ_HUE[ty]);
+        sq_foot(sf, a, 1, 2, 'a', "ACTIONS", "send, rename", TUI_CYAN);
     }
     end -= sq_said(sf, a, end - 1);
     if (at_root() && s_card_kb) {        /* how full the card is */
@@ -1540,9 +1540,9 @@ static void sq_list(tui_surface *sf, tui_rect a)
     s_tall_rows = true;
     if (!s_count) {
         snprintf(t, sizeof(t), s_filter ? "nothing here under %s" : "an empty folder", FILTER_LABEL[s_filter]);
-        if (s_filter) sq_foot(sf, a, 0, 1, a.w - 2, 'z', "SHOW EVERYTHING", NULL, TUI_CYAN);
-        else if (at_root()) sq_foot(sf, a, 0, 1, a.w - 2, 'c', "READ THE CARD", NULL, TUI_CYAN);
-        else sq_foot(sf, a, 0, 1, a.w - 2, 'u', "FOLDER UP", NULL, TUI_YELLOW);
+        if (s_filter) sq_foot(sf, a, 0, 1, 'z', "SHOW EVERYTHING", NULL, TUI_CYAN);
+        else if (at_root()) sq_foot(sf, a, 0, 1, 'c', "READ THE CARD", NULL, TUI_CYAN);
+        else sq_foot(sf, a, 0, 1, 'u', "FOLDER UP", NULL, TUI_YELLOW);
         tui_put_str(sf, a, a.x + (a.w - (int)strlen(t)) / 2, a.y + a.h / 2 - 2, t, SQ_INK(TUI_WHITE));
         return;
     }
@@ -1668,8 +1668,8 @@ static void sq_capture(tui_surface *sf, tui_rect a)
     tui_put_str(sf, a, a.x + 2, y++, t, s_decode[0] && !iq ? SQ_BRIGHT(TUI_GREEN) : SQ_INK(TUI_WHITE));
     const bool can = subghz_file_is_iq(&s_sub) || subghz_file_is_fsk(&s_sub) || subghz_file_is_cc_fsk(&s_sub) || subghz_file_is_ook(&s_sub);
     int end = a.y + a.h - 4;
-    if (can) { sq_foot(sf, a, 0, 1, 25, 'r', "REPLAY", "on the air", TUI_GREEN); sq_foot(sf, a, 1, 27, a.w - 28, 'a', "ACTIONS", "send, rename", TUI_CYAN); }
-    else sq_foot(sf, a, 0, 1, a.w - 2, 'a', "ACTIONS", NULL, TUI_CYAN);
+    if (can) { sq_foot(sf, a, 0, 2, 'r', "REPLAY", "on the air", TUI_GREEN); sq_foot(sf, a, 1, 2, 'a', "ACTIONS", "send, rename", TUI_CYAN); }
+    else sq_foot(sf, a, 0, 1, 'a', "ACTIONS", NULL, TUI_CYAN);
     end -= sq_said(sf, a, end - 1);
     const tui_rect in = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h);
     const int lens = 7, lanes = end - y - lens - 2;
@@ -1696,7 +1696,7 @@ static void draw_square(tui_surface *sf, tui_rect a)
         snprintf(t, sizeof(t), "%s %lu %s", s_job == JOB_DIR ? "reading the folder," : s_job == JOB_SUB ? "reading the capture," : "copying,",
                  s_job_bytes, s_job == JOB_DIR ? "files" : "bytes");
         tui_put_str(sf, a, a.x + (a.w - (int)strlen(t)) / 2, a.y + a.h / 2 - 2, t, SQ_INK(TUI_WHITE));
-        sq_foot(sf, a, 0, 1, a.w - 2, 'x', "STOP", NULL, TUI_RED);
+        sq_foot(sf, a, 0, 1, 'x', "STOP", NULL, TUI_RED);
         job_step();
         return;
     }

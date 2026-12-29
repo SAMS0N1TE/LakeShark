@@ -80,7 +80,8 @@ const ls_app_doc_t ls_doc_cell = {
     /* Named exactly, because it is the one app that keeps a lot and none of
        it reaches the JOURNAL screen or notes.md. */
     .record_note = LS_TXT(doc_cell_record_note, "detections to its own /sdcard/cell/lte.jsonl, which the "
-                   "NOTES KEPT page does not show"),
+                   "NOTES KEPT page does not show; SURVEY REPORT in OPTIONS "
+                   "writes this visit there as text and CSV"),
     .gps      = LS_APP_GPS_STAMPS,
     .gps_note = LS_TXT(doc_cell_gps_note, "a capture carries the fix it was taken at, and a transmitted "
                 "report carries one only when the fix is under five seconds "
@@ -413,15 +414,15 @@ const ls_app_doc_t ls_doc_digi = {
 const ls_app_doc_t ls_doc_drones = {
     .purpose = LS_TXT(doc_drones_purpose, "Receive-only early warning for drone links: ELRS 900 and 2.4 GHz "
                "control, 900 MHz hoppers, 2.4 GHz wide signals, 5.8 GHz analog "
-               "FPV video with a HackRF, and BLE Remote ID. Nothing is sent or "
-               "decoded; each link is a strength and a trend, and only Remote ID "
-               "is a confirmed identity. RSSI ranks strength, not distance. "
+               "FPV video with a HackRF, and Remote ID over Bluetooth, or Wi-Fi "
+               "when you turn it on. Nothing is sent. A Remote ID is what the "
+               "drone says of itself, unproven. RSSI ranks strength, not distance. "
                "Wi-Fi can pass for a link at 2.4 GHz, so one found there says "
                "SIGNAL first, which gives no alert. On the test bench a control "
                "link became LIKELY after about one minute at 500 Hz and two and a "
                "half at 250 Hz; one at 50 Hz, or in the middle of much Wi-Fi, "
-               "stayed SIGNAL. So does a wide 2.4 GHz signal with no other sign "
-               "of a drone beside it."),
+               "stayed SIGNAL. So does a wide 2.4 GHz signal, shown when Wi-Fi "
+               "cannot have its shape."),
     .records = LS_APP_RECORDS_MANUAL,
     .record_note = LS_TXT(doc_drones_record_note, "CONTACT LOG (5) keeps every link after it fades, and alerts heard with "
                    "DRONES closed; SAVE writes it as CSV to /sdcard/lakeshark/drones"),

@@ -55,7 +55,15 @@ uint32_t dmr_slot_type_encode(uint8_t data8)
     for (int bit = 18; bit >= 11; bit--)
         if (remainder & (1u << bit)) remainder ^= 0xC75u << (bit - 11);
     codeword |= remainder;
+#ifdef LS_MODULE_BUILD
+    /* Fold the parity into one nibble to keep the calculation in the module. */
+    uint32_t parity = codeword ^ (codeword >> 16);
+    parity ^= parity >> 8;
+    parity ^= parity >> 4;
+    return (codeword << 1) | ((0x6996u >> (parity & 0xfu)) & 1u);
+#else
     return (codeword << 1) | ((unsigned)__builtin_popcount(codeword) & 1u);
+#endif
 }
 
 static int popcount20(uint32_t v)

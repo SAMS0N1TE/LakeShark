@@ -24,6 +24,11 @@ its value), randomised addresses, channel/MHz conversion and airtime. Read
 only: nothing builds a frame. Used by `apps/wifi_watch` and
 `apps/wifi_survey`.
 
+`lap_rid.h` finds a drone's Remote ID in such a frame, sent in a beacon or over
+Wi-Fi Aware, and hands on the ASTM F3411 messages. `lap_rid_ad` wraps them as
+Bluetooth sends them, so one reader does for both. What a drone says there is
+its own word and is not proven. DRONES hears Wi-Fi with it.
+
 `lap_c.c` is the C library calls the board does not offer (`strcspn`, `sscanf`, `isdigit`, `floor` and so on). Nothing to
 include but the usual headers: see [C_CALLS.md](../docs/C_CALLS.md).
 
@@ -321,6 +326,11 @@ and three stations of forty were not read at all. Fading 10 dB deep: 3 % at +9 d
 +6 dB. Something keyed at random with the lengths of Morse can still come out as letters. It has not been
 tried on a recording from the air. Set `cw->most` to hold fewer stations when the time does not
 suffice. MORSE is made of it. Test: `python app-sdk/tests/test_cw.py`.
+
+`lap_wide.h` lays slow level sweeps over each other and names the wide signals in them: as wide as Wi-Fi and on one of
+its channels, narrower than Wi-Fi, or on none of its channels. A signal's sides count from its own level, so a strong
+sender keeps its width. `lap_wide_again` keeps those that come again. DRONES reads the 2.4 GHz band with it: on the test
+bench, with made-up signals, it found 10 and 20 MHz video links from -25 to -75 dBm, and none at -85.
 
 `lap_room.h` tells whether something is in this room or behind the wall: the levels heard
 outside held against the levels heard inside. It compares the middle of the readings and

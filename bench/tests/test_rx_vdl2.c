@@ -6,6 +6,7 @@
 #include "acars_app.h"
 #include "adsb_state.h"
 #include "ls_decoded.h"
+#include "esp_timer.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +75,8 @@ LS_CASE(vdl2_plugin_describes_itself)
 LS_CASE(vdl2_acars_downlink_reaches_the_acars_list_and_the_timeline)
 {
     head_up(136975000u);
+    adsb_state_init();
+    ls_shim_time_set(5000000);
     const int rd = ls_decoded_open(LS_DECODED_ACARS);
     vdl2_rng_t r;
     vdl2_rng_seed(&r, 21);
@@ -99,6 +102,11 @@ LS_CASE(vdl2_acars_downlink_reaches_the_acars_list_and_the_timeline)
     LS_EQ_UINT(d.freq_hz, 136975000u);
     LS_EQ_STR(d.source, "vdl2");
     ls_decoded_close(rd);
+    /* And its aircraft is a row of the same table ADS-B fills. */
+    LS_EQ_INT(adsb_state_active_count(), 1);
+    const adsb_aircraft_t *a = adsb_state_get(0);
+    LS_CHECK(a && a->icao == 0xA1B2C3u && a->sources == 1u << ADSB_BY_VDL2 && a->text_msgs == 1);
+    LS_EQ_STR(a->reg, m->reg);
 }
 
 LS_CASE(vdl2_xid_position_lands_on_the_map_table)

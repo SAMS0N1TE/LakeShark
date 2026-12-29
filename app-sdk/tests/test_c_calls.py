@@ -37,7 +37,7 @@ static void use(void) {
     sprintf(b, "%%d %%s", c, "x"); v = sscanf(b, "%%d %%f", &c, &x); srand(c); v = rand(); l = llabs(l); v = div(c, v).quot;
     f = log10f(x); f = log2f(x); f = truncf(x); v = lroundf(x) + lrintf(x); f = rintf(x) + cbrtf(x) + sinhf(x) + coshf(x) + tanhf(x) + exp2f(x);
     f = fdimf(x, f) + modff(x, &w) + frexpf(x, &c) + ldexpf(x, c) + nearbyintf(x) + fmodf(x, 3);
-    d = floor(y) + ceil(y) + trunc(y) + round(y) + sqrt(y) + fmax(y, d) + fmin(y, d) + hypot(y, d) + ldexp(y, c) + modf(y, &z); v = lround(y);
+    d = fmod(y, 10000.0) + floor(y) + ceil(y) + trunc(y) + round(y) + sqrt(y) + fmax(y, d) + fmin(y, d) + hypot(y, d) + ldexp(y, c) + modf(y, &z); v = lround(y);
     gmtime_r(&n, &m); v = m.tm_hour;
     v = __builtin_clz(c) + __builtin_ctz(c) + __builtin_popcount(c) + __builtin_clzll(l) + __builtin_ctzll(l) + __builtin_popcountll(l) + ffs(c) + __builtin_ffsll(l);
     x = (float)l; l = (long long)x; x += (float)(unsigned long long)l; l = (long long)(unsigned long long)x; f = x * __builtin_powif(x, c); d = __builtin_powi(y, c);

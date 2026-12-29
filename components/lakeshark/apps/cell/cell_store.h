@@ -14,8 +14,11 @@ bool cell_store_open(void);
 /* Files one look at hz. gain_db is what the receiver added, so levels compare
  * across gains and receivers. Returns how many cells are new. */
 unsigned cell_store_look(uint32_t hz, uint8_t source, float gain_db, const cell_look_t *look);
+void cell_store_name(uint32_t hz, uint8_t source, const cell_look_t *look);
 /* Copies of the entries a list shows, in its order. */
 unsigned cell_store_list(int order, int show, cell_entry_t *out, unsigned max);
+/* Copy cells and both visits under the same lock. Returns 0, 1 or 2 visits. */
+unsigned cell_store_snapshot(cell_entry_t out[CELL_BOOK_MAX],unsigned *n,lap_visit_t *now,lap_visit_t *last);
 /* An entry's newest levels since the start, oldest first (cell_book_levels). */
 unsigned cell_store_levels(uint16_t id, cell_sample_t *out, unsigned max);
 /* What was heard at or after an uptime, in pieces (cell_book_since). */
@@ -24,6 +27,12 @@ unsigned cell_store_since(uint32_t uptime_s, unsigned *from, cell_entry_t *out, 
 uint32_t cell_store_revision(void);
 cell_counts_t cell_store_counts(uint32_t heard_since);
 uint32_t cell_store_uptime(void);
+/* Which region's bands a search takes and names (cell_core.h): the setting,
+ * kept across restarts, CELL_REGION_AUTO until it was set. refresh works AUTO
+ * out again and puts the result in force; every search begins with it. */
+unsigned cell_store_region(void);
+void cell_store_set_region(unsigned region);
+void cell_store_region_refresh(void);
 /* What was heard here, visit by visit (lap_visits.h): 0 the one going on, 1 the
  * one before it at this place, and so on back. false when there is none. */
 bool cell_store_visit(int back, lap_visit_t *out);

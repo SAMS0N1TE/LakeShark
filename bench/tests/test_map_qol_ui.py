@@ -45,8 +45,10 @@ for land in ([], ["-l"]):
     assert "Coverage reset" not in g, g
 print("PASS entering MAP does not open on a coverage reset")
 
-# OPTIONS: the coverage row's detail reads whole beside its label.
-g = grid("opts", "-k", "o")
-r = next(r for _, r in rows(g) if "Restart aircraft outline" in r)
-assert "from now" in r, r
-print("PASS Restart aircraft outline says what it resets, whole")
+# OPTIONS: the coverage key keeps its full detail below the short label.
+g = grid("opts", "-x", "+o," + "@down," * 12 + "~2")
+option_rows = dict(rows(g))
+y, r = next((y, r) for y, r in option_rows.items() if "RESET SKY" in r)
+x = r.index("RESET SKY")
+assert "from now" in option_rows[y + 1][x:x + len("RESET SKY") + 1], g
+print("PASS RESET SKY says when the aircraft outline restarts")

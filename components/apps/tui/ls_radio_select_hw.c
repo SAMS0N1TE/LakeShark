@@ -79,6 +79,9 @@ void ls_rsel_hw(ls_rsel_hw_t *out)
     out->lora_caps = ls_lora_present() ? ls_lora_caps() : ls_lora_fitted_caps();
     out->lora_lr20xx = ls_lora_fitted() == LS_LORA_CHIP_LR20XX;
     out->lora_name = ls_lora_fitted_name();
+#if CONFIG_LS_TDP4_UNIVERSAL
+    out->sx_p25 = ls_lora_fitted() == LS_LORA_CHIP_SX126X;
+#endif
 }
 
 void ls_rsel_hw_restart(void)

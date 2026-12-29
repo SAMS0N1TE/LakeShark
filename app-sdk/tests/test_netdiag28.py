@@ -131,7 +131,7 @@ class NetDiag28(unittest.TestCase):
         text=run('net_diag','5:key=5',20,folder=self.dir)       # 5 is PING
         self.assertNotIn('[START]',text)
         self.assertRegex(text,r'\|\W*START\W*\|')
-        self.assertRegex(text,r'DROPS\s+SITE\s+PULSE\s+PING')     # the page keys, the open tool on the fourth
+        self.assertRegex(text,r'\| +DROPS +\|\| +SITE +\|\| +PULSE +\|\| +PING +\|')
         text=run('throughput','',20,folder=self.dir)
         self.assertNotIn('[START]',text)
         self.assertRegex(text,r'\|\W*MEASURE\W*\|')

@@ -62,6 +62,7 @@ bool      ls_wifi_sta_gave_up(void);
 /* A capture owns the radio (hopping channels, or listening with the link
    dropped): the station does not reconnect, and no attempt is counted, until
    the hold is released. Releasing it tries again at once. */
+bool      ls_wifi_sdr_hold(bool hold);
 void      ls_wifi_monitor_hold(bool hold);
 int       ls_wifi_sta_scan(ls_wifi_scan_ap_t *out, int cap);
 /* Copy recent scan results without touching the driver; preserves their time.

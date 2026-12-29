@@ -44,6 +44,16 @@ endif()
 # Size build: hot code (map render / vocoders) keeps -O2.
 if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
     target_compile_options(${COMPONENT_LIB} PRIVATE -O2)
+    if(CONFIG_LS_TDP4_UNIVERSAL)
+        # Optimize tile input, cell assembly and place lookup for flash.
+        # Keep the rasterizer, pixel output and cache rendering at -O2.
+        set_property(SOURCE "${CC_ROOT}/src/core/ctile.c"
+            "${CC_ROOT}/src/core/cellset.c" "${CC_ROOT}/src/core/ctile_source.c"
+            "${CC_ROOT}/src/places/places.c" APPEND PROPERTY COMPILE_OPTIONS
+            -Os -msave-restore)
+        target_compile_options(${COMPONENT_LIB} PRIVATE
+            -freorder-blocks-algorithm=simple -fno-schedule-insns)
+    endif()
 endif()
 
 # zstd's long-offset ("prefetch") sequence decoder runs only for windows past

@@ -12,6 +12,7 @@
 #include "freertos/idf_additions.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_attr.h"
 #include <stdio.h>
 #include <string.h>
 #include "ls_textpack.h"
@@ -45,7 +46,8 @@ static QueueHandle_t s_audio_q = NULL;
 #define AUDIO_EVT_MESH ((audio_evt_kind_t)AUDIO_EVT_KIND_COUNT)
 static volatile audio_mesh_say_t s_mesh_say = AUD_MESH_SENDER;
 static volatile bool s_mesh_direct_only;
-static char        s_mesh_phrase[SPEECH_TEXT_MAX];
+/* Allow for a full message plus the spoken sender and direct-message prefix. */
+static EXT_RAM_BSS_ATTR char s_mesh_phrase[384];
 static portMUX_TYPE s_mesh_lock = portMUX_INITIALIZER_UNLOCKED;
 
 /* Packed for settings: two bits per callout kind, the mesh choice at 10,
@@ -77,7 +79,7 @@ static void callouts_load(void)
 static bool say_mesh(void)
 {
     for (int i = 0; i < 150 && snd_test_busy(); i++) vTaskDelay(pdMS_TO_TICKS(20));
-    char phrase[SPEECH_TEXT_MAX];
+    char phrase[sizeof(s_mesh_phrase)];
     taskENTER_CRITICAL(&s_mesh_lock);
     memcpy(phrase, s_mesh_phrase, sizeof(phrase));
     s_mesh_phrase[0] = 0;
@@ -305,8 +307,8 @@ void audio_events_mesh_message(const char *text, bool direct)
     const audio_mesh_say_t say = s_mesh_say;
     if (!s_audio_q || !text || say == AUD_MESH_OFF || !speech_available()) return;
     if (s_mesh_direct_only && !direct) return;
-    char phrase[SPEECH_TEXT_MAX];
-    mesh_phrase(phrase, sizeof(phrase), text, direct, say == AUD_MESH_FULL);
+    char phrase[sizeof(s_mesh_phrase)];
+    (speech_read_marks() ? mesh_phrase_marks : mesh_phrase)(phrase, sizeof(phrase), text, direct, say == AUD_MESH_FULL);
     taskENTER_CRITICAL(&s_mesh_lock);
     memcpy(s_mesh_phrase, phrase, sizeof(phrase));
     taskEXIT_CRITICAL(&s_mesh_lock);

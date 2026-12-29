@@ -1,5 +1,7 @@
 /* CATCH owns an RTL endpoint and, only while useful, a background socket
    lease. Two workers keep USB reception independent of SPI retunes and SD. */
+static int catch_gain = 400;
+int *rec_catch_gain(void) { return &catch_gain; }
 #include "../../core/ls_mem_plain.h"
 #include "rec_catch.h"
 #include "ls_det_signal.h"
@@ -298,8 +300,9 @@ static void rtl_worker(void *arg)
             .sample_rate_hz=CATCH_RATE,.iq_format=LS_RADIO_IQ_FORMAT_U8_INTERLEAVED,
             .preferred_endpoint_id=LS_RADIO_ENDPOINT_RTL_USB};
         ls_radio_err_t err=ls_radio_acquire("CATCH",&req,&session);
+        int setting=__atomic_load_n(&catch_gain,__ATOMIC_ACQUIRE);
         ls_radio_iq_config_t cfg={.center_hz=center,.sample_rate_hz=CATCH_RATE,
-            .bandwidth_hz=CATCH_RATE,.gain_mode=LS_RADIO_GAIN_MANUAL,.gain_tenths_db=400},actual;
+            .bandwidth_hz=CATCH_RATE,.gain_mode=setting ? LS_RADIO_GAIN_MANUAL : LS_RADIO_GAIN_AUTO,.gain_tenths_db=setting},actual;
         if(err==LS_RADIO_OK) err=ls_radio_iq_configure(session,&cfg,&actual);
         if(err==LS_RADIO_OK && (actual.center_hz!=center || actual.sample_rate_hz!=CATCH_RATE)) err=LS_RADIO_ERR_UNSUPPORTED;
         if(err==LS_RADIO_OK) {
@@ -310,7 +313,18 @@ static void rtl_worker(void *arg)
         lock();snprintf(s_status.rtl_status,sizeof(s_status.rtl_status),"RTL: %s",ls_radio_err_name(err));unlock();
         catch_detector_init(&s_detector,center);s_detector.clock_us=detector_clock;
         s_rtl_epoch=esp_timer_get_time();s_usb_drops=rtlsdr_stream_dropped();s_full_allowance=1;s_status_due=s_rtl_epoch;
-        while(err==LS_RADIO_OK && running()) err=rtl_block(session);
+        while(err==LS_RADIO_OK && running()) {
+            int next=__atomic_load_n(&catch_gain,__ATOMIC_ACQUIRE);
+            if(next!=setting) {
+                int got;
+                ls_radio_gain_mode_t mode=next ? LS_RADIO_GAIN_MANUAL : LS_RADIO_GAIN_AUTO;
+                if(ls_radio_iq_set_gain(session,mode,next,&got)==LS_RADIO_OK) {
+                    lock();s_status.gain_mode=mode;s_status.gain_tenths_db=got;unlock();
+                    setting=next;
+                }
+            }
+            err=rtl_block(session);
+        }
         if(session) {ls_radio_iq_stop(session);ls_radio_release(session);}
         if(err!=LS_RADIO_OK) {
             lock();snprintf(s_status.rtl_status,sizeof(s_status.rtl_status),"RTL: %s",ls_radio_err_name(err));unlock();

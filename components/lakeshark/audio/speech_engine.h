@@ -53,6 +53,14 @@ int  speech_engine_say(speech_voice_t voice, const char *text,
                        speech_sink_fn sink, void *ctx,
                        speech_engine_stats_t *stats);
 
+/* Also use the larger word table when reading. Off at start: every voice then
+   says a text exactly as it always has. */
+void speech_engine_clear_words(bool on);
+/* Asked first how a word is said (words/word_reader.h); NULL, as at start: nobody. */
+void speech_engine_reader(bool (*fn)(const char *word, char *ipa, unsigned cap));
+/* What the engine's own table and rules make of a word. */
+bool speech_engine_rules(const char *word, char *ipa, unsigned cap);
+
 const char *speech_voice_name(speech_voice_t voice);
 
 #ifdef __cplusplus

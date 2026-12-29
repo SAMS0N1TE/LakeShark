@@ -10,6 +10,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "ls_textpack.h"
+#ifdef ESP_PLATFORM
+#include "../../core/ls_location.h"
+#include "../../core/ls_nvs_safe.h"
+#include "nvs.h"
+#endif
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -61,21 +66,22 @@ static bool open_locked(void)
 bool cell_store_open(void){lock();bool ok=open_locked();unlock();return ok;}
 uint32_t cell_store_uptime(void){return (uint32_t)(esp_timer_get_time()/1000000);}
 static uint32_t clock_s(void){time_t t=time(NULL);return t>1735689600?(uint32_t)t:0;}
-unsigned cell_store_look(uint32_t hz,uint8_t source,float gain_db,const cell_look_t *look)
+static unsigned store_look(uint32_t hz,uint8_t source,float gain_db,const cell_look_t *look,bool identity_only)
 {
     static EXT_RAM_BSS_ATTR ls_gps_state_t gps;
     cell_heard_t heard[LTE_CELLS_MAX];
     lock();
     if(!open_locked()){unlock();return 0;}
     ls_gps_get(&gps);
-    cell_place_t at={.hz=hz,.unix_s=clock_s(),.uptime_s=cell_store_uptime(),.source=source};
+    cell_place_t at={.hz=hz,.unix_s=clock_s(),.uptime_s=cell_store_uptime(),.source=source,.identity_only=identity_only};
     at.fix=cell_gps_valid(gps.fix,gps.last_fix_us,esp_timer_get_time(),gps.lat_deg,gps.lon_deg,gps.hdop);
     if(at.fix){at.lat6=(int32_t)lround(gps.lat_deg*1e6);at.lon6=(int32_t)lround(gps.lon_deg*1e6);}
     for(int i=0;i<look->count;i++) {
         const cell_seen_t *c=&look->cell[i];
         float dbm=(c->level_dbfs-gain_db)*10;
         heard[i]=(cell_heard_t){.pci=(uint16_t)c->pci,.tdd=c->tdd,
-            .level10=c->level_dbfs>-190?(int16_t)lroundf(dbm):CELL_LEVEL_NONE,
+            .nr_mib=c->nr_mib,.nr_sfn=c->nr_sfn,.nr_beam=c->nr_beam,.nr_scs=c->nr_scs,.nr_barred=c->nr_barred,
+            .level10=!identity_only && c->level_dbfs>-190?(int16_t)lroundf(dbm):CELL_LEVEL_NONE,
             .n_rb=c->mib_read?(uint8_t)c->mib.n_rb:0,.ports=c->mib_read?(uint8_t)c->mib.antenna_ports:0,
             .mib_sure=c->mib_sure,.sib1=c->sib1_read?&c->sib1.info:NULL};
     }
@@ -96,13 +102,37 @@ unsigned cell_store_look(uint32_t hz,uint8_t source,float gain_db,const cell_loo
     unlock();
     return added;
 }
-unsigned cell_store_list(int order,int show,cell_entry_t *out,unsigned max)
+unsigned cell_store_look(uint32_t hz,uint8_t source,float gain_db,const cell_look_t *look)
+{
+    return store_look(hz,source,gain_db,look,false);
+}
+void cell_store_name(uint32_t hz,uint8_t source,const cell_look_t *look)
+{
+    if(look->count==1 && look->cell[0].sib1_read)store_look(hz,source,0,look,true);
+}
+static unsigned list_locked(int order,int show,cell_entry_t *out,unsigned max)
 {
     static EXT_RAM_BSS_ATTR uint16_t index[CELL_BOOK_MAX];
-    lock();
     unsigned n=cell_book_list(&book,order,show,index,CELL_BOOK_MAX);
     if(n>max)n=max;
     for(unsigned i=0;i<n;i++)out[i]=book.cell[index[i]];
+    return n;
+}
+unsigned cell_store_snapshot(cell_entry_t out[CELL_BOOK_MAX],unsigned *n,lap_visit_t *now,lap_visit_t *last)
+{
+    lock();
+    *n=list_locked(CELL_ORDER_CHANNEL,CELL_SHOW_ALL,out,CELL_BOOK_MAX);
+    const lap_visit_t *prior=visits.open?lap_visits_here(&visits,0):NULL;
+    unsigned count=prior?2:visits.open?1:0;
+    if(count)*now=visits.now;
+    if(prior)*last=*prior;
+    unlock();
+    return count;
+}
+unsigned cell_store_list(int order,int show,cell_entry_t *out,unsigned max)
+{
+    lock();
+    unsigned n=list_locked(order,show,out,max);
     unlock();
     return n;
 }
@@ -124,6 +154,52 @@ void cell_store_searched(unsigned row,uint8_t source)
         visits_revision++;
     }
     unlock();
+}
+static uint8_t region_set;
+static bool region_read;
+#ifdef ESP_PLATFORM
+static esp_err_t region_nvs(void *write)
+{
+    nvs_handle_t h;
+    esp_err_t e=nvs_open("cellwatch",write?NVS_READWRITE:NVS_READONLY,&h);
+    if(e)return e;
+    e=write?nvs_set_u8(h,"region",region_set):nvs_get_u8(h,"region",&region_set);
+    if(write && !e)e=nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+static void region_keep(bool write){(void)ls_nvs_run(region_nvs,write?&region_set:NULL,0);}
+static unsigned region_here(void)
+{
+    double lat,lon;char place[8];
+    return ls_location_here(&lat,&lon)!=LS_LOC_SRC_NONE && ls_location_region(lat,lon,place)?cell_region_for_place(place):CELL_REGION_AUTO;
+}
+#else
+static void region_keep(bool write){(void)write;}
+static unsigned region_here(void){return CELL_REGION_AUTO;}
+#endif
+unsigned cell_store_region(void)
+{
+    if(!region_read){region_read=true;region_keep(false);if(region_set>=CELL_REGIONS)region_set=CELL_REGION_AUTO;}
+    return region_set;
+}
+void cell_store_set_region(unsigned region)
+{
+    if(region>=CELL_REGIONS || region==cell_store_region())return;
+    region_set=(uint8_t)region;region_keep(true);
+    cell_store_region_refresh();
+}
+void cell_store_region_refresh(void)
+{
+    unsigned r=cell_store_region();
+    /* A cell heard since the start knows best, then where the board is, then
+     * the cells of the saved list, which may be from a trip. */
+    for(int step=0;step<3 && r==CELL_REGION_AUTO;step++) {
+        if(step==1){r=region_here();continue;}
+        lock();const unsigned mcc=cell_book_country(&book,step==0);unlock();
+        r=cell_region_for_mcc(mcc);
+    }
+    cell_region_use(r);
 }
 bool cell_store_visit(int back,lap_visit_t *out)
 {

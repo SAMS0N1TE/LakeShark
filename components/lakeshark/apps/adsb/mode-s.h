@@ -67,6 +67,12 @@ struct mode_s_msg
     int errorbit;
     int aa1, aa2, aa3;
     int phase_corrected;
+    /* What the preamble's four pulses measured, summed, in the magnitude
+       vector's units; 0 from a source that has no magnitudes. */
+    uint32_t signal;
+    /* The level in tenths of a dB, dBm or under full scale: whoever hands the
+       message on fills it in. have_level 0 none, 1 dBm, 2 dBFS. */
+    int level10, have_level;
 
     int ca;
 
@@ -117,6 +123,14 @@ struct mode_s_msg
     int emergency_ok, emergency_state, status_identity;
 
     int altitude, unit;
+
+    /* Type codes 5 to 8, an aircraft on the ground: raw_latitude and
+       raw_longitude are in the finer ground code, velocity in knots. */
+    int on_ground;
+    /* Type codes 20 to 22: altitude is satellite height, not pressure. */
+    int gnss_height;
+    /* Type code 31: -1 where the message does not say. */
+    int adsb_version, nacp;
 };
 
 typedef void (*mode_s_callback_t)(mode_s_t *self, struct mode_s_msg *mm);

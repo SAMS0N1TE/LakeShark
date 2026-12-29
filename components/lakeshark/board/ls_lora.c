@@ -25,6 +25,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #ifdef ESP_PLATFORM
+#include "esp_cpu.h"
 #include "esp_idf_version.h"
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "hal/spi_ll.h"
@@ -312,8 +313,9 @@ uint32_t ls_lora_hw_capture_hz_below(uint32_t hz)
 }
 
 static void capture_cs_release(void);
-esp_err_t ls_lora_hw_capture_fast(bool enable)
+static esp_err_t capture_bus_with_prime(bool enable, uint32_t hz, spi_transaction_t *prime)
 {
+    (void)prime;
     if (!ls_lora_hw_locked_by_me()) return ESP_ERR_INVALID_STATE;
 #ifdef ESP_PLATFORM
 #if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 0)
@@ -330,11 +332,14 @@ esp_err_t ls_lora_hw_capture_fast(bool enable)
             return err;
         }
 #if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
-        /* Let IDF select this device, clock source, CS and timing once. No
-           buffers/data phases: setup_priv_desc cannot enter DMA cache sync.
-           The acquired bus excludes the ISR and every other device until exit. */
-        spi_transaction_t prime = { .override_freq_hz = s_capture_hz };
-        esp_err_t prime_err = spi_device_polling_transmit(s_dev, &prime);
+        /* Prime the IDF device selection and timing before register access.
+           SX supplies a complete command. The LR capture uses a setup-only
+           transaction so it can prime before the chip's FIFO is ready. */
+        spi_transaction_t setup = {0};
+        spi_transaction_t *first = prime ? prime : &setup;
+        first->override_freq_hz = hz;
+        esp_err_t prime_err = prime && gpio_get_level(BUSY_PIN) ? ESP_ERR_TIMEOUT :
+                              spi_device_polling_transmit(s_dev, first);
         if (prime_err != ESP_OK) {
             spi_device_release_bus(s_dev);
             return prime_err;
@@ -345,8 +350,26 @@ esp_err_t ls_lora_hw_capture_fast(bool enable)
         spi_device_release_bus(s_dev);
     }
     s_capture_fast = enable;
-    s_capture_clock_pending = enable ? s_capture_hz : 2000000u;
+    s_capture_clock_pending = enable ? hz : 2000000u;
     return ESP_OK;
+}
+
+static esp_err_t capture_bus(bool enable, uint32_t hz)
+{
+    return capture_bus_with_prime(enable, hz, NULL);
+}
+
+esp_err_t ls_lora_hw_capture_fast(bool enable) { return capture_bus(enable, s_capture_hz); }
+
+bool ls_lora_hw_pram_begin(void)
+{
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
+    /* Use the acquired CPU FIFO at the normal command rate. Leave the
+       user's capture clock and any existing capture session alone. */
+    return s_fast_cpu && !s_capture_fast && capture_bus(true, 2000000u) == ESP_OK;
+#else
+    return false;
+#endif
 }
 
 static uint32_t s_spi_bytes;
@@ -365,6 +388,74 @@ static void capture_cs_release(void)
     spi_ll_master_keep_cs(SPI_LL_GET_HW(SPI2_HOST), false);
 #endif
 }
+
+#if LS_BOARD_DEVIATION
+/* Borrow the P4 register transport at the usual SX1262 command clock. */
+bool ls_lora_hw_slope_shared(void)
+{
+    return ls_spi_client_count(LS_SPI_RADIO) > 1u;
+}
+
+esp_err_t ls_lora_hw_slope_spi(bool enable)
+{
+    spi_dev_t *hw = SPI_LL_GET_HW(SPI2_HOST);
+    if (!enable) {
+        /* The last transfer normally completed on the IRQ's previous tick.
+           On a stopped or late IRQ, give this 24-bit command time to finish. */
+        const int64_t stop = esp_timer_get_time() + 64;
+        while (spi_ll_get_running_cmd(hw) && esp_timer_get_time() < stop)
+            esp_rom_delay_us(1);
+        const bool stuck = spi_ll_get_running_cmd(hw) != 0;
+        if (stuck) hw->cmd.usr = 0;
+        const esp_err_t err = capture_bus(false, 2000000u);
+        return stuck ? ESP_ERR_TIMEOUT : err;
+    }
+    spi_transaction_t prime = {
+        .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA,
+        .length = 24, .tx_data = {0x15, 0, 0},
+    };
+    const esp_err_t err = capture_bus_with_prime(true, 2000000u, &prime);
+    if (err != ESP_OK) return err;
+    s_spi_bytes += 3;
+    spi_ll_dma_rx_enable(hw, false);
+    spi_ll_dma_tx_enable(hw, false);
+    spi_ll_enable_mosi(hw, true);
+    spi_ll_enable_miso(hw, true);
+    spi_ll_set_mosi_bitlen(hw, 24);
+    spi_ll_set_miso_bitlen(hw, 24);
+    spi_ll_master_keep_cs(hw, false);
+    return ESP_OK;
+}
+
+bool LORA_HOT ls_lora_hw_slope_launch(uint32_t *launched_at)
+{
+    spi_dev_t *hw = SPI_LL_GET_HW(SPI2_HOST);
+    const uint32_t frame = 0x15;
+    spi_ll_clear_int_stat(hw);
+    spi_ll_write_buffer(hw, (const uint8_t *)&frame, 24);
+    hw->cmd.update = 1;
+    const uint32_t start = esp_cpu_get_cycle_count();
+    while (hw->cmd.update) {
+        if ((uint32_t)(esp_cpu_get_cycle_count() - start) >= 6u * CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ)
+            return false;
+    }
+    spi_ll_user_start(hw);
+    *launched_at = esp_cpu_get_cycle_count();
+    s_spi_bytes += 3;
+    return true;
+}
+
+bool LORA_HOT ls_lora_hw_slope_result(uint8_t *status, uint8_t *rssi)
+{
+    spi_dev_t *hw = SPI_LL_GET_HW(SPI2_HOST);
+    if (spi_ll_get_running_cmd(hw) || !spi_ll_usr_is_done(hw)) return false;
+    uint32_t word = 0;
+    spi_ll_read_buffer(hw, (uint8_t *)&word, 24);
+    *status = (uint8_t)(word >> 8);
+    *rssi = (uint8_t)(word >> 16);
+    return true;
+}
+#endif
 
 #include "ls_lora_spi_capture.h"
 esp_err_t LORA_HOT ls_lora_hw_capture_frame(uint8_t *io, size_t n)
@@ -518,7 +609,7 @@ esp_err_t LORA_HOT ls_lora_hw_transfer_bytes(const uint8_t *tx, uint8_t *rx, siz
     return err;
 }
 
-int ls_lora_hw_busy_level(void) { return gpio_get_level(BUSY_PIN); }
+int LORA_HOT ls_lora_hw_busy_level(void) { return gpio_get_level(BUSY_PIN); }
 
 /* The part holds BUSY high while it works and ignores anything clocked in
    meanwhile. 1 ms is generous for every command used here; the datasheet's
@@ -1366,6 +1457,11 @@ esp_err_t ls_lora_cw_end(void)
     if (!s_ops->cw_end) return ESP_OK;
     LOCKED_RET(esp_err_t, s_ops->cw_end());
 }
+#if LS_BOARD_DEVIATION
+#include "lora_deviation_session.inc"
+#include "lora_dmr_radio.inc"
+#endif
+
 esp_err_t ls_lora_fsk_receive(void) { LOCKED_RET(esp_err_t, s_ops->fsk_receive()); }
 esp_err_t ls_lora_fsk_end(void) { LOCKED_RET(esp_err_t, s_ops->fsk_end()); }
 bool ls_lora_fsk_active(void) { return s_ops->fsk_active(); }

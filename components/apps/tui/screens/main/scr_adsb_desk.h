@@ -29,6 +29,9 @@ const char *ls_scr_adsb_alarm(int slot, int64_t now);               /* "EMERGENC
 bool ls_scr_adsb_here(double *lat, double *lon);
 /* "A3 large"; false when no identification has said. */
 bool ls_scr_adsb_category(const adsb_aircraft_t *a, char *out, size_t n);
+void ls_scr_adsb_tail(const adsb_aircraft_t *a, char *out, size_t n);                 /* "N12345 as TT12" */
+void ls_scr_adsb_signal(const adsb_aircraft_t *a, int64_t now, char *out, size_t n);  /* "-71 dBm  2.3 messages/s" */
+void ls_scr_adsb_trust(const adsb_aircraft_t *a, char *out, size_t n);                /* "within 600 ft, 3 refused" */
 int  ls_scr_adsb_sort_get(void);                                    /* 0 table, 1 nearest, 2 lowest */
 void ls_scr_adsb_sort_set(int sort);
 void ls_scr_adsb_page(bool on);                                     /* the selected aircraft's own page */

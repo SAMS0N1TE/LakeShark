@@ -12,6 +12,15 @@ static bool sensor;
 static int words_out;
 int lap_cols(void) { return cols; }
 int lap_rows(void) { return rows; }
+void lap_cell_px(int *w, int *h) { *w = 10; *h = 17; }
+void lap_ui_face(int x, int y, int w, int h, int count, int index, const char *name,
+                 const char *value, uint8_t hue, bool active)
+{
+    (void)value; (void)hue; (void)active;
+    assert(name && *name && index >= 0 && index < count);
+    assert(x >= 0 && x + w <= cols && y >= 0 && y + h <= rows);
+    assert(w >= count * 3 && h >= 3);
+}
 uint32_t lap_millis(void) { return clock_now; }
 uint32_t lap_random(void) { static uint64_t r = 88172645463325252ull; r ^= r << 13; r ^= r >> 7; r ^= r << 17; return (uint32_t)(r >> 20); }
 void lap_clear(uint8_t a) { (void)a; }

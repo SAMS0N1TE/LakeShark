@@ -22,6 +22,7 @@ typedef enum {
     ADSB_SRC_DUAL,       /* LR2021 Mode S and RTL-SDR UAT together       */
     ADSB_SRC_UAT,        /* console UAT receiver on the RTL-SDR          */
     ADSB_SRC_LRDUAL,     /* LR2021 Mode S and radio B (lrb) UAT together */
+    ADSB_SRC_REPLAY,     /* no radio: an air log from the card           */
 } adsb_source_t;
 
 /* The receiver the RADIO picker's choice comes to. `want_lora` is that

@@ -19,6 +19,13 @@
 #include "mbelib.h"
 #include "../fast_math.h"
 #include "mbelib_const.h"
+
+#ifndef LS_MODULE_BUILD
+const float p25p2_cos_table[513] = {
+#include "../fast_cos_table.inc"
+};
+#endif
+
 /* Audio noise only: decoder-local state, independent of hardware entropy. */
 static uint32_t noise_random(ls_p2_mbe_parms *state)
 {

@@ -4,8 +4,8 @@
    An app that has settings carries one OPTIONS button on 'o', beside RADIO,
    and it opens one list titled for what is running - POCSAG OPTIONS / LR2021,
    NFM OPTIONS / RTL-SDR - with one row per setting and its value beside it.
-   A row that is a choice moves to its next choice in place; one that is a
-   number or words opens the keypad or the keyboard; either way the list comes
+   A tap opens the choices, ENTER cycles in place, and a
+   number or text field opens the keypad or the keyboard; either way the list comes
    back on the same row showing the new value, so several settings can be
    changed in a row, and BACK or ESC leaves.
 
@@ -142,6 +142,8 @@ ls_btn_t ls_opt_button(const ls_opt_ctx_t *ctx);
    context with nothing to set. ESC or BACK in a list opened from a MENU row
    comes back to that row; at the top they close. */
 void ls_opt_open(const ls_opt_ctx_t *ctx);
+/* Restore a touch form when a child picker returns to the root. */
+void ls_opt_open_tray(const ls_opt_ctx_t *ctx, void (*tray)(void));
 void ls_opt_forget(void);   /* closed: lets go of the last owner's lists */
 /* Return from a root opened by another picker. */
 void ls_opt_back(void (*on_back)(void));
@@ -168,6 +170,7 @@ bool ls_opt_covers_screen(void);
 
 /* Drop the list and anything waiting to bring it back. */
 void ls_opt_close(void);
+void ls_opt_cancel(void);
 
 #ifdef __cplusplus
 }

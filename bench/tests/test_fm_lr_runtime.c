@@ -25,6 +25,9 @@ bool call_archive_ready(void){return archive_ready;}
 int call_archive_option(call_option_t option){return archive_options[option];}
 void call_archive_set_option(call_option_t option,int value){archive_options[option]=value;}
 bool scan_engine_active(void){return scanner_active;}
+static bool sweeping, air_scan;
+bool scan_engine_sweeping(void) { return sweeping; }
+bool fm_air_running(void) { return air_scan; }
 bool call_archive_busy(void){return calls_busy;}
 ls_radio_err_t ls_radio_endpoint_try_get(const char *id,ls_radio_endpoint_info_t *out)
 {if(!endpoint_available||strcmp(id,LS_RADIO_ENDPOINT_RTL_USB))return LS_RADIO_ERR_UNAVAILABLE;*out=endpoint;return LS_RADIO_OK;}
@@ -40,6 +43,8 @@ __attribute__((externally_visible)) ls_radio_err_t ls_radio_iq_set_gain(ls_radio
 {if(s!=s_session)return LS_RADIO_ERR_BUSY;endpoint.actual_iq.gain_mode=mode;endpoint.actual_iq.gain_tenths_db=gain;
 endpoint.diagnostic_context_epoch++;*actual=gain;return LS_RADIO_OK;}
 static uint32_t drops;
+static int cuts;
+void audio_out_squelch_close(void) { cuts++; }
 static int writes, peak;
 static bool drop_audio;
 uint32_t audio_drops_get(void) { return drops; }
@@ -725,4 +730,260 @@ LS_CASE(the_hf_level_goes_off_when_another_chain_takes_the_blocks)
     for (int b = 0; b < 4; b++) fm_lr_consume(NULL, iq, sizeof(iq), true);
     LS_CHECK(!FM.hf_active);
     FM.mode=FM_MODE_LISTEN;
+}
+
+LS_CASE(lr_broadcast_pan_preserves_the_pilot_and_dial)
+{
+    const bool was_lr = FM.lr_iq_active;
+    FM.lr_iq_active = true;
+    FM.mode = FM_MODE_WFM;
+    FM.freq_hz = 98500000;
+    s_lr_dc_pending = false;
+    fm_dsp_init(&s_dsp);
+    fm_wfm_reset();
+    writes = peak = 0;
+    double ph = 0;
+    uint8_t iq[1024];
+    /* A 19 kHz pilot on a carrier 25 kHz below the capture centre. */
+    for (int b = 0; b < 220; ++b) {
+        LS_CHECK(fm_pan_request(FM.freq_hz, 25000, false));
+        s_lr_feed_hz = pan_target();
+        LS_EQ_UINT(98525000, s_lr_feed_hz);
+        for (int i = 0; i < 512; ++i) {
+            double t = (512*b+i) * 6.283185307179586 / 250000;
+            ph += 6.283185307179586 * (.3 * (.09*sin(19000*t) + .35*sin(1000*t)) - .1);
+            iq[2*i] = (uint8_t)(int8_t)lrint(60*cos(ph));
+            iq[2*i+1] = (uint8_t)(int8_t)lrint(60*sin(ph));
+        }
+        fm_lr_consume(NULL, iq, sizeof(iq), true);
+    }
+    fm_wfm_status_t st;
+    fm_wfm_status(&st);
+    LS_CHECK(st.running && st.pilot && !st.stereo);
+    LS_EQ_UINT(98500000, st.hz);
+    LS_CHECK(peak > 500 && writes == 220);
+    sweeping=true;
+    LS_CHECK(!fm_pan_request(FM.freq_hz, 25000, false));
+    LS_EQ_UINT(0,pan_target());
+    sweeping=false;
+    air_scan=true;
+    LS_CHECK(!fm_pan_request(FM.freq_hz, 25000, false));
+    air_scan=false;
+    LS_CHECK(fm_pan_request(FM.freq_hz, 12000000, false));
+    LS_EQ_UINT(108000000, pan_target());
+    LS_CHECK(fm_pan_request(FM.freq_hz, -12000000, false));
+    LS_EQ_UINT(87500000, pan_target());
+    LS_CHECK(fm_pan_request(FM.freq_hz, 0, false));
+    fm_lr_consume(NULL, iq, sizeof(iq), true);
+    LS_EQ_INT(writes, 220);
+    fm_lr_consume(NULL, NULL, 0, false);
+    FM.lr_iq_active = was_lr;
+    FM.mode = FM_MODE_LISTEN;
+    writes = peak = 0;
+}
+
+LS_CASE(lr_wfm_checked_feed_drops_stale_blocks_and_resets_pilot)
+{
+    FM.mode = FM_MODE_WFM;
+    FM.freq_hz = s_lr_feed_hz = 98500000;
+    s_lr_dc_pending = false;
+    fm_dsp_init(&s_dsp);
+    fm_wfm_reset();
+    writes = peak = 0;
+    double ph = 0;
+    uint8_t data[1024];
+    for (int b = 0; b < 220; ++b) {
+        for (int i = 0; i < 512; ++i) {
+            double t = (512*b+i) * 6.283185307179586 / 250000;
+            ph += 6.283185307179586 * .3 * (.09*sin(19000*t) + .35*sin(1000*t));
+            data[2*i] = (uint8_t)(int8_t)lrint(60*cos(ph));
+            data[2*i+1] = (uint8_t)(int8_t)lrint(60*sin(ph));
+        }
+        fm_lr_consume(NULL, data, sizeof(data), true);
+    }
+    fm_wfm_status_t st;
+    fm_wfm_status(&st);
+    LS_CHECK(st.running && st.pilot && !st.stereo);
+    LS_EQ_UINT(st.hz, FM.freq_hz);
+    LS_CHECK(peak > 500 && writes == 220);
+    s_sql[SQL_WFM] = 100;
+    fm_lr_consume(NULL, data, sizeof(data), true);
+    LS_CHECK(!FM.squelch_open && writes == 220);
+    fm_wfm_status(&st);
+    LS_CHECK(st.running && st.pilot);
+    s_sql[SQL_WFM] = 0;
+    FM.freq_hz += 100000;
+    fm_lr_consume(NULL, data, sizeof(data), true);
+    LS_EQ_INT(writes, 220);
+    fm_lr_consume(NULL, NULL, 0, false);
+    fm_wfm_status(&st);
+    LS_CHECK(!st.running && !st.pilot && !st.rds.synced);
+    FM.mode = FM_MODE_LISTEN;
+    writes = peak = 0;
+}
+
+LS_CASE(lr_search_requires_a_complete_dwell_and_suppresses_audio)
+{
+    FM.mode = FM_MODE_WFM;
+    fm_band_request(true);
+    const uint32_t origin = 98500000;
+    FM.freq_hz = s_lr_feed_hz = fm_band_poll(origin, 0, true);
+    s_lr_dc_pending = false;
+    fm_dsp_init(&s_dsp);
+    fm_wfm_reset();
+    writes = 0;
+    uint8_t data[1024];
+    for (int i = 0; i < 512; ++i) {
+        double ph = 10*sin(i * 6.283185307179586 / 128);
+        data[2*i] = (uint8_t)(int8_t)lrint(60*cos(ph));
+        data[2*i+1] = (uint8_t)(int8_t)lrint(60*sin(ph));
+    }
+    for (int n = 0; n < 2; ++n) {
+        for (int k = 0; k < 47; ++k) fm_lr_consume(NULL, data, sizeof(data), true);
+        LS_EQ_UINT(fm_band_poll(FM.freq_hz, 100*(n+1), true), 0);
+        if (!n) {
+            fm_lr_consume(NULL, NULL, 0, false);
+            s_lr_dc_pending = false;
+        }
+    }
+    fm_lr_consume(NULL, data, sizeof(data), true);
+    LS_EQ_UINT(writes, 0);
+    FM.freq_hz = fm_band_poll(FM.freq_hz, 205, true);
+    LS_EQ_UINT(FM.freq_hz, FM_BAND_HZ(1));
+    fm_band_t band;
+    fm_band_snapshot(&band);
+    LS_CHECK(band.quality[0] > 90);
+    fm_band_request(false);
+    LS_EQ_UINT(fm_band_poll(FM.freq_hz, 210, true), origin);
+    FM.mode = FM_MODE_LISTEN;
+}
+
+LS_CASE(broadcast_search_checks_every_centre_with_lr_and_usb_iq)
+{
+    const uint32_t origin = 98500000;
+    FM.mode = FM_MODE_WFM;
+    for (int lr = 0; lr <= 1; ++lr) {
+        const int rate = lr ? 250000 : 256000;
+        const int pairs = lr ? 512 : 8192;
+        ls_rng_t rng;
+        ls_rng_seed(&rng, 17);
+        fm_band_request(true);
+        uint32_t hz = fm_band_poll(origin, 0, true);
+        for (int ch = 0; ch < FM_BAND_COUNT; ++ch) {
+            LS_EQ_UINT(hz, FM_BAND_HZ(ch));
+            FM.freq_hz = hz;
+            fm_dsp_init(&s_dsp);
+            fm_wfm_reset();
+            /* Three modulated carriers including both band edges, one
+               off-centre copy and a steady LO. All other channels hiss. */
+            bool station = ch == 0 || ch == 95 || ch == 205;
+            double amp = station || ch == 96 || ch == 50 ? 48 : 0;
+            double phase = 0;
+            for (int off = 0; off < 24576; off += pairs) {
+                uint8_t iq[16384];
+                int16_t pcm[600];
+                for (int i = 0; i < pairs; ++i) {
+                    double t = 6.283185307179586 * (off + i) / rate;
+                    if (amp && ch != 50)
+                        phase += 6.283185307179586 / rate *
+                            (24000*sin(1540*t) + 6750*sin(19000*t) - (ch == 96 ? 100000 : 0));
+                    for (int j = 0; j < 2; ++j) {
+                        int noise = (int)(ls_rng_u32(&rng) % 19) - 9;
+                        int sample = (int)lrint(amp * (j ? sin(phase) : cos(phase))) + noise;
+                        iq[2*i+j] = (uint8_t)(sample + (lr ? 0 : 128));
+                    }
+                }
+                LS_EQ_INT(fm_wfm_block(&s_dsp, lr, hz, iq, 2*pairs, pcm, 600), 0);
+            }
+            /* Logical clock only. No estimate of tuner time. */
+            hz = fm_band_poll(hz, (ch + 1) * 110, true);
+        }
+        LS_EQ_UINT(hz, origin);
+        fm_band_t band;
+        fm_band_snapshot(&band);
+        LS_CHECK(!band.failed && !band.running && band.checked == FM_BAND_COUNT);
+        for (int ch = 0; ch < FM_BAND_COUNT; ++ch)
+            LS_EQ_INT(band.quality[ch] > 0, ch == 0 || ch == 95 || ch == 205);
+    }
+    FM.freq_hz = origin;
+    FM.mode = FM_MODE_LISTEN;
+}
+
+LS_CASE(lr_recordings_do_not_report_broadcast_metadata)
+{
+    /* All three fixtures are 125k IQ16LE. Interpolate by two for
+       negative controls only. No wideband content can be recovered. */
+    const char *files[] = { "data/fsk_rec.iq16le", "../fixtures/sigid_lr_pulses_910525.iq16",
+                            "../fixtures/sigid_meshcore_advert_910525_sf7_bw62k5.iq16" };
+    for (int k = 0; k < 3; ++k) {
+        char path[512] = __FILE__;
+        char *slash = strrchr(path, '/');
+        if (!slash) slash = strrchr(path, 92);
+        if (!slash) { LS_CHECK(slash); return; }
+        strcpy(slash + 1, files[k]);
+        FILE *fp = fopen(path, "rb");
+        LS_CHECK(fp != NULL);
+        if (!fp) continue;
+        uint8_t raw[1024], iq[1024];
+        int prev[2] = {0};
+        fm_dsp_init(&s_dsp);
+        fm_wfm_reset();
+        size_t n;
+        int total = 0;
+        while ((n = fread(raw, 4, 256, fp))) {
+            for (unsigned i = 0; i < n*2; ++i) {
+                int x = (int16_t)(raw[2*i] | raw[2*i+1] << 8);
+                int pos = (i/2)*4 + i%2;
+                iq[pos] = (uint8_t)((x + prev[i%2]) / 512);
+                iq[pos+2] = (uint8_t)(x / 256);
+                prev[i%2] = x;
+            }
+            int16_t pcm[44];
+            total += fm_wfm_block(&s_dsp, true, 98500000, iq, (int)n*4, pcm, 44);
+            fm_wfm_status_t st;
+            fm_wfm_status(&st);
+            LS_CHECK(!st.rds.ps[0] && !st.rds.rt[0] && !st.stereo);
+        }
+        LS_CHECK(total > 2000);
+        fclose(fp);
+        fm_wfm_idle();
+    }
+}
+
+LS_CASE(receiver_squelch_tracks_the_requested_family_during_handoff)
+{
+    explicit_tune_reset();
+    s_session = (ls_radio_session_t *)&endpoint;
+    lakeshark_fm_set_mode(FM_MODE_LISTEN);
+    lakeshark_fm_set_squelch(23);
+    lakeshark_fm_set_mode(FM_MODE_WFM);
+    LS_EQ_INT(0, lakeshark_fm_squelch_get());
+    lakeshark_fm_set_squelch(51);
+    fm_apply_squelch();
+    LS_EQ_INT(23, FM.squelch_tenths);
+    lakeshark_fm_set_mode(FM_MODE_AM);
+    LS_EQ_INT(0, lakeshark_fm_squelch_get());
+    lakeshark_fm_set_squelch(80);
+    lakeshark_fm_set_mode(FM_MODE_WFM);
+    LS_EQ_INT(51, lakeshark_fm_squelch_get());
+    lakeshark_fm_squelch_delta(1);
+    LS_CHECK(fm_mode_handoff_take(&s_mode_handoff, &FM.mode));
+    fm_apply_squelch();
+    LS_EQ_INT(52, FM.squelch_tenths);
+    lakeshark_fm_set_mode(FM_MODE_SAME);
+    LS_EQ_INT(23, lakeshark_fm_squelch_get());
+    lakeshark_fm_set_mode(FM_MODE_POCSAG);
+    LS_EQ_INT(23, lakeshark_fm_squelch_get());
+    lakeshark_fm_set_mode(FM_MODE_AM);
+    LS_EQ_INT(80, lakeshark_fm_squelch_get());
+    fm_gate(true);
+    cuts = 0;
+    fm_gate(false);
+    fm_gate(false);
+    LS_EQ_INT(1, cuts);
+    s_session = NULL;
+    explicit_tune_reset();
+    s_sql_target = SQL_NFM;
+    s_sql[SQL_NFM] = 30;
+    s_sql[SQL_WFM] = s_sql[SQL_AM] = 0;
 }

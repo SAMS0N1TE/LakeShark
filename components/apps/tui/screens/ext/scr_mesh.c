@@ -1825,6 +1825,11 @@ static void o_field_show(const ls_opt_t *o, char *out, size_t n)
 {
     char v[EDIT_MAX + 8];
     field_value(o->arg, v, sizeof(v));
+    /* The coordinate editor retains all six decimals and the unit. */
+    if (o->arg == F_LAT || o->arg == F_LON) {
+        snprintf(out, n, "%.5f", strtod(v, NULL));
+        return;
+    }
     const char *unit = FIELDS[o->arg].unit;
     /* SF11 and 4/5, the way they are written; MHz and dBm after the number. */
     /* A word ("never") takes no unit after it. */
@@ -1972,7 +1977,7 @@ static void o_bridge_show(const ls_opt_t *o, char *out, size_t n)
     (void)o;
     ls_bridge_status_t b;
     if (!ls_bridge_status(&b) || (!b.armed && !b.npair)) { snprintf(out, n, "OFF"); return; }
-    snprintf(out, n, "%s, %u pair%s", b.armed ? "ARMED" : "OFF", b.npair, b.npair == 1 ? "" : "s");
+    snprintf(out, n, "%s %u %s", b.armed ? "ON" : "OFF", b.npair, b.npair == 1 ? "pair" : "prs");
 }
 
 /* The top: what the node is doing now, then a list per subject. */
@@ -2265,6 +2270,7 @@ static void sq_nodes(tui_surface *sf, tui_rect r, const ls_mesh_stats_t *st, uin
     const uint32_t span = sq_ev_span(nev, now, &over);
     snprintf(t, sizeof(t), "last %s", over);
     sq_rule(sf, r, r.y, "HEARD", nev ? t : "", TUI_MAGENTA);
+    if (st->running && st->rx_packets) sigmeter(sf, r, r.x + 11, r.y, 5, st->last_rssi, state_hue(st));
     const tui_rect list = tui_rect_make(r.x, r.y + 1, r.w, r.h - 1);
     const int rows = list.h / 3;
     s_node_rect = list;
@@ -2385,12 +2391,15 @@ static void draw_square(tui_surface *sf, tui_rect a, const ls_mesh_stats_t *st, 
     char t[48];
     const int n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS);
     snprintf(t, sizeof(t), "%s %d", ls_tr(PAGE_NAMES[PAGE_NODES]), n);
-    sq_tabs(sf, a, (const char *const[PAGE__COUNT]){ PAGE_NAMES[PAGE_CHAT], t }, PAGE__COUNT, (int)s_page, NULL, s_sq_tab);
     const bool none = sq_no_lora();
     const char *w = !none ? state_word(st) : s_page == PAGE_CHAT ? "" : "NO LORA RADIO";
     const int meter = st->running && st->rx_packets ? 6 : 0;
-    tui_put_str(sf, a, a.x + a.w - 1 - meter - (int)strlen(w), a.y + 1, w, SQ_BRIGHT(none ? TUI_YELLOW : state_hue(st)));
-    if (meter) sigmeter(sf, a, a.x + a.w - 6, a.y + 1, 5, st->last_rssi, state_hue(st));
+    /* Leave room for the signal history even with all six node rows. */
+    const bool roster = s_page == PAGE_NODES && !s_detail && n > 0;
+    sq_tabs(sf, a, (const char *const[PAGE__COUNT]){ PAGE_NAMES[PAGE_CHAT], t }, PAGE__COUNT, (int)s_page, roster ? w : NULL, s_sq_tab);
+    const int top = SQ_TAB_ROWS + (!roster && (*w || meter));
+    if (!roster && *w) tui_put_str(sf, a, a.x + a.w - 1 - meter - (int)strlen(w), a.y + SQ_TAB_ROWS, w, SQ_BRIGHT(none ? TUI_YELLOW : state_hue(st)));
+    if (!roster && meter) sigmeter(sf, a, a.x + a.w - 6, a.y + SQ_TAB_ROWS, 5, st->last_rssi, state_hue(st));
 
     const ls_btn_t deck[SQ_KEYS] = {
         { .label = s_page == PAGE_CHAT ? "NODES" : "CHAT" },
@@ -2402,10 +2411,10 @@ static void draw_square(tui_surface *sf, tui_rect a, const ls_mesh_stats_t *st, 
     };
     ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y + a.h, a.w, 0), deck, SQ_KEYS, -1, LS_BTN_SLOT_QUICK);
 
-    tui_rect body = tui_rect_make(a.x, a.y + 3, a.w, a.h - 3);
+    tui_rect body = tui_rect_make(a.x, a.y + top, a.w, a.h - top);
     if (s_page == PAGE_NODES && s_detail) {
         if (s_inspect_page) draw_inspect(sf, body); else sq_detail(sf, body, now);
-        sq_say(sf, a, a.y + 3);
+        sq_say(sf, a, body.y);
         return;
     }
     /* The bottom four rows: START, or the line to type on and its key. */

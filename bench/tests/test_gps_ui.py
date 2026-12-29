@@ -47,8 +47,11 @@ has(grid("-k", "3", **WALK), "SINCE YOU SET OUT", "MOVING", "1:20:21", "CLIMBED"
 t = has(grid("-k", "4", **WALK), "9 tracks", "Ridge loop", "5.12 mi", "track-40.gpx")
 at = [t.index(w) for w in ("Dec 21", "Dec 18", "Dec 16", "Dec 13")]
 assert at == sorted(at), "newest first"
-has(grid("-k", "4d", **WALK), "DELETE THIS TRACK?", "KEEP IT")
-has(grid("-k", "4d", "-x", "@enter,~4", **WALK), "9 tracks")
+confirm = grid("-k", "4d", **WALK)
+choices = next(i for i, row in enumerate(confirm) if "YES, DELETE" in row and "KEEP IT" in row)
+assert confirm[choices - 2].strip() == "track-40.gpx", confirm
+kept = has(grid("-k", "4d", "-x", "@enter,~4", **WALK), "9 tracks", "track-40.gpx")
+assert "YES, DELETE" not in kept and "KEEP IT" not in kept, kept
 print("PASS trip numbers, saved tracks newest first, DELETE starts on KEEP IT")
 
 # No fix: how long, what is heard, what is wrong, the last place it knew.
@@ -66,9 +69,15 @@ def cell(rows, word):
             return "%d:%d,~3" % (r.index(word) + 1, y)
     raise AssertionError(word)
 has(grid("-x", cell(rows, "SKY"), **WALK), "OVERHEAD, NORTH UP")
-has(grid("-x", cell(rows, "OPTIONS"), **WALK), "GPS OPTIONS", "A point every, feet", "A point every, seconds")
-has(grid("-x", cell(rows, "SHARE"), **WALK), "SHARE THIS PLACE", "Copy to NOTES", "Send on MESH", "transmit is off")
-has(grid("-k", "s", "-x", "@enter,~3", **WALK), "geo:28.517947,-81.372484", "close the code")
+options = has(grid("-x", cell(rows, "OPTIONS"), **WALK), "GPS OPTIONS")
+assert re.search(r"DIST STEP[^\n]*\n[^\n]*\|\s*32\.8 ft\s*\|", options), options
+assert re.search(r"TIME STEP[^\n]*\n[^\n]*\|\s*30 s\s*\|", options), options
+share = has(grid("-x", cell(rows, "SHARE"), **WALK), "28.51795, -81.37248", "QR CODE", "TO NOTES", "SEND MESH")
+assert re.search(r"SEND MESH[^\n]*\n[^\n]*\|\s*TX is off\s*\|", share), share
+qr = grid("-k", "s", "-x", "@enter,~3", **WALK)
+has(qr, "geo:28.517947,-81.372484", "DONE")
+closed = has(grid("-k", "s", "-x", "@enter,~3," + cell(qr, "DONE"), **WALK), "YOU ARE HERE")
+assert "geo:28.517947,-81.372484" not in closed, closed
 print("PASS tabs, OPTIONS, SHARE and the code by touch")
 
 # No row of key names, and nothing past the glass.

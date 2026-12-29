@@ -92,6 +92,10 @@ esp_err_t ble_link_forget_bonds(void);
 
 /* True when a GATT connection is currently up (used by `ble show`). */
 bool ble_link_is_connected(void);
+/* Whoever cannot be interrupted on Bluetooth, NULL when nobody. */
+const char *ble_link_radio_user(void);
+/* No scanning while held. Listeners stay subscribed and hear again after. */
+void ble_link_radio_hold(bool hold);
 esp_err_t ble_link_rssi(int *rssi);
 void ble_link_perf_stats(uint32_t *heap, uint32_t *snapshot, uint32_t *write);
 

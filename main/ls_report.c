@@ -56,7 +56,9 @@ static bool build(bundle_t *b, const char *note)
     ls_version_get(&v);
     ls_version_line(line, sizeof(line));
     b->n = 0;
-    raw(b, "{\"v\":1,\"board\":\"%s\",\"version\":\"%s\",\"uptime_s\":%" PRIu64 ",\"tasks\":%u,", v.board, v.version,
+    const char *fault = ls_errlog_boot_fault();
+    raw(b, "{\"v\":1,\"start_fault\":%s,\"start_reason\":\"%s\",", fault ? "true" : "false", fault ? fault : "normal");
+    raw(b, "\"board\":\"%s\",\"version\":\"%s\",\"uptime_s\":%" PRIu64 ",\"tasks\":%u,", v.board, v.version,
         (uint64_t)(esp_timer_get_time() / 1000000), (unsigned)uxTaskGetNumberOfTasks());
     raw(b, "\"heap\":{\"int_free\":%u,\"int_min\":%u,\"int_big\":%u,\"psram_free\":%u,\"psram_min\":%u,\"dma_free\":%u},",
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
@@ -150,17 +152,7 @@ out:
 
 bool ls_report_send(const char *note, bool with_gps) { return hub_submit(HOP_REPORT, note ? note : "", with_gps); }
 
-bool ls_report_offer_pending(void)
-{
-    const ls_errlog_rec_t *e = ls_errlog_newest();
-    return e && e->seq != hub_rep_seq();
-}
-
-void ls_report_offer_done(void)
-{
-    const ls_errlog_rec_t *e = ls_errlog_newest();
-    if (e) hub_rep_seq_set(e->seq);
-}
+#include "ls_report_offer.h"
 
 void report_console(int argc, char **argv)
 {
@@ -182,7 +174,7 @@ void report_console(int argc, char **argv)
         heap_caps_free(o);
     } else if (!strcmp(v, "id")) {
         char id[17];
-        printf("report: device id %s, crash offer %s, %s build %s\n", ls_hub_device_id(id) ? id : "?",
+        printf("report: device id %s, report offer %s, %s build %s\n", ls_hub_device_id(id) ? id : "?",
                ls_report_offer_pending() ? "pending" : "none", ls_official_build() ? "official" : "community",
                ls_official_build() ? ls_official_kid() : "(" LS_OFFICIAL_ONLY " send reports)");
     } else {

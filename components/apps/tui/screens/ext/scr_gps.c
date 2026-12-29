@@ -562,9 +562,9 @@ static void share_open(void)
     char t[48];
     ls_picker_open("SHARE THIS PLACE", share_done);
     if (ls_coord_text((ls_coord_fmt_t)fmt, G->g.lat_deg, G->g.lon_deg, t, sizeof(t))) ls_picker_note(t);
-    ls_picker_add("Code for a phone's camera", "opens its map");
-    ls_picker_add("Copy to NOTES", "position and height");
-    ls_picker_add("Send on MESH", ls_mesh_tx_enabled() ? "choose who" : "transmit is off");
+    ls_picker_add("QR CODE", "opens a map");
+    ls_picker_add("TO NOTES", "with height");
+    ls_picker_add("SEND MESH", ls_mesh_tx_enabled() ? "choose who" : "TX is off");
 }
 
 /* ---- HERE ----------------------------------------------------------------------- */
@@ -1648,7 +1648,6 @@ static bool key(ls_tk_t k, char c)
 #endif
     if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     if (k == LS_TK_ESC && qr_on) { qr_on = false; return true; }
-    if (k == LS_TK_ESC && page != PG_HERE) { go(PG_HERE); return true; }
     if (k == LS_TK_TAB) { go(page + 1); return true; }
     const int d = k == LS_TK_DOWN || k == LS_TK_RIGHT ? 1 : k == LS_TK_UP || k == LS_TK_LEFT ? -1 : 0;
     if (d && page == PG_SKY) { sat_step(d); return true; }

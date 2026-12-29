@@ -28,7 +28,7 @@ static void lock(void) {
 static void unlock(void) { xSemaphoreGive(mutex); }
 
 static EXT_RAM_BSS_ATTR ls_rid_drone_t drones[LS_RID_MAX];
-static uint32_t generation;
+static uint32_t generation, named;
 static uint16_t u16(const uint8_t *p) { return (uint16_t)p[0]|((uint16_t)p[1]<<8); }
 static int32_t i32(const uint8_t *p) {
     uint32_t u=(uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
@@ -55,13 +55,29 @@ static bool valid(const uint8_t *p,size_t n) {
         return true;
     }
     if(n!=25 || type>5) return false;
-    if(type==0 && ((p[1]>>4)==0 || (p[1]>>4)>4)) return false;
+    if(type==0) {
+        unsigned id=p[1]>>4;
+        if(!id || id>4) return false;
+        if(id<=2) for(unsigned i=2;i<22 && p[i];i++)
+            if(p[i]<32 || p[i]>126) return false;
+    }
     return true;
+}
+/* An empty Basic ID still carries a version and updates last contact.
+   It cannot bind an alias or displace a previously received name. */
+static bool has_name(const uint8_t *m) {
+    if(m[0]>>4) return false;
+    const bool binary=(m[1]>>4)>2;
+    for(unsigned i=2;i<22;i++) {
+        if(!binary && !m[i]) return false;
+        if(m[i] && (binary || m[i]!=' ')) return true;
+    }
+    return false;
 }
 static ls_rid_drone_t *entry(const uint8_t *mac,uint8_t at,const uint8_t *first,unsigned count,int64_t now) {
     ls_rid_drone_t *empty=NULL,*old=&drones[0],*active=NULL,*candidate=NULL;
     unsigned candidates=0; bool has_basic=false;
-    for(unsigned j=0;j<count;j++) if((first[j*25]>>4)==0) has_basic=true;
+    for(unsigned j=0;j<count;j++) if(has_name(first+j*25)) has_basic=true;
     for(unsigned i=0;i<LS_RID_MAX;i++) {
         ls_rid_drone_t *d=&drones[i];
         if(!d->serial) { if(!empty) empty=d; continue; }
@@ -69,7 +85,7 @@ static ls_rid_drone_t *entry(const uint8_t *mac,uint8_t at,const uint8_t *first,
         if(d->address_type!=at || memcmp(d->mac,mac,6)) continue;
         bool match=false,conflict=false;
         for(unsigned j=0;j<count;j++) {
-            const uint8_t *m=first+j*25; if((m[0]>>4)!=0) continue;
+            const uint8_t *m=first+j*25; if(!has_name(m)) continue;
             unsigned id=(m[1]>>4)-1;
             if(d->alias_mask&(1u<<id)) {
                 if(!memcmp(d->aliases[id],m+2,20)) match=true;
@@ -99,6 +115,7 @@ static void decode(ls_rid_drone_t *d,const uint8_t *p,int64_t now) {
     unsigned t=p[0]>>4; d->messages|=(uint16_t)(1u<<t); d->version=p[0]&15;
     switch(t) {
     case 0: {
+        if(!has_name(p)) break;
         unsigned id=p[1]>>4;
         memcpy(d->aliases[id-1],p+2,20); d->alias_mask|=1u<<(id-1); d->basic_us=now;
         if(d->id_type && d->id_type<id) break;
@@ -137,7 +154,9 @@ static void receive(const uint8_t *mac,uint8_t at,int rssi,uint8_t counter,const
     unsigned count=1; const uint8_t *first=p;
     if((p[0]>>4)==15) { count=p[2]; first=p+3; }
     ls_rid_drone_t *d=entry(mac,at,first,count,now);
+    const bool known = d->uas_id[0] != 0;
     for(unsigned i=0;i<count;i++) decode(d,first+i*25,now);
+    if (!known && d->uas_id[0]) named++;
     d->rssi=(int8_t)rssi; d->last_us=now; d->counter=counter;
 }
 bool ls_rid_is_advert(const uint8_t *data,size_t len) {
@@ -175,26 +194,26 @@ size_t ls_rid_snapshot(ls_rid_drone_t *out,size_t cap,int64_t now) {
 }
 void ls_rid_summary(ls_rid_summary_t *out,bool gps,double lat,double lon,int64_t now) {
     memset(out,0,sizeof(*out));out->nearest_m=-1;
-    double nearest=INFINITY;
+    float nearest=INFINITY;
     gps=gps && isfinite(lat) && isfinite(lon) && lat>=-90 && lat<=90 && lon>=-180 && lon<=180;
     lock();expire(now);
     for(unsigned i=0;i<LS_RID_MAX;i++) {
         const ls_rid_drone_t *d=&drones[i];if(!d->serial) continue;
         out->count++;
         if(!gps || !d->position_valid || now<d->location_us || now-d->location_us>=60000000LL) continue;
-        const double rad=0.017453292519943295;
-        double a=sin((d->lat-lat)*rad/2),b=sin((d->lon-lon)*rad/2);
-        double h=a*a+cos(lat*rad)*cos(d->lat*rad)*b*b;
-        double range=12742000.0*asin(sqrt(fmin(1.0,fmax(0.0,h))));
+        /* As far as a broadcast is heard, the ground is flat. */
+        const float north=(float)(d->lat-lat),turn=fabsf((float)(d->lon-lon));
+        const float east=(turn>180?360-turn:turn)*cosf((float)lat*0.017453293f);
+        const float range=111195*sqrtf(north*north+east*east);
         if(isfinite(range) && range<nearest) {
             nearest=range;snprintf(out->id,sizeof(out->id),"%.20s",d->uas_id);
         }
     }
-    if(isfinite(nearest) && nearest<2147483646.0) out->nearest_m=(int)lround(nearest);
+    if(isfinite(nearest)) out->nearest_m=(int)lroundf(nearest);
     unlock();
 }
 void ls_rid_clear(void) { lock(); memset(drones,0,sizeof(drones)); unlock(); }
-uint32_t ls_rid_generation(void) { lock(); uint32_t g=generation; unlock(); return g; }
+uint32_t ls_rid_generation(void) { lock(); uint32_t g=named; unlock(); return g; }
 int ls_rid_command(int argc,char **argv) {
     static EXT_RAM_BSS_ATTR ls_rid_drone_t view[LS_RID_MAX];
     if(argc==2 && !strcmp(argv[1],"clear")) { ls_rid_clear(); LS_PUTS(t_ls_rid_remote_id_table_cleared, "Remote ID table cleared"); return 0; }

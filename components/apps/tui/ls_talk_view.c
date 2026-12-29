@@ -732,7 +732,7 @@ bool ls_talk_draw(tui_surface *sf, tui_rect r, const ls_talk_ask_t *ask)
     const int n = make_keys(b, ask, show, sizeof(show));
     const bool side = r.w >= 90;
     const bool deck = ls_btn_deck_on();
-    const int kh = deck || (r.h < 14 && !side) ? 0 : ls_tui_compact() ? 1 : side ? 3 : 4;
+    const int kh = deck || (r.h < 14 && !side) ? 0 : ls_tui_compact() ? 1 : 4;
     if (kh || deck) {
         s_keys_at = tui_rect_make(r.x, r.y + r.h - kh, r.w, kh);
         ls_btn_bar_raised_slot(sf, s_keys_at, b, n, -1, LS_BTN_SLOT_WATERFALL);

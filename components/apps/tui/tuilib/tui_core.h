@@ -40,7 +40,16 @@ bool tui_rect_empty(tui_rect r);
 typedef struct {
     int16_t ch; /* legacy byte glyph or U+2800..U+28FF; grids live in PSRAM */
     uint8_t attr; /* (bg << 4) | fg, matches vterm_cell_t */
+    uint8_t face; /* panel decoration in the former padding byte */
 } tui_cell;
+
+enum {
+    TUI_FACE = 128, TUI_LEFT = 1, TUI_RIGHT = 2, TUI_TOP = 4, TUI_BOTTOM = 8,
+    TUI_KEY_VALUE = 16, TUI_HALF_Y = 32, TUI_LIT = 64,
+    TUI_TEXT = TUI_TOP | TUI_BOTTOM,
+    TUI_DIAL = 64,  /* without TUI_FACE, low bits are a pixel within the cell */
+    TUI_PAPER_LIGHT = 1, TUI_PAPER_MEDIUM = 2 /* text on the matching shade */
+};
 
 typedef struct {
     int w, h;

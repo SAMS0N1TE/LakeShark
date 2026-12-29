@@ -15,7 +15,7 @@ extern "C" {
 #define CELL_BOOK_CHANNELS 96
 #define CELL_LEVEL_NONE (-32768)
 #define CELL_BOOK_SAMPLES 4096
-enum { CELL_BY_RTL=1, CELL_BY_HACKRF=2, CELL_BY_LR=4 };
+enum { CELL_BY_RTL=1, CELL_BY_HACKRF=2, CELL_BY_LR=4, CELL_BY_C6=8, CELL_BY_NR=16 };
 /* What is worth a look. Each says what was measured and nothing about why:
  * a network being worked on does most of these. */
 enum { CELL_WHY_OPERATOR=1, CELL_WHY_AREA=2, CELL_WHY_NUMBER=4, CELL_WHY_UNKNOWN=8,
@@ -42,6 +42,9 @@ typedef struct {
     uint32_t twin_hz; uint16_t twin_pci;
     int16_t over_db;
     uint32_t why_at;                    /* unix seconds of the newest of them */
+    uint32_t nr_mib;
+    uint16_t nr_sfn;
+    uint8_t nr_beam,nr_scs;
 } cell_entry_t;
 /* One cell in one capture. */
 typedef struct {
@@ -49,12 +52,17 @@ typedef struct {
     int16_t level10;
     uint8_t n_rb, ports; bool mib_sure; /* false: one message only, not backed */
     const lte_sib1_t *sib1;             /* NULL when not read */
+    uint32_t nr_mib;
+    uint16_t nr_sfn;
+    uint8_t nr_beam,nr_scs;
+    bool nr_barred;
 } cell_heard_t;
 /* The capture they were heard in. */
 typedef struct {
     uint32_t hz, unix_s, uptime_s;
     uint8_t source;
     bool fix; int32_t lat6, lon6;
+    bool identity_only;                /* a targeted SIB1 read, with no evidence about neighbours */
 } cell_place_t;
 /* What a channel usually holds here, for the newcomer and neighbour checks. */
 typedef struct {
@@ -85,6 +93,9 @@ unsigned cell_book_look(cell_book_t *b, const cell_place_t *at, const cell_heard
 /* A cell counts as heard once something backs the first sight of it: a MIB, a
  * SIB1 or a second capture. */
 bool cell_entry_sure(const cell_entry_t *e);
+/* The country code most of the named cells carry, those heard since the start
+ * or any; codes that are no country's do not count. 0 when none is named. */
+unsigned cell_book_country(const cell_book_t *b, bool heard);
 /* "AT&T" for a known operator, "" otherwise. */
 const char *cell_operator(const lte_plmn_t *p);
 /* The operator is a test code, or its country is in the list and it is not. */

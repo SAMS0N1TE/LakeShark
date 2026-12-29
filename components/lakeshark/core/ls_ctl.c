@@ -402,7 +402,7 @@ static int cmd_fmlr(int argc, char **argv)
 {
     (void)argc; (void)argv;
     LS_PRINTF(fmt_ls_ctl_fmlr_active_hz_ch, "FMLR active=%d hz=%lu ch=%lu sql=%d lost=%lu gaps=%lu drops=%lu\n", FM.lr_iq_active,
-           (unsigned long)FM.freq_hz, (unsigned long)FM.lr_channel_hz, FM.squelch_open,
+           (unsigned long)FM.freq_hz, (unsigned long)(FM.mode == FM_MODE_WFM ? 192000 : FM.lr_channel_hz), FM.squelch_open,
            (unsigned long)FM.lr_lost_pairs, (unsigned long)FM.lr_gaps, (unsigned long)FM.lr_audio_drops);
     return 0;
 }
@@ -1228,8 +1228,8 @@ static int cmd_say(int argc, char **argv)
                (unsigned)st.max_first_ms, (unsigned)st.max_synth_ms);
         LS_PRINTF(t_ls_ctl_audio_drops_u_underruns, "  audio drops=%u underruns=%u\n",
                (unsigned)audio_drops_get(), (unsigned)audio_underruns_get());
-        printf("  behind=%u (synthesis raised to keep up)  last gaps=%u\n",
-               (unsigned)st.raised, (unsigned)st.last_underruns);
+        printf("  behind=%u (synthesis raised to keep up)  last gaps=%u  by the voice from the card=%u, not by it=%u\n",
+               (unsigned)st.raised, (unsigned)st.last_underruns, (unsigned)st.pack_spoken, (unsigned)st.pack_not);
         LS_PRINTF(t_ls_ctl_heap_internal_u_largest, "  heap internal=%u largest=%u psram=%u\n",
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
@@ -1237,15 +1237,10 @@ static int cmd_say(int argc, char **argv)
         return 0;
     }
     if (!strcmp(argv[1], "voice")) {
-        if (argc > 2) {
-            for (int v = 0; v < SPEECH_VOICE_COUNT; v++) {
-                if (!strcmp(argv[2], speech_voice_name((speech_voice_t)v))) {
-                    speech_voice_set((speech_voice_t)v);
-                    settings_speech_voice_set(v);
-                }
-            }
-        }
-        printf("voice=%s\n", speech_voice_name(speech_voice_get()));
+        char now[SPEECH_VOICE_NAME_MAX];
+        if (argc > 2) speech_voice_use(argv[2]);
+        speech_voice_used(now, sizeof(now));
+        printf("voice=%s\n", now);
         return 0;
     }
     if (!strcmp(argv[1], "vol")) {
@@ -1281,11 +1276,23 @@ static int cmd_say(int argc, char **argv)
         return 0;
     }
 
+    const bool measure = !strcmp(argv[1], "time") && argc > 2;     /* no sound: how fast the chosen voice is */
+    if (measure) { argc--; argv++; }
     char text[SPEECH_TEXT_MAX];
     size_t len = 0;
     text[0] = 0;
     for (int i = 1; i < argc && len + 1 < sizeof(text); i++)
         len += (size_t)snprintf(text + len, sizeof(text) - len, "%s%s", i > 1 ? " " : "", argv[i]);
+    if (measure) {
+        speech_stats_t a, b;
+        speech_stats_get(&a);
+        const speech_result_t m = speech_measure(text);
+        speech_stats_get(&b);
+        printf("%s by %s: %u ms of sound in %u ms (%u %%), first after %u ms, least ahead %d ms\n", m == SPEECH_SPOKEN ? "made" : "NOT made",
+               b.pack_spoken != a.pack_spoken ? "the voice from the card" : speech_voice_name(speech_voice_get()), (unsigned)b.last_audio_ms, (unsigned)b.last_synth_ms,
+               b.last_audio_ms ? (unsigned)(b.last_synth_ms * 100 / b.last_audio_ms) : 0, (unsigned)b.last_first_ms, (int)b.last_lead_ms);
+        return 0;
+    }
     audio_out_ensure_unmuted();
     const speech_result_t r = speech_say_async(text);
     printf("%s\n", r == SPEECH_SPOKEN ? "queued" :

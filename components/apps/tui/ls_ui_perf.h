@@ -32,6 +32,7 @@ typedef struct {
 void ls_ui_perf_reset(ls_ui_perf_t *p);
 void ls_ui_perf_input(ls_ui_perf_t *p, uint64_t received_us);
 void ls_ui_perf_frame(ls_ui_perf_t *p, uint64_t start_us, uint64_t end_us);
+void ls_ui_perf_sample(ls_ui_perf_ring_t *ring, uint64_t us);
 void ls_ui_perf_snapshot(const ls_ui_perf_t *p, uint64_t now_us,
                          ls_ui_perf_snapshot_t *out);
 /* Sorts only the supplied snapshot ring, nearest-rank percentile; empty=0. */

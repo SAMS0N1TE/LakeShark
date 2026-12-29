@@ -24,7 +24,7 @@ print('PASS: the mini map follows the saved CartoCore style on its own')
 env={k:v for k,v in os.environ.items() if not k.startswith('LSSIM_')}
 env.update(LSSIM_CARTOCORE='picture',LSSIM_CARTO_CENTER='28.54,-81.38')
 with tempfile.TemporaryDirectory(prefix='map-home-') as tmp:
-    p=subprocess.run([str(exe),'map','-d','-f','6','-x','+o,~4,'+'@down,'*10+'@enter,~4,10:35,~2','-o',str(Path(tmp)/'out.bmp')],
+    p=subprocess.run([str(exe),'map','-d','-f','6','-x','+o,~4,'+'@down,'*10+'@enter,~4,@down,@down,@down,@enter,~2','-o',str(Path(tmp)/'out.bmp')],
                      cwd=root/'bench',env=env,text=True,capture_output=True,check=True)
 assert 'HOME SAVED' in p.stdout and '28.54000, -81.38000' in p.stdout and 'NO MAP OPEN' not in p.stdout,p.stdout
 print('PASS: the map centre saves as home under CartoCore')

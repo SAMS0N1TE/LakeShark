@@ -55,6 +55,8 @@ LS_COLD void wfm_mpx_reset(wfm_mpx_t *m)
     m->pi_lp = m->pq_lp = 0.0f;
     m->lock_n = 0;
     m->pilot = m->stereo = false;
+    m->phase125 = 0;
+    memset(m->hist, 0, sizeof(m->hist));
     m->pos = 0;
     memset(m->sum, 0, sizeof(m->sum));
     memset(m->dif, 0, sizeof(m->dif));
@@ -111,7 +113,7 @@ LS_COLD void wfm_mpx_init(wfm_mpx_t *m)
     }
     for (int k = 0; k < WFM_RDS_TAPS; ++k) m->fir[k] /= sum;
     /* 75 us de-emphasis, one pole at 16 kHz. */
-    m->de_a = 1.0f - expf(-1.0f / ((float)WFM_MPX_OUT * 75e-6f));
+    wfm_mpx_deemphasis(m, false);
     m->rds_on = true;
     rds_init(&m->rds, NULL, NULL);
     wfm_mpx_reset(m);
@@ -262,4 +264,37 @@ int wfm_mpx_process(wfm_mpx_t *m, const int16_t *disc, int n,
         out++;
     }
     return out;
+}
+
+void wfm_mpx_deemphasis(wfm_mpx_t *m, bool us50)
+{
+    /* 1 - exp(-1 / (16000 * tau)). Keep the filter history on change. */
+    m->de_a = us50 ? 0.7134952f : 0.5654018f;
+}
+
+/* Interpolate the discriminator, never wrapped carrier phase. Four-point
+   Lagrange keeps the 57 kHz subcarrier and the 19 kHz reference coherent.
+   Correct deviation too: a turn at 250k is 125/128 of a turn at 256k. */
+int wfm_mpx_250(wfm_mpx_t *m, const int16_t *disc, int n,
+                int16_t *left, int16_t *right, int max)
+{
+    int16_t block[128];
+    int k = 0, out = 0;
+    for (int i = 0; i < n; ++i) {
+        float a = m->hist[0], b = m->hist[1], c = m->hist[2], d = disc[i];
+        while (m->phase125 < 128) {
+            float t = m->phase125 * (1.0f / 128);
+            float y = b + t * ((c - b) + (t - 1) * (0.5f * (c - 2*b + a)
+                      + (t + 1) * ((d - 3*c + 3*b - a) * (1.0f / 6))));
+            block[k++] = (int16_t)(y * (125.0f / 128));
+            m->phase125 += 125;
+            if (k == 128) {
+                out += wfm_mpx_process(m, block, k, left + out, right ? right + out : NULL, max - out);
+                k = 0;
+            }
+        }
+        m->phase125 -= 128;
+        m->hist[0] = b; m->hist[1] = c; m->hist[2] = d;
+    }
+    return out + wfm_mpx_process(m, block, k, left + out, right ? right + out : NULL, max - out);
 }

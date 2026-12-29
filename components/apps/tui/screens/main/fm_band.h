@@ -23,6 +23,7 @@ extern "C" {
 typedef struct { uint32_t hz; uint8_t n, hue; } fm_band_mark_t;
 
 typedef struct {
+    int bottom;
     uint32_t dial_hz;
     int32_t  lo, hi;            /* the passband, Hz from the dial; lo == hi: none */
     bool     grip_lo, grip_hi;  /* this edge can be moved */
@@ -46,6 +47,8 @@ fm_band_act_t fm_band_follow(const fm_band_rx_t *rx);
 /* A completed tap; NONE off the picture. */
 fm_band_act_t fm_band_touch(const fm_band_rx_t *rx, int col, int row);
 
+uint32_t fm_band_pending(void);
+void fm_band_confirmed(void);
 void fm_band_draw(tui_surface *sf, tui_rect r, const fm_band_rx_t *rx);
 /* One measurement of the level, any page, any rate; the clock sorts it. */
 void fm_band_level(float level, bool valid);

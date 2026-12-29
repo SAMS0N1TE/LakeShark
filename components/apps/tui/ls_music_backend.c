@@ -50,7 +50,7 @@ static void music_heap_checkpoint(const char *name, int result)
 
 static const char *const roots[] = {"/sdcard/music", "/spiffs/music"};
 static file_iterator_instance_t *s_list;
-static bool s_up;
+static atomic_bool s_up;
 static int s_source;
 static _Atomic(const char *) s_error = "";
 static atomic_bool s_bad_format;
@@ -877,11 +877,12 @@ static void event(audio_player_cb_ctx_t *ctx)
 /* A close that could not finish (microphone, analysis or decoder still
    busy) keeps the speaker, because the decoder may still be writing to it.
    Nothing else plays while MUSIC holds it, so the close is retried from the
-   UI loop (ls_music_service) until it completes, instead of leaving the board
+   receiver task (ls_music_service) until it completes, instead of leaving the board
    silent until a reboot once the screen that asked for it has gone. */
-static bool s_close_pending;
+static atomic_bool s_close_pending, s_close_requested;
+static atomic_flag s_lifecycle = ATOMIC_FLAG_INIT;
 static int64_t s_close_next_us;
-bool ls_music_open(void)
+static bool music_open(void)
 {
     if (s_up) { s_close_pending = false; return true; }   /* taken over: nothing left to close */
     s_low[0]=s_low[1]=0;s_tone_mix=0;s_new_source=true;eq_load();
@@ -918,7 +919,14 @@ bool ls_music_open(void)
     s_error = ""; atomic_store(&s_bad_format, false);
     return true;
 }
-void ls_music_close(void)
+bool ls_music_open(void)
+{
+    if (atomic_flag_test_and_set(&s_lifecycle)) return false;
+    const bool ok = !s_close_requested && music_open();
+    atomic_flag_clear(&s_lifecycle);
+    return ok;
+}
+static void music_close(void)
 {
     if (!s_close_pending && s_up) s_close_pending = true;
     mic_release();
@@ -945,7 +953,15 @@ void ls_music_close(void)
     ls_audio_tools_free(s_tools);s_tools=NULL;
     ls_audio_generator_free(s_generator);s_generator=NULL;
     s_close_pending = false;
+    s_close_requested = false;
 }
+void ls_music_close(void)
+{
+    if (atomic_flag_test_and_set(&s_lifecycle)) return;
+    music_close();
+    atomic_flag_clear(&s_lifecycle);
+}
+void ls_music_close_request(void) { s_close_requested = true; s_close_pending = true; }
 bool ls_music_close_pending(void) { return s_close_pending; }
 void ls_music_service(int64_t now_us)
 {

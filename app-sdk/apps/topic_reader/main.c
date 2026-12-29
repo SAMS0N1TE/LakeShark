@@ -12,7 +12,7 @@ static void draw(void) {
     lap_put_str(1,1,"TOPIC READER",LAP_ATTR(LAP_CYAN|LAP_BRIGHT,LAP_BLACK));
     lap_put_str(1,3,status,LAP_ATTR(LAP_WHITE,LAP_BLACK));
     lap_put_str(1,5,subscribed?"Subscribed (mailbox survives app close)":"Unsubscribed",LAP_ATTR(LAP_YELLOW,LAP_BLACK));
-    lap_put_str(1,7,"S subscribe  U unsubscribe and clear queued messages",LAP_ATTR(LAP_WHITE,LAP_BLACK));
+    lap_put_str(1,7,"S subscribe  U unsubscribe and clear queue",LAP_ATTR(LAP_WHITE,LAP_BLACK));
 }
 static bool key(lap_key_t k,char ch) {
     (void)k;

@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 #include "esp_timer.h"
 #include "audio_player.h"
@@ -19,6 +20,9 @@ static unsigned s_heap_fail_from;
 static unsigned s_heap_caps[LS_SHIM_HEAP_CALL_MAX];
 static size_t s_heap_sizes[LS_SHIM_HEAP_CALL_MAX];
 static unsigned s_heap_outstanding;
+static size_t s_psram_largest = SIZE_MAX;
+
+void ls_shim_psram_largest(size_t bytes) { s_psram_largest = bytes; }
 
 static bool heap_should_fail(size_t size, unsigned caps)
 {
@@ -26,6 +30,10 @@ static bool heap_should_fail(size_t size, unsigned caps)
     if (call <= LS_SHIM_HEAP_CALL_MAX) {
         s_heap_caps[call - 1] = caps;
         s_heap_sizes[call - 1] = size;
+    }
+    if ((caps & MALLOC_CAP_SPIRAM) && size > s_psram_largest) {
+        printf("psram refused: %zu bytes (largest %zu)\n", size, s_psram_largest);
+        return true;
     }
     return s_heap_fail_from != 0 && call >= s_heap_fail_from;
 }

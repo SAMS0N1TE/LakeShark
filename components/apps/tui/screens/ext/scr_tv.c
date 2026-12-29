@@ -45,10 +45,18 @@
 #include <dirent.h>
 #include <inttypes.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#if LS_MODULE_BUILD
+#include "../../ls_mod.h"
+#endif
+#endif
 
 #define HIST 96                   /* RSSI samples, two per cell */
 #define MAX_CH 16
@@ -595,7 +603,8 @@ static void draw_picture_area(tui_surface *sf, tui_rect a, tui_rect pic, const v
     }
     ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
     char t[48];
-    if (st->running) snprintf(t, sizeof(t), st->weak ? "only broken packets on %u MHz" : "listening on %u MHz", (unsigned)(st->freq_hz / 1000000u));
+    if (st->running && !full) snprintf(t, sizeof(t), "%s", st->weak ? "only broken packets" : "listening");
+    else if (st->running) snprintf(t, sizeof(t), st->weak ? "only broken packets on %u MHz" : "listening on %u MHz", (unsigned)(st->freq_hz / 1000000u));
     else snprintf(t, sizeof(t), "%s", why_off());
     blue_screen(sf, a, pic, st, st->running ? (st->locked ? "TUNING" : st->weak ? "TOO WEAK" : "NO SIGNAL") : "OFF", t);
 }
@@ -1060,23 +1069,14 @@ static int bar_keys(ls_btn_t *k, const view_t *st);
    bottom sheet, FULL with them, whether or not the set is showing. */
 static void draw_sheet_keys(tui_surface *sf, tui_rect a, const view_t *st)
 {
-    ls_btn_t keys[5];
+    ls_btn_t keys[6];
     const int nk = bar_keys(keys, st);
     const ls_btn_t k = { full ? "SHOW BAR" : "FULL SCREEN", NULL, 'z', full, false, false };
     ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, 0), keys, nk, -1);
     ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y, a.w, 0), &k, 1, -1, LS_BTN_SLOT_WATERFALL);
 }
 
-/* Under the picture: the cable box, and FULL beside it in a hit slot of its
-   own, so the five keys of the bar keep their size. */
 #define FULL_SLOT LS_BTN_SLOT_WATERFALL
-static void draw_box_row(tui_surface *sf, tui_rect a, tui_rect r, int fw, const view_t *st)
-{
-    static const ls_btn_t k = { "FULL", "SCREEN", 'z', false, false, false };
-    draw_box(sf, a, tui_rect_make(r.x, r.y, r.w - fw - 1, r.h), st);
-    ls_btn_bar_raised_slot(sf, tui_rect_make(r.x + r.w - fw, r.y, fw, r.h), &k, 1,
-                           slot == FULL_SLOT ? focus : -1, FULL_SLOT);
-}
 
 /* Measured levels as braille, newest at the right; gaps stay empty. */
 static void draw_history(tui_surface *sf, tui_rect c, int x, int y, int w, int rows)
@@ -1731,14 +1731,14 @@ static void toggle_surf(void)
 /* ------------------------------------------------------------ OPTIONS */
 
 static const char *const N_LOWER[] = { "STREAM TAPE", "CHANNEL LIST", "BOTH" };
-static const char *const N_OSD[] = { "OFF", "3 S AFTER A CHANGE", "6 S AFTER A CHANGE", "ALWAYS" };
+static const char *const N_OSD[] = { "OFF", "3 s", "6 s", "ALWAYS" };
 static const char *const N_SPAN[] = { "1 MIN", "2 MIN", "5 MIN" };
-static const char *const N_START[] = { "LAST CHANNEL", "LOWEST CHANNEL", "THE GUIDE" };
-static const char *const N_CONCEAL[] = { "HOLD PICTURE", "HOLD TILES", "SHOW DAMAGE" };
+static const char *const N_START[] = { "LAST CH", "LOWEST CH", "THE GUIDE" };
+static const char *const N_CONCEAL[] = { "HOLD FRAME", "HOLD TILES", "SHOW LOSS" };
 static const char *const N_TIMER[] = { "OFF", "10 S", "20 S", "30 S" };
 static const char *const N_SURF[] = { "5 S", "10 S", "30 S" };
 static const char *const N_BAND[] = { "915 MHz", "2445 MHz" };
-static const char *const N_DECODE[] = { "FULL 576x320", "HALF, SAVES POWER" };
+static const char *const N_DECODE[] = { "576x320", "HALF" };
 static const char *const N_LOSS[] = { "SILENCE", "KEEP LAST" };
 
 enum { K_LOWER, K_OSD, K_SPAN, K_START, K_CONCEAL, K_TIMER, K_SURF, K_BAND, K_DECODE, K_LOSS,
@@ -1826,7 +1826,7 @@ static void o_freq_show(const ls_opt_t *op, char *out, size_t n)
 {
     (void)op;
     if (o.freq) snprintf(out, n, "%.3f MHz", o.freq / 1e6);
-    else snprintf(out, n, "BAND CENTRE");
+    else snprintf(out, n, "CENTRE");
 }
 
 /* Channels 2..9 in or out of CH -/+. */
@@ -1851,13 +1851,7 @@ static const char *o_hidden_why(const ls_opt_t *op)
 }
 static void o_hidden_show(const ls_opt_t *op, char *out, size_t n)
 {
-    const char *name = "";
-#ifdef TV_LAB_MAX_CHANNELS
-    view_t st;
-    read_view(&st);
-    for (int i = 0; i < st.nline; i++) if (kind_at(i) == M_TV && s_line[i].number == op->arg + 2) name = s_line[i].name;
-#endif
-    snprintf(out, n, "%s%s%s", o.hidden >> op->arg & 1 ? "SKIPPED" : "IN CH -/+", name[0] ? "  " : "", name);
+    snprintf(out, n, "%s", o.hidden >> op->arg & 1 ? "SKIPPED" : "IN CH -/+");
 }
 static const char *const N_SHOWN[] = { "SKIPPED", "IN CH -/+" };
 
@@ -1971,8 +1965,13 @@ static const ls_opt_ctx_t CTX_TV = { .name = "LAKE TV", .job = -1, .radio = LS_R
 
 /* ------------------------------------------------------------ screen */
 
+static atomic_bool closing;
+static bool reopen;
+
 static void enter(void)
 {
+    reopen = atomic_load(&closing);
+    if (reopen) return;
     focus = -1;
     slot = 0;
     feedback[0] = 0;
@@ -1997,18 +1996,48 @@ static void enter(void)
 #endif
 }
 
-static void leave(void)
+static void close_receiver(void)
 {
     known_keep();
     known.read = false;
+    if (tv_lab_stop() == ESP_OK) (void)tv_lab_release();
+    atomic_store(&closing,false);
+}
+
+#ifdef ESP_PLATFORM
+static void close_task(void *unused)
+{
+    (void)unused;
+    close_receiver();
+#if LS_MODULE_BUILD
+    ls_mod_task_exit("tv",false);
+#else
+    vTaskDelete(NULL);
+#endif
+}
+#endif
+
+static void leave(void)
+{
+    if (reopen) { reopen = false; return; }
     full_apply(false);
     ls_aim_close();
     ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
     drop_frame();
-#if TV_LAB_HAS_RECORD
-    if (tv_lab_recording()) (void)tv_lab_record(false);
+    atomic_store(&closing,true);
+#ifdef ESP_PLATFORM
+#if LS_MODULE_BUILD
+    if (!ls_mod_hold("tv")) { atomic_store(&closing,false); return; }
 #endif
-    if (tv_lab_stop() == ESP_OK) (void)tv_lab_release();
+    if (xTaskCreate(close_task,"tv_close",4096,NULL,2,NULL) != pdPASS) {
+        atomic_store(&closing,false);
+#if LS_MODULE_BUILD
+        ls_mod_drop("tv");
+#endif
+    }
+#else
+    close_receiver();
+#endif
 }
 
 static int bar_keys(ls_btn_t *k, const view_t *st)
@@ -2018,7 +2047,9 @@ static int bar_keys(ls_btn_t *k, const view_t *st)
         k[1] = (ls_btn_t){ "AIM", "WHICH WAY", 'a', false, false, false };
         k[2] = (ls_btn_t){ "MODE", MODE_NAME[mode], 'm', false, false, false };
         k[3] = ls_opt_button(&CTX_TV);
-        return 4;
+        if (ls_tui_is_square()) return 4;
+        k[4] = (ls_btn_t){ "FULL", "SCREEN", 'z', false, false, false };
+        return 5;
     }
     if (view == V_AIM) {
         k[0] = (ls_btn_t){ "WATCH", NULL, 'w', false, false, false };
@@ -2034,7 +2065,9 @@ static int bar_keys(ls_btn_t *k, const view_t *st)
         k[2] = (ls_btn_t){ "MODE", MODE_NAME[mode], 'm', false, false, false };
         k[3] = (ls_btn_t){ "GUIDE", NULL, 'g', false, false, false };
         k[4] = ls_opt_button(&CTX_TV);
-        return 5;
+        if (ls_tui_is_square()) return 5;
+        k[5] = (ls_btn_t){ "FULL", "SCREEN", 'z', false, false, false };
+        return 6;
     }
 #ifdef TV_LAB_MAX_CHANNELS
     const bool busy = view == V_SCAN && tv_lab_scan_busy(NULL, NULL, NULL);
@@ -2050,6 +2083,14 @@ static int bar_keys(ls_btn_t *k, const view_t *st)
 
 static void draw(tui_surface *sf, tui_rect a)
 {
+    if (reopen) {
+        if (atomic_load(&closing)) {
+            ls_panel_box(sf,a,"LAKE TV",TUI_CYAN);
+            ls_safe_line(sf,a,a.y+2,"Receiver closing",LS_ATTR_DIM);
+            return;
+        }
+        enter();
+    }
     view_t st;
     if (radio_came()) start();          /* plugged in while the page said it is missing */
     read_view(&st);
@@ -2087,7 +2128,7 @@ static void draw(tui_surface *sf, tui_rect a)
     }
     const bool portrait = a.w < 90;
     const int bar_focus = slot == 0 ? focus : -1;
-    ls_btn_t keys[5];
+    ls_btn_t keys[6];
     const int nk = bar_keys(keys, &st);
     /* sideways with the keyboard on, its keys do what the bar does */
     const bool typed = !portrait && !ls_tui_is_square() && ls_tui_keyboard_mode();
@@ -2118,7 +2159,7 @@ static void draw(tui_surface *sf, tui_rect a)
             if (mode == M_TEXT && st.locked) ph = 23;          /* a whole page and its title row */
             draw_set(sf, a, tui_rect_make(a.x, y, a.w, ph + 2), &st);
             y += ph + 2;
-            draw_box_row(sf, a, tui_rect_make(a.x + 1, y, a.w - 2, 5), 11, &st);
+            draw_box(sf, a, tui_rect_make(a.x + 1, y, a.w - 2, 5), &st);
             y += 5;
             const int lw = a.w / 2, left = bottom - y;
             const int ph2 = left >= 22 ? 10 : 9;
@@ -2143,16 +2184,15 @@ static void draw(tui_surface *sf, tui_rect a)
         ls_btn_bar_raised(sf, tui_rect_make(a.x, bottom, a.w, kh), keys, nk, bar_focus);
     } else {
         /* the set on the left as large as the height allows, plates right */
-        const int ph = a.h - 7 - foot;
+        const int ph = a.h - 7 - foot - kh;
         int pw = (ph * 17 * st.width + st.height * 5) / (st.height * 10);
         if (pw > a.w - 46) pw = a.w - 46;
         if (view == V_WATCH) {
             draw_set(sf, a, tui_rect_make(a.x, a.y, pw + 2, ph + 2), &st);
-            if (typed) draw_box(sf, a, tui_rect_make(a.x + 1, a.y + ph + 2, pw, 5), &st);
-            else draw_box_row(sf, a, tui_rect_make(a.x + 1, a.y + ph + 2, pw, 5), 14, &st);
+            draw_box(sf, a, tui_rect_make(a.x + 1, a.y + ph + 2, pw, 5), &st);
         } else {
             ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
-            const tui_rect big = tui_rect_make(a.x, a.y, pw + 2, a.h - foot);
+            const tui_rect big = tui_rect_make(a.x, a.y, pw + 2, bottom - a.y);
             if (view == V_GUIDE) draw_guide(sf, a, big, &st);
             else if (view == V_AIM) draw_aim(sf, big, &st);
             else draw_scan(sf, a, big, &st);
@@ -2166,7 +2206,7 @@ static void draw(tui_surface *sf, tui_rect a)
         if (st.running && !st.locked) draw_quiet(sf, a, tui_rect_make(rx, y + h2, rw, bottom - y - h2), &st);
         else if (!st.running && s_refused) draw_tape(sf, a, tui_rect_make(rx, y + h2, rw, bottom - y - h2), &st);
         else draw_picture(sf, a, tui_rect_make(rx, y + h2, rw, bottom - y - h2), &st);
-        if (!typed) ls_btn_bar_raised(sf, tui_rect_make(rx, bottom, rw, kh), keys, nk, bar_focus);
+        if (!typed) ls_btn_bar_raised(sf, tui_rect_make(a.x, bottom, a.w, kh), keys, nk, bar_focus);
     }
     if (ls_tui_is_square()) {                /* no rows to spare: a message sits on the lowest frame line */
         if (!feedback[0]) return;
@@ -2216,7 +2256,7 @@ static void press(int i)
 {
     view_t st;
     read_view(&st);
-    ls_btn_t keys[5];
+    ls_btn_t keys[6];
     const int n = bar_keys(keys, &st);
     if (i < 0 || i >= n) return;
     if (keys[i].key == LS_OPT_KEY) ls_opt_open(&CTX_TV);
@@ -2225,6 +2265,7 @@ static void press(int i)
 
 static bool key(ls_tk_t k, char c)
 {
+    if (reopen) return false;
     if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     if (k == LS_TK_CHAR && ls_opt_key(&CTX_TV, c)) { full_apply(false); return true; }
     /* any key ends SURF, as a real remote's would */
@@ -2283,6 +2324,7 @@ static bool key(ls_tk_t k, char c)
 
 static bool touch(int x, int y)
 {
+    if (reopen) return false;
     if (surfing) { surfing = false; say("SURF stopped"); }
     if (full && view == V_WATCH && y < LS_DECK_ROW) { full_set(false); return true; }
     if (ls_btn_hit_slot(x, y, FULL_SLOT) >= 0) { full_set(!full); return true; }

@@ -1355,11 +1355,10 @@ static void draw_read(tui_surface *sf, tui_rect a)
 /* The notes have the page, the map of where they were written fills what a
    short list leaves, and the two keys a thumb wants stand under them. */
 static tui_rect s_tab[2], s_places;
-static void sq_foot(tui_surface *sf, tui_rect a, int i, int x, int w, char what, const char *label, const char *value, uint8_t hue)
+static void sq_foot(tui_surface *sf, tui_rect a, int i, int count, char what, const char *label, const char *value, uint8_t hue)
 {
-    s_key[i] = tui_rect_make(a.x + x, a.y + a.h - 4, w, 4);
     s_key_do[i] = what;
-    sq_key(sf, a, s_key[i], label, value, hue, false);
+    s_key[i] = sq_footer_key(sf, a, i, count, label, value, hue, false);
 }
 static void sq_deck(tui_surface *sf, tui_rect a, const ls_btn_t *b, int n)
 {
@@ -1403,10 +1402,10 @@ static void sq_first(tui_surface *sf, tui_rect a)
     }
     const int room = a.h - 4 - sq_trouble(sf, a, a.y + a.h - 1), h = n > 3 ? 4 : 5, first = room - (n - 1) * h > 10 ? 10 : room - (n - 1) * h;
     for (int i = 0, y = a.y + 4; i < n; i++) {      /* the first and biggest is the plain one */
-        s_key[i] = tui_rect_make(a.x + 1, y, a.w - 2, i ? h : first);
+        s_key[i] = tui_rect_make(a.x, y, a.w, i ? h : first);
         y += s_key[i].h;
         s_key_do[i] = what_does[i];
-        sq_key(sf, a, s_key[i], word[i], what[i], HUE[i], false);
+        ls_key_face(sf, s_key[i], ls_tr(word[i]), what[i], HUE[i], false, "page");
     }
 }
 /* A new note with its first line in it, whatever that way of starting gives. */
@@ -1438,8 +1437,8 @@ static void sq_list(tui_surface *sf, tui_rect a)
     const ls_btn_t deck[] = {{"FIND", s_filter[0] ? s_filter : "ALL", 'f', s_filter[0] != 0, false}, {"COMPASS", NULL, 'c', false, false}};
     sq_deck(sf, a, deck, 2);
     snprintf(t, sizeof(t), s_filter[0] ? "%d of %d here" : "%d on the card", s_filter[0] ? total : ls_notes_count(), ls_notes_count());
-    sq_foot(sf, a, 0, 1, 27, 'n', "NEW NOTE", ls_notes_count() ? t : "the first one", TUI_GREEN);
-    sq_foot(sf, a, 1, 29, a.w - 30, 'f', s_filter[0] ? "SHOW ALL" : "FIND", s_filter[0] ? s_filter : "all titles", s_filter[0] ? TUI_YELLOW : TUI_CYAN);
+    sq_foot(sf, a, 0, 2, 'n', "NEW NOTE", ls_notes_count() ? t : "the first one", TUI_GREEN);
+    sq_foot(sf, a, 1, 2, 'f', s_filter[0] ? "SHOW ALL" : "FIND", s_filter[0] ? s_filter : "all titles", s_filter[0] ? TUI_YELLOW : TUI_CYAN);
     if (!total) {
         snprintf(t, sizeof(t), "%.42s", ls_notes_scanning() ? "reading the card" : s_filter[0] ? "no title has that in it" :
                  s_feedback[0] ? s_feedback : ls_notes_count() ? "" : "no notes on the card yet");
@@ -1448,13 +1447,13 @@ static void sq_list(tui_surface *sf, tui_rect a)
         ls_map_preview_leave();
         return;
     }
-    int room = end - a.y - 3;
+    int room = end - a.y - SQ_TAB_ROWS;
     room -= sq_trouble(sf, a, end - 1);
     bool placed = false;
     for (int i = 0; i < total && !placed; i++) placed = ls_notes_at(visible_index(i), &n) && n.has_place;
     int rows = placed && total * 2 > room - 8 ? (room - 8) / 2 : room / 2;
     if (rows > total) rows = total;
-    s_list_area = tui_rect_make(a.x + 1, a.y + 3, a.w - 2, rows * 2);
+    s_list_area = tui_rect_make(a.x + 1, a.y + SQ_TAB_ROWS, a.w - 2, rows * 2);
     if (ls_drag_scroll(&s_drag, s_list_area, 2, &s_first, total, rows)) s_free = true;
     if (!s_free) {
         if (s_sel < s_first) s_first = s_sel;
@@ -1523,10 +1522,10 @@ static void sq_read(tui_surface *sf, tui_rect a)
     if (s_info.checks_open + s_info.checks_done) snprintf(much, sizeof(much), "%u left to do", s_info.checks_open);
     else snprintf(much, sizeof(much), "%d letters", s_tb.len);
     if (s_info.has_place && fresh_place(&la, &lo)) sq_far(far, sizeof(far), la, lo, s_info.lat, s_info.lon);
-    if (armed) sq_foot(sf, a, 0, 1, a.w - 2, 't', "MOVE TO TRASH", sq_title(s_info.title, trashed, sizeof(trashed)), TUI_RED);
+    if (armed) sq_foot(sf, a, 0, 1, 't', "MOVE TO TRASH", sq_title(s_info.title, trashed, sizeof(trashed)), TUI_RED);
     else {
-        sq_foot(sf, a, 0, 1, s_info.has_place ? 25 : a.w - 2, 'e', "EDIT", s_tb.dirty ? "saving" : much, TUI_CYAN);
-        if (s_info.has_place) sq_foot(sf, a, 1, 27, a.w - 28, 'g', "GO TO", far, TUI_GREEN);
+        sq_foot(sf, a, 0, s_info.has_place ? 2 : 1, 'e', "EDIT", s_tb.dirty ? "saving" : much, TUI_CYAN);
+        if (s_info.has_place) sq_foot(sf, a, 1, 2, 'g', "GO TO", far, TUI_GREEN);
     }
     const int end = a.y + a.h - 4 - sq_trouble(sf, a, a.y + a.h - 5);
     s_read_area = tui_rect_make(a.x + 2, a.y + 1, a.w - 5, end - a.y - 1);
@@ -1573,14 +1572,13 @@ static void draw_edit(tui_surface *sf, tui_rect a)
     if (ls_tui_is_square()) {
         const ls_btn_t deck[] = {{"KEYS", s_dock ? "ON" : "OFF", 'k', dock_shown(), ls_keypad_present()}};
         sq_deck(sf, a, deck, 1);
-        const int dock = dock_shown() ? ls_keydock_height(a) : 1, ky = a.y + a.h - dock - 3;
+        const int dock = dock_shown() ? ls_keydock_height(a) : 1, ky = a.y + a.h - dock - 4;
         s_dock_area = tui_rect_make(a.x, a.y + a.h - dock, a.w, dock_shown() ? dock : 0);
-        s_key[0] = tui_rect_make(a.x + 1, ky, 25, 3);
+        const tui_rect keys = tui_rect_make(a.x + 1, ky, a.w - 2, 4);
         s_key_do[0] = 's';
-        sq_key(sf, a, s_key[0], "DONE", s_save_ticket ? "saving" : s_tb.dirty ? "not saved yet" : "saved", TUI_GREEN, false);
-        s_key[1] = tui_rect_make(a.x + 27, ky, a.w - 28, 3);
+        sq_slot(sf, keys, 2, 0, &s_key[0], "DONE", s_save_ticket ? "saving" : s_tb.dirty ? "not saved yet" : "saved", TUI_GREEN, false);
         s_key_do[1] = 'i';
-        sq_key(sf, a, s_key[1], "INSERT", "live data", TUI_MAGENTA, false);
+        sq_slot(sf, keys, 2, 1, &s_key[1], "INSERT", "live data", TUI_MAGENTA, false);
         s_text_area = tui_rect_make(a.x + 2, a.y + 1, a.w - 4, ky - a.y - 1 - sq_trouble(sf, a, ky - 1));
         edit_text(sf);
         if (dock_shown()) ls_keydock_draw(sf, s_dock_area);
@@ -1612,10 +1610,10 @@ static void draw_map(tui_surface *sf, tui_rect a)
         const char *trouble = ls_map_status();
         char t[64];
         ls_map_get_center(&la, &lo);
-        sq_foot(sf, a, 0, 1, 17, 's', "SAVE PICTURE", s_png_ticket ? "saving" : ls_map_render_busy() ? "still drawing" : "into the note", TUI_GREEN);
-        sq_foot(sf, a, 1, 19, 7, '-', "-", "out", TUI_CYAN);
-        sq_foot(sf, a, 2, 27, 7, '+', "+", "in", TUI_CYAN);
-        sq_foot(sf, a, 3, 35, a.w - 36, 'h', "HERE", "GPS", TUI_YELLOW);
+        sq_foot(sf, a, 0, 4, 's', "SAVE PNG", s_png_ticket ? "saving" : ls_map_render_busy() ? "drawing" : "to note", TUI_GREEN);
+        sq_foot(sf, a, 1, 4, '-', "-", "out", TUI_CYAN);
+        sq_foot(sf, a, 2, 4, '+', "+", "in", TUI_CYAN);
+        sq_foot(sf, a, 3, 4, 'h', "HERE", "GPS", TUI_YELLOW);
         s_map_area = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h - 5);
         ls_map_preview(sf, s_map_area, la, lo);
         int x, y;
@@ -1667,7 +1665,7 @@ static void draw(tui_surface *sf, tui_rect a)
             ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y, a.w, 0), &opt, 1, -1, LS_BTN_SLOT_QUICK);
             if (s_kept) {
                 snprintf(s_hint, sizeof(s_hint), "J notes  M options");
-                ls_scr_journal.draw(sf, tui_rect_make(a.x, a.y + 3, a.w, a.h - 3));
+                ls_scr_journal.draw(sf, tui_rect_make(a.x, a.y + SQ_TAB_ROWS, a.w, a.h - SQ_TAB_ROWS));
                 return;
             }
             snprintf(s_hint, sizeof(s_hint), "%s", HINT[V_LIST]);

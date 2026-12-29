@@ -352,10 +352,46 @@ extern "C" {
 #define LAP_API_218 1
 #define LAP_API_219 1
 #define LAP_API_220 1
-#else /* LAP_TARGET_API_221 or the default */
+#elif defined(LAP_TARGET_API_221)
 /* API 2.21: how far another board is, by the round trip time, and lap_wifi_on (at the end). */
 #define LAP_API_MAJOR 2
 #define LAP_API_MINOR 21
+#define LAP_API_21 1
+#define LAP_API_22 1
+#define LAP_API_23 1
+#define LAP_API_24 1
+#define LAP_API_25 1
+#define LAP_API_26 1
+#define LAP_API_27 1
+#define LAP_API_28 1
+#define LAP_API_29 1
+#define LAP_API_210 1
+#define LAP_API_211 1
+#define LAP_API_212 1
+#define LAP_API_213 1
+#define LAP_API_214 1
+#define LAP_API_215 1
+#define LAP_API_216 1
+#define LAP_API_217 1
+#define LAP_API_218 1
+#define LAP_API_219 1
+#define LAP_API_220 1
+#define LAP_API_221 1
+#else /* LAP_TARGET_API_222, LAP_TARGET_API_223, LAP_TARGET_API_224 or the default */
+#if defined(LAP_TARGET_API_222)
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 22
+#elif defined(LAP_TARGET_API_223)
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 23
+#define LAP_API_223 1
+#else
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 24
+#define LAP_API_223 1
+#define LAP_API_224 1
+#endif
+#define LAP_API_222 1
 #define LAP_API_21 1
 #define LAP_API_22 1
 #define LAP_API_23 1
@@ -666,8 +702,16 @@ enum { LAP_SOUND_KEY = 0, LAP_SOUND_ROGER, LAP_SOUND_CHIRP, LAP_SOUND_ERROR };
 void lap_sound(int which);      /* at the board's volume; silent when muted */
 /* API 1.2: speak, in the voice chosen in SETTINGS, at the board's volume. Queues
    and returns at once; false when there is no voice or the queue is full (a few
-   lines wait). Keep it short: one line of plain words. */
+   lines wait). Copies up to 4095 bytes. Longer requests return false. */
 bool lap_say(const char *text);
+#if defined(LAP_API_223)
+/* Local alerts obey SPOKEN ALERTS / APP ALERTS. A higher rank goes first
+   among waiting alerts. Live radio and mute always have priority. */
+enum { LAP_SAY_LOW, LAP_SAY_NORMAL, LAP_SAY_URGENT };
+bool lap_say_ranked(const char *text, int rank);
+/* Copy the selected id, including the terminator. Allow 17 bytes. */
+bool lap_say_voice(char *out, size_t capacity);
+#endif
 void lap_say_stop(void);        /* stop speaking and drop what waits */
 
 /* ---- files: the app's own folder only ---------------------------------- */
@@ -3385,7 +3429,7 @@ int lap_mixrf_status(lap_mixrf_status_t *out, size_t size);
    antenna ports. The LR2021 hears a narrower middle (513 kHz against 1.4 MHz):
    the same cells when they are strong, bandwidth and ports for fewer of them.
    MeshCore keeps the LR2021 while it has something to send. The operator, area and cell number are in SIB1, which
-   takes CELL WATCH's HIGH RATE with a HackRF: a cell it has named keeps its
+   CELL WATCH reads with HIGH RATE or the C6. A named cell keeps its
    name here (LAP_CELL_NAMED). The list is the board's one book of cells, with
    what CELL WATCH and WARDRIVE heard too, up to 256, kept on the SD card.
 
@@ -3405,6 +3449,13 @@ int lap_mixrf_status(lap_mixrf_status_t *out, size_t size);
    A check mark says what was measured and nothing about why: work on a
    network does most of these. lap_cell_check_text puts one into words. */
 #define LAP_CELL_ALL_BANDS (-1)
+#if defined(LAP_API_222)
+/* With hz=0 these select C6 high-band LTE or the FR1 SSB raster.
+   A downlink hz at or above 1950 MHz requests one LTE channel on the C6.
+   Each search runs once unless KEEP_GOING is set. NR has no operator name. */
+#define LAP_CELL_C6_LTE (-6)
+#define LAP_CELL_C6_NR  (-7)
+#endif
 #define LAP_CELL_NETS 6
 enum { LAP_CELL_KEEP_GOING = 1 };
 /* status.state */
@@ -3412,7 +3463,7 @@ enum { LAP_CELL_IDLE = 0, LAP_CELL_WAITING, /* for the receiver, or for another 
        LAP_CELL_POWER,                      /* which channels carry power */
        LAP_CELL_LISTENING, LAP_CELL_READING /* a channel; the MIB of what is on it */ };
 /* cell.flags */
-enum { LAP_CELL_NAMED = 1, LAP_CELL_TDD = 2, LAP_CELL_BARRED = 4, LAP_CELL_POS = 8, LAP_CELL_HIGH_RATE = 16 };
+enum { LAP_CELL_NAMED = 1, LAP_CELL_TDD = 2, LAP_CELL_BARRED = 4, LAP_CELL_POS = 8, LAP_CELL_HIGH_RATE = 16, LAP_CELL_C6 = 32, LAP_CELL_NR = 64 };
 /* cell.check */
 enum { LAP_CELL_CHECK_OPERATOR = 1,         /* the operators it names changed */
        LAP_CELL_CHECK_AREA = 2, LAP_CELL_CHECK_NUMBER = 4,
@@ -3461,7 +3512,7 @@ typedef struct {
     double lat, lon;            /* where it was strongest, with LAP_CELL_POS */
 } lap_cell_t;
 typedef struct { uint32_t age_s; int16_t level_tenths, reserved; } lap_cell_level_t;
-int lap_cell_bands(lap_cell_band_t *out, int max);          /* how many, 11 today */
+int lap_cell_bands(lap_cell_band_t *out, int max);          /* how many, 12 today */
 int lap_cell_start(int band, uint32_t hz, uint32_t flags);
 void lap_cell_stop(void);
 int lap_cell_status(lap_cell_status_t *out);
@@ -3494,7 +3545,7 @@ static inline float lap_cell_mhz(const lap_cell_t *c) { return (float)((double)c
 typedef struct { double lat, lon; } lap_geo_t;
 enum { LAP_MAP_EMPTY = 0,           /* no map on the card covers this place */
        LAP_MAP_DRAWING, LAP_MAP_READY };
-enum { LAP_MAP_NAMES = 1 };         /* lap_map_draw: place names */
+enum { LAP_MAP_NAMES = 1, LAP_MAP_STREET = 2, LAP_MAP_SATELLITE = 4, LAP_MAP_TOPO = 6 };         /* lap_map_draw: place names */
 enum { LAP_MAP_DASHED = 1 };        /* lap_map_path, lap_map_ring */
 typedef struct {
     uint16_t size, version;         /* sizeof(lap_map_view_t), 1 */
@@ -3800,6 +3851,98 @@ int  lap_range_read(lap_range_hit_t *out, int max);     /* the new ones, oldest 
    here first: off is somebody's decision. No capability needed. */
 bool lap_wifi_on(void);
 #endif /* API 2.21 */
+#if defined(LAP_API_222)
+/* 2.22. Discontinuous C6 reception. One asynchronous request per owner.
+ * first_us and device_us use the same wrapping microsecond clock. Every
+ * result is a new look. No samples connect it to the preceding result. */
+typedef struct {
+    uint32_t center_hz, rate_hz, first_us, every_us, step_hz;
+    uint16_t steps, jitter_us;
+    int16_t gain;                       /* -1 auto or table index, never dB */
+    uint16_t timed;
+} lap_c6_plan_t;
+typedef struct {
+    uint32_t device_us, center_hz, rate_hz, filter_hz, number, lost;
+    uint16_t gain, clipped, step, pairs;
+} lap_c6_look_t;
+#define LAP_C6_PAIRS 16380
+/* Needs LAP_CAP_RADIO_RX. Only start from a user action. A background
+ * listener or network connection can refuse a start. A new plan replaces
+ * the caller's old one. read returns pairs (signed I,Q, full scale 32768),
+ * zero while waiting or a negative LAP_RX_E*. Supply 2*LAP_C6_PAIRS words. */
+int lap_c6_start(const lap_c6_plan_t *plan);
+int lap_c6_read(int16_t *iq, unsigned capacity_pairs, lap_c6_look_t *look);
+void lap_c6_stop(void);
+#if defined(LAP_API_224)
+/* API 2.24. Finite C6 test bursts. Channel 1..13 (2412 + 5*(n-1) MHz).
+ * Steps advance one channel. Each repeat starts at the first channel.
+ * first_us is the wrapping device clock for the first tune command, 0 now.
+ * dwell_us 1000..50000, repeats 1..8. Allow 10 ms off per step and
+ * 300 ms total. Wait two seconds after completion before another plan.
+ * backoff_db 16..20 is attenuation, not calibrated radiated power.
+ * For an amplitude envelope, steps=1, count=1..32, dwell_us=32*count.
+ * Each point adds 0..24 dB attenuation, limited by the PHY gain range.
+ * No phase or I/Q playback. listen takes one 16 MS/s look on the last
+ * channel after TX. Read it with lap_c6_read after successful completion.
+ * For Wi-Fi data, set packet_bytes=1..32, payload, power_dbm=2,5 or 7,
+ * steps=1, repeats=1..8 and channel=1..11. Leave other fields zero except
+ * optional first_us. Sends broadcast data with a fixed experimental EtherType.
+ * The modem controls airtime. Completion means local TX, never receipt. */
+typedef struct {
+    uint32_t first_us;
+    uint16_t dwell_us;
+    uint8_t channel, steps, repeats, backoff_db, count, listen;
+    uint8_t packet_bytes, power_dbm;
+    uint16_t reserved;
+    union { uint8_t envelope[32], payload[32]; };
+} lap_c6_tx_t;
+typedef struct {
+    uint32_t first_us, off_us, rx_us, bursts; /* C6 software stamps, rx_us only with listen */
+} lap_c6_result_t;
+/* Both need LAP_CAP_RADIO_TX. listen also needs LAP_CAP_RADIO_RX.
+ * Start returns 0 queued. Result returns 0 pending, 1 complete.
+ * Negative LAP_RX_E* on error. lap_c6_stop cancels either operation. */
+int lap_c6_tx(const lap_c6_tx_t *plan);
+int lap_c6_result(lap_c6_result_t *out);
+#endif
+#endif
+#if defined(LAP_API_222)
+/* ---- API 2.22: how an aircraft is heard ---------------------------------- */
+/* The rest of what lap_aircraft knows. The board keeps one row for an aircraft
+   however many receivers hear it: 1090 and UAT by its address, VDL2 and ACARS
+   by its address or its tail number. False when the address is not in the
+   table, or while a log plays. See docs/AIRCRAFT.md. */
+enum { LAP_AIR_1090 = 0, LAP_AIR_UAT, LAP_AIR_VDL2, LAP_AIR_ACARS, LAP_AIR_LINKS };
+enum { LAP_AIR_NO_PLACE = 0,        /* it sent no position */
+       LAP_AIR_ONE_REPORT,          /* one position, nothing that bears it out yet */
+       LAP_AIR_AGREED,              /* two in a row it can have flown between */
+       LAP_AIR_COARSE };            /* from a VDL2 message, good to about 3 miles */
+typedef struct {
+    uint16_t size, version;         /* sizeof(lap_aircraft_heard_t), 1 */
+    uint32_t age_ms[LAP_AIR_LINKS]; /* since each link last heard it, UINT32_MAX never */
+    uint32_t pos_age_ms;            /* UINT32_MAX without a position */
+    uint32_t accuracy_m;            /* as the aircraft states it, 0 not stated */
+    uint16_t refused;               /* positions not taken: it cannot have flown there */
+    uint16_t texts;                 /* ACARS and VDL2 messages of its own */
+    int16_t level_db10[2];          /* 1090 and UAT, tenths of a dB */
+    uint8_t level_unit[2];          /* 0 no level, 1 dBm, 2 dB below full scale */
+    uint8_t place;                  /* LAP_AIR_NO_PLACE..COARSE */
+    uint8_t on_ground;
+    char tail[9];                   /* sent by it, or counted from a US address; "" unknown */
+    char flight[9];                 /* the airline's flight number from ACARS or VDL2 */
+    uint16_t rate10;                /* tenths of a message per second, 0 if stale */
+} lap_aircraft_heard_t;
+bool lap_aircraft_heard(uint32_t icao, lap_aircraft_heard_t *out);
+enum { LAP_AIR_RID_BLE = LAP_AIR_LINKS, LAP_AIR_RID_WIFI };
+typedef struct {
+    uint32_t key, age_ms;
+    float lat, lon;
+    uint8_t source;    /* LAP_AIR_1090, UAT, VDL2, RID_BLE or RID_WIFI */
+    char label[21];
+} lap_air_fix_t;
+/* Recent aircraft and Remote ID fixes. Requires RADIO_RX. Starts no receivers. */
+int lap_air_picture(lap_air_fix_t *out, int max);
+#endif /* API 2.22 */
 #ifdef __cplusplus
 }
 #endif

@@ -242,6 +242,7 @@ static uint8_t wireless(unsigned need, int64_t now)
 
 static void aircraft(int64_t now_us)
 {
+    if (adsb_state_replay()) return;        /* an old log is nothing to act on */
     for (int i = 0; i < ADSB_MAX_TRACKED; i++) {
         const adsb_aircraft_t *a = adsb_state_get(i);
         if (!a || !a->active || now_us - a->last_seen_us > 6000000) continue;

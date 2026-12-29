@@ -7,6 +7,8 @@
 #include <new>
 #include <optional>
 
+#include "g2p/g2p_dict.h"
+namespace g2p { std::string RulesWordToIpa(std::string_view word); }
 #include "tts/tts.h"
 
 #ifdef ESP_PLATFORM
@@ -366,6 +368,17 @@ extern "C" int speech_engine_say(speech_voice_t voice, const char *text,
         i = end;
     }
     return spoke ? SPEECH_ENGINE_OK : SPEECH_ENGINE_NO_PHONES;
+}
+
+extern "C" void speech_engine_clear_words(bool on) { g2p::SetClearWords(on); }
+extern "C" void speech_engine_reader(bool (*fn)(const char *, char *, unsigned)) { g2p::SetWordReader(fn); }
+extern "C" bool speech_engine_rules(const char *word, char *ipa, unsigned cap)
+{
+    std::string s;
+    if (!g2p::DictLookup(word, &s)) s = g2p::RulesWordToIpa(word);
+    if (s.empty() || s.size() >= cap) return false;
+    memcpy(ipa, s.c_str(), s.size() + 1);
+    return true;
 }
 
 extern "C" const char *speech_voice_name(speech_voice_t voice)

@@ -1,3 +1,5 @@
+#include "../../lakeshark/radio/rx_gain.h"
+#pragma weak rx_lr_bind
 #include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_rfs_run.h"
 #include "ls_rfsim.h"
@@ -453,7 +455,11 @@ static void source_release(void)
         ls_field_direct(false);
         w.field = false;
     }
-    if (w.lr) { lr_wf_stop_if(NULL, RFS_LR_TAG); w.lr = false; }
+    if (w.lr) {
+        lr_wf_stop_if(NULL, RFS_LR_TAG);
+        if (rx_lr_bind) rx_lr_bind(RX_SURVEY,false);
+        w.lr = false;
+    }
     if (w.spec_on) { lr_spec_enable(false); w.spec_on = false; }
     if (w.wide_set) {
         lr_wf_set_wide(w.wide_saved.on, w.wide_saved.offset_hz);
@@ -733,7 +739,10 @@ static void take_lr(void)
     if (!w.lr || !w.lr_tuned) {
         const uint32_t hz = lr_centre_for(&w.set.plan.ch[next]);
         if (!w.spec_on) { if (!lr_spec_enable(true)) { finish(LS_TEXT(t_ls_rfs_run_lr_iq_memory_unavailable, "LR IQ memory unavailable")); return; } w.spec_on = true; }
-        if (lr_wf_start_consumer(hz, NULL, RFS_LR_TAG) != ESP_OK) { finish(LS_TEXT(t_ls_rfs_run_lr_iq_session_failed, "LR IQ session failed")); return; }
+        if (!w.lr && rx_lr_bind) rx_lr_bind(RX_SURVEY,true);
+        if (lr_wf_start_consumer(hz, NULL, RFS_LR_TAG) != ESP_OK) {
+            if (rx_lr_bind) rx_lr_bind(RX_SURVEY,false);
+            finish(LS_TEXT(t_ls_rfs_run_lr_iq_session_failed, "LR IQ session failed")); return; }
         w.lr = true; w.lr_tuned = hz; w.lr_seq = 0; w.lr_settle = 2;
         return;
     }

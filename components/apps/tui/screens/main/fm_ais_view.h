@@ -3,6 +3,7 @@
 #include "../../ls_tui_screen.h"
 #include "../../ls_options.h"
 extern const ls_opt_ctx_t fm_ais_options;
+const ls_opt_ctx_t *fm_ais_settings(void);
 void fm_ais_draw(tui_surface *sf, tui_rect area);
 bool fm_ais_key(ls_tk_t key, char ch);
 bool fm_ais_touch(int col, int row);

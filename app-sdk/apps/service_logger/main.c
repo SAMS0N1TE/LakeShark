@@ -25,9 +25,9 @@ static void enter(void) {
 static void draw(void) {
     char row[80]; lap_clear(LAP_ATTR(LAP_WHITE,LAP_BLACK));
     lap_service_info_t services[LAP_SERVICES_MAX]; int n=lap_service_list(services,LAP_SERVICES_MAX);
-    snprintf(row,sizeof(row),"LOGGER: %lu records; %d / %d services",(unsigned long)sequence,n,lap_service_limit());
+    snprintf(row,sizeof(row),"LOGGER  %lu record%s  %d / %d services",(unsigned long)sequence,sequence == 1 ? "" : "s",n,lap_service_limit());
     lap_put_str(1,2,row,LAP_ATTR(LAP_CYAN,LAP_BLACK));
-    lap_put_str(1,4,"Close screen, launch NOTIFIER, then another app.",LAP_ATTR(LAP_WHITE,LAP_BLACK));
+    lap_put_str(1,4,"Open NOTIFIER, then another app.",LAP_ATTR(LAP_WHITE,LAP_BLACK));
     lap_put_str(1,6,"Stop individually in SETTINGS > SERVICES.",LAP_ATTR(LAP_WHITE,LAP_BLACK));
 }
 LAP_ICON_PX("....................", ".8eeee7eeeee7eeeeee.", ".8eeee7eeeee7eeeeee.", ".8eeee7eeeee7eeeeee.",

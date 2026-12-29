@@ -611,14 +611,13 @@ static void draw_square(tui_surface *sf, tui_rect a)
 
     s_quick_n = 4;
     for (int i = 0; i < 4; i++) {
-        const int x0 = (a.w - 1) * i / 4, x1 = (a.w - 1) * (i + 1) / 4;
-        s_quick_hit[i] = tui_rect_make(a.x + 1 + x0, ask, x1 - x0 - 1, 4);
+        const tui_rect row = tui_rect_make(a.x + 1, ask, a.w - 2, 4);
         if (s_grid) {
             const bool can = i == 0 || (i == 1 ? s_last[0] : i == 2 ? s_view[0] : !busy);
             static const char *const KEY[] = { "OUTPUT", "WATCH", "SAVE", "HELP" };
-            sq_key(sf, a, s_quick_hit[i], KEY[i], i == 0 ? "back" : i == 1 ? s_last[0] ? s_last : "nothing" : i == 2 ? "to card" : "in words",
+            sq_slot(sf, row, 4, i, &s_quick_hit[i], KEY[i], i == 0 ? "back" : i == 1 ? s_last[0] ? s_last : "nothing" : i == 2 ? "to card" : "in words",
                    !can ? TUI_WHITE : i == 0 ? TUI_GREEN : i == 1 ? TUI_YELLOW : TUI_CYAN, i == 1 && s_watch);
-        } else sq_key(sf, a, s_quick_hit[i], SQ_ASK[i].label, SQ_ASK[i].value, busy ? TUI_WHITE : TUI_CYAN, busy && !strcmp(s_last, SQ_ASK[i].cmd));
+        } else sq_slot(sf, row, 4, i, &s_quick_hit[i], SQ_ASK[i].label, SQ_ASK[i].value, busy ? TUI_WHITE : TUI_CYAN, busy && !strcmp(s_last, SQ_ASK[i].cmd));
     }
 
     /* the line, its end kept in sight, over what is running or went wrong */
@@ -877,7 +876,6 @@ static bool key(ls_tk_t k, char ch)
     case LS_TK_ENTER: run(s_in); return true;
     case LS_TK_ESC:
         if (len) { set_input(""); s_hist_at = 0; return true; }
-        if (s_grid || s_watch) { s_grid = s_watch = false; return true; }
         return false;                                   /* HOME */
     case LS_TK_UP:    history(1);  return true;
     case LS_TK_DOWN:  history(-1); return true;

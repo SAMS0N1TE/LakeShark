@@ -18,6 +18,7 @@
 #include "../../ls_tui_screen.h"
 #include "../../ls_slide.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_key_face.h"
 #include "../../ls_desk_appbar.h"
 #include "../../ls_keyboard.h"
 #include "../../ls_wireless.h"
@@ -69,31 +70,24 @@ static int s_bar_n, s_focus = -1, s_slot;
 static void act(char ch);
 static bool s_listen = true;       /* the Bluetooth page hears its neighbours */
 
-static tui_rect inset(tui_rect a)
-{
-    return tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
-}
-
 static void line(tui_surface *sf, tui_rect a, int row, const char *text, uint8_t attr)
 {
     tui_put_str(sf, tui_rect_make(a.x + 1, a.y, a.w - 2, a.h), a.x + 1, a.y + row, text, attr);
 }
 
 /* A tab or a pager key: a field you may press, lit when it is the one. */
-static void button(tui_surface *sf, tui_rect r, const char *label, char key,
+static void button(tui_surface *sf, tui_rect row, int count, int index, const char *label, char key,
                    bool on, bool dim, int ap)
 {
     uint8_t hue = dim ? LS_FAINT_FG : on ? TUI_GREEN | TUI_BRIGHT : TUI_CYAN;
-    if (!ls_tui_is_square()) ls_fill_dither(sf, inset(r), on ? LS_DITHER_MEDIUM : LS_DITHER_LIGHT, hue);
-    if (ls_tui_is_square()) r.w--;                 /* a gap between neighbours */
-    ls_panel_box(sf, r, "", hue);
+    const tui_rect r = ls_key_slot(row, count, index);
     char text[48];
     if (ls_tui_keyboard_mode() && (key == '[' || key == ']'))
         snprintf(text, sizeof(text), "%s KEY / %s", key == '[' ? "[" : "]", label);
     else if (ls_tui_keyboard_mode()) snprintf(text, sizeof(text), "[%c] %s", key, label);
     else snprintf(text, sizeof(text), "%s", label);
-    ls_dither_label(sf, inset(r), (r.h - 3) / 2,
-                    text, dim ? LS_ATTR_DIM : WHITE);
+    ls_key_paint(sf, r, (int)strlen(text) < r.w - 1 ? text : label, NULL, hue, on,
+                 "page", ls_key_split(row.w, count, index));
     if (s_hit_count < (int)(sizeof(s_hits) / sizeof(s_hits[0])))
         s_hits[s_hit_count++] = (hit_t){r, dim ? 0 : key, ap};
 }
@@ -224,7 +218,7 @@ static const char *bt_why(const ls_opt_t *o)
 {
     ls_wireless_get(&s_view);
     if (s_view.busy) return "Connection update running";
-    if (!s_view.bt_available) return s_view.no_module ? "Add-on not fitted" : "Not in this build";
+    if (!s_view.bt_available) return s_view.no_module ? "No add-on" : "Not built";
     if (!o->arg && !s_view.bt_ready) return "Connect a head first";
     return NULL;
 }
@@ -433,7 +427,7 @@ static void remote_page(tui_surface *sf, tui_rect a, const ls_rterm_status_t *st
     if (ls_tui_is_square()) {
         if (url[0]) {
             doors.h -= 3;
-            button(sf, tui_rect_make(a.x, a.y + a.h - 3, a.w, 3), s_show_code ? "WAYS IN" : "CODE FOR A PHONE", '~', s_show_code, false, -1);
+            button(sf, tui_rect_make(a.x, a.y + a.h - 3, a.w, 3), 1, 0, s_show_code ? "WAYS IN" : "CODE FOR A PHONE", '~', s_show_code, false, -1);
             if (s_show_code) { code = doors; doors.h = 0; }
         }
     } else if (url[0] && wide) { code.w = a.w >= 100 ? 46 : 40; code.x = a.x + a.w - code.w; code.h = a.h; doors.w -= code.w; }
@@ -615,7 +609,9 @@ static int header(tui_surface *sf, tui_rect a, const ls_rterm_status_t *st, bool
         return 6;
     }
     if (message[0]) tui_put_str(sf, clip, tx, a.y + row, message, s_view.busy ? INK(TUI_YELLOW | TUI_BRIGHT) : WHITE);
-    return 4;
+    /* On the wide handheld the status uses three lines. Let the tabs
+       use the spacer so the saved network list keeps its last entry. */
+    return wide && !ls_tui_compact() ? 3 : 4;
 }
 
 /* The last minute as hills. A second nobody measured is a gap, not a zero
@@ -753,7 +749,7 @@ static void networks(tui_surface *sf, tui_rect a)
     if (!s_view.ap_count) {
                 const int room = a.h - 2 - nav_h, bh = room >= 9 ? 5 : 3, bw = a.w - 6 < 28 ? a.w - 6 : 28;
         if (scanning() || desk || room < bh) line(sf, a, room > 4 ? 3 : 1, scanning() ? "Scanning..." : "No networks yet", WHITE);
-        else button(sf, tui_rect_make(a.x + (a.w - bw) / 2, a.y + 1 + (room - bh) / 2, bw, bh), "SCAN FOR NETWORKS", 's', false, s_view.busy, -1);
+        else button(sf, tui_rect_make(a.x + (a.w - bw) / 2, a.y + 1 + (room - bh) / 2, bw, bh), 1, 0, "SCAN FOR NETWORKS", 's', false, s_view.busy, -1);
     }
     for (int i = 0; i < s_page_size && start + i < s_view.ap_count; i++) {
         const ls_wireless_ap_t *ap = &s_view.aps[start + i];
@@ -791,11 +787,10 @@ static void networks(tui_surface *sf, tui_rect a)
         if (s_hit_count < HIT_MAX) s_hits[s_hit_count++] = (hit_t){r, 'j', start + i};
     }
     if (desk || !nav_h) return;
-    int width = (a.w - 2) / 2;
     int y = a.y + a.h - nav_h - 1;
-    button(sf, tui_rect_make(a.x + 1, y, width, nav_h), "PREV", '[', false,
+    button(sf, tui_rect_make(a.x + 1, y, a.w - 2, nav_h), 2, 0, "PREV", '[', false,
            s_view.ap_count <= s_page_size, -1);
-    button(sf, tui_rect_make(a.x + 1 + width, y, a.w - 2 - width, nav_h), "NEXT", ']', false,
+    button(sf, tui_rect_make(a.x + 1, y, a.w - 2, nav_h), 2, 1, "NEXT", ']', false,
            s_view.ap_count <= s_page_size, -1);
 }
 
@@ -887,7 +882,7 @@ static void wifi_square(tui_surface *sf, tui_rect a)
     const bool found = s_view.ap_count > 0;
     if (found != s_was_found) { s_was_found = found; if (!found || s_square == SQ_SAVED) s_square = found ? SQ_NEAR : SQ_SAVED; }
     if (!found && !scanning()) s_square = SQ_SAVED;
-    const tui_rect list = tui_rect_make(a.x, a.y, a.w, a.h - 3);
+    const tui_rect list = tui_rect_make(a.x, a.y, a.w, a.h - 4);
     if (s_square == SQ_SAVED) saved_networks(sf, list);
     else if (s_square == SQ_AIR) {
         const int h = list.h >= 14 ? list.h * 3 / 5 : list.h;
@@ -895,11 +890,11 @@ static void wifi_square(tui_surface *sf, tui_rect a)
         if (list.h > h) ls_link_trend(sf, tui_rect_make(list.x, list.y + h, list.w, list.h - h), &s_view, s_selected);
     } else networks(sf, list);
     const bool more = s_square == SQ_SAVED ? s_view.saved_count > s_saved_page_size : s_square == SQ_NEAR && s_view.ap_count > s_page_size;
-    const int y = a.y + a.h - 3, w = a.w / 4;
-    button(sf, tui_rect_make(a.x, y, w, 3), "SCAN", 's', false, s_view.busy || !s_view.wifi_available, -1);
-    button(sf, tui_rect_make(a.x + w, y, w, 3), s_square == SQ_NEAR ? "AIR" : "NEARBY", s_square == SQ_NEAR ? '^' : '~', false, !found, -1);
-    button(sf, tui_rect_make(a.x + 2 * w, y, w, 3), "SAVED", '_', s_square == SQ_SAVED, !s_view.saved_count, -1);
-    button(sf, tui_rect_make(a.x + 3 * w, y, a.w - 3 * w, 3), "MORE", s_square == SQ_SAVED ? 'n' : ']', false, !more, -1);
+    const tui_rect keys = tui_rect_make(a.x, a.y + a.h - 4, a.w, 4);
+    button(sf, keys, 4, 0, "SCAN", 's', false, s_view.busy || !s_view.wifi_available, -1);
+    button(sf, keys, 4, 1, s_square == SQ_NEAR ? "AIR" : "NEARBY", s_square == SQ_NEAR ? '^' : '~', false, !found, -1);
+    button(sf, keys, 4, 2, "SAVED", '_', s_square == SQ_SAVED, !s_view.saved_count, -1);
+    button(sf, keys, 4, 3, "MORE", s_square == SQ_SAVED ? 'n' : ']', false, !more, -1);
 }
 
 static void wifi_page(tui_surface *sf, tui_rect a)
@@ -1059,11 +1054,11 @@ static void draw(tui_surface *sf, tui_rect area)
         };
         ls_btn_tabs_slot(sf, tui_rect_make(area.x, y++, area.w, 1), tabs, 3, -1, LS_BTN_SLOT_QUICK);
     } else {
-    const int tab_h = wide ? 3 : 4, tab_w = area.w / 3;
-    button(sf, tui_rect_make(area.x, y, tab_w, tab_h), "WI-FI", 'W', s_tab == TAB_WIFI, false, -1);
-    button(sf, tui_rect_make(area.x + tab_w, y, tab_w, tab_h),
+    const int tab_h = 4, tab_w = area.w / 3;
+    button(sf, tui_rect_make(area.x, y, area.w, tab_h), 3, 0, "WI-FI", 'W', s_tab == TAB_WIFI, false, -1);
+    button(sf, tui_rect_make(area.x, y, area.w, tab_h), 3, 1,
            tab_w >= 13 ? "BLUETOOTH" : "BT", 'B', s_tab == TAB_BT, false, -1);
-    button(sf, tui_rect_make(area.x + tab_w * 2, y, area.w - tab_w * 2, tab_h), "REMOTE", 'E', s_tab == TAB_REMOTE, false, -1);
+    button(sf, tui_rect_make(area.x, y, area.w, tab_h), 3, 2, "REMOTE", 'E', s_tab == TAB_REMOTE, false, -1);
     y += tab_h;
     }
     tui_rect body = tui_rect_make(area.x, y, area.w, area.y + area.h - y);

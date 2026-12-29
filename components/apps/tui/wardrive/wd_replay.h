@@ -32,11 +32,15 @@ typedef struct {
     char name[WD_REPLAY_NAME];
 } wd_replay_info_t;
 
-/* The drives on the card, newest first: stem names and a line about each. */
 /* The drives on the card, newest first, with each one's summary. */
-int  wd_replay_list(char name[][WD_REPLAY_NAME], wd_drive_info_t *info, int max);
-/* Reads the drive `stem` and starts playing it; false with a reason. */
+int  wd_replay_list(char name[][WD_REPLAY_NAME], wd_drive_info_t *info, int max,
+                    bool (*cancelled)(void));
+/* Queues `stem` for the card reader. Immediate refusals fill why; read
+   failures arrive through wd_replay_error after loading ends. */
 bool wd_replay_open(const char *stem, uint32_t real_ms, char *why, size_t n);
+#ifdef ESP_PLATFORM
+bool wd_replay_busy(void);          /* the reader still owns module code or data */
+#endif
 /* Moves the playback clock and feeds what it reached. Once a frame. */
 void wd_replay_tick(uint32_t real_ms);
 /* The session's clock while a replay is on (the screen's "now"). */

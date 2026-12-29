@@ -1086,9 +1086,7 @@ static void o_ch_set(const ls_opt_t *o, double v) { (void)o; pick_channel((int)v
 static void o_ch_show(const ls_opt_t *o, char *out, size_t n)
 {
     (void)o;
-    const int w = ls_zb_wifi_over(s_ch);
-    if (w) snprintf(out, n, "%d  %u MHz  Wi-Fi %d", s_ch, MHZ(s_ch), w);
-    else snprintf(out, n, "%d  %u MHz  clear", s_ch, MHZ(s_ch));
+    snprintf(out, n, "%d %u MHz", s_ch, MHZ(s_ch));
 }
 static double o_dwell(const ls_opt_t *o) { (void)o; return s_dwell; }
 static void o_dwell_set(const ls_opt_t *o, double v) { (void)o; s_dwell = (int)v; cfg_save(); }

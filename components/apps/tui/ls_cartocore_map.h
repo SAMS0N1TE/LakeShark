@@ -30,6 +30,7 @@ typedef struct { int16_t x,y; uint8_t attr, label_class; char text[128]; } ls_ca
 bool ls_carto_map_draw(tui_surface *,tui_rect,double,double,unsigned,bool,bool);
 /* STYLE over CartoCore frames: tint 0 or a TUI colour; ground 0 theme, 1 dark, 2 light. */
 void ls_carto_map_style(uint8_t tint,uint8_t ground);
+void ls_carto_zoom_hint(int dir);
 void ls_carto_map_crisp(bool crisp);
 /* Receiver offset from the centre, in world pixels, for regional names. */
 void ls_carto_map_receiver(int dx,int dy);
@@ -60,6 +61,7 @@ bool ls_carto_map_pixels(double lat,double lon,unsigned z,int pw,int ph,int tw,i
                          double *flat,double *flon,unsigned *fz);
 bool ls_carto_map_picture_cells(void);
 bool ls_carto_map_picture_covered(void);
+bool ls_carto_map_picture_has_tiles(void);
 /* 'carto frames': the newest text frame's number, and how many tiles of the
    newest picture came from a coarser zoom (1000: all of it). */
 unsigned ls_carto_map_frame_serial(void);
@@ -96,6 +98,7 @@ static inline bool ls_carto_map_pixels(double a,double b,unsigned z,int pw,int p
     (void)a;(void)b;(void)z;(void)pw;(void)ph;(void)tw;(void)th;(void)l;(void)d;(void)s;return false; }
 static inline bool ls_carto_map_picture_cells(void) { return false; }
 static inline bool ls_carto_map_picture_covered(void) { return false; }
+static inline bool ls_carto_map_picture_has_tiles(void) { return false; }
 static inline unsigned ls_carto_map_frame_serial(void) { return 0; }
 static inline int ls_carto_map_picture_degraded(void) { return 0; }
 static inline bool ls_carto_map_failed(void) { return false; }
@@ -111,6 +114,7 @@ static inline void ls_carto_hw_status(bool reset) { (void)reset; }
 static inline const char *ls_carto_map_status(void) { return "CartoCore map unavailable"; }
 static inline bool ls_carto_map_fresh(void) { return false; }
 static inline void ls_carto_map_leave(void) {}
+static inline void ls_carto_zoom_hint(int d) { (void)d; }
 static inline void ls_carto_map_crisp(bool c) { (void)c; }
 static inline void ls_carto_map_receiver(int x,int y) { (void)x; (void)y; }
 static inline void ls_carto_map_style(uint8_t t,uint8_t g) { (void)t;(void)g; }

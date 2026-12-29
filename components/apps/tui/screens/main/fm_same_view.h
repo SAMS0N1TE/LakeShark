@@ -2,7 +2,7 @@
 #define FM_SAME_VIEW_H
 #include "../../ls_tui_screen.h"
 #include "../../ls_options.h"
-extern const ls_opt_ctx_t fm_same_options;
+const ls_opt_ctx_t *fm_same_settings(void);
 void fm_same_enter(void);
 void fm_same_draw(tui_surface *sf, tui_rect area);
 bool fm_same_key(ls_tk_t key, char ch);

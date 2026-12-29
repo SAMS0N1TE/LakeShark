@@ -150,6 +150,7 @@ typedef struct {
     bool present[LS_RSEL_RADIOS];
     uint32_t lora_caps;          /* ls_lora_caps()                  */
     bool lora_lr20xx;            /* the socket holds an LR20xx part */
+    bool sx_p25;                 /* the build has the SX1262's own P25 receiver */
     const char *lora_name;       /* ls_lora_chip_name()             */
     char sdr_owner[2][16];       /* who holds the RTL-SDR, the HackRF; "" for nobody */
     bool sdr_seen[2];            /* the RTL-SDR, the HackRF was plugged in at some point this boot */

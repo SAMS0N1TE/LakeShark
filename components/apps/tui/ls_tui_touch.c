@@ -3,15 +3,33 @@
 #include "ls_tui_touch.h"
 
 #include "ls_tui.h"
+#include "ls_tui_screen.h"
 #include "ls_touch.h"
 #include "ls_input_ev.h"
 #include <string.h>
+#include <stdatomic.h>
 extern bool ls_input_post(const ls_input_ev_t *) __attribute__((weak));
 /* The board driver's: the press now lifting was a resting contact set aside. */
 extern bool ls_touch_cancel_take(void) __attribute__((weak));
+#if !defined(ESP_PLATFORM)
+extern int ls_tui_screen_current(void) __attribute__((weak));
+extern bool ls_tui_screen_direct_back(void) __attribute__((weak));
+extern bool ls_tui_router_edge_back(int, int, int, int) __attribute__((weak));
+#endif
 static ls_touch_contact_t previous_contacts[5];
 static unsigned previous_count;
+static atomic_uint sequence, pair_xy[2], fingers;
+unsigned ls_tui_touch_fingers(void) { return atomic_load(&fingers); }
+static void sample_pair(const ls_touch_contact_t *p,unsigned n)
+{
+    atomic_fetch_add(&sequence,1);
+    if(n==2) for(unsigned i=0;i<2;i++)
+        atomic_store(&pair_xy[i],p[i].x | (uint32_t)p[i].y<<16);
+    atomic_store(&fingers,n);
+    atomic_fetch_add(&sequence,1);
+}
 void ls_touch_frame(const ls_touch_contact_t *next,unsigned n) {
+    sample_pair(next,n);
     if(!ls_input_post || n>5)return;
     for(unsigned pass=0;pass<2;pass++) {
         unsigned count=pass?(unsigned)n:previous_count;
@@ -33,7 +51,46 @@ void ls_touch_frame(const ls_touch_contact_t *next,unsigned n) {
 #include "esp_attr.h"
 #include "esp_timer.h"
 
-static bool s_down;
+static int limit_row, drag_row;
+void ls_tui_touch_limit(int row) { limit_row=row; }
+static bool s_down, s_claimed, s_chord, s_tray, s_tap, s_sample;
+static bool s_invalid_contact;
+#if !defined(ESP_PLATFORM)
+static int s_back_from;
+#endif
+static ls_touch_motion_t s_motion;
+static int64_t s_guard;
+static int tap_xy[4];
+static volatile int64_t s_r_us;
+
+void ls_tui_touch_motion(ls_touch_motion_t motion) { s_motion=motion; s_sample=true; }
+void ls_tui_touch_tray(bool enabled) { s_tray=enabled; s_tap=false; }
+void ls_tui_touch_changed(void)
+{
+    s_guard=esp_timer_get_time()+200000;
+    if (s_down) s_chord=true;
+}
+int ls_tui_touch_velocity(void)
+{
+    int x0,y0,x,y;
+    ls_tui_pixel_to_grid(0,0,&x0,&y0);
+    ls_tui_pixel_to_grid(s_motion.vx,s_motion.vy,&x,&y);
+    return y-y0;
+}
+bool ls_tui_touch_tap_px(int *x0,int *y0,int *x,int *y)
+{
+    if (!s_tap) return false;
+    *x0=tap_xy[0]; *y0=tap_xy[1]; *x=tap_xy[2]; *y=tap_xy[3];
+    return true;
+}
+void ls_tui_touch_claim(void) { if (s_down) s_claimed = true; }
+void ls_tui_touch_discard(void)
+{
+    s_down = s_claimed = s_chord = s_invalid_contact = s_tap = false;
+#if !defined(ESP_PLATFORM)
+    s_back_from = -1;
+#endif
+}
 static int  s_start_col, s_start_row;
 static int  s_start_x, s_start_y;       /* where the press landed, in panel px */
 static ls_tui_touch_src_fn s_source;
@@ -54,7 +111,6 @@ static int s_cur_col = -1, s_cur_row = -1;
 static volatile bool s_r_down;
 static volatile int s_r_x, s_r_y, s_r_x0, s_r_y0;
 static volatile int s_r_col, s_r_row, s_r_col0, s_r_row0;
-static volatile int64_t s_r_us;
 static uint32_t s_drags;
 static int s_drag[4];
 
@@ -67,7 +123,8 @@ void ls_tui_touch_remote(int col, int row, int gx, int gy, bool down)
         s_r_row0 = row;
         s_r_us = esp_timer_get_time();
     }
-    if (!down && s_r_down && (col != s_r_col0 || row != s_r_row0)) {
+    if (!down && s_r_down && (col != s_r_col0 || row != s_r_row0 || s_tray)) {
+        drag_row=s_r_row0;
         s_drag[0] = s_r_x0; s_drag[1] = s_r_y0; s_drag[2] = gx; s_drag[3] = gy;
         s_drags++;
     }
@@ -80,6 +137,20 @@ void ls_tui_touch_remote(int col, int row, int gx, int gy, bool down)
 
 static bool remote_held(void) { return !s_down && s_r_down; }
 
+bool ls_tui_touch_blocked(void)
+{
+    if (remote_held()) return s_r_us<s_guard;
+    return s_chord || s_motion.since<s_guard;
+}
+int ls_tui_touch_excursion(void)
+{
+    if (remote_held()) {
+        int dx=s_r_x-s_r_x0,dy=s_r_y-s_r_y0;
+        return dx*dx+dy*dy;
+    }
+    return s_motion.excursion;
+}
+
 bool ls_tui_touch_input_held(int *start_col, int *start_row, int *col, int *row)
 {
     if (remote_held()) {
@@ -89,7 +160,7 @@ bool ls_tui_touch_input_held(int *start_col, int *start_row, int *col, int *row)
         if (row)       *row = s_r_row;
         return true;
     }
-    if (!s_down || s_start_col < 0 || s_cur_col < 0) return false;
+    if (!s_down || s_chord || s_start_col < 0 || s_cur_col < 0) return false;
     if (start_col) *start_col = s_start_col;
     if (start_row) *start_row = s_start_row;
     if (col)       *col = s_cur_col;
@@ -109,7 +180,7 @@ bool ls_tui_touch_input_px(int *x, int *y, int *x0, int *y0, int64_t *since_us)
         if (since_us) *since_us = s_r_us;
         return true;
     }
-    if (!s_down) return false;
+    if (!s_down || s_chord) return false;
     int gx = 0, gy = 0, sx = 0, sy = 0;
     ls_tui_pixel_to_grid(s_last_x, s_last_y, &gx, &gy);
     ls_tui_pixel_to_grid(s_start_x, s_start_y, &sx, &sy);
@@ -144,7 +215,27 @@ void ls_tui_touch_client(int col, int row, int gx, int gy, bool down)
 void ls_tui_touch_client_clear(void) { s_client.active=s_client.down=false; }
 /* Pocket lock (ls_tui_screen.c): apps see no finger while it is on. */
 extern bool ls_tui_pocket_locked(void) __attribute__((weak));
-static bool pocket(void) { return ls_tui_pocket_locked && ls_tui_pocket_locked(); }
+static bool pocket(void)
+{
+    return (ls_tui_pocket_locked && ls_tui_pocket_locked()) ||
+           (limit_row && (remote_held() ? s_r_row0 : s_start_row)>=limit_row);
+}
+unsigned ls_tui_touch_pair(int xy[4])
+{
+    static unsigned last;
+    static int saved[4];
+    if(pocket() || s_client.active) return 0;
+    unsigned start=atomic_load(&sequence), n=atomic_load(&fingers);
+    unsigned p[2]={atomic_load(&pair_xy[0]),atomic_load(&pair_xy[1])};
+    /* A preempted sampler cannot stall the UI. */
+    if(!(start&1) && start==atomic_load(&sequence)) {
+        last=n;
+        if(n==2) for(int i=0;i<2;i++)
+            if(!ls_tui_pixel_to_grid(p[i]&65535,p[i]>>16,&saved[2*i],&saved[2*i+1])) last=3;
+    }
+    memcpy(xy,saved,sizeof saved);
+    return last;
+}
 bool ls_tui_touch_held_raw(int *sc, int *sr, int *c, int *r)
 {
     if (!s_client.active) return ls_tui_touch_input_held(sc,sr,c,r);
@@ -195,6 +286,15 @@ bool ls_tui_pointer_cell(int *col, int *row)
 
 uint32_t ls_tui_touch_drags(int *x0, int *y0, int *x1, int *y1)
 {
+    if (limit_row) {
+        if (drag_row>=limit_row) {
+            if (x0) *x0=-1;
+            if (y0) *y0=-1;
+            if (x1) *x1=-1;
+            if (y1) *y1=-1;
+            return s_drags;
+        }
+    }
     if (x0) *x0 = s_drag[0];
     if (y0) *y0 = s_drag[1];
     if (x1) *x1 = s_drag[2];
@@ -245,6 +345,7 @@ bool ls_tui_touch_poll(ls_tui_touch_t *out)
     int x = s_last_x, y = s_last_y;
     bool pressed = false;
 
+    s_tap=s_sample=false;
     if (s_source) {
         if (!s_source(&x, &y, &pressed)) return false;
     } else {
@@ -254,6 +355,18 @@ bool ls_tui_touch_poll(ls_tui_touch_t *out)
         y = ry;
     }
     s_reads++;
+    /* A pinch can leave its first fingertip exactly where it landed.
+       Never turn that lift into a tap on the map or its controls. */
+    if (pressed && !s_down) s_chord=s_invalid_contact=false;
+    if (pressed && atomic_load(&fingers)>1) s_chord=s_invalid_contact=true;
+    if (pressed || s_down) {
+        if (!s_sample) {
+            static ls_touch_path_t path;
+            ls_touch_track(&path,!s_down,x,y,esp_timer_get_time());
+            s_motion=path.motion;
+        }
+        if (s_motion.cancelled) s_chord=s_invalid_contact=true;
+    }
     if (pressed) { s_last_x = x; s_last_y = y; }
 
     int col = 0, row = 0;
@@ -262,32 +375,67 @@ bool ls_tui_touch_poll(ls_tui_touch_t *out)
 
     if (pressed && !s_down) {
         s_down = true;
+        s_claimed = false;
         s_start_col = on_grid ? col : -1;
         s_start_row = on_grid ? row : -1;
         s_start_x = x;
         s_start_y = y;
-        s_down_us = esp_timer_get_time();
+        s_down_us = s_motion.since;
+#if !defined(ESP_PLATFORM)
+        s_back_from = ls_tui_screen_current && ls_tui_screen_direct_back &&
+            ls_tui_screen_direct_back() ? ls_tui_screen_current() : -1;
+#endif
         return false;              /* nothing fires on the way down */
     }
     if (!pressed && s_down) {
         s_down = false;
         /* A contact that rested until the driver set it aside: no tap, no
            drag. Only the board's touch driver sets this (the Tab5's). */
-        if (ls_touch_cancel_take && ls_touch_cancel_take()) {
+#if defined(ESP_PLATFORM)
+        const bool read_driver = !s_source;
+#else
+        const bool read_driver = true;
+#endif
+        if ((read_driver && ls_touch_cancel_take && ls_touch_cancel_take()) || s_invalid_contact) {
+            log_touch(x, y, false);
+            return false;
+        }
+#if !defined(ESP_PLATFORM)
+        /* A list redraw can cancel its own touch while the outer edge gesture
+           still belongs to this screen. Use the raw endpoints before dropping
+           the control's canceled contact. */
+        if (s_back_from >= 0 && s_back_from == ls_tui_screen_current() && ls_tui_router_edge_back) {
+            int x0, y0, x1, y1;
+            if (ls_tui_pixel_to_grid(s_start_x, s_start_y, &x0, &y0) &&
+                ls_tui_pixel_to_grid(x, y, &x1, &y1) &&
+                ls_tui_router_edge_back(x0, y0, x1, y1)) {
+                log_touch(x, y, false);
+                return false;
+            }
+        }
+#endif
+        if (s_chord) {
             log_touch(x, y, false);
             return false;
         }
 
         const int dx = x > s_start_x ? x - s_start_x : s_start_x - x;
         const int dy = y > s_start_y ? y - s_start_y : s_start_y - y;
-        const bool tap = s_start_col >= 0 && dx <= TAP_SLOP_PX && dy <= TAP_SLOP_PX;
+        const bool tap = !s_claimed && s_start_col >= 0 &&
+            (!s_guard || s_motion.since>=s_guard) &&
+            (s_tray ? on_grid && s_motion.excursion < 100
+                    : dx <= TAP_SLOP_PX && dy <= TAP_SLOP_PX);
         log_touch(x, y, tap);
         if (!tap && !pocket()) {
+            drag_row=s_start_row;
             ls_tui_pixel_to_grid(s_start_x, s_start_y, &s_drag[0], &s_drag[1]);
             ls_tui_pixel_to_grid(x, y, &s_drag[2], &s_drag[3]);
             s_drags++;
         }
         if (tap) {
+            s_tap=s_tray;
+            ls_tui_pixel_to_grid(s_start_x,s_start_y,tap_xy,tap_xy+1);
+            ls_tui_pixel_to_grid(x,y,tap_xy+2,tap_xy+3);
             s_taps++;
             s_last_col = s_start_col;
             s_last_row = s_start_row;

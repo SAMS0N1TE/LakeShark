@@ -26,6 +26,7 @@ def check_source(source):
         raise unittest.SkipTest('Host C compiler required')
     harness = r'''
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +34,8 @@ def check_source(source):
 typedef unsigned char StackType_t;
 typedef struct { int marker; } StaticTask_t;
 typedef void *TaskHandle_t;
-static TaskHandle_t worker;
+static _Atomic(TaskHandle_t) worker;
+static atomic_flag starting = ATOMIC_FLAG_INIT;
 static StaticTask_t worker_tcb;
 static bool endpoint_subscribed;
 static int subscriptions, allocations, releases, creates, sub_fail, alloc_fail, task_fail, wakes;

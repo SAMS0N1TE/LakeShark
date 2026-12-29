@@ -8,11 +8,14 @@ extern _Bool ls_lap_mic_active(void) __attribute__((weak));
 #include "ls_tui_screen.h"
 #include "ls_trail.h"
 #include "ls_keyboard.h"
+#include "ls_lap.h"
 #include "ls_keypad.h"
 #include "ls_notify.h"
 #include "ls_route_live.h"
 #include "ls_numpad.h"
 #include "ls_picker.h"
+#include "ls_tui_touch.h"
+#include <stdlib.h>
 #include "ls_options.h"
 #include "ls_tui_chrome.h"
 #include "ls_gauge.h"
@@ -42,6 +45,7 @@ static portMUX_TYPE s_trans_mux = portMUX_INITIALIZER_UNLOCKED;
 #include "ls_slide.h"
 #if LS_HAS_SLIDES
 #include "ls_slide_ui.h"
+extern bool ls_home_deep(void) __attribute__((weak));
 #endif
 
 #define MAX_SCREENS LS_TUI_MAX_SCREENS
@@ -314,6 +318,32 @@ extern void ls_tui_release_layers(void) __attribute__((weak));
    (ls_psram_room.h). */
 extern void ls_psram_open(int close_ms) __attribute__((weak));
 
+extern void ls_rf_leave(void) __attribute__((weak));
+extern void ls_wf_clear_hits(void) __attribute__((weak));
+extern const ls_lap_status_t *ls_lap_status(void) __attribute__((weak));
+extern bool cell_monitor_receiver_closing(void) __attribute__((weak));
+static void entry_close(void);
+
+bool ls_tui_screen_cell_back(void)
+{
+    const ls_tui_screen_t *s = ls_tui_screen_now();
+    if (!s || !s->name) return false;
+    if (!strcmp(s->name,"CELL WATCH")) return true;
+    if (strcmp(s->name,"APP") || !ls_lap_status) return false;
+    const ls_lap_status_t *app = ls_lap_status();
+    return app && app->id && !strcmp(app->id,"towers");
+}
+
+static bool close_cell_menu(void)
+{
+    if (!ls_tui_screen_cell_back() ||
+        (!ls_picker_active() && !ls_keyboard_active() && !ls_numpad_active())) return false;
+    ls_opt_cancel();
+    entry_close();
+    if (ls_rf_leave) ls_rf_leave();
+    return true;
+}
+
 static void entry_close(void)
 {
     if (ls_keyboard_active()) ls_keyboard_close();
@@ -328,6 +358,9 @@ LS_COLD void ls_tui_screen_show(int index)
     /* A console switch must not release a radio during draw. */
     if (s_dispatch_cb && s_dispatch_cb(index)) return;
     if (index == s_current) return;
+    if (ls_tui_touch_px(NULL,NULL,NULL,NULL,NULL)) ls_tui_touch_changed();
+    ls_tui_touch_tray(false);
+    if (ls_rf_leave) ls_rf_leave();
     if (s_moving) s_moving(s_screens[index]);
     s_bare = false;
     s_full = s_edges = false;
@@ -337,12 +370,14 @@ LS_COLD void ls_tui_screen_show(int index)
        lead away from under an open keyboard. */
     entry_close();
     const ls_tui_screen_t *previous = s_screens[s_current];
+    const bool diff_exit = previous && (previous->diff_switch || ls_tui_screen_cell_back());
     if (s_screens[s_current] && s_screens[s_current]->leave)
         s_screens[s_current]->leave();
     if (ls_tui_release_layers) ls_tui_release_layers();
     s_current = index;
-    if (ls_psram_open) ls_psram_open(200);
+    if (ls_psram_open) ls_psram_open(0);
     ls_btn_clear_hits();
+    if (ls_wf_clear_hits) ls_wf_clear_hits();
     ls_btn_forget();
 
 
@@ -363,7 +398,7 @@ LS_COLD void ls_tui_screen_show(int index)
     /* Keep the pixel baseline between screens that render through cells.
        Clearing unchanged background cells is a large part of a full switch
        repaint, especially while P25 still consumes core/cache bandwidth. */
-    if (!previous || !previous->diff_switch || !now || !now->diff_switch)
+    if (!diff_exit || !now || !now->diff_switch)
         ls_tui_invalidate();
 }
 
@@ -520,17 +555,23 @@ static bool hole_gap(int row, int n, int *g0, int *g1)
     return true;
 }
 
-/* The rows between the status row and the page: the tabs, which part round a
-   camera hole. With the tabs on the drop-down an upright page would begin
-   under the hole, so it starts below it. A bare screen has asked for those
-   rows and keeps clear of the hole itself; a desk window has no hole. */
-static int top_rows(void)
+/* The page: what the status row and the tabs leave, clear of a camera in the
+   glass. Drawing, taps and HOME's preview share it. An upright page begins
+   below the lens. With the lens at either side, the opposite edge is inset
+   equally. A desk window has no lens. */
+static tui_rect page_area(int cols, int rows)
 {
-    const int th = tab_rows();
-    tui_rect h;
-    if (th || s_bare || s_view_w > 0 || ls_tui_is_wide() || !ls_tui_cutout(&h)) return th;
-    const int sr = status_rows(), under = h.y + h.h - sr;
-    return h.y <= sr && under > 0 ? under : 0;
+    const int y = status_rows() + tab_rows();
+    tui_rect area = tui_rect_make(0, y, cols, rows - y), hole;
+    if (s_view_w > 0 || !ls_tui_cutout(&hole) || hole.y + hole.h <= y) return area;
+    if (hole.y <= y) {
+        area.y = hole.y + hole.h;
+        area.h = rows - area.y;
+    } else if (hole.x == 0 || hole.x + hole.w == cols) {
+        area.x = hole.w;
+        area.w = cols - 2 * hole.w;
+    }
+    return area;
 }
 
 #if defined(CONFIG_LS_LR2021_ONLY) && CONFIG_LS_LR2021_ONLY
@@ -953,9 +994,36 @@ static void draw_help(tui_surface *sf, int cols, int rows)
 
 static void pocket_draw(tui_surface *sf, int cols, tui_rect area);
 
+static struct { uint32_t seq; int axis; bool ready; } list_drag;
+static void draw_list_panel(tui_surface *sf,tui_rect r)
+{
+    int x0=0,y0=0,x=0,y=0,ch=0,cw=0;
+    ls_tui_geometry(NULL,NULL,&cw,&ch);
+    const uint32_t seq=ls_tui_touch_drags(&x0,&y0,&x,&y);
+    const bool lift=list_drag.ready && seq!=list_drag.seq;
+    list_drag.ready=true;
+    list_drag.seq=seq;
+    const bool down=!lift && ls_tui_touch_px(&x,&y,&x0,&y0,NULL);
+    const int top=ls_picker_tray_top();
+    ls_tui_touch_tray(true);
+    if ((down || lift) && cw>0 && ch>0 && top>=0 && y0>=top*ch) {
+        const int dx=x-x0, dy=y-y0;
+        if (!list_drag.axis) {
+            if (abs(dx)>=14 && abs(dx)>abs(dy)) list_drag.axis=1;
+            else if (dy>=10 && dy>abs(dx)) list_drag.axis=2;
+        }
+        if (list_drag.axis) ls_tui_touch_claim();
+        if (list_drag.axis==1 && lift && abs(dx)>=14) ls_picker_swipe(dx,0);
+        if (list_drag.axis==2) ls_picker_pull(dy,x,lift,ch);
+    }
+    if (!down) list_drag.axis=0;
+    ls_picker_panel(sf,r);
+}
+
 void ls_tui_router_draw(tui_surface *sf)
 {
     if (!sf || !s_count) return;
+    ls_tui_touch_tray(false);
     {                                   /* asked from inside the last frame's screen: now it has returned */
         const int n = ls_tui_screen_take_later();
         if (n >= 0) ls_tui_screen_show(n);
@@ -980,13 +1048,14 @@ void ls_tui_router_draw(tui_surface *sf)
     s_view_w = on_grid || s_globals ? 0 : cols;
     s_view_h = on_grid || s_globals ? 0 : rows;
 
-    const int th = tab_rows(), top = top_rows();
+    const int th = tab_rows();
 
     ls_route_live_poll();
     ls_notify_poll(s_current);
 
     tui_frame_begin(sf);
     ls_btn_clear_hits();
+    if (ls_wf_clear_hits) ls_wf_clear_hits();
     if (s_locked) {
         const uint8_t ink = TUI_ATTR(TUI_WHITE, TUI_BLACK);
         tui_rect all = tui_surface_rect(sf);
@@ -1012,12 +1081,15 @@ void ls_tui_router_draw(tui_surface *sf)
     if (sr) draw_status(sf, cols);
     if (th) draw_tabs(sf, cols, 1, th);
 
-    tui_rect area = tui_rect_make(0, sr + top, cols, rows - sr - top);
+    tui_rect area = tui_rect_make(0, sr + th, cols, rows - sr - th);
 
     /* The opening animation draws instead of the screen, not over it.
        A screen half-visible behind an animation is worse than either, and
        drawing both doubles the cells the diff has to push in the one frame
        where something is already moving. */
+    const ls_tui_screen_t *app=s_screens[s_current];
+    if (ls_anim_active() && app && (s_current==0 || app->radio || ls_tui_screen_cell_back()) &&
+        cell_monitor_receiver_closing && cell_monitor_receiver_closing()) ls_anim_cancel();
     tui_rect hole;
     const bool has_hole = on_grid && ls_tui_cutout(&hole);
     if (area.h > 0 && ls_anim_draw(sf, area)) {
@@ -1025,10 +1097,26 @@ void ls_tui_router_draw(tui_surface *sf)
         return;
     }
 
-    /* The picker covers the entire app area. Rendering the receiver behind
-       OPTIONS wastes CPU/PSRAM bandwidth and can re-enable its spectrum feed. */
-    if (!ls_opt_covers_screen() && area.h > 0 && s_screens[s_current] && s_screens[s_current]->draw)
-        s_screens[s_current]->draw(sf, area);
+    /* A live view must keep pumping even if an older options descriptor
+       says it can skip its draw. */
+    const char *name=app && app->name ? app->name : "";
+    /* Lay out the app and its overlays in the same unobstructed rectangle.
+       Masking after draw can erase part of a label or its touch target. */
+    if (has_hole) area = page_area(cols, rows);
+    const bool panel=ls_picker_active() && !ls_tui_compact() && area.h>=14;
+    tui_rect list=area;
+    if (panel) {
+        int h=area.h/2;
+        if (h>15 && !ls_picker_has_form() &&
+            (!strcmp(name,"RECEIVER") || !strcmp(name,"FALLS") || !strcmp(name,"P25") ||
+             !strcmp(name,"DMR") || !strcmp(name,"ADSB"))) h=15;
+        list.y+=area.h-h;
+        list.h=h;
+        const int top=ls_picker_tray_top();
+        ls_tui_touch_limit(top>=0?top:list.y);
+    }
+    if ((panel || !ls_opt_covers_screen()) && area.h>0 && app && app->draw) app->draw(sf,area);
+    if (panel) ls_tui_touch_limit(0);
 
     if (s_help_open) draw_help(sf, cols, rows);
     /* After the screen, which is what an OPTIONS row reads its value from,
@@ -1048,7 +1136,20 @@ void ls_tui_router_draw(tui_surface *sf)
        reason: the tab strip stays readable so it is obvious which app is
        being driven, and the status row keeps saying what the radios are
        doing while somebody chooses where to go. */
-    if (ls_picker_active()) ls_picker_draw(sf, area);
+    if (ls_picker_active()) {
+        if (ls_tui_compact()) ls_picker_panel(sf,area);
+        else {
+            /* The draw or poll above may itself have opened a picker. */
+            if (!panel) {
+                list.h=area.h/2;
+                list.y=area.y+area.h-list.h;
+            }
+            draw_list_panel(sf,list);
+        }
+    } else {
+        list_drag.ready=false;
+        list_drag.axis=0;
+    }
     /* The banner over everything, including the overlays: a message
        that arrives while somebody is typing one is still a message, and the
        overlays are the screens people spend the longest on. */
@@ -1257,12 +1358,13 @@ void ls_tui_router_page(tui_surface *sf)
 {
     const ls_tui_screen_t *s = s_count ? s_screens[s_current] : NULL;
     if (!sf || !s || !s->draw) return;
-    const int th = tab_rows(), top = top_rows(), sr = status_rows();
+    const int th = tab_rows(), sr = status_rows();
     tui_frame_begin(sf);
     ls_btn_clear_hits();
+    if (ls_wf_clear_hits) ls_wf_clear_hits();
     if (sr) draw_status(sf, sf->w);
     if (th) draw_tabs(sf, sf->w, 1, th);
-    s->draw(sf, tui_rect_make(0, sr + top, sf->w, sf->h - sr - top));
+    s->draw(sf, page_area(sf->w, sf->h));
 }
 bool ls_tui_router_over(void)
 {
@@ -1270,8 +1372,27 @@ bool ls_tui_router_over(void)
 }
 #endif
 
+/* A small move across a gap must not select either direct key. The key
+   face carries the same frame bits on both boards. */
+static bool crossed_frame(int col,int row)
+{
+    int a,b,x,y,cw,ch;
+    if (!ls_tui_touch_tap_px(&a,&b,&x,&y)) return false;
+    ls_tui_geometry(NULL,NULL,&cw,&ch);
+    tui_surface *sf=ls_tui_surface();
+    if (!sf || !cw || !ch || col<0 || row<0 || col>=sf->w || row>=sf->h) return false;
+    int c=x/cw,r=y/ch;
+    if (c<0 || c>=sf->w || r<0 || r>=sf->h) return true;
+    int start=sf->back[row*sf->w+col].face, end=sf->back[r*sf->w+c].face;
+    if (!(start&TUI_FACE)) return false;
+    if (c!=col && (start&(c>col?TUI_RIGHT:TUI_LEFT))) return true;
+    if (r!=row && (start&TUI_TEXT)==(r>row?TUI_BOTTOM:TUI_TOP)) return true;
+    return !(end&TUI_FACE) && (c!=col || r!=row);
+}
+
 LS_COLD bool ls_tui_router_touch(int col, int row)
 {
+    if (crossed_frame(col,row)) return true;
     s_pk_last = pk_now();
     if (s_ex_eat_tap) { s_ex_eat_tap = false; return true; }
     if (s_pocket && !s_locked) { pocket_tap(col, row); return true; }
@@ -1290,16 +1411,39 @@ LS_COLD bool ls_tui_router_touch(int col, int row)
     return took;
 }
 
+bool ls_tui_screen_direct_back(void)
+{
+    const ls_tui_screen_t *s=ls_tui_screen_now();
+    if (!s || s_locked || s_pocket || s_touch_hook || !s_globals) return false;
+#if LS_HAS_SLIDES
+    if (ls_slide_opts().no_back) return false;
+    if (s_current == 0) return ls_tui_router_over() || (ls_home_deep && ls_home_deep());
+#endif
+    return s_current != 0;
+}
+
+#if !defined(ESP_PLATFORM)
+bool ls_tui_router_edge_back(int x0, int y0, int x1, int y1)
+{
+    if (!ls_tui_screen_direct_back()) return false;
+    int cw = 10;
+    ls_tui_geometry(NULL, NULL, &cw, NULL);
+    const int dx = x1 - x0, dy = y1 - y0;
+    if (x0 >= 2 * cw || dx < 4 * cw || dx * 2 <= abs(dy) * 3) return false;
+    return ls_tui_router_key(LS_TK_ESC, 0);
+}
+#endif
+
 LS_COLD bool ls_tui_router_drag(int x0, int y0, int x1, int y1)
 {
     const ls_tui_screen_t *s = s_screens[s_current];
-    if (!ls_tui_is_square() || !s || !s->swipe || s_locked || s_pocket || s_touch_hook || s_help_open ||
-        ls_numpad_active() || ls_keyboard_active() || ls_picker_active()) return false;
+    if (!s || s_locked || s_pocket || s_touch_hook) return false;
     int cw = 10, ch = 17, cols, rows;
     ls_tui_geometry(NULL, NULL, &cw, &ch);
     drawn_size(&cols, &rows);
-    if (y0 / ch < status_rows()) return false;
     const int dx = x1 - x0, dy = y1 - y0, ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    if (!ls_tui_is_square() || y0 / ch < status_rows() || !s->swipe || s_help_open ||
+        ls_numpad_active() || ls_keyboard_active() || ls_picker_active()) return false;
     /* four cells across or three down, and clearly one way */
     const bool across = ax >= 4 * cw && ax * 2 > ay * 3, down = ay >= 3 * ch && ay * 2 > ax * 3;
     if (!across && !down) return false;
@@ -1332,10 +1476,13 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
     if (ls_notify_touch(col, row)) return true;
     /* These stand under the title and the tabs, which stay on the glass and
        keep working: HOME is the way out of anything. */
-    if (row >= status_rows() + top_rows() || row < 0) {
+    int cols, rows;
+    drawn_size(&cols, &rows);
+    const tui_rect page = page_area(cols, rows);
+    if (row >= page.y || row < 0) {
         if (ls_numpad_active()) return ls_numpad_touch(col, row);
         if (ls_keyboard_active()) return ls_keyboard_touch(col, row);
-        if (ls_picker_active()) return ls_picker_touch(col, row);
+        if (ls_picker_active() && ls_picker_touch(col, row)) return true;
     }
 
     if (s_help_open) {
@@ -1343,22 +1490,23 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
         s_help_open = s_help_next > 0;
         return true;
     }
-    int cols, rows;
-    drawn_size(&cols, &rows);
-    const int th = top_rows();
+    const int th = tab_rows();
     if (ls_anim_active()) {
         ls_anim_cancel();
         /* The chrome was drawn during the opening. Body hit rectangles have
            not been drawn yet, so a body tap only dismisses decoration. */
-        if (row >= status_rows() + th) return true;
+        if (row >= page.y) return true;
     }
 
     if (row == 0 && status_rows()) {
-        if (col <= s_home_x1) { entry_close(); ls_tui_screen_show(tab_screen(0)); }
+        if (col <= s_home_x1) {
+            if (ls_tui_screen_cell_back()) (void)ls_tui_router_key(LS_TK_ESC,0);
+            else { entry_close(); ls_tui_screen_show(tab_screen(0)); }
+        }
         return true;
     }
     if (row >= 1 && row < 1 + th) {
-        for (int i = 0; tab_rows() && i < tab_count(); i++)
+        for (int i = 0; i < tab_count(); i++)
             if (col >= s_tab_x0[i] && col <= s_tab_x1[i]) {
                 entry_close();          /* also when it is this very app's tab */
                 ls_tui_screen_show(tab_screen(i));
@@ -1368,7 +1516,8 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
                                            that should reach the screen */
     }
 
-    const int body_top = status_rows() + th, body_h = rows - status_rows() - th;
+    if (row >= 0 && row < page.y) return true;   /* beside the lens */
+    const int body_top = page.y, body_h = page.h;
     if (row < body_top || row >= body_top + body_h) return false;
 
     /* A screen that drew controls hit-tests its own rects. Only a
@@ -1376,9 +1525,6 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
        deliberately crude: it is for lists, and anything richer than a list
        should be answering for itself. */
     const ls_tui_screen_t *s = s_screens[s_current];
-#if LS_HAS_SLIDES
-    if (ls_btn_square_more(col, row)) { ls_slide_want(LS_SLIDE_BOTTOM); return true; }
-#endif
     if (s && s->touch && s->touch(col, row)) return true;
 
     if (s && s->key && body_h > 2) {
@@ -1432,9 +1578,9 @@ LS_COLD bool ls_tui_router_key(ls_tk_t key, char ch)
 
     /* Help swallows everything while it is up, so there is always a way out
        of it and it can never trap a key the screen underneath wanted. */
-    /* ESC clears a banner before anything else sees it, and no
-       other key is taken. See ls_notify_key. */
-    if (ls_notify_key(key)) return true;
+    /* A passive notice can clear as Back continues to the current screen. */
+    if (key == LS_TK_ESC) (void)ls_notify_key(key);
+    else if (ls_notify_key(key)) return true;
 
     if (s_help_open) {
         if (key == LS_TK_ESC || key == LS_TK_F10 || key == LS_TK_ENTER)
@@ -1457,6 +1603,7 @@ LS_COLD bool ls_tui_router_key(ls_tk_t key, char ch)
     /* The keypad takes everything while it is up. Before the
        screen, because the screen's own shortcuts are letters and a keypad
        that let 'f' through would open a second one on top of itself. */
+    if (key == LS_TK_ESC && close_cell_menu()) return true;
     if (ls_numpad_active()) return ls_numpad_key(key, ch);
     /* Before the screen, because every letter is text while it is
        up and a screen that still saw them would be running its own
@@ -1465,7 +1612,7 @@ LS_COLD bool ls_tui_router_key(ls_tk_t key, char ch)
     /* Before the screen, because the list filters on letters and a
        screen that still saw them would be running its own shortcuts while
        somebody typed a place name. */
-    if (ls_picker_active()) return ls_picker_key(key, ch);
+    if (ls_picker_active() && ls_picker_key(key, ch)) return true;
 
     if (s && s->key && s->key(key, ch)) return true;
     /* In a desk window the desk owns these: nothing jumps HOME or switches

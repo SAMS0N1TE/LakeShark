@@ -901,14 +901,19 @@ bool rec_tune_transient(uint32_t hz)
     return true;
 }
 
-void rec_set_gain(int tenths)
+void rec_preview_gain(int tenths)
 {
     const int most = ls_rsel_gain_max(LS_RSEL_SUBGHZ_READ);
     if (tenths < 0)   tenths = 0;
     if (tenths > most) tenths = most;
     s_gain = tenths;
-    settings_set_rec("gain", (uint32_t)tenths);
     ls_iq_control_request_gain(&s_radio_control, s_gain);
+}
+
+void rec_set_gain(int tenths)
+{
+    rec_preview_gain(tenths);
+    settings_set_rec("gain", (uint32_t)s_gain);
 }
 
 bool rec_active(void) { return s_active; }

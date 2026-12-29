@@ -183,6 +183,8 @@ int main(void)
 
     /* a new session forgets */
     wd_end(now);
+    assert(!wd_begin(now, src, false));    /* the card worker still owns the queued rows */
+    wd_store(now + 250);
     assert(wd_begin(now + 1000, src, false));
     assert(wd_track_vehicles() == 0 && wd_track_following() == 0 && wd_track_hits() == 0);
     printf("test_wd_track: ok\n");

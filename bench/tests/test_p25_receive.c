@@ -431,6 +431,24 @@ LS_CASE(unsupported_held_priority_grant_does_not_preempt_or_refresh_phase1)
     LS_EQ_UINT(tunes[1], 852000000);
 }
 
+LS_CASE(phase1_receiver_observes_tdma_without_changing_saved_follow)
+{
+    setup();
+    p25_grant_set_phase2_follow(&follower, true);
+    follower.phase1_only = true;
+    uint8_t b[3][12];
+    network(b[0], 0xabcde, 0x123);
+    make_tdma_iden(b[1], 2);
+    make_group_grant(b[2], 0x200f, 42);
+    tsdu(b, 3);
+    LS_EQ_UINT(tune_count, 0);
+    LS_EQ_INT(follower.observed_grant.support, P25_CALL_PHASE2);
+    LS_CHECK(follower.phase2_follow);
+    follower.phase1_only = false;
+    tsdu(b, 3);
+    LS_EQ_UINT(tune_count, 1);
+}
+
 LS_CASE(a_phase2_grant_is_followed_to_its_carrier_and_slot_when_switched_on)
 {
     setup();

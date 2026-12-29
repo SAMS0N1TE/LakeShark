@@ -26,6 +26,7 @@
 #include "../../ls_input_ev.h"
 #include "../../ls_tui_touch.h"
 #include "apps/adsb/adsb_app.h"
+#include "apps/adsb/adsb_filter.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include <stdio.h>
@@ -112,7 +113,7 @@ static void refresh(int64_t now)
     s_nrow = 0;
     for (int slot = 0; slot < ADSB_MAX_TRACKED; slot++) {
         const adsb_aircraft_t *a = adsb_state_get(slot);
-        if (!a || !a->active) continue;
+        if (!a || !a->active || !adsb_filter_shows(slot, now)) continue;
         ls_adsbd_row_t *r = &s_row[s_nrow++];
         memset(r, 0, sizeof(*r));
         r->slot = (int8_t)slot;
@@ -306,7 +307,7 @@ static void run(int cmd)
     case C_FIND: s_find_focus = true; s_find.caret = s_find.len; break;
     case C_ALARMS: s_alarms_first = !s_alarms_first; break;
     case C_ONLY_POS: s_only_pos = !s_only_pos; break;
-    case C_CLEAR: ls_dui_edit_set(&s_find, "", 16); s_only_pos = false; break;
+    case C_CLEAR: ls_dui_edit_set(&s_find, "", 16); s_only_pos = false; adsb_filter_clear(); break;
     case C_PANE_MAP: s_show_map = !s_show_map; break;
     case C_PANE_DETAIL: s_show_detail = !s_show_detail; break;
     case C_PANE_DASH: s_show_dash = !s_show_dash; break;
@@ -444,7 +445,7 @@ static void draw_filter(tui_surface *sf)
         x += ls_dui_tool(sf, r, x, "Emergencies first", C_ALARMS, s_alarms_first, false, TUI_RED, &s_hits);
         x += ls_dui_tool(sf, r, x, "Positions only", C_ONLY_POS, s_only_pos, false, TUI_YELLOW, &s_hits);
     }
-    if (s_find.len || s_only_pos) x += ls_dui_tool(sf, r, x, "Clear", C_CLEAR, false, false, TUI_WHITE, &s_hits);
+    if (s_find.len || s_only_pos || adsb_filter_on()) x += ls_dui_tool(sf, r, x, "Clear", C_CLEAR, false, false, TUI_WHITE, &s_hits);
     /* How the table is ordered, said in words at the right. */
     char text[48];
     if (s_sort < 0) snprintf(text, sizeof(text), "as tracked");
@@ -458,7 +459,9 @@ static uint8_t alt_hue(int32_t ft) { return ft < 10000 ? TUI_GREEN : ft < 25000 
 static void draw_table(tui_surface *sf)
 {
     char title[40], text[32];
-    snprintf(title, sizeof(title), "AIRCRAFT %d of %d", s_n, s_nrow);
+    const int hidden = adsb_filter_hidden(s_now);
+    if (hidden) snprintf(title, sizeof(title), "AIRCRAFT %d of %d, %d filtered", s_n, s_nrow + hidden, hidden);
+    else snprintf(title, sizeof(title), "AIRCRAFT %d of %d", s_n, s_nrow);
     const tui_rect well = ls_dui_pane(sf, s_r_table, title, "* not heard lately", HUE, !s_find_focus);
     ls_ink_well(well);                  /* the list on the contrast ground, a Win98 list view */
     /* An emergency is said on the frame itself, whatever the table shows. */
@@ -469,7 +472,7 @@ static void draw_table(tui_surface *sf)
         if (r->call[0]) snprintf(who, sizeof(who), "%s", r->call);
         else ls_adsbd_cell(r, LS_AC_ICAO, who, sizeof(who));
         snprintf(title, sizeof(title), " ! %s %s ", who, r->alarm);
-        const int x = s_r_table.x + 22;
+        const int x = s_r_table.x + 34;
         if (x + (int)strlen(title) < s_r_table.x + s_r_table.w - 22)
             tui_put_str(sf, s_r_table, x, s_r_table.y, title, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_RED));
         break;
@@ -562,6 +565,8 @@ static void draw_detail(tui_surface *sf)
     } else if (!row->call[0]) tui_put_str(sf, in, x0 + 18, y, "no callsign heard yet", LS_ATTR_DIM);
     y++;
     int yl = y, yr = two ? y : 0;
+    ls_scr_adsb_tail(a, text, sizeof(text));
+    if (text[0]) yl = kv(sf, in, x0, yl, "tail", text, TUI_ATTR(TUI_WHITE, TUI_BLACK));
     if (ls_scr_adsb_category(a, text, sizeof(text))) yl = kv(sf, in, x0, yl, "category", text, TUI_ATTR(TUI_WHITE, TUI_BLACK));
     else yl = kv(sf, in, x0, yl, "category", "not sent yet", LS_ATTR_DIM);
     if (row->squawk) { ls_adsbd_cell(row, LS_AC_SQUAWK, text, sizeof(text)); yl = kv(sf, in, x0, yl, "squawk", text, row->alarm ? INK(TUI_RED) : INK(TUI_MAGENTA)); }
@@ -587,6 +592,10 @@ static void draw_detail(tui_surface *sf)
     if (row->have & LS_AF_POS) snprintf(text, sizeof(text), "%.4f, %.4f%s", (double)row->lat, (double)row->lon, row->stale & LS_AF_POS ? " stale" : "");
     else snprintf(text, sizeof(text), "not reported yet");
     *yy = kv(sf, in, x1, *yy, "position", text, row->have & LS_AF_POS ? TUI_ATTR(TUI_WHITE, TUI_BLACK) : LS_ATTR_DIM);
+    ls_scr_adsb_trust(a, text, sizeof(text));
+    yl = kv(sf, in, x0, yl, "trust", text, a->pos_agreed ? INK(TUI_GREEN) : LS_ATTR_DIM);
+    ls_scr_adsb_signal(a, s_now, text, sizeof(text));
+    yl = kv(sf, in, x0, yl, "signal", text, INK(TUI_GREEN));
     if (row->nm >= 0) {
         snprintf(text, sizeof(text), "%.1f nm %s (%03d)", (double)row->nm, ls_geo_compass(row->brg), (int)(row->brg + 0.5f) % 360);
         *yy = kv(sf, in, x1, *yy, "from here", text, INK(TUI_YELLOW));

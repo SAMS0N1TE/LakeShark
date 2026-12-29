@@ -9,6 +9,7 @@
 // LakeShark: the compact table (make_compact.py) replaces the full one.
 #ifdef LAKESHARK_COMPACT_DICT
 #include "g2p_compact_data.h"
+#include "g2p_clear_data.h"
 #else
 #include "g2p_dict_data.h"
 #endif
@@ -17,11 +18,17 @@ namespace g2p {
 
 namespace {
 
+struct Table {
+  const uint32_t* offsets;
+  const uint8_t* body;
+  int entries, blocks;
+};
+
 // Decode `count` packed phone ids starting at body offset `start` into IPA.
-std::string DecodeIpa(uint32_t start, unsigned count) {
+std::string DecodeIpa(const uint8_t* body, uint32_t start, unsigned count) {
   std::string ipa;
   for (unsigned k = 0; k < count; ++k) {
-    const unsigned id = kG2pBody[start + k];
+    const unsigned id = body[start + k];
     if (static_cast<int>(id) < kG2pNumPhones) ipa += kG2pPhones[id];
   }
   return ipa;
@@ -29,11 +36,14 @@ std::string DecodeIpa(uint32_t start, unsigned count) {
 
 // The restart (first) key of a block: its entry always has sharedPrefixLen ==
 // 0.
-std::string RestartKey(int block) {
-  const uint32_t off = kG2pBlockOffsets[block];
-  const unsigned slen = kG2pBody[off + 1];
-  return std::string(reinterpret_cast<const char*>(kG2pBody + off + 2), slen);
+std::string RestartKey(const Table& t, int block) {
+  const uint32_t off = t.offsets[block];
+  const unsigned slen = t.body[off + 1];
+  return std::string(reinterpret_cast<const char*>(t.body + off + 2), slen);
 }
+
+// LakeShark: more words for the clear reading, off unless asked for.
+bool g_clear_words = false;
 
 }  // namespace
 
@@ -53,17 +63,15 @@ std::string NormalizeWordKey(std::string_view word) {
   return key.substr(b, e - b);
 }
 
-bool DictLookup(std::string_view word, std::string* ipa) {
-  if (kG2pNumEntries == 0) return false;
-  const std::string key = NormalizeWordKey(word);
-  if (key.empty()) return false;
+static bool TableLookup(const Table& t, const std::string& key,
+                        std::string* ipa) {
 
   // Find the block that could contain `key`: the largest block whose restart
   // key is <= key.
-  int lo = 0, hi = kG2pNumBlocks - 1, cand = -1;
+  int lo = 0, hi = t.blocks - 1, cand = -1;
   while (lo <= hi) {
     const int mid = (lo + hi) / 2;
-    const int cmp = key.compare(RestartKey(mid));
+    const int cmp = key.compare(RestartKey(t, mid));
     if (cmp == 0) {
       cand = mid;
       break;
@@ -78,29 +86,58 @@ bool DictLookup(std::string_view word, std::string* ipa) {
   if (cand < 0) return false;
 
   // Linear scan within the candidate block, reconstructing front-coded keys.
-  uint32_t off = kG2pBlockOffsets[cand];
+  uint32_t off = t.offsets[cand];
   const int count =
-      (cand < kG2pNumBlocks - 1)
+      (cand < t.blocks - 1)
           ? kG2pBlockSize
-          : (kG2pNumEntries - (kG2pNumBlocks - 1) * kG2pBlockSize);
+          : (t.entries - (t.blocks - 1) * kG2pBlockSize);
   std::string cur;
   for (int e = 0; e < count; ++e) {
-    const unsigned shared = kG2pBody[off++];
-    const unsigned slen = kG2pBody[off++];
+    const unsigned shared = t.body[off++];
+    const unsigned slen = t.body[off++];
     cur.resize(shared);
-    cur.append(reinterpret_cast<const char*>(kG2pBody + off), slen);
+    cur.append(reinterpret_cast<const char*>(t.body + off), slen);
     off += slen;
-    const unsigned ilen = kG2pBody[off++];
+    const unsigned ilen = t.body[off++];
     const uint32_t istart = off;
     off += ilen;
     const int cmp = key.compare(cur);
     if (cmp == 0) {
-      *ipa = DecodeIpa(istart, ilen);
+      *ipa = DecodeIpa(t.body, istart, ilen);
       return true;
     }
     if (cmp < 0) return false;  // keys are sorted; we've passed it
   }
   return false;
+}
+
+static WordReader g_word_reader = nullptr;
+void SetWordReader(WordReader fn) { g_word_reader = fn; }
+bool ReadWord(std::string_view word, std::string* ipa) {
+  char key[48], said[192];
+  if (g_word_reader == nullptr || word.empty() || word.size() >= sizeof(key))
+    return false;
+  word.copy(key, word.size());
+  key[word.size()] = '\0';
+  if (!g_word_reader(key, said, sizeof(said))) return false;
+  *ipa = said;
+  return true;
+}
+
+void SetClearWords(bool on) { g_clear_words = on; }
+
+bool DictLookup(std::string_view word, std::string* ipa) {
+  if (kG2pNumEntries == 0) return false;
+  const std::string key = NormalizeWordKey(word);
+  if (key.empty()) return false;
+#ifdef LAKESHARK_COMPACT_DICT
+  static constexpr Table kClear{kClearBlockOffsets, kClearBody, kClearNumEntries,
+                                kClearNumBlocks};
+  if (g_clear_words && TableLookup(kClear, key, ipa)) return true;
+#endif
+  static constexpr Table kMain{kG2pBlockOffsets, kG2pBody, kG2pNumEntries,
+                               kG2pNumBlocks};
+  return TableLookup(kMain, key, ipa);
 }
 
 // ---------------------------------------------------------------------------

@@ -20,11 +20,17 @@ def grid(name, *args, **env):
 # longer repeats the mode MODE names, so it and RADIO read whole.
 for name, keys, env in (("spec-land", "3", {}), ("acars-land", "2", {"LSSIM_ACARS": "1"})):
     g = grid(name, "-l", "-k", keys, **env)
-    assert "|OPTIONS|" in g and "|RADIO RTL-SDR|" in g, g
+    rows = g.splitlines()
+    i = next(i for i,row in enumerate(rows) if "OPTIONS" in row)
+    radio = rows[i].index("RADIO")
+    assert rows[i+1][radio-1:radio+6]=="RTL-SDR" and any(word.strip()=="OPTIONS" for word in rows[i].split("|")), g
     assert "OPTN" not in g and "OPTINS" not in g
 # The VFO page has the room and keeps the mode on OPTIONS.
 g = grid("vfo-land", "-l")
-assert "|OPTIONS NFM|" in g, g
+rows = g.splitlines()
+i = next(i for i,row in enumerate(rows) if "OPTIONS" in row)
+x = rows[i].index("OPTIONS")
+assert rows[i+1][x+2:x+5]=="NFM", g
 print("PASS landscape OPTIONS and RADIO whole")
 
 # ACARS MESSAGES: a long message stops inside the box, so every list row

@@ -9,7 +9,7 @@ static const ls_panel_desc_t amoled = { .kind = LS_PANEL_KIND_RM69A10, .w = 568,
     .touch = LS_TOUCH_KIND_GT9895, .touch_addr = 0x5d };
 const ls_panel_desc_t *ls_profile_panel(void) { return &amoled; }
 esp_err_t ls_board_hw_touch_reset(void) { return ESP_OK; }
-static uint8_t report[18];
+static uint8_t report[90];
 static unsigned reads, bytes, acks;
 static bool fail_read, fail_ack;
 static void sum(uint8_t *p, unsigned n)
@@ -91,4 +91,30 @@ LS_CASE(only_bus_errors_and_bad_reports_count_as_errors_not_idle)
     LS_EQ_UINT(ls_touch_bus_errors() - before, 3);
     /* The other case counts reads and acks from zero. */
     memset(report, 0, sizeof(report)); reads = bytes = acks = 0;
+}
+
+static unsigned live;
+static ls_touch_contact_t second;
+void ls_touch_frame(const ls_touch_contact_t *p,unsigned n)
+{
+    live=n;
+    if(n==2) second=p[1];
+}
+LS_CASE(pair_is_atomic_and_lifts)
+{
+    LS_EQ_INT(ls_touch_init(),ESP_OK);
+    LS_CHECK(ls_touch_multitouch());
+    uint16_t x,y;
+    bool down;
+    memset(report,0,sizeof report);
+    report[0]=0x80; report[2]=2; report[16]=0x10;
+    report[18]=0x12; report[19]=2; report[20]=0xb0; report[21]=4;
+    sum(report,8); sum(report+8,18);
+    LS_CHECK(ls_touch_read(&x,&y,&down)); LS_EQ_UINT(live,2);
+    LS_EQ_UINT(second.x,284); LS_EQ_UINT(second.y,616);
+    report[0]=0x80; report[19]^=1;
+    LS_CHECK(!ls_touch_read(&x,&y,&down)); LS_EQ_UINT(live,2);
+    report[2]=0; sum(report,8);
+    LS_CHECK(ls_touch_read(&x,&y,&down)); LS_EQ_UINT(live,0);
+    reads=bytes=acks=0;
 }

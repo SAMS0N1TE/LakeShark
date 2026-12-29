@@ -56,6 +56,9 @@ typedef struct {
     bool     stereo;         /* pilot locked and stereo allowed            */
     bool     force_mono;
 
+    /* 250k discriminator to the common 256k multiplex clock. */
+    int phase125;
+    float hist[3];
     int   pos;
     float sum[2], dif[2], ri[3], rq[3];
     float de_l, de_r, de_a;
@@ -78,6 +81,10 @@ void wfm_mpx_init(wfm_mpx_t *m);
 /* After a retune: PLL, filters and the RDS card start over. */
 void wfm_mpx_reset(wfm_mpx_t *m);
 void wfm_mpx_set_rds(wfm_mpx_t *m, bool on);
+void wfm_mpx_deemphasis(wfm_mpx_t *m, bool us50);
+/* Signed phase increments, pi = 16384. Counts and history span calls. */
+int wfm_mpx_250(wfm_mpx_t *m, const int16_t *disc, int n,
+                int16_t *left, int16_t *right, int max);
 void wfm_mpx_set_mono(wfm_mpx_t *m, bool mono);
 
 /* `n` discriminator samples at WFM_MPX_RATE. With `right` NULL, writes the

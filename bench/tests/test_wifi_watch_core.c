@@ -338,14 +338,14 @@ LS_CASE(mesh_text_is_short_and_plain)
     char t[160];
     watch_alert_t a = mk(K_DEAUTH, SEV_ALERT, 0);
     watch_mesh_text(t, sizeof(t), &a, NULL, 12, "14:03");
-    LS_EQ_STR(t, "WIFI WATCH DEAUTH x12 02:aa:00:00:00:01>bcast ch6 14:03");
+    LS_EQ_STR(t, "WIFI WATCH DEAUTH x12 ch6 14:03");
     watch_mesh_text(t, sizeof(t), &a, NULL, 1, "14:03");
-    LS_EQ_STR(t, "WIFI WATCH DEAUTH 02:aa:00:00:00:01>bcast ch6 14:03");
+    LS_EQ_STR(t, "WIFI WATCH DEAUTH ch6 14:03");
     a.kind = K_TWIN;
     snprintf(a.whom, sizeof(a.whom), "02:aa:00:00:00:01");
     snprintf(a.text, sizeof(a.text), "Evil twin? \"TEST-LakeNet-With-A-Very-Long-Name\" open here, WPA2 on 02:aa:00:00:00:01");
     watch_mesh_text(t, sizeof(t), &a, NULL, 1, "09:15");
-    LS_EQ_STR(t, "WIFI WATCH TWIN \"TEST-LakeNet-With-A-\" 02:aa:00:00:00:01>..00:00:01 ch6 09:15");
+    LS_EQ_STR(t, "WIFI WATCH TWIN ch6 09:15");
     watch_mesh_text(t, sizeof(t), NULL, "TEST", 1, "12:00");
     LS_EQ_STR(t, "WIFI WATCH TEST 12:00");
     /* the longest notice fits a mesh message (150 bytes) */

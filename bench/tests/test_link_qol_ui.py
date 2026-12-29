@@ -34,5 +34,7 @@ for land in ([], ["-l"]):
     assert "not in this build" in g and "No Bluetooth in this build" in g, g
     assert "SCAN searches" not in g, g
 g = grid("bt-opts", "-k", "bo")
-assert "Not in this build" in g and "Bluetooth unavailable" not in g, g
+tray = g.split("BLUETOOTH OPTIONS", 1)[1]
+assert "No Bluetooth in this build" in g and "Bluetooth unavailable" not in g, g
+assert tray.count("not built") == 4 and "not in this" not in tray, g
 print("PASS a board without Bluetooth says so")

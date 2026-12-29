@@ -4,6 +4,7 @@
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_slide.h"
 #include "../../ls_i18n.h"
 #include "../../ls_deskui.h"
 #include "../../ls_drag_scroll.h"
@@ -58,6 +59,7 @@ static struct { uint32_t at; int16_t level10; uint8_t state; } s_past[PAST];    
 static int s_pasts;
 /* What differs, visit by visit: 0 now. */
 #define STRIPS 40
+#define HELD_MAX 32                     /* rows a search can have, a bit each */
 #define NOT_KNOWN (-32000)              /* nobody listened there on that visit */
 #define NOT_HEARD (-31000)
 #define LOST_NOW 9                      /* beside LAP_VISIT_* */
@@ -74,11 +76,12 @@ static int s_note_y;                    /* where the head put its note */
 void cell_list_enter(void) { s_reads = false; s_open.hz = 0; s_loaded_us = 0; s_free = false; }
 const cell_entry_t *cell_list_open(void) { return s_open.hz ? &s_open : NULL; }
 void cell_list_back(void) { s_open.hz = 0; }
+bool cell_list_close_reads(void) { const bool open = s_reads; s_reads = false; return open; }
 int cell_list_note_row(void) { return s_note_y; }
 int cell_list_order(void) { return s_order; }
 void cell_list_set_order(int order) { s_order = order; s_loaded_us = 0; }
 
-static uint8_t source_of(const char *radio) { return !radio ? 0 : *radio == 'H' ? CELL_BY_HACKRF : *radio == 'L' ? CELL_BY_LR : CELL_BY_RTL; }
+static uint8_t source_of(const char *radio) { return !radio ? 0 : *radio == 'C' ? CELL_BY_C6 : *radio == 'H' ? CELL_BY_HACKRF : *radio == 'L' ? CELL_BY_LR : CELL_BY_RTL; }
 static void load(void);
 static void strips(void)
 {
@@ -244,7 +247,7 @@ typedef struct { int16_t y; uint8_t kind, h; uint16_t at, n; bool fresh, news; }
 static EXT_RAM_BSS_ATTR uint16_t s_ord[CELL_BOOK_MAX], s_lead[CELL_BOOK_MAX], s_tower[CELL_BOOK_MAX];
 static EXT_RAM_BSS_ATTR bool s_flag[CELL_BOOK_MAX];
 static EXT_RAM_BSS_ATTR line_t s_line[2 * CELL_BOOK_MAX + 2 + CELL_LOST];
-static unsigned s_lines, s_fresh, s_towers;     /* the last two: of the cells heard lately */
+static unsigned s_lines, s_fresh, s_fresh_named;
 static EXT_RAM_BSS_ATTR cell_who_t s_who[CELL_BOOK_MAX];
 #define CARRIERS 6
 static cell_carrier_t s_carrier[CARRIERS];
@@ -271,6 +274,7 @@ static bool one_tower(unsigned ia, unsigned ib)
     const cell_entry_t *a = &s_row[ia], *b = &s_row[ib], *sa = site_of(ia), *sb = site_of(ib);
     if (lately(a) != lately(b)) return false;
     if (sa && sb) return sa->eci >> 8 == sb->eci >> 8 && !strcmp(cell_operator(&sa->plmn[0]), cell_operator(&sb->plmn[0]));
+    if ((a->sources ^ b->sources) & CELL_BY_NR) return false;
     if (a->pci / 3 != b->pci / 3) return false;
     /* The numbers come round again: not the same place 20 miles on. */
     return !b->fix || cell_entry_metres(a, b->lat6 / 1e6, b->lon6 / 1e6) < 32000;
@@ -283,7 +287,7 @@ static void arrange(int cols)
     if (s_laid && cols == s_chips) return;
     s_laid = true; s_chips = cols;
     unsigned towers = 0, n = 0;
-    s_lines = s_fresh = s_towers = 0;
+    s_lines = s_fresh = s_fresh_named = 0;
     int y = 0;
     for (unsigned i = 0; i < s_n; i++) s_who[i] = who_of(&s_row[i]);
     for (unsigned i = 0; i < s_n; i++) {
@@ -293,7 +297,10 @@ static void arrange(int cols)
         else if ((s_row[i].named && !s_row[s_lead[t]].named) || (site_of(i) && !site_of(s_lead[t]))) s_lead[t] = (uint16_t)i;
         s_tower[i] = (uint16_t)t;
         s_flag[t] |= s_row[i].why != 0;
-        s_fresh += lately(&s_row[i]);
+        if (lately(&s_row[i])) {
+            s_fresh++;
+            s_fresh_named += s_row[i].named;
+        }
     }
     static EXT_RAM_BSS_ATTR bool now_on[CELL_BOOK_MAX];
     for (unsigned i = 0; i < s_n; i++) now_on[i] = lately(&s_row[i]);
@@ -305,7 +312,6 @@ static void arrange(int cols)
             if (lately(&s_row[s_lead[t]]) != (now == 1) || s_flag[t] != (g < towers)) continue;
             if (!now && !any) { s_line[s_lines++] = (line_t){ (int16_t)y, L_EARLIER, 2, 0, 0, false, false }; y += 2; }
             any = true;
-            s_towers += now;
             const unsigned from = n;
             for (unsigned i = 0; i < s_n; i++) {
                 if (s_tower[i] != t) continue;
@@ -346,8 +352,9 @@ static void step(int by)
     at += by;
     pick(s_ord[at < 0 ? 0 : at >= (int)s_n ? (int)s_n - 1 : at]);
 }
-/* Where the cells stand on the air. The bands lie side by side, those that
-   overlap as one piece, each to its own scale: a house for every channel, as
+/* Where the cells stand on the air. The bands with cells lie side by side, those
+   that overlap as one piece, each to its own scale; the others are names in a
+   narrow strip at the right, one strip for each state. On a piece: a house for every channel, as
    wide as the channel, as high as its strongest cell, in its carrier's color,
    the MHz on its door where there is height; an 'o' for every sector at its own level. The ground
    says what was measured there, column by column. */
@@ -355,7 +362,7 @@ static void step(int by)
 static EXT_RAM_BSS_ATTR struct { int16_t x, i; } s_mast[MASTS];
 static int s_masts;
 static tui_rect s_air_at;
-typedef struct { uint32_t lo, hi, rows; } piece_t;
+typedef struct { uint32_t lo, hi, rows; uint8_t cells, state; } piece_t;     /* cells: how many are drawn or known there */
 enum { G_UNKNOWN, G_DONE, G_READING, G_MISSED, G_NOT_YET };
 
 static int ground(const cell_now_t *now, uint32_t rows, double hz)
@@ -366,9 +373,75 @@ static int ground(const cell_now_t *now, uint32_t rows, double hz)
         if (rows >> b & 1 && hz >= cell_bands[b].low && hz < cell_bands[b].high) in |= 1u << b;
     return in & now->done ? G_DONE : in & now->reading ? G_READING : in & now->missed ? G_MISSED : in & now->bands ? G_NOT_YET : G_UNKNOWN;
 }
+/* What a band without a cell has to say, the most pressing first. */
+static uint8_t piece_state(const cell_now_t *now, const piece_t *p)
+{
+    bool seen[G_NOT_YET + 1] = { false };
+    for (int k = 0; k < 32; k++) seen[ground(now, p->rows, p->lo + (double)(p->hi - p->lo) * (k + .5) / 32)] = true;
+    return seen[G_READING] ? G_READING : seen[G_MISSED] ? G_MISSED : seen[G_NOT_YET] ? G_NOT_YET : seen[G_DONE] ? G_DONE : G_UNKNOWN;
+}
+/* Bands without a cell, all in one state: their names over the ground, the state under it. */
+#define NAME_W 4
+typedef struct { uint8_t band[HELD_MAX]; int n, w; bool at; } strip_t;
+static void strip_add(strip_t *s, const piece_t *p)
+{
+    uint32_t left = p->rows;
+    while (left) {
+        int low = -1;
+        for (unsigned b = 0; b < cell_band_total; b++)
+            if (left >> b & 1 && (low < 0 || cell_bands[b].low < cell_bands[low].low)) low = (int)b;
+        if (low < 0) return;
+        left &= ~(1u << low);
+        bool twin = false;
+        for (int k = 0; k < s->n; k++) twin |= s->band[k] == cell_bands[low].band;
+        if (!twin && s->n < HELD_MAX) s->band[s->n++] = (uint8_t)cell_bands[low].band;
+    }
+}
+static void strip_draw(tui_surface *sf, tui_rect c, const strip_t *s, int state, const char *say, uint8_t paint)
+{
+    const int base = c.y + c.h - 3, high = base - c.y - 1;
+    const uint8_t ink = state == G_NOT_YET || state == G_UNKNOWN ? TUI_ATTR(TUI_WHITE, TUI_BLACK) : paint;
+    const char fill = state == G_MISSED ? 'x' : state == G_NOT_YET ? '.' : '-';
+    char t[12];
+    for (int x = c.x; x < c.x + c.w; x++) {
+        tui_put_char(sf, c, x, base, fill, paint);
+        for (int y = c.y + 1; fill != '-' && y < base; y++) if ((x + y) % 2 == 0) tui_put_char(sf, c, x, y, fill, paint);
+    }
+    int cols = (c.w + 1) / NAME_W;
+    if (cols < 1) cols = 1;
+    const int room = cols * high, shown = s->n > room ? room - 1 : s->n, slots = s->n > room ? room : s->n;
+    const int rows = (slots + cols - 1) / cols;
+    if (cols > slots) cols = slots;
+    const int x0 = c.x + (c.w - (cols * NAME_W - 1)) / 2;
+    for (int k = 0; k < slots; k++) {
+        if (k < shown) snprintf(t, sizeof(t), "B%-2u", s->band[k]); else snprintf(t, sizeof(t), "+%d", s->n - shown);
+        tui_put_str(sf, c, x0 + k / rows * NAME_W, base - rows + k % rows, t, ink);
+    }
+    if (state == G_NOT_YET && c.w >= 7) say = "not yet";
+    tui_put_str(sf, c, c.x + (c.w - (int)strlen(say)) / 2, base + 1, say, state == G_NOT_YET ? ink : LIT(paint & 7));
+    if (s->at) tui_put_char(sf, c, c.x + c.w / 2, base, '^', LIT(TUI_GREEN));
+}
+/* How wide the strips are: the word, and as many columns of names as their
+   height asks for, in no more than `most` altogether. */
+static const uint8_t STRIP_ORDER[] = { G_READING, G_NOT_YET, G_MISSED, G_UNKNOWN, G_DONE };
+static int strips_wide(strip_t *s, const char *const *say, int high, int most)
+{
+    for (;;) {
+        int sum = 0, big = -1;
+        for (int g = 0; g <= G_NOT_YET; g++) {
+            if (!s[g].n) continue;
+            const int word = (int)strlen(say[g]);
+            if (!s[g].w) { s[g].w = (s[g].n + high - 1) / high * NAME_W - 1; if (s[g].w < word) s[g].w = word; }
+            sum += s[g].w + 1;
+            if (s[g].w - NAME_W >= word && (big < 0 || s[g].w > s[big].w)) big = g;
+        }
+        if (sum <= most || big < 0) return sum;
+        s[big].w -= NAME_W;
+    }
+}
 static void air_picture(tui_surface *sf, tui_rect r, const cell_now_t *now)
 {
-    static const char *const SAYS[] = { "", "empty", "now", "failed", "not yet" };
+    const char *const SAYS[] = { "", "empty", "now", "failed", r.w < 48 ? "wait" : "not yet" };
     const uint8_t paint[] = { LS_ATTR_FAINT, TUI_ATTR(TUI_GREEN, TUI_BLACK), LIT(TUI_GREEN), TUI_ATTR(TUI_RED, TUI_BLACK), LS_ATTR_FAINT };
     const uint32_t picked = s_sel >= 0 && s_sel < (int)s_n ? s_row[s_sel].id : 0;
     uint32_t want = now->bands | now->done | now->missed, used = 0;
@@ -392,48 +465,67 @@ static void air_picture(tui_surface *sf, tui_rect r, const cell_now_t *now)
         }
         idx[k] = (uint16_t)i;
     }
-    piece_t p[8];
+    /* Bands that overlap share a piece. */
+    piece_t p[HELD_MAX];
+    strip_t strip[G_NOT_YET + 1] = { 0 };
     for (;;) {
         int low = -1;
         for (unsigned b = 0; b < cell_band_total; b++)
             if ((want & ~used) >> b & 1 && (low < 0 || cell_bands[b].low < cell_bands[low].low)) low = (int)b;
         if (low < 0) break;
         used |= 1u << low;
-        if (n && cell_bands[low].low < p[n - 1].hi) { p[n - 1].rows |= 1u << low; if (cell_bands[low].high > p[n - 1].hi) p[n - 1].hi = cell_bands[low].high; }
-        else if (n < 8) p[n++] = (piece_t){ cell_bands[low].low, cell_bands[low].high, 1u << low };
+        if (n && cell_bands[low].low < p[n - 1].hi) {
+            p[n - 1].rows |= 1u << low;
+            if (cell_bands[low].high > p[n - 1].hi) p[n - 1].hi = cell_bands[low].high;
+        } else p[n++] = (piece_t){ cell_bands[low].low, cell_bands[low].high, 1u << low, 0, 0 };
     }
     const int base = r.y + r.h - 3, high = base - r.y - 1;
     if (!n || high < 2) { if (!n) tui_put_str(sf, r, r.x + 1, r.y + r.h / 2, "No cells heard yet", LS_ATTR_FAINT); return; }
-    /* Every piece wide enough for a word, the rest shared by how wide it is. */
-    double all = 0;
-    for (unsigned k = 0; k < n; k++) all += p[k].hi - p[k].lo;
-    int least = (r.w + 1) / (int)n - 1, x0 = r.x;
+    /* Those without a cell go to the strips. */
+    unsigned with = 0;
+    for (unsigned k = 0; k < n; k++) {
+        for (unsigned i = 0; i < heard; i++) if (book[i].hz >= p[k].lo && book[i].hz < p[k].hi && p[k].cells < 200) p[k].cells++;
+        if (p[k].cells) { p[with++] = p[k]; continue; }
+        p[k].state = piece_state(now, &p[k]);
+        strip_add(&strip[p[k].state], &p[k]);
+        strip[p[k].state].at |= now->busy && now->hz >= p[k].lo && now->hz < p[k].hi;
+    }
+    n = with;
+    const int strips = strips_wide(strip, SAYS, high, n ? (r.w + 1) / 3 : r.w + 1), room = r.w + 1 - strips;
+    /* Too many pieces for their names: neighbours a few MHz apart become one, those with the fewest cells first. */
+    while ((int)n * 5 > room) {
+        int at = -1;
+        for (unsigned k = 0; k + 1 < n; k++)
+            if (p[k + 1].lo - p[k].hi <= 12000000 && (at < 0 || p[k].cells + p[k + 1].cells < p[at].cells + p[at + 1].cells)) at = (int)k;
+        if (at < 0) break;
+        p[at].hi = p[at + 1].hi; p[at].rows |= p[at + 1].rows;
+        p[at].cells = (uint8_t)(p[at].cells + p[at + 1].cells > 200 ? 200 : p[at].cells + p[at + 1].cells);
+        memmove(&p[at + 1], &p[at + 2], (n - at - 2) * sizeof(*p));
+        n--;
+    }
+    /* Every piece wide enough for a word, the rest shared by how many cells stand there. */
+    int least = n ? room / (int)n - 1 : 0, x0 = r.x;
     if (least > 7) least = 7;
-    const int spare = r.w + 1 - (int)n * (least + 1);
-    double sum = 0;
+    const int spare = n ? room - (int)n * (least + 1) : 0;
+    double all = 0, sum = 0;
+    for (unsigned k = 0; k < n; k++) all += p[k].cells;
     for (unsigned k = 0; k < n; k++) {
         const int a = (int)(spare * sum / all);
-        sum += p[k].hi - p[k].lo;
+        sum += p[k].cells;
         const int w = least + (int)(spare * sum / all) - a;
         const double lo = p[k].lo, span = p[k].hi - lo;
         const tui_rect c = tui_rect_make(x0, r.y, w, r.h);
         int said_to = -1;                       /* where the last MHz ended */
-        bool taken[160] = { false }, cells = false, seen[G_NOT_YET + 1] = { false };
+        bool taken[160] = { false }, cells = false;
         char t[40];
         for (int m = 0; m < count; m++) cells |= book[idx[m]].hz >= p[k].lo && book[idx[m]].hz < p[k].hi;
         for (int x = 0; x < w; x++) {
             const int g = ground(now, p[k].rows, lo + span * (x + .5) / w);
-            seen[g] = true;
             tui_put_char(sf, c, x0 + x, base, g == G_MISSED ? 'x' : g == G_NOT_YET ? '.' : '-', paint[g]);
             if (g == G_MISSED || g == G_NOT_YET)
                 for (int y = r.y + 1; y < base; y++) if ((x + y) % 2 == 0) tui_put_char(sf, c, x0 + x, y, g == G_MISSED ? 'x' : '.', paint[g]);
         }
-        if (!cells) {
-            const int g = seen[G_READING] ? G_READING : seen[G_MISSED] ? G_MISSED : seen[G_NOT_YET] ? G_NOT_YET : seen[G_DONE] ? G_DONE : G_UNKNOWN;
-            const char *say = g == G_NOT_YET && w < 7 ? "wait" : SAYS[g];
-            snprintf(t, sizeof(t), w > (int)strlen(say) + 1 ? " %s " : "%s", say);
-            tui_put_str(sf, c, x0 + (w - (int)strlen(t)) / 2, r.y + 1 + high / 2, t, g == G_NOT_YET ? TUI_ATTR(TUI_WHITE, TUI_BLACK) : LIT(paint[g] & 7));
-        }
+        if (!cells) tui_put_str(sf, c, x0 + (w - 5) / 2, r.y + 1 + high / 2, "heard", TUI_ATTR(TUI_WHITE, TUI_BLACK));   /* and no level read */
         /* Its bands by number, those that fit: the ones cells were heard on first. */
         size_t at = 0;
         uint32_t held = 0, said = 0;
@@ -522,6 +614,19 @@ static void air_picture(tui_surface *sf, tui_rect r, const cell_now_t *now)
         }
         x0 += w + 1;
     }
+    /* At the right edge; without a single cell they have the whole width. */
+    int left = 0;
+    for (unsigned g = 0; g < sizeof(STRIP_ORDER); g++) left += strip[STRIP_ORDER[g]].n != 0;
+    int more = n ? 0 : r.w + 1 - strips;
+    if (n) x0 = r.x + r.w + 1 - strips;
+    for (unsigned g = 0; g < sizeof(STRIP_ORDER); g++) {
+        const strip_t *it = &strip[STRIP_ORDER[g]];
+        if (!it->n) continue;
+        const int w = it->w + more / left;
+        more -= more / left--;
+        strip_draw(sf, tui_rect_make(x0, r.y, w, r.h), it, STRIP_ORDER[g], SAYS[STRIP_ORDER[g]], paint[STRIP_ORDER[g]]);
+        x0 += w + 1;
+    }
 }
 /* A tap takes the nearest mast; again on the same spot, the next one there. */
 static bool mast_hit(int col, int row)
@@ -588,6 +693,19 @@ static int since_line(tui_surface *sf, tui_rect r, int x, int y)
     if (!any) tui_put_str(sf, r, x, y, "as it was", TUI_ATTR(TUI_WHITE, TUI_BLACK));
     return x;
 }
+/* Keep the ink and its two margins on one continuous field. */
+static int status_chip(tui_surface *sf, tui_rect box, int x, int y, const char *label, bool lit, uint8_t hue)
+{
+    const char *text=ls_tr(label);
+    const int w=(int)strlen(text)+2;
+    if (x+w>=box.x+box.w) return x;
+    const uint8_t attr=lit ? TUI_ATTR(TUI_BLACK,hue|TUI_BRIGHT) : TUI_ATTR(TUI_WHITE|TUI_BRIGHT,hue);
+    tui_fill(sf,tui_rect_make(x,y,w,1),' ',attr);
+    tui_put_str(sf,box,x+1,y,text,attr);
+    if (!lit) for (int k=x;k<x+w;k++) sf->back[y*sf->w+k].face=TUI_PAPER_LIGHT;
+    return x+w+1;
+}
+
 /* The search: where it is, on what, and what this channel gave. With `air` rows
    to spare and nothing running, what was found stands there. Returns the row
    under the box. */
@@ -597,21 +715,22 @@ static int head(tui_surface *sf, tui_rect a, const cell_now_t *now, bool tall, i
     const bool note = now->note && now->note[0];
     const bool found = !now->busy && air >= 7;
     if (!found) air = 0;
-    const bool tight = found && air < 8;        /* a square glass: the chips go on the frame */
+    const bool tight = found && air < 8;
+    if (tight) --air;  /* Give the status chips their own line below the frame. */
     const bool reach = found && !tight && !s_count.total && !now->names;
-    const int h = tight ? 4 + air : found ? 5 + air + (note ? 1 : 0) : (tall ? 12 : 6) + (note ? 1 : 0) + (now->names ? 0 : 1);
+    const int h = tight ? 5 + air : found ? 5 + air + (note ? 1 : 0) : (tall ? 12 : 6) + (note ? 1 : 0) + (now->names ? 0 : 1);
     const tui_rect box = tui_rect_make(a.x, a.y, a.w, h);
     char t[96];
     ls_panel_box(sf, box, "CELL WATCH", TUI_MAGENTA);
     if (!found) tower(sf, box, box.x + box.w - 9, box.y + 1, now->busy ? now->here : s_count.now);
-    int y = tight ? box.y : box.y + 1, x = tight ? box.x + 14 : box.x + 2;
+    int y = box.y + 1, x = box.x + 2;
     s_radio_at = tui_rect_make(x, y - 1, 0, 3);
-    x = ls_radio_chip(sf, box, x, y, now->radio, now->busy, TUI_CYAN) + 1;
+    x = status_chip(sf, box, x, y, now->radio, now->busy, TUI_CYAN) + 1;
     s_radio_at.w = x - s_radio_at.x;
-    x = ls_radio_chip(sf, box, x, y, now->fix ? "GPS FIX" : "NO FIX", now->fix, TUI_GREEN) + 1;
+    x = status_chip(sf, box, x, y, now->fix ? "GPS FIX" : "NO FIX", now->fix, TUI_GREEN) + 1;
     if (now->gain_db) {
         snprintf(t, sizeof(t), "GAIN %d dB", now->gain_db);
-        x = ls_radio_chip(sf, box, x, y, t, now->busy, TUI_YELLOW) + 1;
+        x = status_chip(sf, box, x, y, t, now->busy, TUI_YELLOW) + 1;
     }
     y++;
     if (found) {
@@ -628,7 +747,7 @@ static int head(tui_surface *sf, tui_rect a, const cell_now_t *now, bool tall, i
             else tui_put_str(sf, box, box.x + 2, y, note ? now->note : now->phase, note && now->bad ? ls_ink(LS_INK_BAD, LIT(TUI_RED)) : white);
             return box.y + box.h;
         }
-        if (s_fresh) snprintf(t, sizeof(t), "%s / %u cell%s, %u tower%s", now->phase, s_fresh, s_fresh == 1 ? "" : "s", s_towers, s_towers == 1 ? "" : "s");
+        if (s_fresh) snprintf(t, sizeof(t), "%s / %u cell%s, %u named", now->phase, s_fresh, s_fresh == 1 ? "" : "s", s_fresh_named);
         else snprintf(t, sizeof(t), "%s", now->phase);
         tui_put_str(sf, box, box.x + 2, y++, t, white);
         s_note_y = y;
@@ -650,16 +769,19 @@ static int head(tui_surface *sf, tui_rect a, const cell_now_t *now, bool tall, i
         tui_put_str(sf, box, box.x + 4 + (int)strlen(t), y, where, yellow);
     }
     y++;
-    if (now->busy && now->here) LS_SNPRINTF(t_cell_list_phase_here, t, sizeof(t), "%s / %u here, %u named", now->phase, now->here, now->named);
-    if (now->busy && now->here && (int)strlen(t) > box.w - 4) snprintf(t, sizeof(t), "%u here, %u named", now->here, now->named);
-    else snprintf(t, sizeof(t), "%s", now->phase);
+    if (now->busy && now->here && !now->reading_name) {
+        const unsigned named = now->named > s_fresh_named ? now->named : s_fresh_named;
+        LS_SNPRINTF(t_cell_list_phase_here, t, sizeof(t), "%s / %u here, %u named", now->phase, now->here, named);
+        if ((int)strlen(t) > box.w - 4) snprintf(t, sizeof(t), "%u here, %u named", now->here, named);
+    } else snprintf(t, sizeof(t), "%s", now->phase);
     tui_put_str(sf, box, box.x + 2, y++, t, now->busy ? LIT(TUI_GREEN) : white);
     if (now->stops) snprintf(t, sizeof(t), "%u of %u", now->at, now->stops); else t[0] = 0;
     if (now->round) snprintf(t + strlen(t), sizeof(t) - strlen(t), " / round %u", now->round + 1);
     int mw = box.w - 6 - (int)strlen(t);
     if (mw > 40) mw = 40;
     ls_meter_ascii(sf, box, box.x + 2, y, mw, now->stops ? (float)now->at / now->stops : 0.f, TUI_GREEN | TUI_BRIGHT);
-    tui_put_str(sf, box, box.x + 3 + mw, y++, t, white);
+    if (!now->reading_name) tui_put_str(sf, box, box.x + 3 + mw, y, t, white);
+    y++;
     if (!now->names) {
         if (box.w < 54) snprintf(t, sizeof(t), "%s", ls_tr("levels only, names: HIGH RATE"));
         else LS_SNPRINTF(t_cell_list_reach, t, sizeof(t), "%s: sector, width, level. Names: HIGH RATE", now->radio);
@@ -672,7 +794,7 @@ static int head(tui_surface *sf, tui_rect a, const cell_now_t *now, bool tall, i
 /* How many cells each band gave, strongest colour for the operator most seen. */
 static void bands_plate(tui_surface *sf, tui_rect r)
 {
-    struct { unsigned band, n, named; } b[12];
+    struct { unsigned band, n, named; } b[HELD_MAX];
     unsigned heard;
     const cell_entry_t *book = everything(&heard);
     unsigned nb = 0, most = 1;
@@ -680,7 +802,7 @@ static void bands_plate(tui_surface *sf, tui_rect r)
         unsigned row, k = 0;
         if (!cell_bands_at(book[i].hz, -1, &row, 1)) continue;
         for (; k < nb; k++) if (b[k].band == cell_bands[row].band) break;
-        if (k == nb) { if (nb == 12) continue; b[nb].band = cell_bands[row].band; b[nb].n = b[nb].named = 0; nb++; }
+        if (k == nb) { if (nb == HELD_MAX) continue; b[nb].band = cell_bands[row].band; b[nb].n = b[nb].named = 0; nb++; }
         b[k].n++; b[k].named += book[i].named;
         if (b[k].n > most) most = b[k].n;
     }
@@ -699,19 +821,20 @@ static void bands_plate(tui_surface *sf, tui_rect r)
 }
 static void tabs(tui_surface *sf, tui_rect r)
 {
-    char n[4][12];
+    char n[4][24];
     const unsigned diff = s_here.news + s_here.lost + s_here.up + s_here.down;
-    snprintf(n[0], sizeof(n[0]), "%u", s_count.total);
-    snprintf(n[1], sizeof(n[1]), "%u", s_count.named);
-    snprintf(n[2], sizeof(n[2]), "%u", s_count.why);
-    snprintf(n[3], sizeof(n[3]), "%u", diff);
+    snprintf(n[0], sizeof(n[0]), "%s %u", ls_tr("ALL"), s_count.total);
+    snprintf(n[1], sizeof(n[1]), "%s %u", ls_tr("NAMED"), s_count.named);
+    snprintf(n[2], sizeof(n[2]), "%s %u", ls_tr("CHECK"), s_count.why);
+    if (s_here.before) snprintf(n[3], sizeof(n[3]), "%s %u", ls_tr("DIFF"), diff);
+    else snprintf(n[3], sizeof(n[3]), "%s -", ls_tr("DIFF"));
     const ls_btn_t b[4] = {
-        { "ALL", n[0], '1', s_show == CELL_SHOW_ALL, false, false },
-        { "NAMED", n[1], '2', s_show == CELL_SHOW_NAMED, false, false },
-        { "CHECK", n[2], '3', s_show == CELL_SHOW_WHY, false, s_count.why != 0 },
-        { "DIFF", s_here.before ? n[3] : "-", '4', s_show == SHOW_DIFF, false, diff != 0 },
+        { n[0], NULL, '1', s_show == CELL_SHOW_ALL, false, false },
+        { n[1], NULL, '2', s_show == CELL_SHOW_NAMED, false, false },
+        { n[2], NULL, '3', s_show == CELL_SHOW_WHY, false, s_count.why != 0 },
+        { n[3], NULL, '4', s_show == SHOW_DIFF, false, diff != 0 },
     };
-    ls_btn_bar_rows_slot(sf, r, b, 4, -1, LS_BTN_SLOT_QUICK, 1);
+    ls_btn_bar_app_slot(sf, r, b, 4, -1, LS_BTN_SLOT_QUICK);
 }
 /* "NEW", "+8", "-12" against the last visit; nothing when it is as it was. */
 static bool diff_text(int i, char *out, size_t n)
@@ -770,6 +893,9 @@ static void tower_line(tui_surface *sf, tui_rect r, int y, const line_t *l)
     cell_who_t who = { CELL_WHO_NOBODY, "", NULL };
     for (unsigned k = 0; k < l->n; k++) if (s_who[s_ord[l->at + k]].how > who.how) who = s_who[s_ord[l->at + k]];
     if (lead->named) { cell_entry_name(lead, name, sizeof(name)); snprintf(t, sizeof(t), " %.14s ", name); }
+    else if (lead->sources & CELL_BY_NR) snprintf(t, sizeof(t), " 5G NR UNNAMED ");
+    else if (lead->sources & CELL_BY_C6) snprintf(t, sizeof(t), " UNNAMED ");
+    else if (who.how == CELL_WHO_CHANNEL) snprintf(t, sizeof(t), " %s likely by frequency ", who.name);
     else snprintf(t, sizeof(t), who.how == CELL_WHO_EARLIER ? " %s " : who.how ? " %s? " : " TOWER ", who.name);
     const uint8_t hue = lead->named ? hue_of(lead) : who.how ? carrier_hue(who.name) : TUI_WHITE;
     tui_put_str(sf, r, r.x + 1, y, t, l->fresh ? ls_ink(LS_INK_SELECT, BLACK_ON(hue)) : LIT(TUI_WHITE));
@@ -810,23 +936,33 @@ static void sector_lines(tui_surface *sf, tui_rect r, int y, const line_t *l)
         const cell_entry_t *e = &s_row[i];
         const uint8_t bg = i == s_sel ? TUI_BLUE : TUI_BLACK;
         if (e->why && !why) why = e;
-        if (i == s_sel) tui_fill(sf, tui_rect_make(cx, cy, cw - 1, 2), ' ', TUI_ATTR(TUI_WHITE, TUI_BLUE));
+        const tui_rect chip = tui_rect_intersect(r, tui_rect_make(cx, cy, cw - 1, 2));
+        if (i == s_sel) tui_fill(sf, chip, ' ', TUI_ATTR(TUI_WHITE, TUI_BLUE));
         band_text(e->hz, b, sizeof(b));
-        snprintf(t, sizeof(t), "%s %.1f", b, e->hz / 1e6);
-        tui_put_str(sf, r, cx, cy, t, TUI_ATTR(l->fresh ? TUI_CYAN | TUI_BRIGHT : TUI_CYAN, bg));
-        if (l->fresh && !e->why && !l->news && diff_text(i, t, sizeof(t))) tui_put_str(sf, r, cx + cw - 1 - (int)strlen(t), cy, t, TUI_ATTR(diff_hue(i), bg));
-        if (e->why) tui_put_char(sf, r, cx + cw - 2, cy, '!', TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, bg));
+        if(e->named && e->band) snprintf(b,sizeof(b),"B%u",e->band);
+        if(e->sources & CELL_BY_NR) snprintf(t,sizeof(t),"NR %.2f", e->hz/1e6);
+        else snprintf(t, sizeof(t), "%s %.1f", b, e->hz / 1e6);
+        const int right = cx + cw - 1;
+        const int label_end = cx + (int)strlen(t);
+        const uint8_t label = i == s_sel ? LIT(TUI_CYAN) : TUI_ATTR(l->fresh ? TUI_CYAN | TUI_BRIGHT : TUI_CYAN, TUI_BLACK);
+        tui_put_str(sf, chip, cx, cy, t, label);
+        if (l->fresh && !e->why && !l->news && diff_text(i, t, sizeof(t))) {
+            const int at = right - (int)strlen(t);
+            if (at > label_end) tui_put_str(sf, chip, at, cy, t, TUI_ATTR(diff_hue(i), bg));
+        }
+        if (e->why && right > label_end) tui_put_char(sf, chip, right - 1, cy, '!', TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, bg));
         if (e->level10 != CELL_LEVEL_NONE) {
             snprintf(t, sizeof(t), "%4d", (int)lroundf(e->level10 / 10.f));
-            ls_meter_ascii(sf, r, cx, cy + 1, cw - 6, level_part(e->level10), level_hue(e->level10));
+            ls_meter_ascii(sf, chip, cx, cy + 1, cw - 6, level_part(e->level10), level_hue(e->level10));
         } else snprintf(t, sizeof(t), "  --");
-        tui_put_str(sf, r, cx + cw - 5, cy + 1, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, bg));
+        tui_put_str(sf, chip, right - 4, cy + 1, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, bg));
     }
     /* A sector on one carrier has room to say more. */
     if (l->n == 1 && s_chips > 1) {
         const int x = r.x + 7 + cw;
         const char *w = width_text(first->n_rb);
-        if (w[0]) snprintf(t, sizeof(t), "%s  %u antenna%s", w, first->ports, first->ports == 1 ? "" : "s"); else snprintf(t, sizeof(t), "sync only");
+        if (first->sources & CELL_BY_NR) snprintf(t,sizeof(t),"MIB  SFN %u  beam %u",first->nr_sfn,first->nr_beam);
+        else if (w[0]) snprintf(t, sizeof(t), "%s  %u antenna%s", w, first->ports, first->ports == 1 ? "" : "s"); else snprintf(t, sizeof(t), "sync only");
         tui_put_str(sf, r, x, y, t, white);
         if (first->named) snprintf(t, sizeof(t), "area %u cell %lu", first->tac, (unsigned long)first->eci);
         else snprintf(t, sizeof(t), "heard %ux", first->looks);
@@ -848,17 +984,19 @@ static int carriers(tui_surface *sf, tui_rect r)
     char t[48], b[8];
     int y = r.y, wide = 0;
     for (int i = 0; i < n; i++) {
-        const int l = (int)strlen(s_carrier[i].name) + !s_carrier[i].sure;
+        const int l = s_carrier[i].by_frequency ? 25 : (int)strlen(s_carrier[i].name) + !s_carrier[i].sure;
         if (l > wide) wide = l;
     }
-    if (wide > 14) wide = 14;
+    if (r.w < 49 && wide > 14) wide = 14;
     for (int i = 0; i < n; i++, y++) {
         const cell_carrier_t *c = &s_carrier[i];
         const uint8_t hue = carrier_hue(c->name);
-        snprintf(t, sizeof(t), "%.*s%s", 14 - !c->sure, c->name, c->sure ? "" : "?");
+        if (c->by_frequency) snprintf(t, sizeof(t), "%s likely by frequency", c->name);
+        else snprintf(t, sizeof(t), "%.*s%s", 14 - !c->sure, c->name, c->sure ? "" : "?");
         tui_put_str(sf, r, r.x + 1, y, t, LIT(hue));
+        if (c->by_frequency && r.w < 49) continue;
         const int mw = r.w - 25 - wide > 36 ? 36 : r.w - 25 - wide;
-        ls_meter_ascii(sf, r, r.x + 2 + wide, y, mw, level_part(c->best->level10), level_hue(c->best->level10));
+        if (mw>0) ls_meter_ascii(sf, r, r.x + 2 + wide, y, mw, level_part(c->best->level10), level_hue(c->best->level10));
         band_text(c->best->hz, b, sizeof(b));
         snprintf(t, sizeof(t), "%4d %-4s %u cell%s", (int)lroundf(c->best->level10 / 10.f), b, c->cells, c->cells == 1 ? "" : "s");
         tui_put_str(sf, r, r.x + 3 + wide + mw, y, t, TUI_ATTR(TUI_WHITE | (i ? 0 : TUI_BRIGHT), TUI_BLACK));
@@ -869,7 +1007,6 @@ static int carriers(tui_surface *sf, tui_rect r)
 /* With no cell to list, the bands a search walks, a line each: where it lies,
    how wide it is, how far this pass got, and what the book holds from it. A bar
    is as long as its band is wide, so every bar has one scale. */
-#define HELD_MAX 32
 static EXT_RAM_BSS_ATTR struct { int16_t n, best10; cell_entry_t last; } s_held[HELD_MAX];
 static void bands_held(void)
 {
@@ -889,8 +1026,24 @@ static void bands_held(void)
             else if (s_row[i].level10 != CELL_LEVEL_NONE && (s_held[b].best10 == CELL_LEVEL_NONE || s_row[i].level10 > s_held[b].best10)) s_held[b].best10 = s_row[i].level10;
         }
 }
+/* The region's bands that lie whole inside this one: a search takes only the
+   wider, and somebody looking for B5 has to find it. " with B5", or nothing. */
+static void inside_text(unsigned row, const char *with, char *out, size_t n)
+{
+    const uint32_t mine = cell_region_rows(cell_region());
+    const cell_band_t *w = &cell_bands[row];
+    size_t used = 0;
+    out[0] = 0;
+    for (unsigned b = 0; b < cell_band_total && used < n; b++)
+        if (b != row && (mine >> b & 1) && cell_bands[b].band != w->band && cell_bands[b].low >= w->low && cell_bands[b].high <= w->high)
+            used += (size_t)snprintf(out + used, n - used, "%s%u", used ? " B" : with, cell_bands[b].band);
+}
 static void band_lines(tui_surface *sf, tui_rect r, const cell_now_t *now)
 {
+    tui_rect lens;
+    if (ls_tui_cutout(&lens) && lens.x >= r.x + 32 && lens.x < r.x + r.w &&
+        lens.y < r.y + r.h && lens.y + lens.h > r.y)
+        r.w = lens.x - r.x - 1;
     static const char *const SAYS[] = { "", "no cell heard", "listening now", "not measured", "not searched yet" };
     static const char *const SHORT[] = { "", "none", "now", "failed", "wait" };
     const uint8_t paint[] = { LS_ATTR_FAINT, TUI_ATTR(TUI_GREEN, TUI_BLACK), LIT(TUI_GREEN), LIT(TUI_RED), TUI_ATTR(TUI_CYAN, TUI_BLACK) };
@@ -913,25 +1066,33 @@ static void band_lines(tui_surface *sf, tui_rect r, const cell_now_t *now)
         const cell_band_t *b = &cell_bands[at[i]];
         const uint32_t bit = 1u << at[i];
         const int g = now->reading & bit ? G_READING : now->missed & bit ? G_MISSED : now->done & bit ? G_DONE : G_NOT_YET;
-        const tui_rect c = tui_rect_make(r.x + i / down * cw, r.y + i % down * each, cw - (cols > 1), each);
+        const tui_rect c = tui_rect_make(r.x + i / down * cw, r.y + i % down * each, i / down < cols - 1 ? cw - 1 : cw, each);
         if (c.y >= r.y + r.h) continue;
         const int mhz = (int)((b->high - b->low) / 1000000), said = s_held[at[i]].n;
         /* Cells in the book from a band that was walked: "no cell" would be wrong. */
         const char *says = g == G_DONE && said ? "searched" : cw >= 32 ? SAYS[g] : SHORT[g];
-        char t[48], age[16];
+        char t[48], age[16], in[20];
         snprintf(t, sizeof(t), "B%u", b->band);
         tui_put_str(sf, c, c.x, c.y, t, LIT(TUI_WHITE));
         snprintf(t, sizeof(t), "%lu-%lu", (unsigned long)(b->low / 1000000), (unsigned long)(b->high / 1000000));
         tui_put_str(sf, c, c.x + 4, c.y, t, TUI_ATTR(TUI_CYAN, TUI_BLACK));
         if (each == 1) {
-            tui_put_str(sf, c, c.x + 14, c.y, says, paint[g]);
+            int state = 12;             /* two further on in a column with a band above 1 GHz */
+            for (int k = i / down * down; k < n && k / down == i / down; k++) if (cell_bands[at[k]].high >= 1000000000u) state = 14;
+            tui_put_str(sf, c, c.x + state, c.y, says, paint[g]);
+            inside_text(at[i], "+B", in, sizeof(in));
+            const int past = state + 1 + (int)strlen(says);
+            if (c.w >= past + (int)strlen(in)) tui_put_str(sf, c, c.x + past, c.y, in, TUI_ATTR(TUI_CYAN, TUI_BLACK));
             continue;
         }
         if (said) {
             age_text(&s_held[at[i]].last, age, sizeof(age));
             if (s_held[at[i]].best10 == CELL_LEVEL_NONE) snprintf(t, sizeof(t), "%d cell%s, %s", said, said == 1 ? "" : "s", age);
             else snprintf(t, sizeof(t), "%d cell%s, best %d dBm, %s", said, said == 1 ? "" : "s", s_held[at[i]].best10 / 10, age);
-        } else snprintf(t, sizeof(t), "%d MHz wide", mhz);
+        } else {
+            inside_text(at[i], ", with B", in, sizeof(in));
+            snprintf(t, sizeof(t), "%d MHz wide%s", mhz, in);
+        }
         tui_put_str(sf, c, c.x + 16, c.y, t, TUI_ATTR(TUI_WHITE, TUI_BLACK));
         const int room = c.w - 4 - 18, len = mhz * room / widest < 1 ? 1 : mhz * room / widest;
         const int here = now->reading & bit && now->hz >= b->low && now->hz < b->high ? (int)((uint64_t)(now->hz - b->low) * len / (b->high - b->low)) : -1;
@@ -957,7 +1118,8 @@ static void gone_line(tui_surface *sf, tui_rect r, int y, unsigned i)
     tui_put_str(sf, r, r.x + 7, y, t, TUI_ATTR(TUI_CYAN, TUI_BLACK));
     snprintf(t, sizeof(t), "was %d", (int)lroundf(s_here.gone[i].level10 / 10.f));
     tui_put_str(sf, r, r.x + 20, y, t, TUI_ATTR(TUI_WHITE, TUI_BLACK));
-    snprintf(t, sizeof(t), "%s%s", who.how ? who.name : "", who.how && who.how < CELL_WHO_EARLIER ? "?" : "");
+    if (who.how == CELL_WHO_CHANNEL) snprintf(t, sizeof(t), "%s likely by frequency", who.name);
+    else snprintf(t, sizeof(t), "%s%s", who.how ? who.name : "", who.how && who.how < CELL_WHO_EARLIER ? "?" : "");
     tui_put_str(sf, r, r.x + 30, y, t, TUI_ATTR(carrier_hue(who.name), TUI_BLACK));
 }
 /* What differs, over the last visits, the oldest left: so one sees whether a
@@ -1018,7 +1180,7 @@ static void no_diff(tui_surface *sf, tui_rect r)
 {
     char t[64], at[24];
     if (!s_here.visit) snprintf(t, sizeof(t), "Nothing heard here yet");
-    else if (!s_visit[0].placed) snprintf(t, sizeof(t), "No GPS fix: which place this is, is not known");
+    else if (!s_visit[0].placed) snprintf(t, sizeof(t), "No GPS fix for a visit comparison");
     else if (!s_here.before) snprintf(t, sizeof(t), "The first visit here");
     else { when_text(s_here.last_at, at, sizeof(at)); snprintf(t, sizeof(t), "As it was on %s", at); }
     tui_put_str(sf, r, r.x + 1, r.y, t, LIT(TUI_WHITE));
@@ -1029,7 +1191,15 @@ static void rows(tui_surface *sf, tui_rect r, const cell_now_t *now)
     s_cols = (r.w - 8) / CHIP_W < 1 ? 1 : (r.w - 8) / CHIP_W;
     if (s_cols > 4) s_cols = 4;
     s_visible = r.h / 3 > 0 ? r.h / 3 : 1;
-    if (!s_n && s_show == SHOW_DIFF && !s_here.lost) { no_diff(sf, r); return; }
+    if (!s_n && s_show == SHOW_DIFF && !s_here.lost) {
+        no_diff(sf, r);
+        if (r.h >= 5) {
+            tui_rect below = tui_rect_make(r.x, r.y+1, r.w, r.h-1);
+            if (s_count.total) bands_plate(sf, below);
+            else if (now->bands) band_lines(sf, below, now);
+        }
+        return;
+    }
     if (!s_n && r.h >= 5 && now->bands && s_show != SHOW_DIFF) {     /* what a search will walk, and how far one got */
         const char *said = s_show == CELL_SHOW_WHY ? "Nothing changed" : s_show == CELL_SHOW_NAMED ? "No names read yet" : now->since ? "No cells heard" : "Bands SEARCH will listen to";
         const int top = r.h >= 8 ? 2 : 1;
@@ -1252,8 +1422,8 @@ static void reads(tui_surface *sf, tui_rect r, const cell_now_t *now)
         { "LEVEL",        { YES, PART, PART }, { "dBm", "about", "about" } },
         { "WIDTH",        { PART, YES, YES }, { "if strong", "yes", "yes" } },
         { "ANTENNAS",     { PART, YES, YES }, { "if strong", "yes", "yes" } },
-        { "CARRIER",      { NO, NO, YES }, { "no", "no", "at 8 MS/s" } },
-        { "AREA, CELL",   { NO, NO, YES }, { "no", "no", "at 8 MS/s" } },
+        { "CARRIER",      { NO, PART, YES }, { "no", "if strong", "at 8 MS/s" } },
+        { "AREA, CELL",   { NO, PART, YES }, { "no", "if strong", "at 8 MS/s" } },
         { "AT ONCE",      { PART, PART, YES }, { "0.5 MHz", "1.9 MHz", "8 MHz up" } },
     };
     static const char *const BY[] = { "LR2021", "RTL-SDR", "HACKRF" };
@@ -1296,7 +1466,7 @@ static void reads(tui_surface *sf, tui_rect r, const cell_now_t *now)
     if ((int)strlen(t) > r.w - 4) snprintf(t, sizeof(t), "%u of %u named by their own message", own, n);
     tui_put_str(sf, r, r.x + 2, y++, t, own ? LIT(TUI_GREEN) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
     if (notes < 3) return;
-    snprintf(t, sizeof(t), "%u by who holds the channel, marked ?", guess);
+    snprintf(t, sizeof(t), "%u guessed from frequency or nearby cells", guess);
     tui_put_str(sf, r, r.x + 2, y++, t, guess ? LIT(TUI_YELLOW) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
     snprintf(t, sizeof(t), "%u without a name", none);
     tui_put_str(sf, r, r.x + 2, y, t, TUI_ATTR(TUI_WHITE, TUI_BLACK));
@@ -1310,9 +1480,10 @@ static void sheet(tui_surface *sf, tui_rect a)
         { "VISITS", NULL, '2', s_sheet == SHEET_VISITS, false, false },
         { "LEVELS", NULL, '3', s_sheet == SHEET_LEVELS, false, false },
     };
-    ls_btn_bar_rows_slot(sf, tui_rect_make(a.x, a.y, a.w, 3), b, SHEET_N, -1, LS_BTN_SLOT_QUICK, 1);
+    const int tabs = 4;
+    ls_btn_bar_rows_slot(sf, tui_rect_make(a.x, a.y, a.w, tabs), b, SHEET_N, -1, LS_BTN_SLOT_QUICK, 1);
     s_sheets = true;
-    const tui_rect r = tui_rect_make(a.x, a.y + 3, a.w, a.h - 3);
+    const tui_rect r = tui_rect_make(a.x, a.y + tabs, a.w, a.h - tabs);
     if (s_sheet == SHEET_NUMBERS) { page(sf, r, false, true); return; }
     if (s_sheet == SHEET_LEVELS) { levels(sf, r, &s_open); return; }
     const int near = (int)nearby_count(&s_open);
@@ -1360,8 +1531,13 @@ static void page(tui_surface *sf, tui_rect r, bool graph, bool only)
     }
     cell_band_label(e->hz, cell_band_row(e->band, e->hz), where, sizeof(where));
     snprintf(t, sizeof(t), "%.3f MHz  %s", e->hz / 1e6, where);
+    if (e->sources & CELL_BY_NR) snprintf(t, sizeof(t), "%.3f MHz  NR %u kHz", e->hz / 1e6, e->nr_scs);
     y = kv(sf, box, y, "CHANNEL", t, white);
-    if (e->named) {
+    if (e->sources & CELL_BY_NR) {
+        y = kv(sf, box, y, "NETWORK", "Unnamed / NR broadcast", yellow);
+        snprintf(t,sizeof(t),"%06lX  SFN %u  beam %u",(unsigned long)e->nr_mib,e->nr_sfn,e->nr_beam);
+        y = kv(sf, box, y, "MIB", t, white);
+    } else if (e->named) {
         t[0] = 0;
         for (int i = 0; i < e->plmns; i++) { char one[12]; cell_plmn_text(&e->plmn[i], one, sizeof(one)); snprintf(t + strlen(t), sizeof(t) - strlen(t), "%s%s", i ? " " : "", one); }
         if (!small || e->barred) y = kv(sf, box, y, "NETWORK", t, white);
@@ -1375,9 +1551,9 @@ static void page(tui_surface *sf, tui_rect r, bool graph, bool only)
         if (who.from) when_text(who.from->last, at, sizeof(at));
         if (who.how == CELL_WHO_EARLIER) snprintf(t, sizeof(t), "%s site %lu, read %s", who.name, (unsigned long)who.from->eci >> 8, at);
         else if (who.how == CELL_WHO_BESIDE) snprintf(t, sizeof(t), "%s? it has this channel near here", who.name);
-        else if (who.how == CELL_WHO_CHANNEL) snprintf(t, sizeof(t), "%s? it has this channel in the US", who.name);
+        else if (who.how == CELL_WHO_CHANNEL) snprintf(t, sizeof(t), "%s likely by frequency", who.name);
         if (who.how) y = kv(sf, box, y, "NETWORK", t, LIT(carrier_hue(who.name)));
-        else y = kv(sf, box, y, "NETWORK", e->sources & CELL_BY_HACKRF ? LS_TEXT(t_cell_list_not_read, "not read yet: too weak so far") : LS_TEXT(t_cell_list_needs_high, "needs HIGH RATE with a HackRF"), yellow);
+        else y = kv(sf, box, y, "NETWORK", e->sources & (CELL_BY_C6 | CELL_BY_RTL) ? "SIB1 not read" : e->sources & CELL_BY_HACKRF ? LS_TEXT(t_cell_list_not_read, "not read yet: too weak so far") : LS_TEXT(t_cell_list_needs_high, "needs HIGH RATE with a HackRF"), yellow);
     }
     snprintf(t, sizeof(t), "PCI %u%s%s%s", e->pci, e->n_rb ? "  " : "", width_text(e->n_rb), e->tdd ? "  TDD" : "");
     if (e->ports) snprintf(t + strlen(t), sizeof(t) - strlen(t), "  %u antenna%s", e->ports, e->ports == 1 ? "" : "s");
@@ -1385,8 +1561,8 @@ static void page(tui_surface *sf, tui_rect r, bool graph, bool only)
     char a[24], b[24];
     age_text(e, a, sizeof(a));
     b[0] = 0;
-    static const char *const BY[] = { "RTL-SDR", "HackRF", "LR2021" };
-    for (unsigned i = 0; i < 3; i++)
+    static const char *const BY[] = { "RTL-SDR", "HackRF", "LR2021", "C6" };
+    for (unsigned i = 0; i < 4; i++)
         if (e->sources & (1u << i)) snprintf(b + strlen(b), sizeof(b) - strlen(b), "%s%s", b[0] ? ", " : "", BY[i]);
     LS_SNPRINTF(t_cell_list_heard, t, sizeof(t), "%ux, last %s, by %s", e->looks, a, b);
     y = kv(sf, box, y, "HEARD", t, plain);
@@ -1517,7 +1693,7 @@ static void desk_table(tui_surface *sf, tui_rect r)
    drawn on the line. The search's place walks it while it runs. */
 static void desk_air(tui_surface *sf, tui_rect r, const cell_now_t *now)
 {
-    unsigned b[10], nb = 0;
+    unsigned b[HELD_MAX], nb = 0;
     s_airs = 0;
     s_air_r = r;
     const tui_rect in = ls_dui_glass(sf, r);
@@ -1592,14 +1768,14 @@ static void desk_head(tui_surface *sf, tui_rect r, const cell_now_t *now)
     int y = r.y;
     snprintf(t, sizeof(t), "%s  %s", live ? "RECEIVING" : hz ? "PICKED" : "IDLE", where);
     tui_put_str(sf, in, in.x, y++, t, live ? ls_ink(LS_INK_GOOD, LIT(TUI_GREEN)) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
-    if (now->busy && now->here) snprintf(t, sizeof(t), "%s / %u here", now->phase, now->here);
+    if (now->busy && now->here && !now->reading_name) snprintf(t, sizeof(t), "%s / %u here", now->phase, now->here);
     else snprintf(t, sizeof(t), "%s", now->phase);
     tui_put_str(sf, in, in.x, y++, t, TUI_ATTR(TUI_WHITE, TUI_BLACK));
     if (now->stops) {
         snprintf(t, sizeof(t), "%u of %u", now->at, now->stops);
         const int mw = in.w - 12 > 44 ? 44 : in.w - 12;
         ls_dui_progress(sf, in, in.x, y, mw, (int)(1000u * now->at / now->stops), NULL);
-        tui_put_str(sf, in, in.x + mw + 1, y, t, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        if (!now->reading_name) tui_put_str(sf, in, in.x + mw + 1, y, t, TUI_ATTR(TUI_WHITE, TUI_BLACK));
     }
     y++;
     if (now->note && now->note[0]) tui_put_str(sf, in, in.x, y, now->note, now->bad ? ls_ink(LS_INK_BAD, LIT(TUI_RED)) : ls_ink(LS_INK_WARN, LIT(TUI_YELLOW)));
@@ -1671,7 +1847,12 @@ void cell_list_draw(tui_surface *sf, tui_rect a, const cell_now_t *now)
         return;
     }
     const bool wide = a.w >= 90;
+    const int tab_h = a.h>=20 ? 4 : 3;
     if (wide) {
+        if (!s_open.hz) {
+            a.h -= tab_h;
+            tabs(sf, tui_rect_make(a.x, a.y+a.h, a.w, tab_h));
+        }
         const tui_rect l = tui_rect_make(a.x, a.y, a.w / 2 - 1, a.h), r = tui_rect_make(a.x + a.w / 2 + 1, a.y, a.w - a.w / 2 - 1, a.h);
         const bool diff = s_show == SHOW_DIFF && s_strips && s_strip_visits > 1 && !s_open.hz;
         const int y = head(sf, l, now, a.h >= 20, s_open.hz || diff ? 8 : a.h - 6);
@@ -1682,23 +1863,36 @@ void cell_list_draw(tui_surface *sf, tui_rect a, const cell_now_t *now)
             return;
         }
         if (diff && under.h >= 5) strip_plate(sf, under);
-        else if (under.h >= 9) {
+        else if (under.h >= 8) {
             ls_panel_box(sf, under, "FOUND SO FAR", TUI_CYAN);
             air_picture(sf, tui_rect_make(under.x + 1, under.y + 1, under.w - 2, under.h - 2), now);
+        } else if (under.h >= 6) {
+            /* Keep two signal rows even when a status note takes a line. */
+            air_picture(sf, under, now);
         }
-        tabs(sf, tui_rect_make(r.x, r.y, r.w, 3));
-        if (s_reads) { reads(sf, tui_rect_make(r.x, r.y + 3, r.w, r.h - 3), now); return; }
-        const int by = carriers(sf, tui_rect_make(r.x, r.y + 3, r.w, r.h - 3));
-        rows(sf, tui_rect_make(r.x, r.y + 3 + by, r.w, r.h - 3 - by), now);
+        if (s_reads) { reads(sf, r, now); return; }
+        const int by = carriers(sf, r);
+        rows(sf, tui_rect_make(r.x, r.y + by, r.w, r.h - by), now);
         return;
     }
-    const int y = head(sf, a, now, a.h >= 36, a.h < 20 ? 0 : a.h >= 50 && !s_open.hz ? 13 : a.h >= 30 ? 8 : 7);
+    /* With no visit to compare, leave space for the band totals and
+       give the rest of the tall screen to the measured carriers. */
+    const bool overview = !s_n && s_show == SHOW_DIFF && !s_here.lost &&
+                          !s_reads && !(s_strip_visits > 1 && s_strips);
+    int air = a.h < 20 ? 0 : a.h >= 30 ? 8 : 7;
+    if (a.h >= 50 && !s_open.hz) air = overview ? a.h-tab_h-17 : 13;
+    const int y = head(sf, a, now, a.h >= 36, air);
     const tui_rect r = tui_rect_make(a.x, y, a.w, a.y + a.h - y);
     if (s_open.hz) { page(sf, r, true, false); return; }
-    tabs(sf, tui_rect_make(r.x, r.y, r.w, 3));
-    if (s_reads) { reads(sf, tui_rect_make(r.x, r.y + 3, r.w, r.h - 3), now); return; }
-    const int by = carriers(sf, tui_rect_make(r.x, r.y + 3, r.w, r.h - 3));
-    tui_rect l = tui_rect_make(r.x, r.y + 3 + by, r.w, r.h - 3 - by);
+    /* A half-height picker crosses the middle of the square display.
+       Keep the entire filter strip with the direct keys below it. */
+    const bool below = ls_tui_is_square();
+    tabs(sf, tui_rect_make(r.x, below ? r.y + r.h - tab_h : r.y, r.w, tab_h));
+    tui_rect l = tui_rect_make(r.x, below ? r.y : r.y + tab_h, r.w, r.h - tab_h);
+    if (s_reads) { reads(sf, l, now); return; }
+    const int by = carriers(sf, l);
+    l.y += by;
+    l.h -= by;
     if (s_show == SHOW_DIFF && s_strip_visits > 1 && s_strips) {        /* the visits stand under the list, which keeps half at least */
         arrange((l.w - 8) / CHIP_W < 1 ? 1 : (l.w - 8) / CHIP_W > 4 ? 4 : (l.w - 8) / CHIP_W);
         const int all = (int)s_strips * 3 + 2, room = l.h - s_tall - 1;

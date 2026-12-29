@@ -8,6 +8,8 @@ static int s_saved_gain, s_gain_writes;
 static bool s_choose_chip, s_deadline_test, s_dual_test;
 static int s_chip_ends;
 static uint32_t s_caps = LS_LORA_CAP_MODES_RX;
+static int s_decoder_core;
+static ls_lora_chip_t s_chip = LS_LORA_CHIP_LR20XX;
 static bool s_uat_present = true;
 static bool s_dual_io_error;
 static ls_radio_iq_config_t s_config;
@@ -19,6 +21,7 @@ ls_rsel_radio_t ls_rsel_saved(ls_rsel_job_t j) { (void)j; return s_dual_test ? L
 const char *ls_rsel_sdr_endpoint(ls_rsel_job_t j) { (void)j; return "test"; }
 int ls_rsel_gain_max(ls_rsel_job_t j) { (void)j; return 1130; }
 uint32_t ls_lora_caps(void) { return s_caps; }
+ls_lora_chip_t ls_lora_chip(void) { return s_chip; }
 ls_radio_err_t ls_radio_acquire(const char *owner, const ls_radio_requirements_t *r,
                                ls_radio_session_t **out)
 {
@@ -76,6 +79,18 @@ esp_err_t ls_lora_modes_set_gain(int step) { (void)step; return ESP_OK; }
 esp_err_t ls_lora_modes_end(void) { s_chip_ends++; return ESP_OK; }
 void adsb_decode_reset_stream(void) { s_resets++; }
 void adsb_decode_init(void) { }
+void adsb_decode_tap(void (*tap)(air_frame_t *f, int64_t now_us)) { (void)tap; }
+bool settings_get_home(float *lat, float *lon) { (void)lat; (void)lon; return false; }
+void adsb_state_set_here(bool known, double lat, double lon) { (void)known; (void)lat; (void)lon; }
+void adsb_state_set_replay(bool on) { (void)on; }
+bool adsb_state_replay(void) { return false; }
+void air_tape_tick(int64_t now, bool last) { (void)now; (void)last; }
+void air_tape_put(air_frame_t *f, int64_t now) { (void)f; (void)now; }
+void air_tape_free(void) { }
+bool air_replay_open(const char *p, int64_t now) { (void)p; (void)now; return false; }
+int air_replay_next(int64_t now, air_frame_t *f) { (void)now; (void)f; return -1; }
+bool air_replay_decode(const air_frame_t *f) { (void)f; return false; }
+void air_replay_close(void) { }
 void adsb_decode_on_uat(const uat_fix_t *f) { (void)f; }
 void app_switch_to(int index) { (void)index; }
 int app_current_index(void) { return 0; }
@@ -92,7 +107,11 @@ adsb_frame_result_t adsb_on_chips_ex(const uint8_t *b, int n, int v, int r, int 
 }
 bool ls_radio_decode_worker_start(TaskFunction_t fn, const char *n, UBaseType_t p, BaseType_t c)
 {
-    (void)fn; (void)n; (void)p; (void)c; return false;
+    LS_CHECK(fn == adsb_rx_task);
+    LS_EQ_STR(n, "adsb_rx");
+    LS_EQ_INT(p, 5);
+    s_decoder_core = c;
+    return false;
 }
 bool ls_radio_decode_worker_release(unsigned n, uint32_t ms) { (void)n; (void)ms; return true; }
 int app_register(const app_t *a) { (void)a; return 0; }
@@ -120,6 +139,18 @@ static void fresh_rx(bool deadline)
     s_deadline_test = deadline;
     s_open_error = LS_RADIO_OK;
     s_reads = s_releases = s_opens = s_gains = s_chip_starts = s_resets = 0;
+}
+
+LS_CASE(sx_software_decoder_runs_off_the_display_core)
+{
+    s_rx_should_run = false;
+    s_decoder_core = -1;
+    s_chip = LS_LORA_CHIP_SX126X;
+    adsb_on_enter();
+    LS_EQ_INT(s_decoder_core, 0);
+    s_chip = LS_LORA_CHIP_LR20XX;
+    adsb_on_enter();
+    LS_EQ_INT(s_decoder_core, 1);
 }
 
 LS_CASE(repeated_iq_timeouts_apply_gain_and_switch_to_chip)

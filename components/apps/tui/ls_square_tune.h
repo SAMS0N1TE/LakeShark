@@ -18,11 +18,12 @@ void ls_sq_pad_draw(tui_surface *sf, tui_rect a, uint32_t tuned_hz, const char *
    go into t->keys, so ls_radio_tune_touch presses them. */
 void ls_sq_tune_draw(ls_radio_tune_t *t, tui_surface *sf, tui_rect r);
 
-/* The whole waterfall instrument with outlined keys in place of its own row:
-   ZOOM, HOLD, COLOR and TUNE, or `mine` where a screen has better ones. Each
+/* The whole waterfall instrument with outlined keys: ZOOM, HOLD, COLOR and
+   TUNE, or FALLS' `mine` under its display settings. Each
    key's id is the letter ls_wf_key takes. While a finger drags the picture the
    readout says where letting go would put the dial. */
 typedef struct { tui_rect plot, bar; ls_sq_key_t k[5]; int n; } ls_sq_falls_t;
+void ls_sq_scope_keys(ls_sq_falls_t *f, tui_surface *sf, tui_rect bar, const ls_sq_key_t *mine, int n);
 void ls_sq_falls_draw(ls_sq_falls_t *f, tui_surface *sf, tui_rect area, const ls_sq_key_t *mine, int n,
                       uint32_t dial_hz, uint32_t step);
 /* The letter of the key under a tap, or 0. */

@@ -6,9 +6,12 @@ kernel's lists; the crash comes later and somewhere else (24 December 2026, reco
 core/ls_static_task.h waits until the task is really gone. This lets no new vTaskDelete(task) in,
 and looks at the end of every task made with xTaskCreateStatic*."""
 import re
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
-from test_audio_reinit import ROOT
+from test_audio_reinit import ROOT, body as function_source
 
 HELPER = 'components/lakeshark/core/ls_static_task.h'
 # file: how many vTaskDelete(task) it has, and why each is safe
@@ -69,6 +72,43 @@ def look(files):
 
 
 class StaticTasksTest(unittest.TestCase):
+    def test_replay_reaps_only_a_parked_worker(self):
+        feed = (ROOT / 'components/apps/tui/wardrive/wd_feed_board.c').read_text(encoding='utf-8')
+        helper = (ROOT / HELPER).read_text(encoding='utf-8')
+        source = '''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef void *TaskHandle_t;
+enum { eRunning, eBlocked, eSuspended };
+static int state, deletes;
+static TaskHandle_t s_replay_task;
+#define pdMS_TO_TICKS(n) (n)
+#define vTaskDelay(n) assert(0)
+#define eTaskGetState(t) (assert(t==&state), state)
+#define vTaskDelete(t) (assert(!EXTERNAL && t==&state && state==eSuspended), deletes++)
+#define vTaskDeleteWithCaps(t) (assert(EXTERNAL && t==&state && state==eSuspended), deletes++)
+''' + function_source(helper, 'static inline bool ls_static_task_reap(') + '\n' + function_source(
+            feed, 'bool wd_feed_replay_busy(') + '''
+int main(void) {
+    assert(!wd_feed_replay_busy());
+    s_replay_task = &state;
+    for (state=eRunning; state<eSuspended; ++state) {
+        assert(wd_feed_replay_busy() && !deletes && s_replay_task==&state);
+    }
+    assert(!wd_feed_replay_busy() && deletes==1 && !s_replay_task);
+    assert(!wd_feed_replay_busy() && deletes==1);
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / 'replay.exe'
+            for external in (0, 1):
+                subprocess.run(['gcc', '-x', 'c', '-', '-o', exe, f'-DEXTERNAL={external}',
+                                '-DCONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=EXTERNAL'],
+                               text=True, input=source, check=True)
+                subprocess.run([exe], timeout=5, check=True)
+
     def test_the_firmware(self):
         files = {f.relative_to(ROOT).as_posix(): f.read_text(encoding='utf-8', errors='replace')
                  for top in ('main', 'components') for f in (ROOT / top).rglob('*') if f.suffix in ('.c', '.cpp', '.inc', '.h')}

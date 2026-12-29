@@ -3,6 +3,7 @@ radio is doing, a tap on a dim key says why it is off, hints name MORE >
 OPTIONS, the strip says BACK when its middle goes back, cut hints fit."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -45,7 +46,7 @@ print("PASS a dim key says why")
 g = grid("chats", "10:key=c")
 assert "CHATS" in g and "BACK" in g, g
 g = grid("langs", "10:key=6;11:key=x")
-assert ". LANGUAGES ." in g and "6/6" not in g, g
+assert "LANGUAGES" in g and "MORE LANGUAGES" in g and "6/6" not in g, g
 g = grid("nodes", "10:key=2")
 assert "2/6" in g, g
 print("PASS the strip says BACK")
@@ -80,22 +81,34 @@ got = services("30:primary=meshtastic;200:hide;250:services;300:primary=meshcore
 assert sum(ln.startswith("service id=meshtastic") for ln in got) == 1, got
 print("PASS the app follows the primary mesh, shown and in the background")
 
-# QUICK lists the phrases. They are the firmware's text, which the picker takes
-# only as the app's own copy: the simulator refuses the rest as the board does.
-g = subprocess.check_output([exe, "lap", "-f", "6", "-d", "-x", "44:66,~3,10:9,~3,10:9,~3,38:66,~3,+q,~3",
-                             "-o", str(out / "quick.bmp")], text=True, cwd=out, stderr=subprocess.STDOUT,
-                            env={**base, "LAPSIM": "meshtastic", "LAPSIM_CONSENT": "grant"}, errors="replace")
-assert "QUICK REPLY" in g and "of 48" in g and "Thanks" in g and "simulator contract: lap_picker_add" not in g, g
+# The picker accepts only the app's copy of the firmware's phrases.
+def quick(name, keys):
+    g = subprocess.check_output([exe, "lap", "-f", "6", "-d", "-x", keys, "-o", str(out / (name + ".bmp"))],
+                                text=True, cwd=out, stderr=subprocess.STDOUT, errors="replace",
+                                env={**base, "LAPSIM": "meshtastic", "LSSIM_LAYOUT": "1"})
+    assert "simulator contract: lap_picker_add" not in g, g
+    return g.rsplit("layout-frame ", 1)[-1]
+
+
+def quick_page(g, page, phrase):
+    assert re.search(rf"(?m)^ *\d+ +QUICK REPLY \(SENT IN SPANISH\) +{page + 1}/6 *$", g), g
+    assert phrase in g, g
+    hits = [int(i) for i in re.findall(r"(?m)^layout-hit (\d+)$", g)]
+    assert hits == list(range(page * 8, page * 8 + 8)), g
+
+
+arm = "44:66,~3,6:63,~3,19:64,~3,5:63,~3"
+g = quick("quick-armed", arm + ",+q,~3")
+assert "TX ARMED" in g, g
+quick_page(g, 0, "Thanks")
 print("PASS QUICK lists its phrases")
 
-# With TRANSMIT off the list opens all the same, and a pick says where to turn it on.
-def quick_off(keys):
-    return subprocess.check_output([exe, "lap", "-f", "4", "-d", "-x", keys, "-o", str(out / "quick_off.bmp")], text=True,
-                                   cwd=out, stderr=subprocess.STDOUT, env={**base, "LAPSIM": "meshtastic", "LAPSIM_CONSENT": "grant"},
-                                   errors="replace")
-for keys in ("+q,~3", "20:66,~3"):         # by key and by its button
-    g = quick_off(keys)
-    assert "TX ARMED" not in g and "QUICK REPLY" in g and "of 48" in g and "Thanks" in g, g
-g = quick_off("+q,~3,10:9,~2")
+# Both entry points expose all 48 phrases with TRANSMIT off.
+for entry, keys in (("key", "+q,~3"), ("tap", "20:66,~3")):
+    for page, phrase in enumerate(("Thanks", "Copy that", "On my way", "Wait for me", "Back online", "Emergency!")):
+        g = quick(f"quick-{entry}-{page}", keys + ",@pgdn" * page + ",~3")
+        quick_page(g, page, phrase)
+        assert "RX ONLY" in g and "TX ARMED" not in g, g
+g = quick("quick-refused", "+q,~3,44:64,~3")
 assert "RX ONLY" in g and "TRANSMIT is off" in g and "TX ARMED" not in g and "MESSAGE TO EVERYONE" not in g, g
 print("PASS QUICK opens with TRANSMIT off and sends nothing")

@@ -257,7 +257,6 @@ static int lrb_cmd(int argc, char **argv)
     if (!strcmp(sub, "busy")) { int lrb_busy_command(int, char **); return lrb_busy_command(argc, argv); }
     if (!strcmp(sub, "irqpad")) { int lrb_irqpad_command(int, char **); return lrb_irqpad_command(argc, argv); }
     if (!strcmp(sub, "irq")) { int lrb_irq_command(int, char **); return lrb_irq_command(argc, argv); }
-    if (!strcmp(sub, "tbus")) { int lrb_tbus_command(int, char **); return lrb_tbus_command(argc, argv); }
     if (!strcmp(sub, "poke")) { int lrb_poke_command(int, char **); return lrb_poke_command(argc, argv); }
     if (!strcmp(sub, "fmc")) { int lrb_fmc_command(int, char **); return lrb_fmc_command(argc, argv); }
     /* the board's clock for a host time transfer (bench/timesync.py): stamped first thing */

@@ -231,6 +231,7 @@ rt_truth_t rt_engine_truth(const rt_engine_t *e, int slot, int stmt, char *fact,
         }
         case RT_V_AIR_WITHIN: case RT_V_AIR_SQUAWK:
             if (!listening(e, RT_S_AIR)) { snprintf(fact, cap, "ADS-B isn't running"); return RT_UNKNOWN; }
+            if (q->verb == RT_V_AIR_WITHIN && q->opts & 2 && !place_of(e, q->text)) { snprintf(fact, cap, "no place named %s", q->text); return RT_UNKNOWN; }
             return t;
         case RT_V_GPS_EXIT: case RT_V_GPS_ENTER: case RT_V_GPS_SPEED: case RT_V_TIME_AT: case RT_V_TIME_EVERY: case RT_V_TIME_BETWEEN:
         case RT_V_BATT_ABOVE: case RT_V_BATT_BELOW: case RT_V_CHARGING: case RT_V_CARD_IN: case RT_V_WIFI_JOINED: case RT_V_CARD_FREE: case RT_V_PRESS_FALL:
@@ -625,7 +626,7 @@ static void sighting(rt_engine_t *e, const rt_event_t *ev)
             if (s->see[k].hits < 255) s->see[k].hits++;
         }
         const rt_stmt_t *w = when_of(s);
-        char what[40], why[80];
+        char what[64], why[80];
         int for_s = 0;
         bool moving = false, rssi = false;
         uint32_t key = 1;
@@ -655,9 +656,12 @@ static void sighting(rt_engine_t *e, const rt_event_t *ev)
             break;
         }
         case RT_V_AIR_WITHIN: {
-            if (src != RT_S_AIR || !ev->on || !e->have_fix || e->now.ms - e->fix_ms > FIX_OLD_MS) continue;
-            const double d = rt_far_m(e->lat, e->lon, ev->lat, ev->lon);
-            char a[24];
+            /* Round a saved place it needs no fix: the board may be anywhere. */
+            const rt_place_t *of = w->opts & 2 ? place_of(e, w->text) : NULL;
+            if (src != RT_S_AIR || !ev->on) continue;
+            if (w->opts & 2 ? !of : !e->have_fix || e->now.ms - e->fix_ms > FIX_OLD_MS) continue;
+            const double d = of ? rt_far_m(of->lat, of->lon, ev->lat, ev->lon) : rt_far_m(e->lat, e->lon, ev->lat, ev->lon);
+            char a[52];
             if (d > rt_metres(&w->n[0]) * (s->level ? 1.1 : 1.0)) continue;
             far_words(e, d, a, sizeof(a));
             if (w->opts & 1) {                  /* a height that isn't known is never low */
@@ -666,6 +670,7 @@ static void sighting(rt_engine_t *e, const rt_event_t *ev)
                 if (e->metric) snprintf(a + k, sizeof(a) - k, " %dm up", (int)(ev->alt * 0.3048f));
                 else snprintf(a + k, sizeof(a) - k, " %dft up", (int)ev->alt);
             }
+            if (of) { const size_t k = strlen(a); snprintf(a + k, sizeof(a) - k, " from %.20s", of->name); }
             if (ev->text[0]) snprintf(what, sizeof(what), "%.9s, %s", ev->text, a);
             else snprintf(what, sizeof(what), "%06X, %s", (unsigned)ev->id & 0xFFFFFF, a);
             key = ev->id | 0x80000000u;
@@ -1046,7 +1051,7 @@ unsigned rt_routine_needs(const rt_routine_t *r)
             break;
         case RT_V_P25_TG: case RT_V_P25_EMERGENCY: n |= RT_N_P25; break;
         case RT_V_PAGE: n |= RT_N_PAGE; break;
-        case RT_V_AIR_WITHIN: n |= RT_N_AIR | RT_N_GPS; break;
+        case RT_V_AIR_WITHIN: n |= RT_N_AIR | (q->opts & 2 ? 0 : RT_N_GPS); break;
         case RT_V_AIR_SQUAWK: n |= RT_N_AIR; break;
         case RT_V_MESH: n |= RT_N_MESH; break;
         case RT_V_MESH_HEARD: n |= RT_N_NODE; break;

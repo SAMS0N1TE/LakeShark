@@ -21,6 +21,7 @@
 #include "ls_cold.h"
 #include "ls_textpack.h"
 #include "ls_slide.h"
+#include "ls_pull.h"
 #include "ls_sheet.h"
 
 static const char *TAG = "ls_tui";
@@ -54,6 +55,35 @@ EXT_RAM_BSS_ATTR static uint32_t s_edge_was[128];   /* what paint_edges last put
 static int          s_grid_r = 40;
 static int          s_screen_w, s_screen_h;      /* logical, landscape aware */
 static bool         s_landscape, s_cw_rotation = true;
+enum { HEM_ROWS = 192 };
+typedef struct { uint16_t left, right; } hem_span_t;
+typedef struct {
+    tui_rect rect;
+    hem_span_t span[HEM_ROWS];
+} hem_cover_t;
+EXT_RAM_BSS_ATTR static hem_cover_t s_cover[2];
+static struct {
+    uint16_t *pixels, *frame;
+    tui_rect rect;
+    int height;
+    hem_cover_t *cover;
+} s_pull_under;
+static uint16_t *s_pull_stage;
+/* Keep the app's cells before the tray covers them. Its image and glass layers
+   stay registered during a pull. Only newly exposed cells need rasterizing. */
+static struct {
+    tui_cell *cells;
+    const void *owner;
+    tui_rect area;
+    size_t capacity;
+    bool ready, pending, frozen;
+} s_tray_ground;
+static bool s_tray_fast = true;
+static void tray_ground_release(void)
+{
+    free(s_tray_ground.cells);
+    memset(&s_tray_ground, 0, sizeof(s_tray_ground));
+}
 static void tell_orientation(void);
 /* Logical pixels to native portrait storage. */
 static inline uint32_t landscape_index(int x, int y, int native_w)
@@ -171,19 +201,7 @@ static inline uint16_t attr_bg(uint8_t a)
    is 4 bpp, so most glyph pixels were paying it. Shifting by 256 instead is
    off by one part in 255 - under half a step of a 5-bit channel, invisible -
    and turns three divides into three shifts. */
-static inline uint16_t blend565(uint16_t fg, uint16_t bg, uint8_t a)
-{
-    if (a == 0)   return bg;
-    if (a >= 252) return fg;
-    uint32_t ia = 255u - a;
-    uint32_t r = ((((fg >> 11) & 0x1F) * a + (((bg >> 11) & 0x1F) * ia)) + 128) >> 8;
-    uint32_t g = ((((fg >> 5) & 0x3F) * a + (((bg >> 5) & 0x3F) * ia)) + 128) >> 8;
-    uint32_t b = (((fg & 0x1F) * a + ((bg & 0x1F) * ia)) + 128) >> 8;
-    if (r > 0x1F) r = 0x1F;
-    if (g > 0x3F) g = 0x3F;
-    if (b > 0x1F) b = 0x1F;
-    return (uint16_t)((r << 11) | (g << 5) | b);
-}
+#include "ls_key_ink.h"
 
 /* Word-at-a-time run fill, falling back to halfwords at an odd start or a
    trailing pixel. The framebuffer base is aligned, so the odd case only comes
@@ -512,7 +530,7 @@ void ls_tui_basemap(tui_surface *sf,tui_rect area,const uint16_t palette[16])
                change until present, even across multiple desk copies. */
             size_t i = y*s_cols+x;
             tui_cell c = sf->back[ly*sf->w+lx];
-            if (s_base_rec[i].ch != c.ch || s_base_rec[i].attr != c.attr)
+            if (s_base_rec[i].ch != c.ch || s_base_rec[i].attr != c.attr || s_base_rec[i].face != c.face)
                 glass_set(s_base_changed, i, true);
             s_base_rec[i] = c;
         }
@@ -520,8 +538,11 @@ void ls_tui_basemap(tui_surface *sf,tui_rect area,const uint16_t palette[16])
 }
 static bool basemap_live(int col,int row,size_t i)
 {
+    /* A blank key cell can match a patch of water in both character and
+       colour index. Only the terrain cell uses the map's palette. */
     return s_base_rec && tui_rect_contains(s_base_rect,col,row) &&
-           s_back[i].ch==s_base_rec[i].ch && s_back[i].attr==s_base_rec[i].attr;
+           s_back[i].ch==s_base_rec[i].ch && s_back[i].attr==s_base_rec[i].attr &&
+           s_back[i].face==s_base_rec[i].face;
 }
 
 static void image_set(tui_rect cells, const uint16_t *src, int w, int h,
@@ -541,6 +562,7 @@ void ls_tui_release_layers(void)
        not the producer's storage. Keep front bits for the next diff. */
     ls_tui_image((tui_rect){0}, NULL, 0, 0, 0);
     ls_tui_basemap(NULL, (tui_rect){0}, NULL);
+    tray_ground_release();
     ls_tui_reserve((tui_rect){0});
     s_base_fresh = s_glass_fresh = false;
     s_image_shown = false;
@@ -706,11 +728,12 @@ void ls_tui_follow_copy(const tui_surface *app, tui_rect at, tui_rect clip)
             const tui_cell a = app->back[(size_t)ly * app->w + lx];
             const size_t i = (size_t)y * s_cols + x;
             if (base_row && x >= s_base_rect.x && x < s_base_rect.x + s_base_rect.w &&
-                s_base_rec[i].ch == a.ch && s_base_rec[i].attr == a.attr) {
+                s_base_rec[i].ch == a.ch && s_base_rec[i].attr == a.attr && s_base_rec[i].face == a.face) {
                 s_back[i] = a;
                 continue;
             }
-            if (glass_on && glass_bit(s_glass_back, i) && s_glass_rec[i].ch == a.ch && s_glass_rec[i].attr == a.attr)
+            if (glass_on && glass_bit(s_glass_back, i) && s_glass_rec[i].ch == a.ch &&
+                s_glass_rec[i].attr == a.attr && s_glass_rec[i].face == a.face)
                 s_glass_rec[i] = s_back[i];
         }
     }
@@ -721,7 +744,8 @@ void ls_tui_follow_copy(const tui_surface *app, tui_rect at, tui_rect clip)
 static inline bool glass_matches(size_t i)
 {
     return glass_bit(s_glass_back, i) &&
-           s_back[i].ch == s_glass_rec[i].ch && s_back[i].attr == s_glass_rec[i].attr;
+           s_back[i].ch == s_glass_rec[i].ch && s_back[i].attr == s_glass_rec[i].attr &&
+           s_back[i].face == s_glass_rec[i].face;
 }
 
 static bool glass_live(int col, int row, size_t i)
@@ -1107,16 +1131,193 @@ static void blit_pointer(uint16_t *fb, int native_w, int col, int row, int first
     }
 }
 
+static void blit_caption(uint16_t *fb, int stride, int x0, int y0, const tui_cell *cell)
+{
+    const int part = cell->ch & 0xff00;
+    /* Align the capital line, not the font's descender space. Use the
+       same baseline for every letter, including accents and punctuation. */
+    int dy = 0;
+    if (part == LS_FACE_TOP || part == LS_FACE_BOTTOM) {
+        const ls_font_glyph_t *cap = ls_font_glyph(s_font, 'H');
+        dy = cap ? s_font->base_line + cap->ofs_y + cap->box_h / 2 : s_ch / 2;
+        if (part == LS_FACE_BOTTOM) dy -= s_ch;
+    }
+    const uint16_t ink = attr_fg(cell->attr), hue = attr_bg(cell->attr);
+    const bool pair = ls_tui_caption_pair(cell->ch);
+    const uint16_t paper = cell->face == TUI_PAPER_MEDIUM ? blend565(hue, attr_bg(0), 128)
+                         : !pair && TUI_ATTR_FG(cell->attr) ? blend565(hue, attr_bg(0), 64) : hue;
+    const int code = (uint16_t)cell->ch - LS_FACE_PAIR;
+    const int split = pair ? (s_cw * (1 + code / LS_FACE_STEP) + 2) / 4 : 0;
+    for (int side = pair ? 0 : 1; side <= 1; ++side) {
+        const int start = side ? split : 0, end = side ? s_cw : split;
+        const int glyph = !pair ? (uint8_t)cell->ch : side ? ls_tui_caption_byte(cell->ch)
+                                                           : 32 + (code % LS_FACE_STEP) / 96;
+        bool halo;
+        glass_coverage(glyph, &halo);
+        for (int y = 0; y < s_ch && y0 + y < s_screen_h; ++y) {
+            const int sy = y - dy;
+            for (int x = start; x < end && x0 + x < s_screen_w; ++x) {
+                const int sx = x - split + (side ? 0 : s_cw);
+                const int a = (unsigned)sy < 32 && sx < 32 ? s_cov[sy * 32 + sx] : 0;
+                const uint32_t i = s_landscape ? landscape_index(x0+x, y0+y, stride)
+                                               : (uint32_t)(y0+y)*stride + x0+x;
+                fb[i] = a ? blend565(ink, paper, a * 17) : paper;
+            }
+        }
+    }
+}
+
+/* A legacy signed byte is valid. A packed caption with the same low
+   byte is still text, even on top of a live image. */
+static inline bool image_byte(int16_t ch)
+{
+    return ch == (uint8_t)LS_TUI_IMAGE_CELL || ch == (int8_t)LS_TUI_IMAGE_CELL;
+}
+
+/* A half-cell label can reach the cell to its right and the one below.
+   Clip the four possible source glyphs to this tile, including in a
+   partially repainted sheet. The cell feed retains ordinary text. */
+static void blit_face(uint16_t *fb, int stride, int x0, int y0, int col, int row, const tui_cell *cell)
+{
+    const unsigned flags = cell->face;
+    /* Each outer tile is cropped independently. A plus or a side
+       stroke can straddle a cell boundary on a fractional column. */
+    int left=-s_cw,right=2*s_cw;
+    if (flags&TUI_LEFT) left=TUI_ATTR_BG(cell->attr);
+    else if (col && (cell[-1].face&(TUI_FACE|TUI_LEFT))==(TUI_FACE|TUI_LEFT))
+        left=TUI_ATTR_BG(cell[-1].attr)-s_cw;
+    if (flags&TUI_RIGHT) right=s_cw-TUI_ATTR_BG(cell->attr);
+    else if (col+1<s_cols && (cell[1].face&(TUI_FACE|TUI_RIGHT))==(TUI_FACE|TUI_RIGHT))
+        right-=TUI_ATTR_BG(cell[1].attr);
+    const uint16_t hue=attr_fg(cell->attr), black=wb565(PALETTE[TUI_BLACK]);
+    const ls_key_ink_t inkset=ls_key_ink(hue,black,wb565(PALETTE[TUI_WHITE|TUI_BRIGHT]),flags&TUI_LIT);
+    const uint16_t paper=inkset.paper;
+    const bool continuous=(flags&TUI_TEXT)!=TUI_TEXT && (flags&TUI_KEY_VALUE);
+    const bool square=ls_tui_is_square() || continuous;
+    const bool rail=(flags&TUI_TEXT) && (flags&TUI_TEXT)!=TUI_TEXT;
+    /* With three large cells the first line starts halfway down the
+       first tile. Text uses both rule bits, so identify its top edge
+       by the paired lower rule. Leave 8 px between adjacent frames. */
+    const bool compact_edge=square && s_cw==15 && (flags&TUI_HALF_Y) &&
+        (rail || (!(flags&TUI_KEY_VALUE) && row+2<s_rows &&
+         (cell[2*s_cols].face&(TUI_FACE|TUI_TEXT|TUI_HALF_Y))==(TUI_FACE|TUI_BOTTOM|TUI_HALF_Y)));
+    const bool edge=left>-s_cw || right<2*s_cw;
+    bool halo;
+    /* The tall panels use the font's +---+, | and = rules. Keep the
+       side stroke clear of words that take all but half a cell per side. */
+    const int ch=rail ? (edge && cell->ch!='=' ? '+' : cell->ch) : '|';
+    const bool ascii=!square && (rail || edge) && glass_coverage(ch,&halo);
+    for (int y=0; y<s_ch; ++y) {
+        const bool top=flags&TUI_TOP;
+        const int inset=continuous ? 3 : 0;
+        int line=compact_edge ? (top ? 4 : s_ch-5) : s_ch/2+(top?-inset:inset);
+        if (continuous && (flags&TUI_BOTTOM) && s_screen_h>1202 && s_screen_w<s_screen_h &&
+            y0+line>1202) line=1202-y0;
+        const bool rule=(rail || compact_edge) && y==line;
+        for (int x=0; x<s_cw; ++x) {
+            const int u=x-left<right-1-x ? x-left : right-1-x;
+            uint16_t colour=rail || u<s_cw/2 ? black : paper;
+            if (square) {
+                const bool side=(!rail && !compact_edge) || (top ? y>=line : y<=line);
+                if (compact_edge || (continuous && rail))
+                    colour=side && abs(y-line)>=5 && u>=s_cw/2 ? paper : black;
+                if ((u==0 && side) || (rule && u>=0)) colour=hue;
+            } else if (ascii && u>=0 && y<32) {
+                int sx=x;
+                if (edge) {
+                    int inset=rail ? 0 : s_cw/4;
+                    sx=x-left<right-1-x ? u+inset : s_cw-1-u-inset;
+                }
+                /* Continue the dash beyond a corner that ends mid-cell. */
+                if (rail && u>=s_cw && edge) {
+                    if (ch=='=') sx=u%s_cw;
+                    else if (rule && (u%s_cw)>=2 && (u%s_cw)<s_cw-2) colour=hue;
+                }
+                if (sx>=0 && sx<s_cw && sx<32 && s_cov[y*32+sx])
+                    colour=blend565(hue,black,s_cov[y*32+sx]*17);
+            }
+            const int px=x0+x, py=y0+y;
+            if (px>=s_screen_w || py>=s_screen_h) continue;
+            fb[s_landscape ? landscape_index(px,py,stride) : py*stride+px]=colour;
+        }
+    }
+    /* On a three-cell picker the lower half of a shifted value lands
+       on the last tile. Do not discard it with the bottom border. */
+    if (rail && (flags&TUI_TOP) && !compact_edge) return;
+    for (int j=0; j<=1 && j<=row; j++) for (int i=0; i<=1 && i<=col; i++) {
+        const tui_cell *g=cell-j*s_cols-i;
+        if ((g->face&(TUI_FACE|TUI_TEXT))!=(TUI_FACE|TUI_TEXT) ||
+            (j && !(g->face&TUI_HALF_Y))) continue;
+        const int shift=TUI_ATTR_BG((g->face&TUI_LEFT) && col-i+1<s_cols ? g[1].attr : g->attr);
+        if (i && !shift) continue;
+        const bool glyph=glass_coverage(g->ch,&halo);
+        const uint16_t ink=g->face&TUI_KEY_VALUE ? inkset.value : inkset.name;
+        const uint16_t base=inkset.strip;
+        const int dx=shift-i*s_cw;
+        const int dy=((g->face&TUI_HALF_Y) ? s_ch/2 : 0)-j*s_ch;
+        for (int y=0; y<s_ch && y<32; y++) for (int x=0; x<s_cw && x<32; x++) {
+            int v=glyph ? s_cov[y*32+x] : 0;
+            if (x+dx<0 || y+dy<0 || x+dx>=s_cw || y+dy>=s_ch) continue;
+            int px=x0+x+dx, py=y0+y+dy;
+            if (px>=s_screen_w || py>=s_screen_h) continue;
+            fb[s_landscape ? landscape_index(px,py,stride) : py*stride+px] =
+                v ? blend565(ink,base,v*17) : base;
+        }
+    }
+}
+
+/* The right border can begin in the previous tile. Compare the
+   next tile before the left-to-right diff replaces its old state. */
+static bool face_neighbor_changed(const tui_cell *a,const tui_cell *b,int col)
+{
+    if (!(b->face&TUI_FACE) || col+1>=s_cols) return false;
+    return ((a[1].face|b[1].face)&TUI_RIGHT || (b->face&TUI_LEFT)) &&
+           (a[1].face!=b[1].face || a[1].attr!=b[1].attr);
+}
+
+static void invalidate_spill(tui_cell *front, const tui_cell *back, int col, int row)
+{
+    if (!((front->face | back->face) & TUI_FACE)) return;
+    const unsigned shift = front->face | back->face;
+    const bool spill=(shift&TUI_TEXT)==TUI_TEXT || (shift&TUI_LEFT);
+    if (spill && col+1<s_cols) front[1].ch=-1;
+    if ((shift&TUI_HALF_Y) && row+1<s_rows) {
+        front[s_cols].ch=-1;
+        if (spill && col+1<s_cols) front[s_cols+1].ch=-1;
+    }
+}
+
 static void blit_cell(uint16_t *fb, int native_w, int native_h,
-                      int col, int row, const tui_cell *cell, bool image_under_ink)
+                      int col, int row, const tui_cell *cell, bool image_under_ink, int dy)
 {
     (void)native_h;
     const int x0 = s_ox + col * s_cw;
-    const int y0 = s_oy + row * s_ch + bar_row_offset(row);
+    const int y0 = s_oy + row * s_ch + bar_row_offset(row) + dy;
     const uint16_t fg = attr_fg(cell->attr), bg = attr_bg(cell->attr);
 
-    if (image_under_ink || (cell->ch < 0x100 && (uint8_t)cell->ch == (uint8_t)LS_TUI_IMAGE_CELL && image_cell(col, row))) {
+    if ((cell->ch >= LS_FACE_TEXT && cell->ch < LS_FACE_BOTTOM + 256) ||
+        ls_tui_caption_pair(cell->ch) ||
+        cell->face == TUI_PAPER_LIGHT || cell->face == TUI_PAPER_MEDIUM) {
+        blit_caption(fb, native_w, x0, y0, cell);
+        return;
+    }
+    if (image_under_ink || (image_byte(cell->ch) && image_cell(col, row))) {
         blit_image_cell(fb, native_w, col, row, x0, y0);
+        return;
+    }
+
+    if (cell->face & TUI_FACE) {
+        blit_face(fb,native_w,x0,y0,col,row,cell);
+        return;
+    }
+    if ((cell->face & TUI_DIAL) && cell->ch==':') {
+        const int d = cell->face & 63;
+        for (int y=0; y<s_ch && y+y0<s_screen_h; y++)
+            for (int x=0; x<s_cw && x+x0<s_screen_w; x++) {
+                const int px=x+x0, py=y+y0;
+                fb[s_landscape ? landscape_index(px,py,native_w) : py*native_w+px] =
+                    (x>=d-1 && x<=d+1 && py%11<6) ? fg : bg;
+            }
         return;
     }
 
@@ -1256,15 +1457,14 @@ static void dirty_logical(int x, int y, int w, int h)
 
 /* Everything on the glass that is not a cell. */
 
-static void fill_logical(uint16_t *fb, int native_w, int x, int y, int w,
-                         int h, uint16_t c)
+static inline void paint_logical(uint16_t *fb, int native_w, int x, int y, int w, int h, uint16_t c, bool dirty)
 {
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > s_screen_w) w = s_screen_w - x;
     if (y + h > s_screen_h) h = s_screen_h - y;
     if (w <= 0 || h <= 0) return;
-    dirty_logical(x, y, w, h);
+    if (dirty) dirty_logical(x,y,w,h);
     const uint32_t c2 = ((uint32_t)c << 16) | c;
     if (s_landscape) {
         for (int px = x; px < x + w; px++)
@@ -1274,6 +1474,11 @@ static void fill_logical(uint16_t *fb, int native_w, int x, int y, int w,
         for (int py = y; py < y + h; py++)
             fill_run(fb + (uint32_t)py * native_w + x, w, c, c2);
     }
+}
+
+static void fill_logical(uint16_t *fb, int native_w, int x, int y, int w, int h, uint16_t c)
+{
+    paint_logical(fb,native_w,x,y,w,h,c,true);
 }
 
 static void paint_margin(uint16_t *fb, int native_w)
@@ -1496,6 +1701,11 @@ LS_COLD bool ls_tui_begin(int screen_w, int screen_h)
 
 LS_COLD void ls_tui_end(void)
 {
+    free(s_pull_stage);
+    s_pull_stage = NULL;
+    free(s_pull_under.pixels);
+    memset(&s_pull_under,0,sizeof(s_pull_under));
+    tray_ground_release();
     s_edge_image = s_fit_image = false;
     s_pointer_next = s_pointer_front = (tui_rect){0};
     /* The marks first: begin calls this after the grid size has already
@@ -1523,8 +1733,10 @@ bool ls_tui_paint_cells(uint16_t *px, int w, int h, const tui_cell *back, tui_ce
     for (int row = r.y; row < r.y + r.h; row++)
         for (int col = r.x; col < r.x + r.w; col++) {
             const size_t i = (size_t)row * s_cols + col;
-            if (back[i].ch == front[i].ch && back[i].attr == front[i].attr) continue;
-            blit_cell(px, w, h, col, row, &back[i], false);
+            if (back[i].ch == front[i].ch && back[i].attr == front[i].attr && back[i].face == front[i].face &&
+                !face_neighbor_changed(&front[i],&back[i],col)) continue;
+            invalidate_spill(&front[i], &back[i], col, row);
+            blit_cell(px, w, h, col, row, &back[i], false, 0);
             front[i] = back[i];
             if (row < lo) lo = row;
             if (row > hi) hi = row;
@@ -1912,8 +2124,8 @@ static bool image_can_shift(void)
             const size_t i = (size_t)row * s_cols + col;
             if (reserved_cell(col, row) || glass_bit(s_glass_back, i) || glass_bit(s_glass_front, i))
                 return false;
-            if (s_back[i].ch >= 0x100 || (uint8_t)s_back[i].ch != (uint8_t)LS_TUI_IMAGE_CELL ||
-                s_front[i].ch >= 0x100 || (uint8_t)s_front[i].ch != (uint8_t)LS_TUI_IMAGE_CELL)
+            if (!image_byte(s_back[i].ch) ||
+                !image_byte(s_front[i].ch))
                 return false;
         }
     return true;
@@ -2082,7 +2294,7 @@ static bool edge_image_eligible(void)
         s_image_rect.x || s_image_rect.y || s_image_rect.w != s_cols || s_image_rect.h != s_rows)
         return false;
     for (int i = 0; i < s_cols * s_rows; i++)
-        if (s_back[i].ch >= 0x100 || (uint8_t)s_back[i].ch != (uint8_t)LS_TUI_IMAGE_CELL)
+        if (!image_byte(s_back[i].ch))
             return false;
     return true;
 }
@@ -2150,7 +2362,7 @@ static bool fit_image_eligible(void)
     for (int row = 0, i = 0; row < s_rows; row++)
         for (int col = 0; col < s_cols; col++, i++) {
             const int16_t ch = s_back[i].ch;
-            if (image_cell(col, row) ? !(ch < 0x100 && (uint8_t)ch == (uint8_t)LS_TUI_IMAGE_CELL) && !glass_live(col, row, i)
+            if (image_cell(col, row) ? !image_byte(ch) && !glass_live(col, row, i)
                                      : ch && ch != ' ')
                 return false;
         }
@@ -2281,7 +2493,7 @@ static void tv_raster(ls_panel_fb_t fb, const uint16_t *src, bool edge)
 bool ls_tui_video_step(const uint16_t *src)
 {
     if (!s_tv_video || s_look_dirty || s_image_dirty || s_pointer_next.w ||
-        !s_image || s_edge_image || !(s_landscape || s_fit_image) || s_pixels_off) return false;
+        !s_image || s_edge_image || s_pull_stage || !(s_landscape || s_fit_image) || s_pixels_off) return false;
     ls_panel_fb_t fb;
     if (!out_fb(&fb) || !fb.pixels) return false;
     if (s_fit_image) {
@@ -2320,7 +2532,7 @@ static bool picture_at(int col, int row)
 {
     const size_t i = (size_t)row * s_cols + col;
     const int ch = s_back[i].ch;      /* a signed char on the bench, so below 0 there */
-    return image_cell(col, row) && ((ch < 0x100 && (uint8_t)ch == (uint8_t)LS_TUI_IMAGE_CELL) || glass_matches(i));
+    return image_cell(col, row) && (image_byte(ch) || glass_matches(i));
 }
 
 /* A piece of margin h lines high, but for the pixels in [k0, k1): a side mark's. */
@@ -2331,7 +2543,7 @@ static void edge_run(uint16_t *fb, int native_w, int x0, int x1, int y, int h, i
     if (x1 > k1) fill_logical(fb, native_w, k1, y, x1 - k1, h, ink);
 }
 
-static void paint_edges(uint16_t *fb, int native_w, bool all)
+static void paint_edges(uint16_t *fb, int native_w, bool all, int first_row, int end_row)
 {
     enum { GROUND = 1u << 16, LEFT = 1u << 17, RIGHT = 1u << 18, MARK = 80 };
     if (s_corner_r || !s_edge_x || s_rows > (int)(sizeof(s_edge_was) / sizeof(s_edge_was[0]))) return;
@@ -2343,7 +2555,8 @@ static void paint_edges(uint16_t *fb, int native_w, bool all)
     const int in = s_ox < 8 ? 0 : 4, half = s_full_grid ? 0 : MARK / 2;
     const int sa = s_landscape ? 1 : in, sb = s_landscape ? 4 : in + 4;
     const int ba = s_landscape ? h - in - 4 : h - 4, bb = s_landscape ? h - in : h - 1;
-    for (int row = s_full_grid ? 0 : 1; row < s_rows; row++) {
+    if (!s_full_grid && first_row == 0) first_row = 1;
+    for (int row = first_row; row < end_row; row++) {
         const tui_cell *c = &s_back[(size_t)row * s_cols];
         uint32_t key = GROUND;
         if (picture) key |= (picture_at(0, row) ? LEFT : 0) | (picture_at(s_cols - 1, row) ? RIGHT : 0);
@@ -2397,11 +2610,330 @@ static void paint_edges(uint16_t *fb, int native_w, bool all)
     }
 }
 
+typedef struct {
+    tui_rect pane;
+    int shift, finger, travel, page, pages;
+    bool lit;
+} pull_rows_t;
+static pull_rows_t pull;
+static pull_rows_t shown_pull;
+static bool shell_handle;
+static ls_tui_tray_cost_t s_tray_cost;
+static uint32_t s_tray_draw_us;
+static bool s_tray_noted, s_tray_was_moving;
+
+void ls_tui_tray_note(uint32_t draw_us)
+{
+    s_tray_draw_us = draw_us;
+    s_tray_noted = true;
+}
+
+ls_tui_tray_cost_t ls_tui_tray_cost(void) { return s_tray_cost; }
+
+void ls_tui_shell_handle(bool show) { shell_handle=show; }
+
+bool ls_tui_tray_priority(void)
+{
+    if (!shown_pull.pane.w) return false;
+    if (shown_pull.finger>=0) return true;
+    extern bool ls_tui_touch_px(int *,int *,int *,int *,int64_t *) __attribute__((weak));
+    int y;
+    return ls_tui_touch_px && ls_tui_touch_px(NULL,NULL,NULL,&y,NULL) &&
+           y>=shown_pull.pane.y*s_ch-(shown_pull.pane.h>1?16:51);
+}
+
+void ls_tui_slide_rows(tui_rect pane, int shift, int finger, int travel, bool lit, int page, int pages)
+{
+    pull=(pull_rows_t){pane,shift,finger,travel,page,pages,lit};
+}
+
+static bool pull_changed(pull_rows_t was)
+{
+    const tui_rect a=pull.pane, b=was.pane;
+    if (!a.w && !b.w) return false;
+    return a.x!=b.x || a.y!=b.y || a.w!=b.w || a.h!=b.h ||
+        pull.shift!=was.shift || pull.finger!=was.finger || pull.travel!=was.travel ||
+        pull.page!=was.page || pull.pages!=was.pages || pull.lit!=was.lit;
+}
+
+/* Save the pixels in native order, so both turns copy along the same
+   contiguous runs as the blitter. Restore before moving the waterfall. */
+static void pull_copy(ls_panel_fb_t fb, bool save, const hem_cover_t *keep, int limit)
+{
+    const tui_rect r=s_pull_under.rect;
+    const int runs=s_landscape?r.w:r.h, n=s_landscape?r.h:r.w;
+    for (int i=0;i<runs;i++) {
+        /* A frozen row stays in the same underlay slot while the edge moves. */
+        const int y=r.y+i;
+        const int slot=s_pull_under.cover ? y%s_pull_under.height : i;
+        uint16_t *under=s_pull_under.pixels+slot*n;
+        uint16_t *pixels=fb.pixels+(s_landscape?landscape_run(r.x+i,r.y,n,fb.width)
+                                               :(size_t)(r.y+i)*fb.width+r.x);
+        int left = 0, right = n;
+        if (s_pull_under.cover) {
+            left = s_pull_under.cover->span[i].left;
+            right = s_pull_under.cover->span[i].right;
+            if (right <= left) continue;
+        }
+        uint16_t *dst=save?under:pixels, *src=save?pixels:under;
+        /* Never erase and recapture bars common to consecutive frames on
+           the scanned framebuffer. The app below them has not changed. */
+        if (keep && y<limit && y>=keep->rect.y && y<keep->rect.y+keep->rect.h) {
+            const hem_span_t span=keep->span[y-keep->rect.y];
+            if (span.right>span.left && span.right>left && span.left<right) {
+                if (span.left>left) memcpy(dst+left,src+left,(span.left-left)*sizeof(*src));
+                left=span.right;
+            }
+        }
+        if (right>left) memcpy(dst+left,src+left,(right-left)*sizeof(*src));
+    }
+}
+
+static bool pull_pane_valid(tui_rect r)
+{
+    return r.x>=0 && r.y>=0 && r.w>0 && r.h>0 &&
+           r.x+r.w<=s_cols && r.y+r.h<=s_rows;
+}
+
+void ls_tui_tray_fast(bool enabled)
+{
+    s_tray_fast = enabled;
+    tray_ground_release();
+}
+
+static void tray_cells(bool save)
+{
+    const tui_rect r = s_tray_ground.area;
+    if (r.w == s_cols) {
+        tui_cell *app = s_back + r.y * s_cols;
+        tui_cell *cached = s_tray_ground.cells;
+        memcpy(save ? cached : app, save ? app : cached, (size_t)r.w * r.h * sizeof(*app));
+        return;
+    }
+    for (int y = 0; y < r.h; y++) {
+        tui_cell *app = s_back + (r.y + y) * s_cols + r.x;
+        tui_cell *saved = s_tray_ground.cells + y * r.w;
+        memcpy(save ? saved : app, save ? app : saved, r.w * sizeof(*app));
+    }
+}
+
+bool ls_tui_tray_freeze(tui_surface *sf, tui_rect area, const void *owner, bool moving)
+{
+    const size_t count = (size_t)area.w * area.h;
+    if (!s_tray_fast || sf != &s_surface || s_pixels_off || !pull_pane_valid(area) ||
+        count > 8192) return false;
+    if (count > s_tray_ground.capacity) {
+        free(s_tray_ground.cells);
+        s_tray_ground.cells = ls_mem_plain(heap_caps_malloc(count * sizeof(tui_cell), MALLOC_CAP_SPIRAM));
+        s_tray_ground.capacity = count; /* Keep the live path if this area did not fit. */
+        s_tray_ground.ready = false;
+    }
+    if (!s_tray_ground.cells) return false;
+    /* Land the tray on the frozen picture as well. The next frame can
+       publish fresh app pixels without delaying the last motion frame. */
+    const bool freeze = (moving || s_tray_was_moving) && !s_look_dirty && s_tray_ground.ready &&
+        s_tray_ground.owner == owner && !memcmp(&s_tray_ground.area, &area, sizeof(area));
+    s_tray_ground.area = area;
+    s_tray_ground.owner = owner;
+    s_tray_ground.pending = true;
+    s_tray_ground.frozen = freeze;
+    s_tray_ground.ready = false;
+    if (freeze) tray_cells(false);
+    return freeze;
+}
+
+void ls_tui_tray_save(void)
+{
+    if (s_tray_ground.pending && !s_tray_ground.frozen) tray_cells(true);
+}
+
+static void pull_redraw(tui_rect r)
+{
+    if (!pull_pane_valid(r)) return;
+    for (int y=r.y;y<r.y+r.h;y++)
+        memset(s_front+y*s_cols+r.x,0xff,r.w*sizeof(tui_cell));
+}
+
+/* The key rows are laid out relative to the lip. Reuse a matching run after
+   the first row, which the unshifted lip can overlap. Face glyphs can read a
+   neighbouring cell, so compare the surrounding tiles too. */
+static __attribute__((noinline)) tui_rect pull_move_rows(ls_panel_fb_t fb, tui_rect pane, int shift,
+                                                        tui_rect old, int old_shift)
+{
+    const tui_rect none = {0};
+    if (s_landscape || old.x != pane.x || old.w != pane.w ||
+        !pull_pane_valid(old) || !pull_pane_valid(pane)) return none;
+    const int count = old.h < pane.h ? old.h : pane.h;
+    const int end = pane.y + pane.h;
+    const int old_end = old.y + old.h;
+    const int first_col = pane.x ? pane.x - 1 : pane.x;
+    const int cols = pane.w + pane.x - first_col + (pane.x + pane.w < s_cols);
+    int first = 0, last = 0;
+    for (int i = 2; i < count; i++) {
+        const int src = old.y + i, dst = pane.y + i;
+        if (dst + 2 >= end || src + 2 >= old_end) break;
+        bool same = true;
+        for (int d = -1; same && d <= 2; d++) {
+            const int a = (src + d) * s_cols + first_col;
+            const int b = (dst + d) * s_cols + first_col;
+            same = !memcmp(s_front + a, s_back + b, cols * sizeof(tui_cell)) &&
+                   bits_clear(s_base_front, a, cols) && bits_clear(s_glass_front, a, cols);
+        }
+        if (same) {
+            if (!first) first = i;
+            last = i + 1;
+        } else if (first) break;
+    }
+    if (!first) return none;
+    const int x = s_ox + pane.x * s_cw, w = pane.w * s_cw;
+    const int src = s_oy + (old.y + first) * s_ch - old_shift;
+    const int dst = s_oy + (pane.y + first) * s_ch - shift;
+    const int h = (last - first) * s_ch;
+    if (src != dst) {
+        const int64_t at = esp_timer_get_time();
+        for (int i = 0; i < h; i++) {
+            const int y = src < dst ? h - 1 - i : i;
+            memcpy(fb.pixels + (dst + y) * fb.width + x,
+                   fb.pixels + (src + y) * fb.width + x, w * sizeof(uint16_t));
+        }
+        s_tray_cost.copy_us += (uint32_t)(esp_timer_get_time() - at);
+        s_image_copy_bytes += (uint32_t)w * h * sizeof(uint16_t);
+        dirty_logical(x, dst, w, h);
+    }
+    return tui_rect_make(pane.x, pane.y + first, pane.w, last - first);
+}
+
+static void slide_rows(ls_panel_fb_t fb, tui_rect r, int shift, bool moved, bool repaint_tail, bool shell, int reuse_to)
+{
+    const int x=s_ox+r.x*s_cw, y=s_oy+(r.y+1)*s_ch, w=r.w*s_cw;
+    const int body=s_cw-2*LS_HEM_GAP;
+    if (!pull_pane_valid(r) || body<=0) return;
+    if (shift && repaint_tail) {
+        /* This fractional row is inside the tray, below the visible keys. */
+        fill_logical(fb.pixels,fb.width,x,y+(r.h-1)*s_ch-shift,w,shift,ls_tui_ink565(TUI_BLACK));
+        const tui_rect overlap=tui_rect_intersect(r,s_image_rect);
+        if (s_image_ring && overlap.w>0 && overlap.h>0) s_image_shown=false;
+    }
+
+    /* In the settled open position, start the hem on the header side
+       of the seam. A closed hem starts on the glass and crosses the
+       margin during the first cell of the pull. */
+    const int margin=r.h==1 && r.y+1==s_rows ? (s_screen_h-y)*(s_ch-shift)/s_ch : 0;
+    const int base=y-shift+margin+(r.h>1 && pull.finger<0 ? LS_TRAY_BARS : 0);
+    const int left_edge=0, right_edge=s_screen_w, center=s_screen_w/2;
+    const int pages=pull.finger<0 && pull.pages>1?pull.pages:0;
+    const int first=center-pages*s_cw/2;
+    const int full=ls_tray_rise(s_screen_h);
+    const int max_height=full>10?full:10;
+    const int strength=pull.travel*256/LS_PULL_TRAVEL;
+    int finger=s_ox+pull.finger;
+    if (finger<x) finger=x;
+    if (finger>x+w) finger=x+w;
+    const int room=shell?LS_TRAY_BARS:max_height;
+    if (s_pull_under.height<room) {
+        free(s_pull_under.pixels);
+        s_pull_under.pixels=ls_mem_plain(heap_caps_malloc((size_t)s_screen_w*room*sizeof(uint16_t),MALLOC_CAP_SPIRAM));
+        s_pull_under.height=s_pull_under.pixels?room:0;
+    }
+    if (!s_pull_under.pixels) return;
+
+    const int height=ls_pull_step(8,max_height,strength);
+    const tui_rect rect=tui_rect_intersect(tui_rect_make(left_edge,base-height,right_edge,height),
+                                           tui_rect_make(0,0,s_screen_w,s_screen_h));
+    const int start=(s_ox+r.x*s_cw)%s_cw;
+    hem_cover_t *old=s_pull_under.cover, *next=NULL;
+    if (s_tray_fast && !s_landscape && strength && !pages && rect.h<=HEM_ROWS && start>=0) {
+        next=old==s_cover ? s_cover+1 : s_cover;
+        next->rect=rect;
+        for (int i=0;i<rect.h;i++) next->span[i]=(hem_span_t){right_edge,0};
+        /* The hill is monotone on each side. Add each column at its tip,
+           then extend its span down to the seam. Gaps stay on the same grid. */
+        for (int left = start; left + s_cw <= right_edge; left += s_cw) {
+            const int top = base - ls_tray_bar_height(left + s_cw/2,finger,s_screen_w,full,strength);
+            const int i=top>rect.y?top-rect.y:0;
+            if (i>=rect.h) continue;
+            if (left<next->span[i].left) next->span[i].left=left;
+            next->span[i].right=left+s_cw;
+        }
+        for (int i=1;i<rect.h;i++) {
+            hem_span_t *row=&next->span[i];
+            if (row[-1].left<row->left) row->left=row[-1].left;
+            if (row[-1].right>row->right) row->right=row[-1].right;
+        }
+    }
+    const int64_t ts = s_tray_cost.moving ? esp_timer_get_time() : 0;
+    if (reuse_to) {
+        /* Only the old rows above the changed cells were deferred. */
+        s_pull_under.rect.h=reuse_to-s_pull_under.rect.y;
+        pull_copy(fb,false,next,reuse_to);
+    }
+    s_pull_under.cover=next;
+    s_pull_under.rect=rect;
+    s_pull_under.frame=fb.pixels;
+    pull_copy(fb,true,next?old:NULL,reuse_to);
+    if (ts) s_tray_cost.copy_us += (uint32_t)(esp_timer_get_time() - ts);
+    if (moved) dirty_logical(rect.x,rect.y,rect.w,rect.h);
+
+    const bool lit=pull.lit && strength;
+    const uint16_t bar=ls_tui_ink565(ls_slide_bar_colour(TUI_YELLOW,lit,false));
+    const uint16_t tip=ls_tui_ink565(ls_slide_bar_colour(TUI_YELLOW,lit,true));
+    for (int left=start;left+s_cw<=right_edge;left+=s_cw) {
+        const int at=left+s_cw/2;
+        if (pages && at>=first && at<first+pages*s_cw) continue;
+        const int h=ls_tray_bar_height(at,finger,s_screen_w,full,strength);
+        if (!h) continue;
+        const int cap=ls_pull_step(2,LS_HEM_TIP,strength);
+        const int tip_h=h<cap?h:cap;
+        paint_logical(fb.pixels,fb.width,left+LS_HEM_GAP,base-h,body,tip_h,tip,false);
+        paint_logical(fb.pixels,fb.width,left+LS_HEM_GAP,base-h+tip_h,body,h-tip_h,bar,false);
+    }
+    for (int i=0;i<pages;i++) {
+        const int height=i==pull.page?8:4;
+        paint_logical(fb.pixels,fb.width,first+i*s_cw+LS_HEM_GAP,base-height,body,height,
+                      ls_tui_ink565(i==pull.page?TUI_CYAN|TUI_BRIGHT:TUI_BLACK|TUI_BRIGHT),false);
+    }
+}
+
 int ls_tui_present(void)
 {
+    const bool moving = s_tray_noted && pull.pane.w && pull.finger >= 0;
+    s_tray_cost = (ls_tui_tray_cost_t){
+        .tray_us = s_tray_draw_us,
+        .moving = s_tray_noted && (pull_changed(shown_pull) || moving != s_tray_was_moving) &&
+                  (moving || s_tray_was_moving),
+        .frozen = s_tray_ground.frozen,
+    };
+    s_tray_ground.ready = s_tray_ground.pending && s_tray_noted && pull.pane.w;
+    s_tray_ground.pending = s_tray_ground.frozen = false;
+    s_tray_was_moving = moving;
+    s_tray_draw_us = 0;
+    s_tray_noted = false;
     if (!s_back || !s_front) return 0;
     ls_panel_fb_t fb;
     if (!out_fb(&fb) || (!s_pixels_off && !fb.pixels)) return 0;
+    uint16_t *const glass = fb.pixels;
+#if LS_HAS_SLIDES
+    const bool shared_frame = s_target != NULL;
+#else
+    const bool shared_frame = false;
+#endif
+    /* Restoring the old hem and painting the new one must happen out of sight.
+       Keep the composite between draws so only the finished dirty rows travel. */
+    if (!shared_frame && !s_pixels_off && (pull.pane.w || s_pull_stage)) {
+        if (!s_pull_stage) {
+            const size_t bytes = (size_t)fb.width * fb.height * sizeof(*glass);
+            s_pull_stage = ls_mem_plain(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
+            if (s_pull_stage) {
+                memcpy(s_pull_stage, glass, bytes);
+                if (s_pull_under.frame == glass) s_pull_under.frame = s_pull_stage;
+            }
+        }
+        if (s_pull_stage) fb.pixels = s_pull_stage;
+    } else if (s_pull_stage) {
+        if (s_pull_under.frame == s_pull_stage) s_pull_under.frame = NULL;
+        free(s_pull_stage);
+        s_pull_stage = NULL;
+    }
 
     uint64_t t0 = esp_timer_get_time();
     s_image_copy_bytes = s_present_flush_bytes = 0;
@@ -2425,6 +2957,76 @@ int ls_tui_present(void)
         s_look_dirty = true;
     }
     const bool whole = edge || fit;      /* the picture is drawn after the cells, not by them */
+    static int was_shift;
+    static bool was_shell;
+    const pull_rows_t was=shown_pull;
+    const tui_rect saved=s_pull_under.rect;
+    const bool new_frame=s_pull_under.frame!=fb.pixels;
+    const tui_rect pane=pull.pane;
+    const bool shell=shell_handle && !full && !pane.w;
+    const bool moved=pull_changed(was) || new_frame || shell!=was_shell;
+    const int shift=!whole && !s_pixels_off && pull_pane_valid(pane) &&
+                    pull.shift>0 && pull.shift<s_ch?pull.shift:0;
+    const bool body_moved=shift!=was_shift || memcmp(&pane,&was.pane,sizeof(pane)) || new_frame;
+    const bool frozen = s_tray_cost.frozen && !new_frame && !whole && !s_pixels_off &&
+                        !s_look_dirty && !s_image_dirty && !s_base_dirty &&
+                        !s_pointer_front.w && !s_pointer_next.w &&
+                        pull_pane_valid(pane) && pull_pane_valid(was.pane);
+    const int first_row = !frozen ? 0 : pane.y < was.pane.y ? pane.y : was.pane.y;
+    const int end_row = !frozen ? s_rows :
+        pane.y + pane.h > was.pane.y + was.pane.h ? pane.y + pane.h : was.pane.y + was.pane.h;
+    /* A settled grip in a fixed margin stays on the scanned framebuffer.
+       Erasing and republishing it during an unrelated redraw can flicker. */
+    const bool keep_shell = shell && !moved && saved.w && !s_look_dirty &&
+        (s_corner_r || !s_edge_x) && saved.y >= s_oy + s_rows * s_ch;
+    const bool keep_hem = keep_shell || (frozen && !moved && !body_moved &&
+        !memcmp(s_back + first_row * s_cols, s_front + first_row * s_cols,
+                (size_t)(end_row - first_row) * s_cols * sizeof(tui_cell)));
+    tui_rect copied = {0};
+#if defined(CONFIG_LS_BOARD_M5_COREP4X) || defined(LSSIM_AIR)
+    const bool redraw_keys=shift && body_moved && pane.h>1;
+    const bool active_square_pull=ls_tui_is_square() && pull.finger>=0;
+#endif
+    bool restore_margin = false;
+    int reuse_to=0;
+    if (!keep_hem && saved.w && !s_pixels_off) {
+        if (new_frame) {
+            const int first=saved.y>s_oy?(saved.y-s_oy)/s_ch:0;
+            const int end=(saved.y+saved.h-s_oy+s_ch-1)/s_ch;
+            const int last=end<s_rows?end:s_rows;
+            if (last>first) memset(s_front+first*s_cols,0xff,(last-first)*s_cols*sizeof(tui_cell));
+            restore_margin = saved.y+saved.h>s_oy+s_rows*s_ch;
+            s_image_shown=false;
+        } else {
+            const int64_t ts = s_tray_cost.moving ? esp_timer_get_time() : 0;
+            if (frozen && s_pull_under.cover && pull.travel && pull.finger>=0 &&
+                !s_landscape && s_cw>2*LS_HEM_GAP && s_oy+first_row*s_ch>saved.y) {
+                reuse_to=s_oy+first_row*s_ch;
+                if (reuse_to>saved.y+saved.h) reuse_to=saved.y+saved.h;
+            }
+            pull_copy(fb,false,s_pull_under.cover,reuse_to);
+            if (ts) s_tray_cost.copy_us += (uint32_t)(esp_timer_get_time() - ts);
+        }
+        if (moved) dirty_logical(saved.x,saved.y,saved.w,saved.h);
+    }
+    if (!keep_hem && !reuse_to) s_pull_under.rect=(tui_rect){0};
+    if (frozen && body_moved)
+        copied = pull_move_rows(fb, pane, shift, was.pane, was_shift);
+    if (!frozen && was_shift && body_moved) pull_redraw(was.pane);
+#if defined(CONFIG_LS_BOARD_M5_COREP4X) || defined(LSSIM_AIR)
+    if (!frozen && redraw_keys) {
+        tui_rect keys=tui_rect_make(pane.x,pane.y+1,pane.w,pane.h-1);
+        /* The old pane was already invalidated. With the same column span
+           and bottom, only key rows above that pane can need marking. */
+        if (active_square_pull && was_shift && keys.x==was.pane.x && keys.w==was.pane.w &&
+            keys.y+keys.h==was.pane.y+was.pane.h)
+            keys.h=was.pane.y-keys.y;
+        pull_redraw(keys);
+    }
+#else
+    if (!frozen && shift && body_moved && pane.h>1)
+        pull_redraw(tui_rect_make(pane.x,pane.y+1,pane.w,pane.h-1));
+#endif
     /* A theme or Daylight change lands here, where the palette, the
        ramp, every cell and the margin outside the grid change together. */
     bool margin = false;
@@ -2435,17 +3037,29 @@ int ls_tui_present(void)
             margin = true;
         }
     }
+    if (restore_margin && !margin) {
+        fill_logical(fb.pixels,fb.width,0,s_oy+s_rows*s_ch,s_screen_w,
+                     s_screen_h-s_oy-s_rows*s_ch,PALETTE[0]);
+        if (s_rows <= (int)(sizeof(s_edge_was)/sizeof(*s_edge_was))) s_edge_was[s_rows-1]=UINT32_MAX;
+    }
     s_tv_prefilled = false;
 #if LS_TUI_TV_VIDEO
     if (s_image_dirty) tv_raster(fb, s_image, whole);
 #endif
     s_image_shifted = !whole && !s_pixels_off && !margin && s_image_dirty && image_can_shift();
-    if (s_image_shifted) { image_shift(fb.pixels, fb.width); s_total_shifts++; }
+    if (s_image_shifted) {
+        const int64_t ts = s_tray_cost.moving ? esp_timer_get_time() : 0;
+        image_shift(fb.pixels, fb.width);
+        if (ts) s_tray_cost.copy_us += (uint32_t)(esp_timer_get_time() - ts);
+        s_total_shifts++;
+    }
+    const bool repaint_tail = body_moved || margin ||
+        (s_image_dirty && tui_rect_intersect(pane, s_image_rect).w > 0);
     int drawn = 0;
     s_cur_cells = s_cur_nrows = 0; s_cur_last_row = -1;
     bool image_cell_invalidated = false;
     bool image_area_touched = false;
-    for (int row = 0; row < s_rows; row++) {
+    for (int row = first_row; row < end_row; row++) {
         /* A row with the same cells and no glass, basemap or picture to
            weigh draws nothing: one compare instead of the per-cell tests,
            which cost ~2.5 ms a present on a still Nano screen. */
@@ -2454,11 +3068,14 @@ int ls_tui_present(void)
         const bool old_pointer_row = s_pointer_front.w && row >= s_pointer_front.y && row < s_pointer_front.y + s_pointer_front.h;
         const bool pointer_moved = pointer_row != old_pointer_row ||
             (pointer_row && (s_pointer_next.x != s_pointer_front.x || s_pointer_next.y != s_pointer_front.y));
-        if (!pointer_moved && !s_image_dirty && !s_base_dirty && !margin &&
+        const int tray_dy=shift && row>pane.y && row<pane.y+pane.h?-shift:0;
+        const bool erase_old = frozen && body_moved && was_shift &&
+                               row >= was.pane.y && row < was.pane.y + was.pane.h;
+        const bool move_keys = frozen && body_moved && tray_dy;
+        if (!erase_old && !move_keys && !pointer_moved && !s_image_dirty && !s_base_dirty && !margin &&
             !memcmp(&s_back[r0], &s_front[r0], (size_t)s_cols * sizeof(tui_cell)) &&
-            (!s_base_rec || row < s_base_rect.y || row >= s_base_rect.y + s_base_rect.h) &&
-            glass_row_same(row,r0) &&
-            bits_clear(s_base_front, r0, s_cols))
+            (frozen || ((!s_base_rec || row < s_base_rect.y || row >= s_base_rect.y + s_base_rect.h) &&
+             glass_row_same(row,r0) && bits_clear(s_base_front, r0, s_cols))))
             continue;
         for (int col = 0; col < s_cols; col++) {
             if (reserved_cell(col, row)) continue;
@@ -2474,13 +3091,18 @@ int ls_tui_present(void)
             const bool pointer_here = pointer_row && col >= s_pointer_next.x && col < s_pointer_next.x + s_pointer_next.w;
             const bool old_pointer_here = old_pointer_row && col >= s_pointer_front.x && col < s_pointer_front.x + s_pointer_front.w;
             const bool clean = s_back[i].ch == s_front[i].ch &&
-                s_back[i].attr == s_front[i].attr &&
+                s_back[i].attr == s_front[i].attr && s_back[i].face == s_front[i].face &&
+                !face_neighbor_changed(&s_front[i],&s_back[i],col) &&
                 glass == glass_bit(s_glass_front, i) &&
                 tinted == glass_bit(s_base_front,i) && !(tinted && (s_base_dirty || glass_bit(s_base_changed,i))) &&
-                !(s_image_dirty && (glass || (s_back[i].ch < 0x100 && (uint8_t)s_back[i].ch == (uint8_t)LS_TUI_IMAGE_CELL)) &&
+                !(s_image_dirty && (glass || image_byte(s_back[i].ch)) &&
                   image_changed(col, row));
-            if (clean && !(pointer_moved && (pointer_here || old_pointer_here))) continue;
-            if (!whole && !s_pixels_off) {
+            const bool repaint = (erase_old && col >= was.pane.x && col < was.pane.x + was.pane.w) ||
+                                 (move_keys && col >= pane.x && col < pane.x + pane.w);
+            const bool reused = tui_rect_contains(copied, col, row);
+            if (clean && (reused || !repaint) && !(pointer_moved && (pointer_here || old_pointer_here))) continue;
+            const int dy=tray_dy && col>=pane.x && col<pane.x+pane.w?tray_dy:0;
+            if (!whole && !s_pixels_off && !reused) {
                 /* Glass covers a complete terrain cell, including its road
                    dots. A later opaque plate still owns both colours. */
                 s_cell_palette = tinted ? s_base_palette : NULL;
@@ -2488,31 +3110,39 @@ int ls_tui_present(void)
                 if (!tinted && BAR_CELL(row, s_back[i].attr)) s_cell_palette = s_bar_fg;
 #endif
                 blit_cell(fb.pixels, fb.width, fb.height, col, row,
-                          on_base ? &s_base_rec[i] : &s_back[i], glass);
+                          on_base ? &s_base_rec[i] : &s_back[i], glass, dy);
                 s_cell_palette = NULL;
                 if (glass || on_base)
                     blit_glass(fb.pixels, fb.width, s_ox + col*s_cw,
-                               s_oy + row*s_ch + bar_row_offset(row), &s_back[i]);
+                               s_oy + row*s_ch + bar_row_offset(row) + dy, &s_back[i]);
                 if (pointer_here) blit_pointer(fb.pixels, fb.width, col, row, 0, s_ch);
+                /* This unshifted cell can cover the top of the shifted key
+                   below. Repaint that key only when its pixels were touched. */
+                if (shift && pane.h>1 && row==pane.y && col>=pane.x && col<pane.x+pane.w
+#if defined(CONFIG_LS_BOARD_M5_COREP4X) || defined(LSSIM_AIR)
+                    && !(active_square_pull && redraw_keys)
+#endif
+                    )
+                    memset(&s_front[i+s_cols],0xff,sizeof(tui_cell));
             }
             /* Once the ring was shown, only a changed cell inside it can
                invalidate that fact between image updates. Avoid rescanning
                the whole waterfall on every otherwise-idle present. */
             if (s_image_ring && tui_rect_contains(s_image_rect, col, row)) {
                 image_area_touched = true;
-                if (s_image_shown && (glass || s_back[i].ch >= 0x100 ||
-                    (uint8_t)s_back[i].ch != (uint8_t)LS_TUI_IMAGE_CELL)) {
+                if (s_image_shown && (glass || !image_byte(s_back[i].ch))) {
                     s_image_shown = false;
                     image_cell_invalidated = true;
                 }
             }
             glass_set(s_base_front,i,tinted);
             glass_set(s_glass_front, i, glass);
-            if (!whole && !s_pixels_off)
-                dirty_logical(s_ox + col * s_cw, s_oy + row * s_ch + bar_row_offset(row),
+            if (!whole && !s_pixels_off && !reused)
+                dirty_logical(s_ox + col * s_cw, s_oy + row * s_ch + bar_row_offset(row) + dy,
                               s_cw, s_ch);
             if (!clean) {
                 if (row == 0) s_bar_row_drawn = true;
+                invalidate_spill(&s_front[i], &s_back[i], col, row);
                 s_front[i] = s_back[i];
                 front_row_changed(row);
             }
@@ -2536,13 +3166,16 @@ int ls_tui_present(void)
             dirty_logical(r.x, r.y, r.w, r.h);
         }
     }
-    if (!whole && !s_pixels_off && (drawn || margin || s_image_dirty)) paint_edges(fb.pixels, fb.width, margin);
+    if (!whole && !s_pixels_off && (drawn || margin || restore_margin || s_image_dirty))
+        paint_edges(fb.pixels, fb.width, margin, first_row, end_row);
     if (s_image_dirty && s_image_previous && s_image && !s_tv_video) {
+        const int64_t ts = s_tray_cost.moving ? esp_timer_get_time() : 0;
         memcpy(s_image_previous, s_image, (size_t)s_image_w * s_image_h * sizeof(uint16_t));
+        if (ts) s_tray_cost.copy_us += (uint32_t)(esp_timer_get_time() - ts);
         s_image_previous_valid = true;
     }
     /* What the glass holds now, for the next present's move. */
-    if (s_image_ring && (s_image_dirty || s_image_shifted || image_area_touched)) {
+    if (!frozen && s_image_ring && (s_image_dirty || s_image_shifted || image_area_touched)) {
         bool all = s_image != NULL && !image_cell_invalidated;
         const tui_rect r = s_image_rect;
         /* image_can_shift already checked every cell before a successful
@@ -2553,7 +3186,7 @@ int ls_tui_present(void)
                 for (int col = r.x; col < r.x + r.w; col++) {
                     if (col < 0 || row < 0 || col >= s_cols || row >= s_rows) { all = false; break; }
                     const tui_cell c = s_front[(size_t)row * s_cols + col];
-                    all = c.ch < 0x100 && (uint8_t)c.ch == (uint8_t)LS_TUI_IMAGE_CELL;
+                    all = image_byte(c.ch);
                 }
         s_image_shown = all;
         s_image_shown_rect = r;
@@ -2568,15 +3201,42 @@ int ls_tui_present(void)
     if (s_base_rect.w || s_base_dirty)
         memset(s_base_changed, 0, ((size_t)s_cols*s_rows+7)/8);
     s_base_dirty = false;
-    if ((drawn || margin) && !s_pixels_off) {
+    if ((drawn || margin) && !s_pixels_off && !frozen) {
         if (margin) s_bar_sig = UINT32_MAX;
         const bool painted = paint_bar_ends(fb.pixels,fb.width);
         paint_pointer_gaps(fb.pixels, fb.width, painted);
     }
+    if (!s_pixels_off && !keep_hem) {
+        if (pane.w) slide_rows(fb,pane,shift,moved || margin,repaint_tail,false,reuse_to);
+        else if (shell) slide_rows(fb,tui_rect_make(0,s_rows-1,s_cols,1),0,moved || margin,false,true,0);
+    }
+    bool grips_changed = false;
+#if LS_HAS_SLIDES && !defined(LS_SWIPE_TRIAL)
+    extern bool ls_slide_grips(uint16_t *, int *, int *) __attribute__((weak));
+    if (!s_pixels_off && ls_slide_grips)
+        grips_changed = ls_slide_grips(fb.pixels, &s_dirty_lo, &s_dirty_hi);
+#endif
+    shown_pull=pull;
+    was_shift=shift;
+    was_shell=shell;
+    pull=(pull_rows_t){0};
     s_pointer_front = s_pointer_next;
     if (s_dirty_hi >= s_dirty_lo) {
         const int64_t ts = esp_timer_get_time();
-        if (s_dirty_lo < 0 || s_dirty_hi >= 2048) {
+        /* Publish the picture, the restored edge and the tray together.
+           Separate runs let the panel start scanning part of an older frame. */
+        const bool tray_frame=pane.h>1 || was.pane.h>1 || (moved && (pane.w || was.pane.w || saved.w || shell));
+        if (fb.pixels != glass) {
+            const int first = s_dirty_lo < 0 ? 0 : s_dirty_lo;
+            const int last = s_dirty_hi < fb.height ? s_dirty_hi + 1 : fb.height;
+            if (first < last) {
+                const size_t begin = (size_t)first * fb.width;
+                const size_t bytes = (size_t)(last - first) * fb.width * sizeof(*glass);
+                memcpy(glass + begin, fb.pixels + begin, bytes);
+                out_rows(first, last);
+                s_present_flush_bytes = (uint32_t)bytes;
+            }
+        } else if (tray_frame || shared_frame || grips_changed || s_dirty_lo < 0 || s_dirty_hi >= 2048) {
             out_rows(s_dirty_lo, s_dirty_hi + 1);
             s_present_flush_bytes = (uint32_t)(s_dirty_hi - s_dirty_lo + 1) * fb.width * 2;
         } else for (int y = s_dirty_lo; y <= s_dirty_hi;) {
@@ -2591,7 +3251,17 @@ int ls_tui_present(void)
         s_dirty_lo = INT32_MAX;
         s_dirty_hi = -1;
     }
+    if (s_pull_stage && !pane.w) {
+        if (s_pull_under.frame == s_pull_stage) s_pull_under.frame = glass;
+        free(s_pull_stage);
+        s_pull_stage = NULL;
+    }
     s_last_us = (uint32_t)(esp_timer_get_time() - t0);
+    if (s_tray_cost.moving) {
+        s_tray_cost.present_us = s_last_us;
+        s_tray_cost.write_us = sync_us;
+        s_tray_cost.rows = s_present_flush_bytes / (2u * fb.width);
+    }
     s_total_copy_bytes += s_image_copy_bytes;
     s_total_flush_bytes += s_present_flush_bytes;
     s_total_present_us += s_last_us;
@@ -2667,8 +3337,8 @@ bool ls_tui_pixel_to_cell(int native_x, int native_y, int *col, int *row)
         const int gy = ly - s_oy;
         if (gy < 0) return false;
         r = gy / s_ch;
-        /* Sideways the page's last row is what a thumb on the bottom edge means. */
-        if (s_landscape && !s_full_grid && r >= s_rows) r = s_rows - 1;
+        /* The bottom margin belongs to the last cell, in either posture. */
+        if (r >= s_rows) r = s_rows - 1;
     }
     if (r < 0 || r >= s_rows) return false;
     if (col) *col = c;
@@ -2699,6 +3369,7 @@ bool ls_tui_pixel_to_grid(int native_x, int native_y, int *gx, int *gy)
    still looks like one. The ramp runs light to dark the way the shades do. */
 static char printable(int16_t ch)
 {
+    ch = ls_tui_caption_byte(ch);
     if(ch>=0x2800 && ch<=0x28ff) return '#';
     if(ch>=0x2000 && ls_box_is(ch)) return ls_box_ascii(ch);
     unsigned char c = (unsigned char)ch;

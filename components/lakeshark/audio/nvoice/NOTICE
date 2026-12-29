@@ -1,0 +1,9 @@
+A small neural voice (nvoice.c, nv_math.h, nv_dot.h).
+
+- The nets, what they are fed and how sound is made from their output follow sanoTTS
+  (github.com/Ampixa/sanoTTS). Its runtime is MIT, Copyright (c) 2026 Ampixa
+  (LICENSE.sanotts-runtime.txt). This runtime is written for the ESP32-P4: 8 bit
+  weights with 16 bit sums, work in small steps, the vector unit.
+- The voices themselves are not in this repository. "heart" and "heart nano" of sanoTTS
+  are GPL-3.0; app-sdk/voice/make_nvoice.py turns their files into ours. Their page names
+  the voice af_heart of Kokoro-82M (Apache-2.0) as the teacher of both.

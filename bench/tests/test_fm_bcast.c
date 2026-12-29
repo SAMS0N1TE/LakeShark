@@ -3,18 +3,29 @@
    rule for trusting RDS clock time. */
 #include "ls_test.h"
 #include "fm_bcast.h"
+#include "fm_state.h"
+#include "fm_wx.c"
 
 #include <string.h>
+#include <math.h>
 
 static uint32_t s_saved = 0xFFFFFFFFu;
-uint32_t settings_get_fm_bcast(uint32_t fallback) { return s_saved == 0xFFFFFFFFu ? fallback : s_saved; }
-void settings_set_fm_bcast(uint32_t value) { s_saved = value; }
+__attribute__((externally_visible)) uint32_t settings_get_fm_bcast(uint32_t fallback) { return s_saved == 0xFFFFFFFFu ? fallback : s_saved; }
+__attribute__((externally_visible)) void settings_set_fm_bcast(uint32_t value) { s_saved = value; }
 
 LS_CASE(options_pack_bits_and_the_weather_speaker_without_disturbing_each_other)
 {
     s_saved = 0xFFFFFFFFu;
     fm_bcast_load();
     LS_EQ_UINT(fm_bcast_options(), 0);
+    fm_bcast_set_opt(FM_BC_DE50, true);
+    fm_bcast_load();
+    LS_EQ_INT(fm_wfm_us(), 50);
+    fm_wfm_set_us(75);
+    LS_EQ_INT(fm_wfm_us(), 75);
+    fm_wfm_set_us(0);
+    LS_EQ_INT(fm_wfm_us(), 50);
+    fm_bcast_set_opt(FM_BC_DE50, false);
     fm_bcast_set_opt(FM_BC_MONO, true);
     fm_bcast_set_wx_audio(2);
     fm_bcast_set_opt(FM_BC_SSTV, true);
@@ -137,4 +148,104 @@ LS_CASE(airband_talk_history_keeps_shares_quiet_and_gaps_apart)
     fm_air_publish(&s, lv, 8);
     fm_air_talk(3, t);
     LS_EQ_INT(t[FM_AIR_SLOTS - 1 - 13], 0);
+}
+
+LS_CASE(band_search_recognises_a_weak_pilot_at_both_rates)
+{
+    for (int lr = 0; lr < 2; ++lr) {
+        ls_rng_t rng;
+        ls_rng_seed(&rng, 35);
+        fm_band_request(true);
+        uint32_t hz = fm_band_poll(98500000, 0, true);
+        for (int ch = 0; ch < 4; ++ch) {
+            int16_t disc[512];
+            const double tone = ch == 1 ? 19002 : ch == 2 ? 18500 : 0;
+            for (int off = 0; off < 24576; off += 512) {
+                for (int i = 0; i < 512; ++i) {
+                    double t = (off+i)/(lr ? 250000.0 : 256000.0);
+                    int noise = (int)(ls_rng_u32(&rng) % 10001) - 5000;
+                    disc[i] = (int16_t)(noise + 550*sin(6.283185307179586*t*tone));
+                }
+                fm_band_measure(hz, disc, 512, .82f, lr);
+            }
+            hz = fm_band_poll(hz, (ch+1)*120, true);
+        }
+        fm_band_t band;
+        fm_band_snapshot(&band);
+        for (int i = 0; i < 4; ++i) LS_EQ_INT(band.quality[i] > 0, i == 1);
+        fm_band_request(false);
+        LS_EQ_UINT(fm_band_poll(hz, 500, true), 98500000);
+    }
+}
+
+LS_CASE(band_search_rejects_dc_noise_and_adjacent_channels)
+{
+    uint32_t start = 98500000, ms = 0;
+    fm_band_request(true);
+    uint32_t hz = fm_band_poll(start, ms, true);
+    int16_t disc[512];
+    for (int ch = 0; ch < FM_BAND_COUNT; ++ch) {
+        LS_EQ_UINT(hz, FM_BAND_HZ(ch));
+        for (int i = 0; i < 512; ++i)
+            disc[i] = ch == 1 ? 0 : (ch == 2 ? 11000 : 0) + (i & 8 ? 3000 : -3000);
+        for (int off = 0; off < 24576; ) {
+            /* The settle boundary can fall in the middle of a block. */
+            int n = 24576 - off;
+            if (n > 509) n = 509;
+            fm_band_measure(hz, disc, n, ch < 4 || ch == 205 ? .1f : .94f, false);
+            off += n;
+        }
+        ms += 100;
+        hz = fm_band_poll(hz, ms, true);
+    }
+    LS_EQ_UINT(hz, start);
+    fm_band_t band;
+    fm_band_snapshot(&band);
+    LS_CHECK(!band.failed && !band.running && band.checked == 206);
+    for (int i = 0; i < FM_BAND_COUNT; ++i)
+        LS_EQ_INT(band.quality[i] > 0, i == 0 || i == 3 || i == 205);
+    fm_band_request(true);
+    hz = fm_band_poll(start, ms, true);
+    LS_EQ_UINT(fm_band_poll(hz, ms + 1600, true), start);
+    fm_band_snapshot(&band);
+    LS_CHECK(band.failed && !band.running);
+    fm_band_request(true);
+    hz = fm_band_poll(start, ms, true);
+    LS_EQ_UINT(fm_band_poll(start + 1, ms + 1, true), 0);
+    LS_CHECK(!fm_band_busy());
+}
+
+fm_state_t FM;
+static int writes, cuts;
+void audio_out_ensure_unmuted(void) {}
+void audio_out_squelch_close(void) { cuts++; }
+bool scan_engine_audio_open(void) { return true; }
+void audio_write_mono(const int16_t *p, int n) { if (n && p[0]) writes++; }
+
+LS_CASE(weather_speaker_uses_nfm_gate_only_for_continuous_audio)
+{
+    static fm_dsp_t dsp;
+    const int16_t pcm[] = { 123, 234 };
+    fm_dsp_init(&dsp);
+    fm_bcast_set_wx_audio(FM_WX_AUDIO_ON);
+    dsp.demod_noise = 0.96f;
+    FM.squelch_tenths = 0;
+    fm_wx_audio(&dsp, 1024, pcm, 2);
+    LS_EQ_INT(1, writes);
+    FM.squelch_tenths = 1;
+    fm_wx_audio(&dsp, 1024, pcm, 2);
+    LS_CHECK(!FM.squelch_open && cuts == 1 && writes == 1);
+    dsp.demod_noise = 0.35f;
+    for (int i = 0; i < 8; i++) fm_wx_audio(&dsp, 1024, pcm, 2);
+    LS_CHECK(FM.squelch_open && writes > 1);
+    const int before = writes;
+    FM.squelch_tenths = 100;
+    fm_wx_audio(&dsp, 1024, pcm, 2);
+    LS_CHECK(!FM.squelch_open && cuts == 2);
+    FM.squelch_tenths = 0;
+    fm_bcast_set_wx_audio(FM_WX_AUDIO_ALERTS);
+    fm_wx_audio(&dsp, 1024, pcm, 2);
+    fm_bcast_set_wx_audio(FM_WX_AUDIO_OFF);
+    fm_wx_audio(&dsp, 1024, pcm, 2);
+    LS_CHECK(!FM.squelch_open && before == writes);
 }

@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include "uat_decode.h"
+#include "air_log.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,6 +58,12 @@ adsb_frame_result_t adsb_on_chips(const uint8_t *chips, int nbytes,
 adsb_frame_result_t adsb_on_chips_ex(const uint8_t *chips, int nbytes,
                                      int variant, int rssi_tenths_dbm,
                                      int *first_bad_bit);
+
+/* Every frame that passed its check, as received, on the thread that decodes;
+   not while a log is played back. NULL: nobody. */
+void adsb_decode_tap(void (*tap)(air_frame_t *f, int64_t now_us));
+/* adsb_on_frame with the kind of level: 0 none, 1 dBm, 2 dB under full scale. */
+adsb_frame_result_t adsb_on_bytes(const uint8_t *msg, int nbytes, int level10, int have_level);
 
 /* Level of the last frame handed in with one, tenths of dBm, or ADSB_RSSI_NONE. */
 int adsb_last_rssi_tenths_dbm(void);

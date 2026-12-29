@@ -17,6 +17,7 @@
 #include "ls_value.h"
 #include "ls_notify.h"
 #include "ls_gauge.h"
+#include "ls_key_face.h"
 #include "ls_i18n.h"
 #include "ls_textpack.h"
 #include "../../lakeshark/core/ls_tz.h"
@@ -228,12 +229,14 @@ static void big_digit(tui_surface *sf, tui_rect clip, int x, int y, int d, uint8
 }
 
 /* The clock, the date and what the unit is doing: 13 rows. */
-static void draw_info(tui_surface *sf, tui_rect a)
+static void draw_info(tui_surface *sf, tui_rect a, tui_rect status)
 {
     const uint8_t good = ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
     const uint8_t warn = ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
     const uint8_t rule = ls_ink(LS_INK_RULE, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    const bool split = status.w > 0;
     ls_rframe(sf, a, a, '-', rule);
+    if (split) ls_rframe(sf, status, status, '-', rule);
 
     /* The router's clock text says whether the time is real. */
     const char *clk = ls_tui_status_clock();
@@ -242,7 +245,7 @@ static void draw_info(tui_surface *sf, tui_rect a)
     struct tm local;
     const struct tm *tm = synced && ls_tz_local(now, &local) ? &local : NULL;   /* the status bar's zone */
     const bool h12 = !ls_tz_24h();
-    const int cx = a.x + (a.w - 25) / 2, cy = a.y + 1;
+    const int cx = a.x + (a.w - 25) / 2, cy = a.y + (split ? 3 : 1);
     const int hm[2] = { tm ? (h12 ? (tm->tm_hour % 12 ? tm->tm_hour % 12 : 12) : tm->tm_hour) : -1,
                         tm ? tm->tm_min : -1 };
     for (int i = 0; i < 4; i++) {
@@ -261,7 +264,7 @@ static void draw_info(tui_surface *sf, tui_rect a)
         snprintf(line, sizeof(line), "%s", ls_tr(LS_TEXT(t_ls_lock_no_time, "time not set yet")));
     else snprintf(line + strlen(line), sizeof(line) - strlen(line), " %s", zone);
     centre(sf, a, cy + 6, line, LS_ATTR_DIM);
-    tui_hline(sf, a, a.x + 2, cy + 7, a.w - 4, '-', rule);
+    if (!split) tui_hline(sf, a, a.x + 2, cy + 7, a.w - 4, '-', rule);
 
     /* Battery, GPS, messages: each in the colour of its state. */
     char t[3][20];
@@ -286,10 +289,15 @@ static void draw_info(tui_surface *sf, tui_rect a)
     const int unread = ls_notify_unread();
     if (unread > 0) { snprintf(t[2], sizeof(t[2]), "%d MSG", unread > 99 ? 99 : unread); at[2] = warn; }
     else snprintf(t[2], sizeof(t[2]), "%s", ls_tr("NO MSG"));
-    int x = a.x + (a.w - (int)(strlen(t[0]) + strlen(t[1]) + strlen(t[2])) - 6) / 2;
-    for (int i = 0; i < 3; i++) {
-        tui_put_str(sf, a, x, cy + 8, t[i], at[i]);
-        x += (int)strlen(t[i]) + 3;
+    if (split) {
+        for (int i = 0; i < 3; i++) centre(sf, status, status.y + 3 + i * 2, t[i], at[i]);
+        a = status;
+    } else {
+        int x = a.x + (a.w - (int)(strlen(t[0]) + strlen(t[1]) + strlen(t[2])) - 6) / 2;
+        for (int i = 0; i < 3; i++) {
+            tui_put_str(sf, a, x, cy + 8, t[i], at[i]);
+            x += (int)strlen(t[i]) + 3;
+        }
     }
 
     /* What keeps running under the lock, from the apps' own live lamps. */
@@ -299,15 +307,23 @@ static void draw_info(tui_surface *sf, tui_rect a)
         if (ap && ap->live && ap->live() && ap->name)
             n += snprintf(line + n, sizeof(line) - n, "  %.10s", ap->name);
     }
-    if (n > 1) centre(sf, a, cy + 10, line, good);
-    else centre(sf, a, cy + 10, ls_tr("radios idle"), LS_ATTR_DIM);
+    int lamps = split ? status.y + 9 : cy + 10;
+    while (split && (int)strlen(line) > a.w - 2 && lamps < status.y + 11) {
+        char *end = line + a.w - 2;
+        while (end > line && (*end != ' ' || end[1] != ' ')) end--;
+        if (end == line) break;
+        *end = 0;
+        centre(sf, a, lamps++, line, good);
+        memmove(line, end + 2, strlen(end + 2) + 1);
+    }
+    if (n > 1) centre(sf, a, lamps, line, good);
+    else centre(sf, a, lamps, ls_tr("radios idle"), LS_ATTR_DIM);
 }
 
 static void key_box(tui_surface *sf, tui_rect clip, tui_rect r, const char *label, uint8_t hue)
 {
-    ls_rframe(sf, clip, r, '-', TUI_ATTR(hue, TUI_BLACK));
-    tui_put_str(sf, clip, r.x + (r.w - (int)strlen(label)) / 2, r.y + (r.h - 1) / 2, label,
-                TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    if (r.y >= clip.y && r.y + r.h <= clip.y + clip.h)
+        ls_key_face(sf, r, label, NULL, hue, false, "pad");
 }
 
 static void draw_pad(tui_surface *sf, tui_rect a)
@@ -318,7 +334,7 @@ static void draw_pad(tui_surface *sf, tui_rect a)
     if (!s_hash && !setup()) {
         /* No PIN: a pocket guard, not a lock. */
         const bool armed = s_arm_us && now - s_arm_us < 3000000;
-        const int h = a.h > 11 ? 7 : 3;
+        const int h = a.h > 11 ? 7 : 4;
         const tui_rect k = tui_rect_make(a.x + 2, a.y + a.h - h - 2, a.w - 4, h);
         centre(sf, a, k.y - 2, armed ? ls_tr(LS_TEXT(t_ls_lock_tap_again, "tap again to unlock"))
                                      : ls_tr(LS_TEXT(t_ls_lock_tap_twice, "tap twice to unlock")), LS_ATTR_DIM);
@@ -328,12 +344,14 @@ static void draw_pad(tui_surface *sf, tui_rect a)
     }
 
     /* The keys sit at the bottom, under the thumb; the entry just above. */
-    const int cancel_h = setup() ? 3 : 0;
-    int kh = (a.h - 6 - cancel_h) / 4;
+    const int cancel_h = setup() ? 4 : 0;
+    /* On short glass use three lines for prompt, entry and feedback. */
+    const int spacing = a.h - cancel_h >= 22 ? 2 : 1;
+    int kh = (a.h - 3 * spacing - cancel_h) / 4;
     if (kh > 7) kh = 7;
     if (kh < 3) kh = 3;
     const int top = a.y + a.h - cancel_h - 4 * kh;
-    const int py = top - 6 > a.y ? top - 6 : a.y;
+    const int py = top - 3 * spacing > a.y ? top - 3 * spacing : a.y;
 
     const char *prompt = s_mode == M_OLD ? LS_TEXT(t_ls_lock_current, "CURRENT PIN")
                        : s_mode == M_NEW ? LS_TEXT(t_ls_lock_new, "NEW PIN, 4 TO 8 DIGITS")
@@ -350,26 +368,26 @@ static void draw_pad(tui_surface *sf, tui_rect a)
         dots[dn++] = ' '; dots[dn++] = ' ';
     }
     dots[dn ? dn - 2 : 0] = 0;
-    centre(sf, a, py + 2, dots, ls_ink(LS_INK_ACCENT, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)));
+    centre(sf, a, py + spacing, dots, ls_ink(LS_INK_ACCENT, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)));
 
     if (waiting()) {
         char msg[32];
         snprintf(msg, sizeof(msg), ls_tr("TRY AGAIN IN %d s"), (int)((s_wait_until - now + 999999) / 1000000));
-        centre(sf, a, py + 4, msg, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+        centre(sf, a, py + 2 * spacing, msg, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
     } else if (s_msg)
-        centre(sf, a, py + 4, ls_tr(s_msg), ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
+        centre(sf, a, py + 2 * spacing, ls_tr(s_msg), ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
 
     /* Three across, four down. */
-    int kw = (a.w - 4) / 3;
-    if (kw > 18) kw = 18;
-    const int x0 = a.x + (a.w - kw * 3 - 2) / 2;
+    const int inset = a.w > 58 ? (a.w - 55) / 2 : 1;
+    tui_rect row = tui_rect_make(a.x + inset, top, a.w - 2 * inset, kh);
     for (int i = 0; i < 12; i++) {
-        s_hit[i] = tui_rect_make(x0 + (i % 3) * (kw + 1), top + (i / 3) * kh, kw, kh);
-        key_box(sf, a, s_hit[i], ls_tr(KEYS[i]), i == 9 ? TUI_YELLOW
-                                                : waiting() ? (TUI_BLACK | TUI_BRIGHT) : i == 11 ? TUI_GREEN : TUI_CYAN);
+        row.y = top + (i / 3) * kh;
+        s_hit[i] = ls_key_slot(row, 3, i % 3);
+        ls_key_paint(sf, s_hit[i], ls_tr(KEYS[i]), NULL, i == 9 ? TUI_YELLOW
+                                                : waiting() ? (TUI_BLACK | TUI_BRIGHT) : i == 11 ? TUI_GREEN : TUI_CYAN, false, "pad", ls_key_split(row.w,3,i%3));
     }
     if (cancel_h) {
-        s_hit[12] = tui_rect_make(x0, top + 4 * kh, kw * 3 + 2, cancel_h);
+        s_hit[12] = tui_rect_make(row.x, top + 4 * kh, row.w, cancel_h);
         key_box(sf, a, s_hit[12], ls_tr("CANCEL"), TUI_MAGENTA);
     }
 }
@@ -389,7 +407,20 @@ static void draw(tui_surface *sf, tui_rect area)
         return;
     }
     if (ls_tui_is_wide() && a.w >= 70) {
-        /* Side by side: the clock left, the keys right. */
+        /* Keep the keypad on the glass centre. The clock and the live
+           readings take matching panes outside it, clear of the lens. */
+        tui_rect cut;
+        int inset = ls_tui_cutout(&cut) ? cut.w : 0;
+        const int side = (a.w - 2 * inset - 36) / 2;
+        if (side >= 28) {
+            const int y = a.y + (a.h - 13) / 2;
+            draw_info(sf, tui_rect_make(a.x + inset, y, side, 13),
+                      tui_rect_make(a.x + a.w - inset - side, y, side, 13));
+            const int margin = inset + side + 1;
+            draw_pad(sf, tui_rect_make(a.x + margin, a.y, a.w - 2 * margin, a.h));
+            return;
+        }
+        /* A narrow window only has room for two panes. */
         const int lw = a.w / 2 - 1, ih = a.h > 15 ? 13 : a.h;
         tui_rect info = tui_rect_make(a.x, a.y + (a.h - ih) / 2, lw, ih);
         tui_rect pad = tui_rect_make(a.x + lw + 2, a.y, a.w - lw - 2, a.h);
@@ -402,7 +433,7 @@ static void draw(tui_surface *sf, tui_rect area)
                 info.x += d; info.w -= d;
             }
         }
-        draw_info(sf, info);
+        draw_info(sf, info, (tui_rect){0});
         draw_pad(sf, pad);
         return;
     }
@@ -433,7 +464,7 @@ static void draw(tui_surface *sf, tui_rect area)
     int sp = (a.h - ih - 2 - 36) / 3;
     if (sp < 0) sp = 0;
     a.y += sp; a.h -= sp;
-    draw_info(sf, tui_rect_make(a.x, a.y, a.w, ih));
+    draw_info(sf, tui_rect_make(a.x, a.y, a.w, ih), (tui_rect){0});
     /* The padlock in the room between, in the colour of how it stands. */
     static const char PADLOCK[6][9] = {
         "  .--.  ", " / .. \\ ", "_|____|_", "|  ()  |", "|  ||  |", "'------'" };

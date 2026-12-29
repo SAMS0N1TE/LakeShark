@@ -111,9 +111,10 @@ LS_CASE(voice_with_a_pager_beside_it_plays_what_it_plays_alone)
 }
 
 /* A page sent over FM, heard with the voice on and with it off. */
-static int page_through(bool voice)
+static int page_through(bool voice, int sql)
 {
     head(voice, true);
+    FM.squelch_tenths = sql;
     pocsag_tx_cfg_t cfg;
     pocsag_tx_defaults(&cfg);
     const size_t cap = pocsag_tx_page(&cfg, 1234560, 3, "ENGINE 7 CALL DISPATCH", NULL, 0);
@@ -131,6 +132,12 @@ static int page_through(bool voice)
         ls_rx_front_lr(&front, &H, iq, (size_t)m * 4, (int64_t)b);
     }
     free(d);
+    if (voice && sql == 100) {
+        LS_CHECK(!FM.squelch_open && s_n > 0);
+        int nz = 0;
+        for (int i = 0; i < s_n; i++) nz += s_pcm[i] != 0;
+        LS_EQ_INT(0, nz);
+    }
     const int pages = FM.page_count;
     if (pages) {
         const fm_page_t *p = &FM.pages[(FM.page_head - 1 + FM_PAGE_LOG_MAX) % FM_PAGE_LOG_MAX];
@@ -143,8 +150,9 @@ static int page_through(bool voice)
 
 LS_CASE(the_pager_decodes_the_same_page_with_the_voice_on)
 {
-    LS_EQ_INT(page_through(false), 1);
-    LS_EQ_INT(page_through(true), 1);
+    LS_CHECK(page_through(true, 100) > 0);
+    LS_EQ_INT(page_through(false, 30), 1);
+    LS_EQ_INT(page_through(true, 30), 1);
     LS_CHECK(s_writes > 0);   /* and the channel was audible meanwhile */
 }
 

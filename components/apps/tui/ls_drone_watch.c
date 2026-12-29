@@ -1,5 +1,5 @@
 /* RF-only Drone Watch. Evidence is not protocol identity. The LR sweeps are
- * sequential, so wide occupancy is deliberately only POSSIBLE. No RX payload
+ * sequential, so wide occupancy is only kept for the page. No RX payload
  * calls, TX calls, operator fields, or video demodulation belong here.
  * Public ELRS parameters: ExpressLRS/ExpressLRS tag 3.5.3,
  * src/lib/FHSS/FHSS.cpp and src/src/common.cpp. ISM2G4 80 centres:
@@ -33,8 +33,7 @@
 
 typedef struct {
     unsigned version, gate_db, min_dbm, ttl_s, alert_s, approach_db10s,
-        slice_ms, hopper_channels, hopper_hits, cadence_percent, wide_mhz,
-        wide_hits, wifi_tolerance_us, video_percent;
+        slice_ms, hopper_channels, hopper_hits, cadence_percent, video_percent;
     unsigned fpv_mhz[40];
 } config_t;
 static EXT_RAM_BSS_ATTR config_t cfg;
@@ -119,10 +118,10 @@ bool ls_drone_watch_configure(const char *json,size_t len) {
     config_t c={0};unsigned seen=0;
     static const char *const keys[]={"version","gate_db","min_dbm","ttl_s","alert_s",
         "approach_db10s","slice_ms","hopper_channels","hopper_hits","cadence_percent",
-        "wide_mhz","wide_hits","wifi_tolerance_us","video_percent","fpv_mhz"};
+        "video_percent","fpv_mhz","wide_mhz","wide_hits","wifi_tolerance_us"};   /* the last three: read by 3.7.0 and before */
+    unsigned old;
     unsigned *values[]={&c.version,&c.gate_db,&c.min_dbm,&c.ttl_s,&c.alert_s,&c.approach_db10s,
-        &c.slice_ms,&c.hopper_channels,&c.hopper_hits,&c.cadence_percent,&c.wide_mhz,
-        &c.wide_hits,&c.wifi_tolerance_us,&c.video_percent};
+        &c.slice_ms,&c.hopper_channels,&c.hopper_hits,&c.cadence_percent,&c.video_percent,&old,&old,&old,&old};
     if(!ch(&p,end,'{'))return false;
     do {
         char key[32];unsigned n=0,k=15;
@@ -132,7 +131,7 @@ bool ls_drone_watch_configure(const char *json,size_t len) {
         for(unsigned i=0;i<15;i++)if(!strcmp(key,keys[i]))k=i;
         if(k==15 || (seen&(1u<<k)))return false;
         seen|=1u<<k;
-        if(k==14) {
+        if(k==11) {
             if(!ch(&p,end,'['))return false;
             for(unsigned i=0;i<40;i++) {
                 if(i && !ch(&p,end,','))return false;
@@ -143,13 +142,9 @@ bool ls_drone_watch_configure(const char *json,size_t len) {
     }while(ch(&p,end,','));
     if(!ch(&p,end,'}'))return false;
     space(&p,end);
-    if(p!=end || seen!=32767 || c.version!=1 || c.gate_db<6 || c.gate_db>40 ||
-       c.min_dbm<30 || c.min_dbm>140 || c.ttl_s<10 || c.ttl_s>600 ||
-       c.alert_s<5 || c.alert_s>3600 || c.approach_db10s<1 || c.approach_db10s>20 ||
-       c.slice_ms<500 || c.slice_ms>10000 || c.hopper_channels<4 || c.hopper_channels>16 ||
-       c.hopper_hits<c.hopper_channels || c.hopper_hits>32 || c.cadence_percent<5 || c.cadence_percent>40 ||
-       c.wide_mhz<10 || c.wide_mhz>40 || c.wide_hits<3 || c.wide_hits>16 ||
-       c.wifi_tolerance_us<1000 || c.wifi_tolerance_us>20000 || c.video_percent<10 || c.video_percent>80)return false;
+    if(p!=end || (seen&4095)!=4095 || c.hopper_hits<c.hopper_channels)return false;
+    static const uint16_t range[][2]={{1,1},{6,40},{30,140},{10,600},{5,3600},{1,20},{500,10000},{4,16},{4,32},{5,40},{10,80}};
+    for(unsigned i=0;i<11;i++)if(*values[i]<range[i][0] || *values[i]>range[i][1])return false;
     lock();cfg=c;LS_SNPUTS(t_ls_drone_watch_v1_configuration_loaded, view.config, sizeof(view.config), "v1 configuration loaded");
     for(unsigned i=0;i<LS_DW_SOURCES;i++)if(!view.reason[i][0])LS_SNPUTS(t_ls_drone_watch_waiting_for_source_slice, view.reason[i], sizeof(view.reason[i]), "waiting for source slice");
     unlock();return true;
@@ -177,20 +172,37 @@ static void state(ls_dw_source_t s,bool running,const char *why) {
    LoRa node (a mesh neighbour) or one burst of Wi-Fi sits on one channel and
    never qualifies. Worker only, like every producer. */
 #define HOP_RING 24
-typedef struct { int64_t us[HOP_RING]; uint32_t ch[HOP_RING]; float dbm[HOP_RING]; unsigned w; } hops_t;
+typedef struct { int64_t us[HOP_RING]; uint32_t ch[HOP_RING]; float dbm[HOP_RING]; uint8_t sf[HOP_RING]; unsigned w; } hops_t;
 static EXT_RAM_BSS_ATTR hops_t hops;
 static unsigned hop_distinct;   /* set just before observe() for an ELRS source */
-static bool hop_evidence(hops_t *h,uint32_t ch,float dbm,int64_t now,float *best) {
-    h->us[h->w%HOP_RING]=now;h->ch[h->w%HOP_RING]=ch;h->dbm[h->w%HOP_RING]=dbm;h->w++;
+static bool hop_evidence(hops_t *h,uint32_t ch,unsigned sf,float dbm,int64_t now,float *best) {
+    h->us[h->w%HOP_RING]=now;h->ch[h->w%HOP_RING]=ch;h->dbm[h->w%HOP_RING]=dbm;h->sf[h->w%HOP_RING]=sf;h->w++;
     uint32_t seen[HOP_RING];unsigned n=0;*best=-200;
     for(unsigned i=0;i<HOP_RING && i<h->w;i++) {
-        if(now-h->us[i]>3000000)continue;
+        if(now<h->us[i] || now-h->us[i]>3000000 || (ch<8800)!=(h->ch[i]<8800))continue;
         if(h->dbm[i]>*best)*best=h->dbm[i];
         bool dup=false;for(unsigned k=0;k<n;k++)dup|=seen[k]==h->ch[i];
         if(!dup)seen[n++]=h->ch[i];
     }
     hop_distinct=n;
-    return n>=3 && *best>=-90.0f;
+    if(n>=3 && *best>=-90.0f)return true;
+    /* Slow, weak packets can be several radio turns apart. Require
+       four similar readings on one band and spreading factor. */
+    if(dbm>=-90 || dbm< -108)return false;
+    n=0;
+    unsigned samples=0;
+    *best=dbm;
+    for(unsigned i=0;i<HOP_RING && i<h->w;i++) {
+        if(h->sf[i]!=sf || now<h->us[i] || now-h->us[i]>30000000 ||
+           (ch<8800)!=(h->ch[i]<8800) || fabsf(dbm-h->dbm[i])>5)continue;
+        samples++;
+        if(h->dbm[i]>*best)*best=h->dbm[i];
+        unsigned k=0;
+        while(k<n && seen[k]!=h->ch[i])k++;
+        if(k==n)seen[n++]=h->ch[i];
+    }
+    hop_distinct=n;
+    return n>=3 && samples>=4;
 }
 static void update_strength(track_t *t,float level,int64_t now) {
     ls_drone_watch_entry_t *e=&t->pub;
@@ -238,9 +250,9 @@ static void observe(ls_dw_source_t source,uint64_t key,uint64_t hz,float level,
     if(source==LS_DW_ELRS900)e->band_mhz=hz<880000000?868:915;
     e->rssi_dbm=level;if(level>e->peak_dbm)e->peak_dbm=level;
     e->calibrated=calibrated;e->last_us=now;
-    e->confidence=source==LS_DW_RID?LS_DW_CONFIRMED:
-        (source==LS_DW_ELRS900 || source==LS_DW_ELRS24)?(hop_distinct>=6?LS_DW_LIKELY:LS_DW_POSSIBLE):
-        source==LS_DW_ANALOG58?LS_DW_LIKELY:LS_DW_POSSIBLE;
+    /* A location can arrive before the Basic ID on either transport. */
+    e->confidence=source==LS_DW_RID?(identity && identity[0]?LS_DW_CONFIRMED:LS_DW_SEEN):
+        source==LS_DW_ANALOG58 || (source<=LS_DW_ELRS24 && hop_distinct>=6)?LS_DW_LIKELY:LS_DW_POSSIBLE;
     if(channel)snprintf(e->channel,sizeof(e->channel),"%s",channel);
     if(identity)snprintf(e->identity,sizeof(e->identity),"%.40s",identity);
     if(link) {
@@ -252,18 +264,8 @@ static void observe(ls_dw_source_t source,uint64_t key,uint64_t hz,float level,
         e->channel_hits=link->channel_hits;
         e->confidence=link->result.type==LR_LINK_ELRS_CAD && e->link_score>=70?LS_DW_LIKELY:LS_DW_POSSIBLE;
     } else update_strength(t,level,now);
-    /* Wi-Fi beside the usual channels raises the wide source half of the time (bench/tests/test_drone_false.c), so it
-     * counts only beside a drone heard on another band or by its Remote ID. ELRS 2.4 is no second witness: the same
-     * Wi-Fi feeds both. A board in a house with Wi-Fi had an ELRS 2.4 entry in every reading, so that one counts from
-     * LIKELY on. */
+    /* A board in a house with Wi-Fi had an ELRS 2.4 entry in every reading, so that one counts from LIKELY on. */
     if(source==LS_DW_ELRS24 && e->confidence<LS_DW_LIKELY)e->confidence=LS_DW_SEEN;
-    if(source==LS_DW_WIDE24) {
-        e->confidence=LS_DW_SEEN;
-        for(unsigned i=0;i<LS_DW_ENTRIES;i++) {
-            const ls_drone_watch_entry_t *o=&tracks[i].pub;
-            if(o->id && (o->source==LS_DW_RID || o->band_mhz!=2400))e->confidence=LS_DW_POSSIBLE;
-        }
-    }
     bool approaching=e->trend==LS_DW_APPROACHING;
     if(!approaching)t->approach_announced=false;
     bool alert=(prefs()&2) && e->confidence!=LS_DW_SEEN && (!t->announced || (approaching && !t->approach_announced)) &&
@@ -275,117 +277,173 @@ static void observe(ls_dw_source_t source,uint64_t key,uint64_t hz,float level,
     } else {if(alert)view.dropped++;alert=false;}
     unlock();if(alert && fn)fn(id,approaching,ctx);
 }
-void ls_drone_watch_lora900(unsigned band,unsigned channel,float dbm,int64_t us) {
+void ls_drone_watch_lora900(unsigned band,unsigned channel,unsigned sf,float dbm,int64_t us) {
     uint64_t hz=band==915?903500000u+channel*600000u:865275000u+(uint64_t)channel*4300000u/12;
     float best;
-    if(!hop_evidence(&hops,(uint32_t)(hz/100000u),dbm,us,&best))return;
+    if(!hop_evidence(&hops,(uint32_t)(hz/100000u),sf,dbm,us,&best))return;
     /* One link per band, whatever channel this hop landed on. */
     observe(LS_DW_ELRS900,band==915?915:868,hz,best,true,NULL,NULL,us,NULL);
 }
-/* ELRS 2.4. Wi-Fi now and then passes for a LoRa preamble, and near a busy network it does so on many channels: that is
- * what a hopping link looks like too. But a link answers at ONE spreading factor and Wi-Fi at any, so once one has
- * answered, half of the looks stay with it and half go to the rest. For every answer elrs_due counts what each factor
- * would get of it by luck, from its share of the looks just then, if Wi-Fi took to it twice as easily as to the rest.
- * LIKELY is two standard deviations over that at three answers in a row, some ten answers when the rest stay silent.
- * Everything fades over some 200 looks. */
-static float elrs_hits[4],elrs_due[4],elrs_var[4];
-static unsigned elrs_channel,elrs_sf,elrs_turn,elrs_held,elrs_try;     /* elrs_try: 1 + the factor on trial, 0 none */
-static int64_t elrs_us;
+/* Sample all four factors equally. Rotate the assignment after each band
+ * pass so a busy channel cannot look like a preferred factor. Count a dwell
+ * only once, even if the detector fires on every poll. */
+static unsigned elrs_channel,elrs_sf;
+static struct {
+    unsigned looks, hits[4], streak, last_sf, n, trains, consecutive[4];
+    uint8_t recent[4];
+    unsigned focus, until;
+    int64_t us;
+    uint8_t channels[12];
+    struct { int64_t us; uint8_t ch,sf; int8_t dbm; } train[32];
+} elrs;
+static struct {
+    int64_t last;
+    float level, peak;
+    unsigned run, pulses;
+    int8_t levels[64];
+} burst24;
+
+/* Four transmissions per hop. At a 5 ms poll interval a fast link can
+ * occupy adjacent polls. Slower links leave gaps. Keep the level of the
+ * cluster separately from the loudest unrelated hit in the dwell. */
+static void pulse24(float level,int64_t now) {
+    static const int period[] = {2000,4000,10000,20000};
+    if(burst24.pulses<64)burst24.levels[burst24.pulses++]=(int8_t)level;
+    int64_t dt=now-burst24.last;
+    int step=period[elrs_sf];
+    if(burst24.run && dt<step-5000)return; /* same preamble still present */
+    if(dt>0 && dt<=step+5000 && dt>=step-5000 && fabsf(level-burst24.level)<=5)
+        burst24.run++;
+    else burst24.run=1;
+    burst24.last=now;burst24.level=level;
+    if(burst24.run>=(elrs_sf==1?3:4) && elrs_sf)burst24.peak=level;
+}
 void ls_drone_watch_elrs24(uint64_t hz,unsigned sf,float dbm,int64_t us) {
     if(hz<2400400000u || hz>2479400000u || sf>3)return;
-    const bool heard=dbm<0 && dbm>=-90;     /* below that it is Wi-Fi in the noise */
-    if(us-elrs_us>60000000) {               /* the watch was off: what it heard before says nothing about now */
-        memset(elrs_hits,0,sizeof(elrs_hits));memset(elrs_due,0,sizeof(elrs_due));memset(elrs_var,0,sizeof(elrs_var));
-        elrs_held=elrs_try=0;
+    if(us-elrs.us>60000000 || us<elrs.us)memset(&elrs,0,sizeof(elrs));
+    elrs.us=us;
+    const unsigned ch=(hz-2400400000u)/1000000u;
+    const bool train=burst24.peak<0 && burst24.peak>=-(float)cfg.min_dbm;
+    unsigned near=0;
+    for(unsigned i=0;i<burst24.pulses;i++)near+=fabsf(burst24.levels[i]-burst24.peak)<=5;
+    const bool sparse=near<=(sf==1?4:8) && burst24.pulses<64;
+    if(train)dbm=burst24.peak;
+    burst24=(typeof(burst24)){0};
+    elrs_channel=(elrs_channel+33)%80;
+    /* Give a sparse slow train extra looks, interleaving controls. */
+    if(train && sparse && sf==3) {elrs.focus=sf;elrs.until=elrs.looks+96;}
+    if(elrs.looks<elrs.until)elrs_sf=(elrs.looks&1)?elrs.looks/2%3:elrs.focus;
+    else elrs_sf=(elrs.looks+1+elrs.looks/80)%4;
+    elrs.looks++;
+    if(!(dbm<0 && (train || dbm>=-90))) {elrs.consecutive[sf]=0;return;}
+    elrs.consecutive[sf]++;
+    elrs.hits[sf]++;
+    if(sf!=elrs.last_sf)elrs.streak=0;
+    elrs.last_sf=sf;
+    elrs.channels[elrs.streak++%12]=ch;
+    unsigned unique=0;
+    for(unsigned i=0;i<12 && i<elrs.streak;i++) {
+        unsigned j=0;
+        while(j<i && elrs.channels[j]!=elrs.channels[i])j++;
+        unique+=j==i;
     }
-    elrs_us=us;
-    unsigned b=0;float all=0;
-    for(unsigned i=0;i<4;i++) {
-        const float share=!heard?0:!elrs_try?.4f:elrs_try==i+1?2/3.f:2/7.f;      /* of 1/4, 1/2 and 1/6 */
-        elrs_hits[i]=elrs_hits[i]*.995f+(heard && i==sf);
-        elrs_due[i]=elrs_due[i]*.995f+share;elrs_var[i]=elrs_var[i]*.995f+share*(1-share);
-        if(elrs_hits[i]>elrs_hits[b])b=i;
-        all+=elrs_hits[i];
+    /* Isolated preambles need a clean run on many different channels.
+     * For trains compare against other factors in the same strength
+     * range. Never borrow a train from another frequency as a new hit. */
+    bool link=unique>=10 && (elrs.streak>=16 || (elrs.streak>=12 && elrs.consecutive[sf]>=12));
+    if(train && sparse) {
+        unsigned k=elrs.trains++%32;
+        elrs.train[k]=(typeof(elrs.train[0])){us,ch,sf,(int8_t)dbm};
+        uint8_t used[80]={0};
+        unsigned match=0,other=0,lo=80,hi=0;
+        for(unsigned i=0;i<32;i++) {
+            const typeof(elrs.train[0]) *h=&elrs.train[i];
+            if(!h->us || us-h->us>240000000 || fabsf(h->dbm-dbm)>4)continue;
+            if(h->sf!=sf)other++;
+            else if(!used[h->ch]) {used[h->ch]=1;match++;if(h->ch<lo)lo=h->ch;if(h->ch>hi)hi=h->ch;}
+        }
+        link |= match>=(sf==3?3:6) && match>=3*other && hi-lo>=32;
     }
-    const float over=elrs_hits[b]-elrs_due[b];
-    const bool link=over>0 && over*over>4*elrs_var[b];
-    elrs_channel=(elrs_channel+33)%80;elrs_turn++;elrs_try=elrs_hits[b]<.5f?0:b+1;
-    if(!elrs_try)elrs_sf=(elrs_sf+1+!elrs_channel)%4;
-    else elrs_sf=elrs_turn&1?b:(b+1+elrs_turn/2%3)%4;
-    if(!heard || all<3.5f)return;
-    elrs_held=link?elrs_held+1:0;hop_distinct=elrs_held>=3?6:0;
+    elrs.recent[elrs.n++%4]=ch;
+    if(elrs.n<4)return;
+    if(elrs.recent[0]==ch && elrs.recent[1]==ch && elrs.recent[2]==ch && elrs.recent[3]==ch)return;
+    hop_distinct=link?6:0;
     observe(LS_DW_ELRS24,2400,hz,dbm,true,NULL,NULL,us,NULL);
 }
 
+typedef struct { unsigned hits, used, channels[16]; int64_t last, period; float dbm; } bursts_t;
 typedef struct {
     float floor[96];
-    unsigned learned, hits, used, channels[16];
-    int64_t last, period;
-    unsigned beacon_hits;
-    bool high;
+    unsigned learned, was;          /* where the last sweep was busy, counted from 2; 0 for nowhere */
+    bursts_t by[3];                 /* of senders of different levels */
 } evidence_t;
-static EXT_RAM_BSS_ATTR evidence_t evidence[3];
+static EXT_RAM_BSS_ATTR evidence_t evidence[2];
+/* The wide source keeps its last sweeps, a few seconds of them at a time. Which shapes they make, and
+ * whether Wi-Fi can have them, ls_drone_wide.c says: they are no alert, so nobody needs to know with DRONES closed. */
+static EXT_RAM_BSS_ATTR lap_wide_t wide;
+static unsigned wide_round;
+static int64_t wide_us;
+unsigned ls_drone_watch_wide(lap_wide_t *out,int64_t *last_us) {
+    lock();*out=wide;*last_us=wide_us;const unsigned r=wide_round;unlock();return r;
+}
+static void wide_row(const float *dbm,size_t n,int64_t us) {
+    lock();
+    if(wide.rows>=LS_DW_WIDE_FULL || (wide.rows>=LS_DW_WIDE_ROWS && us-wide_us>1000000)) {wide.bins=0;wide_round++;}
+    if(wide.bins!=n)lap_wide_begin(&wide,(unsigned)n);
+    lap_wide_row(&wide,dbm);wide_us=us;unlock();
+}
 void ls_drone_watch_spectrum(ls_dw_source_t source,const float *dbm,size_t n,uint32_t lo,uint32_t hi,int64_t us) {
     if(!cfg.version || (unsigned)source>=LS_DW_SOURCES || !enabled(source) || !dbm || n<16 || n>96 || hi<=lo || us<0)return;
     if(source!=LS_DW_HOPPER900 && source!=LS_DW_WIDE24 && source!=LS_DW_ELRS24)return;
     if((source==LS_DW_HOPPER900 && (lo<860000000u || hi>930000000u)) ||
        (source!=LS_DW_HOPPER900 && (lo<2400000000u || hi>2483500000u)))return;
     cursor(source,lo,hi,us);
-    evidence_t *v=&evidence[source==LS_DW_HOPPER900?0:source==LS_DW_WIDE24?1:2];
+    evidence_t *v=&evidence[source!=LS_DW_HOPPER900];
     for(size_t i=0;i<n;i++)if(!valid_level(dbm[i]))return;
+    if(source==LS_DW_WIDE24) {wide_row(dbm,n,us);return;}
     if(!v->learned) {for(size_t i=0;i<n;i++)v->floor[i]=dbm[i];v->learned=1;return;}
-    unsigned hot=0,run=0,width=0,peak=0;
+    unsigned hot=0,peak=0;
     for(size_t i=0;i<n;i++) {
         bool high=dbm[i]>=-(float)cfg.min_dbm && dbm[i]-v->floor[i]>=cfg.gate_db;
-        if(high) {hot++;if(++run>width)width=run;if(dbm[i]>dbm[peak])peak=(unsigned)i;}
+        if(high) {hot++;if(dbm[i]>dbm[peak])peak=(unsigned)i;}
         /* Down at once, up slowly: a burst in the first row is gone with the next quiet one. */
-        else {run=0;v->floor[i]=dbm[i]<v->floor[i]?dbm[i]:v->floor[i]+(dbm[i]-v->floor[i])*.08f;}
+        else v->floor[i]=dbm[i]<v->floor[i]?dbm[i]:v->floor[i]+(dbm[i]-v->floor[i])*.08f;
     }
     uint32_t hz=lo+(uint32_t)((uint64_t)(hi-lo)*peak/(n-1));
-    bool wide=width>1 && (uint64_t)(width-1)*(hi-lo)>=(uint64_t)cfg.wide_mhz*1000000*(n-1);
-    bool high=source==LS_DW_WIDE24?wide:(hot>0 && hot<=3);
-    if(!high) {v->high=false;return;}
+    const unsigned was=v->was;
+    v->was=hot && hot<=3?peak+2:0;
     /* Repeated high rows of a steady node/occupied channel are not bursts.
      * Retuning through a wide signal cannot satisfy the narrow-hop test. */
-    if(v->high)return;
-    v->high=true;
-    int64_t delta=us-v->last;
-    if(v->last && delta<=0)return;
-    if(v->last && delta>2000000) {v->hits=v->used=v->beacon_hits=0;v->period=0;}
-    if(v->last && delta>0 && delta<=2000000) {
-        /* Beacon cadence, including missed beacons (up to 16 intervals). */
-        int64_t multiple=(delta+51200)/102400;
-        if(multiple>=1 && multiple<=16 && llabs(delta-multiple*102400)<cfg.wifi_tolerance_us)v->beacon_hits++;
-        else v->beacon_hits=0;
-        if(v->period && llabs(delta-v->period)*100>v->period*cfg.cadence_percent && source==LS_DW_HOPPER900) {
-            v->hits=v->used=0;
-        }
-        v->period=v->period?(v->period*3+delta)/4:delta;
+    if(!v->was || was-v->was+1<=2)return;
+    /* One sender's bursts are about as loud as each other. Those of another level are somebody else's and are counted
+     * apart, so that a street full of meters neither adds up to a hopper nor hides one (test_drone_false.c). */
+    bursts_t *b=v->by;
+    for(unsigned i=0;i<3;i++) {
+        bursts_t *o=&v->by[i];
+        if(us-o->last<=2000000 && fabsf(o->dbm-dbm[peak])<8) {b=o;break;}
+        if(o->last<b->last)b=o;
+        if(i==2)*b=(bursts_t){.dbm=dbm[peak]};
     }
-    v->last=us;v->hits++;
-    bool known=false;for(unsigned i=0;i<v->used;i++)if(v->channels[i]==hz)known=true;
-    if(!known && v->used<16)v->channels[v->used++]=hz;
+    const int64_t delta=us-b->last;
+    if(delta<=0)return;
+    if(b->last) {
+        if(b->period && llabs(delta-b->period)*100>b->period*cfg.cadence_percent && source==LS_DW_HOPPER900) {
+            b->hits=b->used=0;
+        }
+        b->period=b->period?(b->period*3+delta)/4:delta;
+    }
+    b->dbm+=(dbm[peak]-b->dbm)/4;
+    b->last=us;b->hits++;
+    bool known=false;for(unsigned i=0;i<b->used;i++)if(b->channels[i]==hz)known=true;
+    if(!known && b->used<16)b->channels[b->used++]=hz;
     if(source==LS_DW_HOPPER900) {
-        if(v->hits>=cfg.hopper_hits && v->used>=cfg.hopper_channels)
+        if(b->hits>=cfg.hopper_hits && b->used>=cfg.hopper_channels)
             observe(source,900, hz,dbm[peak],true,NULL,NULL,us,NULL);
-    } else if(source==LS_DW_ELRS24) {
+    } else {
         /* Unsupported packet parameters: RSSI bursts are not ELRS identity. */
-        if(v->hits>=cfg.hopper_hits && v->used>=cfg.hopper_channels) {
+        if(b->hits>=cfg.hopper_hits && b->used>=cfg.hopper_channels) {
             hop_distinct=0;
             observe(source,2400,hz,dbm[peak],true,"RSSI fallback",NULL,us,NULL);
-        }
-    } else {
-        /* Conservative exclusion of persistent channel 1/6/11 occupancy as
-         * well as periodic beacons. Rejecting some real links is preferable
-         * to warning about every nearby AP. RSSI cannot identify DJI. */
-        bool wifi=false;
-        const uint32_t centres[]={2412000000u,2437000000u,2462000000u};
-        for(unsigned c=0;c<3;c++)if(hz>centres[c]-10000000u && hz<centres[c]+10000000u)wifi=true;
-        if(v->hits>=cfg.wide_hits && v->beacon_hits<2 && !wifi) {
-            /* the strongest point on one of the three channels every Bluetooth device calls on */
-            const unsigned mhz=hz/1000000;char at[16];
-            snprintf(at,sizeof(at),mhz==2402 || mhz==2426 || mhz==2480?"Bluetooth %u?":"near %u MHz",mhz);
-            observe(source,2400,hz,dbm[peak],true,at,NULL,us,NULL);
         }
     }
 }
@@ -421,6 +479,8 @@ static int64_t turn_at, cycle_at, rid_at, elrs_hop_at, legacy_poll_at;
 static bool held, scan, packet, fallback;
 static ls_lora_cfg_t saved;
 static bool saved_rx;
+static int drone_gain = 160;
+int *ls_drone_gain(void) { return &drone_gain; }
 static ls_radio_session_t *sdr;
 static unsigned flush;
 static size_t iq_bytes;
@@ -437,7 +497,12 @@ bool ls_drone_watch_borrows(const char *screen,uint32_t lora_caps) {
            (lora_caps&(LS_LORA_CAP_LORA|LS_LORA_CAP_RSSI_INST|LS_LORA_CAP_CHIP_PROGRAMS));
 }
 static bool hf_source(unsigned s) {return s==LS_DW_ELRS24 || s==LS_DW_WIDE24;}
-static bool fits(unsigned s,uint32_t caps) {
+/* On, or ELRS 900 for whoever asked for it before there was a DRONES page. */
+static __attribute__((noinline)) bool on(unsigned s) {return enabled(s) || (s==LS_DW_ELRS900 && __atomic_load_n(&legacy,__ATOMIC_ACQUIRE));}
+static __attribute__((noinline)) bool fits(unsigned s) {
+    if(s==LS_DW_ANALOG58)return true;
+    if(ls_lora_chip()==LS_LORA_CHIP_NONE || !ls_lora_present())return false;
+    const uint32_t caps=ls_lora_caps();
     if(s==LS_DW_HOPPER900)return caps&LS_LORA_CAP_RSSI_INST;
     if(hf_source(s))return (caps&LS_LORA_CAP_RSSI_INST) && (caps&LS_LORA_CAP_BAND_1G5_2G5) &&
                            ls_lora_rx_range_ok(caps,2400000000u,2483500000u);
@@ -452,16 +517,17 @@ static void release(void) {
     iq_bytes=0;
     ls_dronelink_suspend();
 }
-static bool claim(void) {
-    /* A foreground owner always wins; another background holder (FM, P25 on
-       the LR2021) is left alone; MeshCore is paused only while DRONES is open. */
-    if(ls_mesh_radio_wanted() || (!held && !waiting && ls_mesh_radio_bg()))return false;
-    if(!on_screen && ls_mesh_running())return false;
+/* The step has seen that no foreground app wants the radio and that DRONES is open or MeshCore off. Another background
+   holder (FM, P25 on the LR2021) is left alone. */
+static bool claim(int64_t now) {
     if(held)return true;
+    if(!waiting && ls_mesh_radio_bg()) {state(turn,false,"another app holds the radio");return false;}
     held=ls_mesh_radio_hold_bg(true);
     /* Refused: the request stays registered and the mesh task pauses and
-       hands over; withdrawing here would restart that handshake forever. */
+       hands over; withdrawing here would restart that handshake forever.
+       That takes milliseconds, so nothing is said about it at first. */
     waiting=!held;
+    if(waiting && now-turn_at>=250000)state(turn,false,"radio lease busy");
     return held;
 }
 static EXT_RAM_BSS_ATTR lr_link_detect_t link_evidence;
@@ -469,8 +535,7 @@ static lr_link_cursor_t link_cursor;
 static int64_t link_retry_us;
 
 static bool link_keep(void) {
-    return (enabled(LS_DW_ELRS900) || __atomic_load_n(&legacy,__ATOMIC_ACQUIRE)) &&
-           !ls_mesh_radio_wanted() && (on_screen || !ls_mesh_running());
+    return on(LS_DW_ELRS900) && !ls_mesh_radio_wanted() && (on_screen || !ls_mesh_running());
 }
 
 static void link_step(int64_t now) {
@@ -480,18 +545,19 @@ static void link_step(int64_t now) {
         if(held || waiting) release();
         return;
     }
-    if(!claim()) {state(turn,false,"radio lease busy");return;}
+    if(!claim(now))return;
     if(end>now+500000) end=now+500000;
+    /* Said before the window, which blocks for half a second; the radio stays here until the slice is over. */
+    state(turn,true,link_cursor.profile==5?"LR2021 burst cadence":"LR2021 LoRa CAD");
     lr_link_window_t w={0};
     esp_err_t err=lr20xx_link_window(&link_evidence,&link_cursor,end,link_keep,&w);
-    release();
     if(err!=ESP_OK) {
+        release();
         link_retry_us=esp_timer_get_time()+1000000;
         state(turn,false,"LR2021 link survey failed");
         return;
     }
     if(w.lo_hz) cursor(turn,w.lo_hz,w.hi_hz,esp_timer_get_time());
-    state(turn,true,w.sf?"LR2021 LoRa CAD":"LR2021 burst cadence");
     if(w.result.kind!=LR_LINK_HOPPING) return;
     bool crossfire=w.result.type==LR_LINK_CROSSFIRE_BURST;
     const char *label=crossfire?"Crossfire-like":"ELRS-like";
@@ -500,7 +566,7 @@ static void link_step(int64_t now) {
     observe(LS_DW_ELRS900,w.band_mhz,w.hz,NAN,false,label,NULL,w.seen_us,&w);
 }
 static bool tune_elrs(void) {
-    elrs_level=0;
+    elrs_level=0;burst24=(typeof(burst24)){0};
     ls_lora_cfg_t c={.freq_hz=2400400000u+elrs_channel*1000000u,.sf=5+elrs_sf,
         .bw_hz=812500,.cr=6,.preamble=12,.sync_word=0x12,.implicit_rx_bytes=8,
         .cal_min_mhz=2400,.cal_max_mhz=2480};
@@ -520,7 +586,8 @@ static void rid_pass(int64_t now) {
 #ifdef ESP_PLATFORM
     ls_rid_rx_t status=ls_wireless_rid_status();
     static const char *const reasons[]={"BLE receiver off","BLE hardware unavailable","BLE receiver starting",
-        "BLE receiver failed","BLE receiver paused","passive BLE RID listening"};
+        "BLE receiver failed","BLE receiver paused","passive BLE RID listening",
+        "paused: Wi-Fi chip used as receiver"};
     state(LS_DW_RID,status==LS_RID_RX_LISTENING,reasons[status]);
 #else
     state(LS_DW_RID,n!=0,n?"passive RID cache; aircraft identity only":"no fresh RID; requires passive BLE scan");
@@ -528,20 +595,35 @@ static void rid_pass(int64_t now) {
     for(size_t i=0;i<n;i++)observe(LS_DW_RID,rid[i].serial,0,rid[i].rssi,true,NULL,rid[i].uas_id,rid[i].last_us,NULL);
 }
 static void sdr_step(int64_t now) {
+    static int applied;
+    int setting = __atomic_load_n(&drone_gain,__ATOMIC_ACQUIRE);
     uint64_t hz=(uint64_t)cfg.fpv_mhz[fpv_channel]*1000000;
     if(!sdr) {
         ls_radio_requirements_t req={.required_caps=LS_RADIO_RX_IQ_U8,.min_hz=hz-200000,.max_hz=hz,
             .sample_rate_hz=2000000,.iq_format=LS_RADIO_IQ_FORMAT_U8_INTERLEAVED,
             .preferred_endpoint_id=LS_RADIO_ENDPOINT_HACKRF_USB};
         ls_radio_err_t err=ls_radio_acquire("drone-watch",&req,&sdr);
-        if(err!=LS_RADIO_OK) {sdr=NULL;state(LS_DW_ANALOG58,false,ls_radio_err_name(err));return;}
+        if(err!=LS_RADIO_OK) {
+            sdr=NULL;state(LS_DW_ANALOG58,false,ls_radio_err_name(err));
+            /* No HackRF: the slice goes to the next source, if there is one. */
+            for(unsigned i=0;i<LS_DW_ANALOG58;i++)if(on(i) && fits(i))turn_at=0;
+            return;
+        }
         ls_radio_iq_config_t c={.center_hz=hz-200000,.sample_rate_hz=2000000,.bandwidth_hz=2000000,
-            .gain_mode=LS_RADIO_GAIN_MANUAL,.gain_tenths_db=160},actual;
+            .gain_mode=setting ? LS_RADIO_GAIN_MANUAL : LS_RADIO_GAIN_AUTO,.gain_tenths_db=setting},actual;
         if(ls_radio_iq_configure(sdr,&c,&actual)!=LS_RADIO_OK || actual.center_hz!=hz-200000 ||
            actual.sample_rate_hz!=2000000 || ls_radio_iq_start(sdr)!=LS_RADIO_OK) {
             release();state(LS_DW_ANALOG58,false,LS_TEXT(t_ls_drone_watch_hackrf_configure_start_failed, "HackRF configure/start failed"));return;
         }
+        applied=setting;
         flush=2;iq_bytes=0;
+    }
+    if (setting!=applied) {
+        int got;
+        if (ls_radio_iq_set_gain(sdr,setting ? LS_RADIO_GAIN_MANUAL : LS_RADIO_GAIN_AUTO,setting,&got)==LS_RADIO_OK) {
+            applied=setting;
+            flush=2;iq_bytes=0;
+        }
     }
     size_t got=0;
     ls_radio_err_t err=ls_radio_iq_read(sdr,iq+iq_bytes,sizeof(iq)-iq_bytes,5,&got);
@@ -576,36 +658,42 @@ static void sdr_step(int64_t now) {
 }
 void ls_drone_watch_step(int64_t now) {
     if(!cfg.version || now<0)return;
-    for(unsigned i=0;i<5;i++)if(!enabled(i) && !(i==LS_DW_ELRS900 && __atomic_load_n(&legacy,__ATOMIC_ACQUIRE)))state(i,false,"disabled");
+    for(unsigned i=0;i<5;i++)if(!on(i))state(i,false,"disabled");
     if(now-rid_at>=250000) {rid_at=now;rid_pass(now);}
-    lock();for(unsigned i=0;i<LS_DW_ENTRIES;i++)if(tracks[i].pub.id && now-tracks[i].pub.last_us>(int64_t)cfg.ttl_s*1000000)memset(&tracks[i],0,sizeof(tracks[i]));
-    {unsigned live=0;for(unsigned i=0;i<LS_DW_ENTRIES;i++)live+=tracks[i].pub.id && tracks[i].pub.confidence!=LS_DW_SEEN;live_count=live;}unlock();
+    unsigned live=0;lock();
+    for(track_t *t=tracks;t<tracks+LS_DW_ENTRIES;t++)if(t->pub.id) {
+        if(now-t->pub.last_us>(int64_t)cfg.ttl_s*1000000)memset(t,0,sizeof(*t));
+        else live+=t->pub.confidence!=LS_DW_SEEN;
+    }
+    live_count=live;unlock();
     bool old=__atomic_load_n(&legacy,__ATOMIC_ACQUIRE);
     if(!enabled(LS_DW_ELRS900) && !old) link_cursor.evidence_since_us=0;
-    if(!(prefs()&1) && !old) {release();ls_sweep_reader_step();turn=LS_DW_SOURCES;for(unsigned i=0;i<LS_DW_SOURCES;i++)state(i,false,"watch off");return;}
-    if(!(prefs()&0x7cu) && !old) {release();ls_sweep_reader_step();turn=LS_DW_SOURCES;return;}
+    const uint32_t p=prefs();
+    if(!old && (!(p&1) || !(p&0x7cu))) {
+        release();ls_sweep_reader_step();turn=LS_DW_SOURCES;
+        for(unsigned i=0;i<LS_DW_SOURCES && !(p&1);i++)state(i,false,"watch off");
+        return;
+    }
     if(turn==LS_DW_SOURCES || now-turn_at>=(int64_t)cfg.slice_ms*1000 ||
-       (turn<LS_DW_SOURCES && !enabled(turn) && !(turn==LS_DW_ELRS900 && old))) {
-        if(turn<LS_DW_SOURCES)state(turn,false,!fits(turn,ls_lora_caps()) || (turn!=LS_DW_ANALOG58 && ls_lora_chip()==LS_LORA_CHIP_NONE)?unfit(turn):LS_TEXT(t_ls_drone_watch_waiting_for_round_robin, "waiting for round-robin slice"));
+       !on(turn)) {
+        if(turn<LS_DW_SOURCES && fits(turn) && (turn!=LS_DW_ANALOG58 || sdr))state(turn,false,LS_TEXT(t_ls_drone_watch_waiting_for_round_robin, "waiting for round-robin slice"));
         release();
         ls_sweep_reader_step();
         int64_t resumed=esp_timer_get_time();
         if(resumed>now) now=resumed;
         unsigned previous=turn;
         unsigned next=turn==LS_DW_SOURCES?0:(turn+1)%5;
-        const uint32_t have=ls_lora_caps();
         for(unsigned i=0;i<5;i++,next=(next+1)%5) {
-            if(!enabled(next) && !(next==LS_DW_ELRS900 && old))continue;
-            if(fits(next,have))break;
+            if(!on(next))continue;
+            if(fits(next))break;
             state(next,false,unfit(next));
         }
         turn=next;turn_at=now;
         if(previous==LS_DW_SOURCES || turn<=previous) {lock();view.cycle_ms=cycle_at?(uint32_t)((now-cycle_at)/1000):0;unlock();cycle_at=now;}
     }
-    if(!enabled(turn) && !(turn==LS_DW_ELRS900 && old)) {state(turn,false,"disabled");return;}
+    if(!on(turn)) {state(turn,false,"disabled");return;}
     if(turn==LS_DW_ANALOG58) {sdr_step(now);return;}
-    if(!fits(turn,ls_lora_caps())) {release();state(turn,false,unfit(turn));return;}
-    if(ls_lora_chip()==LS_LORA_CHIP_NONE) {release();state(turn,false,"no LoRa radio fitted");return;}
+    if(!fits(turn)) {release();state(turn,false,unfit(turn));return;}
     if(ls_mesh_radio_wanted() || (!on_screen && ls_mesh_running()) ||
        (!held && !waiting && ls_mesh_radio_bg() && turn!=LS_DW_ELRS900)) {
         release();state(turn,false,on_screen?"another app holds the radio":"waiting for MeshCore (open DRONES to scan now)");return;
@@ -620,13 +708,8 @@ void ls_drone_watch_step(int64_t now) {
         if(hz)cursor(LS_DW_ELRS900,hz-250000u,hz+250000u,now);
         state(turn,ls_dronelink_pending(),ls_dronelink_status());return;
     }
-    uint32_t caps=ls_lora_caps();
-    bool hf=turn==LS_DW_ELRS24 || turn==LS_DW_WIDE24;
-    if(!ls_lora_present() || !(caps&LS_LORA_CAP_RSSI_INST) ||
-       (hf && (!(caps&LS_LORA_CAP_BAND_1G5_2G5) || !ls_lora_rx_range_ok(caps,2400000000u,2483500000u)))) {
-        state(turn,false,hf?"LR2021 HF RSSI input unavailable":"RSSI_INST unavailable");return;
-    }
-    if(!claim()) {state(turn,false,"radio lease busy");return;}
+    const bool hf=hf_source(turn);
+    if(!claim(now))return;
     if(turn==LS_DW_ELRS24 && !scan) {
         if(!packet && !fallback) {
             const ls_lora_cfg_t *c=ls_lora_cfg();if(c)saved=*c;else ls_lora_cfg_default(&saved);
@@ -637,7 +720,10 @@ void ls_drone_watch_step(int64_t now) {
         if(packet) {
             float level;int flags=ls_lora_activity(&level);
             if(flags<0) {release();state(turn,false,LS_TEXT(t_ls_drone_watch_hf_activity_read_failed, "HF activity read failed"));return;}
-            if((flags&3) && valid_level(level) && (!elrs_level || level>elrs_level))elrs_level=level;
+            if((flags&3) && valid_level(level)) {
+                pulse24(level,now);
+                if(!elrs_level || level>elrs_level)elrs_level=level;
+            }
             if(now>=elrs_hop_at) {
                 ls_drone_watch_elrs24(2400400000u+elrs_channel*1000000u,elrs_sf,elrs_level,now);
                 elrs_hop_at=now+250000;
@@ -654,7 +740,7 @@ void ls_drone_watch_step(int64_t now) {
     bool done=false;unsigned n=hf?84:71;
     if(!ls_lora_scan_pass(row,n,&done)) {release();state(turn,false,"RSSI sweep failed");return;}
     state(turn,true,turn==LS_DW_ELRS24?"parameters unsupported; RSSI-burst fallback (not ELRS identity)":
-        turn==LS_DW_WIDE24?"sequential RSSI; wide-link heuristic (possible)":"RSSI narrow bursts/hop cadence");
+        turn==LS_DW_WIDE24?"sequential RSSI; shapes Wi-Fi cannot have":"RSSI narrow bursts/hop cadence");
     if(done)ls_drone_watch_spectrum(turn,row,n,hf?2400000000u:860000000u,hf?2483500000u:930000000u,esp_timer_get_time());
 }
 
@@ -715,9 +801,11 @@ int ls_drone_watch_command(int argc,char **argv) {
                 (unsigned long long)e.id,ls_drone_watch_source(e.source),e.channel,e.centre_hz/1e6,
                 e.rssi_dbm,e.calibrated?"dBm":"dB relative",e.peak_dbm,e.db_per_10s,e.hits_per_second,(unsigned)e.confidence);
         }
-        printf("elrs24 answers/by luck");
-        for(unsigned i=0;i<4;i++)printf(" SF%u %.1f/%.1f",5+i,elrs_hits[i],elrs_due[i]);
-        puts("");
+        printf("elrs24 answers in %u looks",elrs.looks);
+        for(unsigned i=0;i<4;i++)printf(" SF%u %u",5+i,elrs.hits[i]);
+        lock();const unsigned rows=wide.rows,bins=wide.bins;
+        char held[LAP_WIDE_BINS+1];for(unsigned i=0;i<bins;i++)held[i]=(char)('z'+lap_wide_held(&wide,i,LAP_WIDE_BUSY)/4);
+        unlock();held[bins]=0;printf("\nwide24 from 2400 MHz, z 0 dBm, a letter 4 dB, %u sweeps: %s\n",rows,held);
     } else {
         ls_drone_watch_status_t s;if(!ls_drone_watch_status(&s))return 1;
         LS_PRINTF(t_ls_drone_watch_drone_watch_s_alerts, "DRONE WATCH %s alerts %s cycle %lu ms; %s\n",s.enabled?"ON":"OFF",s.alerts?"ON":"OFF",(unsigned long)s.cycle_ms,s.config);

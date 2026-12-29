@@ -1,5 +1,6 @@
 /* FALLS: the waterfall as a tool in its own right. */
 
+#include "audio/audio_out.h"
 #include "../../ls_tui_screen.h"
 
 #include <stdio.h>
@@ -7,6 +8,7 @@
 #include <math.h>
 
 #include "../../ls_tui_ui.h"
+#include "../../ls_key_face.h"
 #include "../../ls_deskframe.h"
 #include "../../ls_waterfall.h"
 #include "../../ls_wf_source.h"
@@ -16,6 +18,7 @@
 #include "../../ls_picker.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_options.h"
+#include "../../ls_rffe_ui.h"
 #include "../../ls_field.h"
 #include "../../ls_skyview.h"
 #include "ls_gps.h"
@@ -33,6 +36,9 @@
 #include "../../ls_i18n.h"
 #include "lakeshark_backend.h"
 #include "../../ls_wf_drag.h"
+#include "../../ls_rf_panel.h"
+#include "apps/fm/fm_hf.h"
+#include "settings.h"
 #include "../../ls_drag_scroll.h"
 #include "../../ls_braille.h"
 
@@ -268,6 +274,10 @@ static void id_draw(tui_surface *sf, tui_rect body)
     tui_put_str(sf, in, in.x + 1, in.y + 7, t, LS_ATTR_DIM);
 }
 
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+#define WIDE_OWNER C6_FALLS
+#include "../../ls_c6_wide.inc"
+#endif
 static void enter(void)
 {
     s_data = -1;
@@ -284,6 +294,10 @@ static void enter(void)
 }
 static void leave(void)
 {
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+    wide_end();
+#endif
+
     if (s_id_job) ls_sigid_cancel(&s_id_job);
     if (s_data >= 0) ls_field_watch(false);
     s_data = -1;
@@ -330,6 +344,7 @@ static const char *mode_face(void)
     switch (ls_wf_source_get()) {
     case LS_WF_SRC_FM:  return fm_mode_label(FM.mode);
     case LS_WF_SRC_P25: return "P25";
+    case LS_WF_SRC_LORA: return "SWEEP";
     default:            return "ANY";
     }
 }
@@ -448,7 +463,17 @@ static void open_preset_picker(void)
     if (why) ls_picker_empty_reason(why);
 }
 
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+static void wide_picked(int row) { if (!row) wide_open(NULL); }
+static void open_radio_picker(void)
+{
+    static const ls_rsel_extra_t c6 = {"C6", "2.4 GHz"};
+    ls_rsel_open_with(LS_RSEL_WATERFALL, picked, &c6, 1, wide_picked);
+}
+#else
 static void open_radio_picker(void) { ls_rsel_open(LS_RSEL_WATERFALL, picked); }
+#endif
+static bool s_retry_visible;
 static tui_rect s_radio_key;   /* a square face with nothing to show: the way out */
 
 /* How many of the buttons below apply: RADIO alone for a data view, BAND
@@ -457,7 +482,7 @@ static int base_count(void)
 {
     if (s_data >= 0) return data_sources[s_data].field == LS_FIELD_NONE ? 3 : 1;
     if (ls_wf_source_get() == LS_WF_SRC_FM) return 5;
-    return sdr_view() ? 3 : 2;
+    return 3;
 }
 static bool id_button(void) { return s_data < 0 && id_available(); }
 static int button_count(void) { return base_count() + (id_button() ? 1 : 0); }
@@ -499,12 +524,23 @@ static void o_keep_show(const ls_opt_t *o, char *out, size_t n)
     if (hz) { ls_freq_mhz_text(hz, mhz, sizeof(mhz)); snprintf(out, n, "%s MHz", mhz); }
     else snprintf(out, n, "no marker");
 }
-static ls_opt_t s_opt[2];
+static ls_opt_t s_opt[3];
 static ls_opt_ctx_t s_ctx;
+static const ls_opt_t FACE_OPTS[] = {
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+    WIDE_OPT,
+#endif
+    {.label = "MARKER TO FREQS", .kind = LS_OPT_ACTION, .act = o_keep, .show = o_keep_show, .why_not = o_keep_why},
+    LS_RFFE_MENUS,
+};
+static const ls_opt_ctx_t FACE_CTX = {
+    .name = "FALLS", .job = LS_RSEL_WATERFALL, .radio = LS_RSEL_NONE, LS_OPT_ROWS(FACE_OPTS),
+};
 
 static const ls_opt_ctx_t *falls_options(void)
 {
     if (s_data >= 0) return NULL;
+    if (!ls_tui_compact()) return &FACE_CTX;
     const ls_opt_ctx_t *display = ls_wf_options();
     if (!display) return NULL;
     if (!s_ctx.name) {
@@ -514,21 +550,42 @@ static const ls_opt_ctx_t *falls_options(void)
         s_ctx.name = "FALLS";
         s_ctx.opt = s_opt;
         s_ctx.n = 2;
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+        s_opt[s_ctx.n++] = (ls_opt_t)WIDE_OPT;
+#endif
+
     }
     return &s_ctx;
 }
 
 /* The buttons that apply, and OPTIONS after them when there is one. */
-static int bar_count(void) { return button_count() + (ls_opt_count(falls_options()) ? 1 : 0); }
+static int bar_count(void)
+{
+    return button_count() + (ls_opt_count(falls_options()) ? 1 : 0) + (s_data < 0 ? 1 : 0);
+}
+
+/* RADIO and MODE already identify the source beside BAND. Keep the unit
+   visible even when the tray has only eight characters per value. */
+static const char *band_value(ls_wf_src_t src, int room)
+{
+    const char *name=ls_wf_preset_current(src);
+    if (src==LS_WF_SRC_LORA && name && (int)strlen(name)>room) {
+        if (!strcmp(name,"LR CHIP 250k")) return "250 kHz";
+        if (!strcmp(name,"LR SPAN 576k")) return "576 kHz";
+        if (!strcmp(name,"LR IQ 125k")) return "125 kHz";
+    }
+    return name;
+}
 
 static void draw_buttons(tui_surface *sf, tui_rect r)
 {
     const ls_wf_src_t src = ls_wf_source_get();
+    const int columns = r.h==8 ? (bar_count()+1)/2 : bar_count();
     ls_btn_t buttons[] = {
         radio_button(),
-        {"BAND", ls_wf_preset_current(src), 'n', false, ls_wf_preset_count(src) == 0},
+        {"BAND", band_value(src,(r.w+1)/columns-2), 'n', false, ls_wf_preset_count(src) == 0},
         {"MODE", mode_face(), 'e', false, false},
-        {"TUNE", "MHz", 't', false, false},
+        {"FREQ", "MHz", 't', false, false},
         {"SWEEP", FM.mode == FM_MODE_SCAN ? "ON" : "OFF", 'w', FM.mode == FM_MODE_SCAN, false},
         {0},
     };
@@ -542,7 +599,13 @@ static void draw_buttons(tui_surface *sf, tui_rect r)
     if (id_button()) all[base] = (ls_btn_t){"IDENTIFY", s_id == ID_RUN ? "listening" : "marker", 'i', s_id == ID_RUN, false};
     const int n = button_count();
     all[n] = ls_opt_button(falls_options());
-    ls_btn_bar_raised(sf, r, all, bar_count(), -1);
+    if (s_data < 0) all[n+1]=(ls_btn_t){"DISPLAY","",0,false,false};
+    if ((r.h==4 || r.h==8) && !ls_tui_compact() && !ls_tui_is_square() && !ls_tui_keyboard_mode()) {
+        if (base>1 && all[1].value && !strcmp(all[1].value,"no profile")) all[1].value="NONE";
+        ls_btn_bar_radio(sf, r, all, bar_count(), -1, LS_BTN_SLOT_SCREEN,
+                         LS_BTN_RADIO_RAISED, r.h/4, NULL);
+    } else ls_btn_bar_radio(sf, r, all, bar_count(), -1, LS_BTN_SLOT_SCREEN,
+                            LS_BTN_RADIO_RAISED, 0, NULL);
 }
 
 /* Current measurement only: no extra history or fabricated spectrum. */
@@ -680,6 +743,19 @@ static void desk_tools(tui_surface *sf)
    marks. With nothing to show the bands are listed on one scale of frequency,
    and a tap on one starts the receiver there. */
 static ls_sq_falls_t s_falls;
+static EXT_RAM_BSS_ATTR ls_rf_panel_t tray;
+static tui_rect confirm, s_frequency;
+
+static void draw_confirm(tui_surface *sf, tui_rect area, int row)
+{
+    const uint32_t at = ls_wf_pending();
+    if (!at) return;
+    char text[16];
+    snprintf(text, sizeof(text), "%u.%06u", (unsigned)(at / 1000000), (unsigned)(at % 1000000));
+    confirm = tui_rect_make(area.x + area.w - 16, row, 15, 4);
+    ls_sq_key(sf, confirm, "TUNE", text, TUI_GREEN, true);
+}
+static bool s_wf_on;
 static tui_rect s_bands;
 static int s_band_first, s_band_rows;
 static ls_drag_scroll_t s_band_drag;
@@ -687,27 +763,16 @@ static ls_drag_scroll_t s_band_drag;
 static uint32_t sq_step(void)
 {
     if (ls_wf_source_get() == LS_WF_SRC_P25) return 12500;
-    return FM.mode == FM_MODE_WFM ? 100000 : FM.mode == FM_MODE_AM ? 25000 : 12500;
+    if (FM.mode == FM_MODE_WFM) return fm_rx_step_at(FM_RX_WFM, FM.freq_hz);
+    if (FM.mode == FM_MODE_AM) return fm_rx_step_at(fm_rx_of_demod(fm_hf_get()->demod), FM.freq_hz);
+    if (FM.mode == FM_MODE_LISTEN) return fm_rx_step_at(FM_RX_NFM, FM.freq_hz);
+    return settings_get_fm_step() ? settings_get_fm_step() : FM.mode == FM_MODE_ACARS ? 25000 : 12500;
 }
 static uint32_t sq_dial(void)
 {
     const ls_wf_src_t src = ls_wf_source_get();
     if (src == LS_WF_SRC_P25) return s_tune_freq_hz;
     return src == LS_WF_SRC_FM && FM.mode != FM_MODE_SCAN ? FM.freq_hz : 0;
-}
-static bool sq_tune(int64_t hz)
-{
-    if (hz < 500000 || hz > 1766000000) return false;
-    const bool p25 = ls_wf_source_get() == LS_WF_SRC_P25;
-    ls_args_t a = {.n = 1};
-    ls_val_t out;
-    if (p25) { a.v[0].kind = LS_VAL_FLOAT; a.v[0].f = (float)hz / 1e6f; }
-    else { a.v[0].kind = LS_VAL_INT; a.v[0].i = (int32_t)hz; }
-    id_close();
-    if (!p25) lakeshark_fm_frequency_lock(false);
-    const bool ok = ls_action_call(p25 ? "p25.freq" : "fm.freq_hz", &a, &out, ls_quick_grant_builtin()) == LS_ACT_OK;
-    if (!p25 && ok) lakeshark_fm_frequency_lock(true);
-    return ok;
 }
 static ls_wf_src_t sq_band_src(void) { return ls_wf_source_get() == LS_WF_SRC_LORA ? LS_WF_SRC_LORA : LS_WF_SRC_FM; }
 static bool sq_gone(void)
@@ -723,16 +788,6 @@ static bool sq_band_pick(int i)
     preset_picked(i);
     return true;
 }
-static bool sq_band_step(int d)
-{
-    const ls_wf_src_t src = sq_band_src();
-    const int n = ls_wf_preset_count(src);
-    int at = d > 0 ? -1 : n;
-    for (int i = 0; i < n; i++) if (!strcmp(ls_wf_preset_label(src, i), ls_wf_preset_current(src))) at = i;
-    if (n) preset_picked((at + d + n) % n);
-    return n > 0;
-}
-
 /* The bands, each a line on a scale from 25 MHz to 3 GHz, an octave a step. */
 static void sq_bands(tui_surface *sf, tui_rect r, const char *state, bool bad)
 {
@@ -798,32 +853,55 @@ static void sq_idle(tui_surface *sf, tui_rect a, const char *state)
     sq_bands(sf, tui_rect_make(a.x, a.y, a.w, a.h - 5), gone ? sdr == LS_RSEL_SDR_GONE ? "RTL-SDR dropped off" : "no RTL-SDR" : state, bad);
 }
 
-static void sq_falls(tui_surface *sf, tui_rect a)
+static void falls_tray(void)
 {
-    char band[14];
-    const ls_wf_src_t src = ls_wf_source_get();
-    snprintf(band, sizeof(band), "%.12s", ls_wf_preset_current(src));
-    ls_sq_key_t k[4];
-    int n = 0;
-    k[n++] = (ls_sq_key_t){ .id = 'z' };
-    if (ls_wf_preset_count(src)) k[n++] = (ls_sq_key_t){ "BAND", TUI_MAGENTA, false, 'n', band };
-    else k[n++] = (ls_sq_key_t){ .id = 'p' };
-    if (id_button()) k[n++] = (ls_sq_key_t){ "IDENTIFY", TUI_GREEN, s_id == ID_RUN, 'i', s_id == ID_RUN ? "listening" : "the mark" };
-    else k[n++] = (ls_sq_key_t){ .id = 'h' };
-    k[n++] = (ls_sq_key_t){ .id = 'y' };
-    ls_sq_falls_draw(&s_falls, sf, a, k, n, sq_dial(), sq_step());
+    const ls_wf_src_t src=ls_wf_source_get();
+    if (src==LS_WF_SRC_FM) ls_rf_receiver(&tray,true);
+    else if (src==LS_WF_SRC_P25) {
+        char value[12];
+        ls_rf_gain(&tray,LS_RSEL_P25);
+        snprintf(value,sizeof(value),"%d%%",audio_volume_get());
+        ls_rf_add(&tray,'V',"VOLUME",value,TUI_GREEN,false,true);
+    } else if (src==LS_WF_SRC_LORA && ls_wf_owns_iq()) ls_rf_gain(&tray,LS_RSEL_WATERFALL);
+    ls_rf_add(&tray,'A',"RADIO",radio_name(),TUI_CYAN,false,false);
+    if (src!=LS_WF_SRC_FM) {
+        if (ls_wf_preset_count(src)) ls_rf_add(&tray,'N',"BAND",band_value(src,8),TUI_CYAN,false,false);
+        ls_rf_add(&tray,'E',"MODE",mode_face(),TUI_CYAN,false,false);
+    } else ls_rf_add(&tray,'W',"SWEEP",FM.mode==FM_MODE_SCAN?"stop":"start",TUI_GREEN,FM.mode==FM_MODE_SCAN,false);
+    ls_rf_add(&tray,'S',"SAVE","FREQS",TUI_YELLOW,false,false);
+    if (id_button()) ls_rf_add(&tray,'I',"IDENTIFY","mark",TUI_GREEN,false,false);
+    ls_rf_add(&tray,'O',"OPTIONS","FALLS",TUI_WHITE,false,false);
+    ls_rf_display(&tray);
+}
+
+static void falls_adjust(char id,int dir)
+{
+    switch (id) {
+    case 'A': open_radio_picker(); break;
+    case 'N': open_preset_picker(); break;
+    case 'E': open_mode_picker(); break;
+    case 'D': tune_fm(); break;
+    case 'S': keep_marker(); break;
+    case 'I': identify(); break;
+    case 'O': ls_opt_open(falls_options()); break;
+    case 'W': ls_wf_fm_sweep(FM.mode!=FM_MODE_SCAN); break;
+    default: ls_rf_adjust(id,dir); break;
+    }
 }
 
 /* The picture under the finger: the dial, a LoRa sweep's own band, or with no
    dial the next band; a data view goes to the next satellite. */
 static bool swipe(int dx, int dy, int col, int row)
 {
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+    if(wide_active)return true;
+#endif
+
     if (!ls_tui_is_square() || !dx) return false;
     (void)dy;
     if (s_data >= 0) return key(LS_TK_CHAR, dx < 0 ? 'j' : 'k');
     if (!tui_rect_contains(s_falls.plot, col, row)) return false;
-    if (sq_dial()) return sq_tune(ls_sq_falls_drag(&s_falls, sq_dial(), dx, sq_step()));
-    return sq_band_step(dx < 0 ? 1 : -1);
+    return true;
 }
 
 static void draw_inner(tui_surface *sf, tui_rect area)
@@ -852,9 +930,11 @@ static void draw_inner(tui_surface *sf, tui_rect area)
     } else
 #endif
     {
-    int want = ls_btn_raised_height(area, bar_count());
+    int want = ls_tui_is_square() ? ls_btn_raised_height(area, bar_count()) : ls_btn_raised_height_shown(area, bar_count());
     if (want > 4 && !ls_tui_compact()) want = ls_tui_is_wide() && ls_tui_keyboard_mode() ? 3 : 4;
-    draw_buttons(sf, tui_rect_make(area.x, area.y, area.w, want));
+    if (want==4 && !ls_tui_is_square() && !ls_tui_compact() && bar_count()*14>area.w) want=8;
+    tui_rect keys=tui_rect_make(area.x,area.y,area.w,want);
+    draw_buttons(sf,keys);
     body = tui_rect_make(area.x, area.y + want, area.w, area.h - want);
     }
 
@@ -888,9 +968,26 @@ static void draw_inner(tui_surface *sf, tui_rect area)
     const char *why = ls_wf_idle_reason();
     if (ls_wf_source_get() == LS_WF_SRC_P25 && in_use() == LS_RSEL_LORA &&
         !P25.lr_iq_active) {
+        if (!ls_tui_is_square() && !ls_tui_compact()) {
+            body = ls_wf_draw_falls(sf, body, NULL);
+            s_wf_on = true;
+        }
         ls_panel_notice(sf, body, "P25 / LR2021",
                         "LR IQ acquiring", LS_TEXT(t_scr_falls_waiting_for_the_iq, "waiting for the IQ stream"));
         id_draw(sf, body);
+        return;
+    }
+    if (ls_wf_source_idle() == LS_WF_IDLE_CHIP_FAILED) {
+        const int w = body.w < 36 ? body.w : 36;
+        const int h = body.h < 10 ? body.h : 10;
+        tui_rect panel = tui_rect_make(body.x + (body.w - w) / 2, body.y + (body.h - h) / 2, w, h);
+        tui_rect button = tui_rect_make(panel.x, panel.y + h - 4, w, 4);
+        panel.h -= 4;
+        ls_panel_notice(sf, panel, "LR2021", ls_wf_source_idle_reason(), NULL);
+        const ls_btn_t retry = { "RETRY", "on-chip FFT", 0, true, false };
+        ls_btn_bar_radio(sf, button, &retry, 1, 0, 1,
+                         LS_BTN_RADIO_RAISED, 0, NULL);
+        s_retry_visible = true;
         return;
     }
     /* Keep HOLD reachable while the shared display is paused. */
@@ -899,12 +996,25 @@ static void draw_inner(tui_surface *sf, tui_rect area)
          status_kind == LS_WF_IDLE_STARTING) && !ls_wf_cfg()->paused) {
         const char *progress = ls_wf_source_progress();
         const char *status = status_kind == LS_WF_IDLE_NONE ? not_started() : ls_wf_source_idle_reason();
+        bool missing = false;
+        if (status_kind == LS_WF_IDLE_NONE && !ls_tui_is_square()) {
+            ls_rsel_hw_t hw;
+            ls_rsel_hw(&hw);
+            missing = !hw.present[LS_RSEL_SDR_RTL] && !hw.present[LS_RSEL_SDR_HACKRF] &&
+                      !hw.present[LS_RSEL_LORA] && !ls_wf_source_w16();
+            if (missing) status = "No receiver detected";
+        }
         if (ls_tui_is_square()) {
             sq_idle(sf, body, progress ? progress : status ? status : why ? why : "waiting");
             id_draw(sf, body);
             return;
         }
+        if (!ls_tui_compact()) {
+            body = ls_wf_draw_falls(sf, body, NULL);
+            s_wf_on = true;
+        }
         ls_panel_notice(sf, body, "WATERFALL", progress ? progress : status ? status : why,
+                        missing ? "Plug in an SDR or tap RADIO" :
                         ls_wf_source_idle() == LS_WF_IDLE_NONE ? "Tap RADIO to start it or another" :
                         ls_wf_source_idle() == LS_WF_IDLE_BUSY ? "Stop owner or change RADIO" :
                         ls_wf_source_idle() == LS_WF_IDLE_FAILED ? "Choose another RADIO or retry" :
@@ -913,16 +1023,65 @@ static void draw_inner(tui_surface *sf, tui_rect area)
         return;
     }
 
-    if (ls_tui_is_square()) sq_falls(sf, body);
-    else ls_wf_draw(sf, body);
+    const uint32_t dial = sq_dial();
+    if (!ls_tui_compact()) ls_wf_scope(dial, dial ? sq_step() : 1250, tray.boundary);
+    const ls_wf_src_t source = ls_wf_source_get();
+    const ls_wf_header_t header = {
+        .dial_hz = dial, .mode = mode_face(), .level_pct = -1,
+        .dial_hit = source == LS_WF_SRC_FM || source == LS_WF_SRC_P25 ? &s_frequency : NULL,
+    };
+    if (ls_tui_is_square()) {
+        body.h-=LS_SQ_KEY_H;
+        s_falls.plot = ls_wf_draw_live(sf, body, &header, true);
+        ls_sq_scope_keys(&s_falls,sf,tui_rect_make(body.x,body.y+body.h,body.w,LS_SQ_KEY_H),NULL,0);
+    }
+    else if (ls_tui_compact()) ls_wf_draw_header(sf, body, &header);
+    else s_falls.plot = ls_wf_draw_falls_header(sf, body, &header);
+    if (!ls_tui_compact() && s_falls.plot.h >= 4)
+        draw_confirm(sf, body, s_falls.plot.y);
+    s_wf_on = true;
     id_draw(sf, body);
 }
 
 static void draw(tui_surface *sf, tui_rect area)
 {
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+#if defined(LSSIM_AIR)
+    if(!wide_active && getenv("LSSIM_C6_WIDE"))wide_choose(1);
+#endif
+    if(wide_active){wide_draw(sf,area);return;}
+#endif
+
+    s_retry_visible = false;
     s_radio_key.h = s_bands.h = 0;
-    if (ls_tui_is_square() && s_data >= 0) s_falls.bar.h = s_falls.plot.h = 0;
-    draw_inner(sf, area);
+    s_wf_on = false;
+    /* The previous plot still anchors an in-progress drag in sq_falls(). */
+    s_falls.bar.h = 0;
+    confirm.h = s_frequency.h = 0;
+    int split=ls_wf_cfg()->split_pct;
+    int limit=ls_tui_is_square() ? (split>25 ? 4 : 8) : ls_tui_is_wide() ? (split>50 ? 4 : 8)
+              : split<=25 ? 24 : split<=50 ? 20 : 12;
+    if (ls_wf_source_get()!=LS_WF_SRC_FM && limit>16)
+        limit = id_button() && ls_wf_preset_count(ls_wf_source_get()) && sdr_view() ? 20 : 16;
+    ls_rf_begin(&tray,area,s_data<0,limit);
+    tui_rect face=area;
+    tui_rect hole;
+    if (tray.enabled && ls_tui_cutout(&hole) && !ls_tui_is_wide() && hole.y+hole.h>face.y) {
+        face.h-=hole.y+hole.h-face.y;
+        face.y=hole.y+hole.h;
+    }
+    if (tray.enabled) face.h--;
+    draw_inner(sf, face);
+    if (tray.enabled) {
+        if (tray.depth) falls_tray();
+        ls_rf_draw(&tray,sf,area,falls_adjust);
+        if (!ls_tui_is_square() && (!tray.open || tray.moving) && s_wf_on && !ls_picker_active()) {
+            const char *note = ls_rf_note();
+            if (note && (int)strlen(note) + 8 < area.w / 2)
+                tui_put_str(sf,area,area.x+area.w-1-(int)strlen(note),tray.top,note,TUI_ATTR(TUI_CYAN,TUI_BLACK));
+        }
+    }
+    if (!s_wf_on) s_falls.plot.h = 0;
     if (ls_tui_is_square() && s_flash[0] && s_flash_ttl > 0) {
         char t[72];
         snprintf(t, sizeof(t), " %s ", s_flash);
@@ -935,9 +1094,19 @@ static void draw(tui_surface *sf, tui_rect area)
 
 static bool key(ls_tk_t k, char ch)
 {
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+    if(wide_active)return wide_key(k,ch);
+#endif
+
+    if (ls_rf_key(&tray,k,ch,falls_adjust)) return true;
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK) && ls_df_key(k, ch)) return true;
 #endif
+    if (s_retry_visible && k == LS_TK_ENTER) {
+        if (ls_wf_source_start(LS_WF_SRC_LORA)) s_retry_visible = false;
+        else open_radio_picker();
+        return true;
+    }
     if(s_data>=0 && data_sources[s_data].field==LS_FIELD_NONE && k==LS_TK_CHAR &&
        (ch=='j' || ch=='J' || ch=='k' || ch=='K')) {
         int n=s_gps.sat_count;
@@ -947,8 +1116,7 @@ static bool key(ls_tk_t k, char ch)
     }
     if (k == LS_TK_CHAR && s_data < 0 && (ch == 'i' || ch == 'I')) { identify(); return true; }
     if (k == LS_TK_CHAR && s_data < 0 && (ch == 'x' || ch == 'X')) { keep_marker(); return true; }
-    if (k == LS_TK_ESC && (s_id == ID_DONE || s_id == ID_FAIL)) { s_id = ID_IDLE; return true; }
-    if (k == LS_TK_CHAR && sdr_view() && (ch == 'e' || ch == 'E')) { open_mode_picker(); return true; }
+    if (k == LS_TK_CHAR && s_data < 0 && (ch == 'e' || ch == 'E')) { open_mode_picker(); return true; }
     if (k == LS_TK_CHAR && s_data<0 && ls_wf_source_get() == LS_WF_SRC_FM) {
         if (ch == 'w' || ch == 'W') {
             ls_wf_fm_sweep(FM.mode != FM_MODE_SCAN);
@@ -976,16 +1144,32 @@ static bool key(ls_tk_t k, char ch)
         open_preset_picker();
         return true;
     }
-    return s_data<0 && ls_wf_key(k, ch);
+    if (k == LS_TK_CHAR && (ch == 'u' || ch == 'U')) ch = 'i';
+    return s_data < 0 && ls_wf_key(k, ch);
 }
 
 static bool touch(int col, int row)
 {
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+    if(wide_active)return wide_touch(col,row);
+#endif
+
+    if (row<tray.top && tui_rect_contains(confirm,col,row)) return ls_wf_key(LS_TK_CHAR,'y');
+    if (ls_rf_touch(&tray,col,row,falls_adjust)) return true;
+    if (tui_rect_contains(confirm,col,row)) return ls_wf_key(LS_TK_CHAR,'y');
+    if (tui_rect_contains(s_frequency, col, row)) {
+        if (ls_wf_source_get() == LS_WF_SRC_P25) {
+            const ls_quick_t tune = {.kind = LS_QUICK_ACTION, .action = "p25.tune"};
+            ls_quick_fire(&tune, ls_quick_grant_builtin());
+        } else tune_fm();
+        return true;
+    }
+    if (s_retry_visible && ls_btn_hit_slot(col, row, 1) == 0) return key(LS_TK_ENTER, 0);
     if ((s_id == ID_DONE || s_id == ID_FAIL) && s_id_card.h > 0 && tui_rect_contains(s_id_card, col, row)) { s_id = ID_IDLE; return true; }
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK)) {
         if (ls_df_touch(col, row)) return true;
-        return s_data < 0 && ls_wf_touch(col, row);
+        return s_wf_on && ls_wf_touch(col, row);
     }
 #endif
     if (s_radio_key.h > 0 && tui_rect_contains(s_radio_key, col, row)) { open_radio_picker(); return true; }
@@ -1006,8 +1190,9 @@ static bool touch(int col, int row)
             return key(LS_TK_CHAR, "rkj"[i]);
         return key(LS_TK_CHAR, "rnetw"[i]);
     }
+    if (s_data < 0 && i == button_count()+1) { ls_opt_open(ls_wf_options()); return true; }
     if (i >= 0 && i == button_count()) { ls_opt_open(falls_options()); return true; }
-    return s_data<0 && ls_wf_touch(col, row);
+    return s_wf_on && ls_wf_touch(col, row);
 }
 
 const ls_tui_screen_t ls_scr_falls = {

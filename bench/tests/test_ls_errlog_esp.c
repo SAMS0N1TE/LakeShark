@@ -80,7 +80,7 @@ static esp_reset_reason_t s_reason = ESP_RST_POWERON;
 esp_reset_reason_t ls_reset_reason(void) { return s_reason; }
 void esp_restart(void) {}
 
-static const esp_app_desc_t s_desc = { .version = "2.8.2-bench" };
+static esp_app_desc_t s_desc = { .version = "2.8.2-bench" };
 const esp_app_desc_t *esp_app_get_description(void) { return &s_desc; }
 
 static bool s_dump;
@@ -329,4 +329,40 @@ LS_CASE(a_record_from_a_build_with_another_layout_reads_as_unreadable)
     k->len -= 8;                              /* an older, smaller record */
     ls_errlog_rec_t r;
     LS_CHECK(!ls_errlog_get(0, &r));
+}
+
+static uint32_t offered;
+static uint32_t hub_rep_seq(void) { return offered; }
+static void hub_rep_seq_set(uint32_t v) { offered = v; }
+#include "../../main/ls_report_offer.h"
+
+LS_CASE(offers_belong_to_the_start_that_wrote_the_record)
+{
+    nvs_wipe();
+    offered = 0;
+    boot(ESP_RST_BROWNOUT, false, "");
+    LS_EQ_STR(ls_errlog_boot_fault(), "brownout");
+    LS_CHECK(ls_report_offer_pending());
+    strcpy(s_desc.version, "next");
+    LS_CHECK(!ls_errlog_current(ls_errlog_newest()));
+    boot(ESP_RST_SW, false, "");
+    LS_CHECK(!ls_errlog_boot_fault() && !ls_report_offer_pending());
+    LS_EQ_INT(offered, 1);
+    LS_EQ_INT(ls_errlog_count(), 1);
+    boot(ESP_RST_PANIC, true, "");
+    LS_EQ_STR(ls_errlog_boot_fault(), "panic");
+    LS_CHECK(ls_report_offer_pending());
+    ls_report_offer_done();  /* NOT NOW */
+    LS_CHECK(!ls_report_offer_pending());
+    boot(ESP_RST_PWR_GLITCH, false, "");
+    LS_EQ_STR(ls_errlog_boot_fault(), "power glitch");
+    LS_CHECK(ls_report_offer_pending());
+    ls_report_offer_done();  /* SEND acknowledges locally before any network call */
+    LS_CHECK(!ls_report_offer_pending());
+    boot(ESP_RST_SW, true, "panic");
+    LS_CHECK(ls_report_offer_pending());
+    boot(ESP_RST_POWERON, false, "");
+    LS_CHECK(!ls_report_offer_pending());
+    LS_EQ_INT(offered, 4);
+    strcpy(s_desc.version, "2.8.2-bench");
 }

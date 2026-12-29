@@ -153,6 +153,7 @@ LS_CASE(rds_corrects_single_and_double_burst_errors)
 /* ---- multiplex synthesis ------------------------------------------------ */
 
 typedef struct {
+    double rate;
     double t;            /* seconds */
     double pilot_hz;
     double pilot_ph0;
@@ -188,7 +189,7 @@ static double mpx_next(mpx_gen_t *g)
         const double shape = sin(2.0 * PI_F * frac) * g->sym;
         v += g->rds_amp * shape * sin(3.0 * phi + g->rds_ph0);
     }
-    g->t += 1.0 / WFM_MPX_RATE;
+    g->t += 1.0 / (g->rate ? g->rate : WFM_MPX_RATE);
     return v;
 }
 
@@ -374,6 +375,7 @@ LS_CASE(wfm_rds_decodes_from_fm_modulated_iq)
         }
         const int nd = fm_demod_disc(&dsp, iq, 8192, s_disc, 4096);
         wfm_mpx_process(&s_mpx, s_disc, nd, s_l, NULL, WFM_MPX_OUT);
+        LS_CHECK(!fm_wfm_squelch(&dsp, 100, WFM_MPX_OUT));
     }
     const rds_info_t *in = &s_mpx.rds.info;
     LS_CHECK(s_mpx.stereo);
@@ -478,4 +480,140 @@ LS_CASE(wfm_noise_falls_as_a_station_rises_out_of_it)
     }
     /* A strong station on a dongle turned right down still reads quiet. */
     LS_CHECK(wfm_noise_reading(30.0, false, 3.0, 23) < FM_WFM_CARRIER_NOISE);
+}
+
+/* The LR driver emits signed bytes. The same quantisation and carrier
+   power here isolate the pair rate and resampler from antenna effects. */
+LS_CASE(wfm_rate_comparison)
+{
+    static fm_dsp_t dsp;
+    for (int path = 0; path < 3; ++path) for (int db = 24; db >= 6; db -= 6) {
+        const bool lr = path != 0, filtered = path == 2;
+        int rate = lr ? 250000 : 256000;
+        grp_t groups[32];
+        uint8_t bits[4096];
+        const char *ps = "TEST 250";
+        int ng = build_groups(groups, 32, 0x4567, 6, ps, "WEATHER AT NOON");
+        int nb = group_bits(groups, ng, 1, bits, sizeof(bits));
+        mpx_gen_t g = { .rate=rate, .pilot_hz=19001, .pilot_amp=.09,
+            .l_amp=.46, .l_hz=973, .r_amp=.27, .r_hz=1751, .bits=bits,
+            .nbits=nb, .last_bit_index=-1, .bit0=.38, .rds_ph0=.3, .rds_amp=.04 };
+        wfm_mpx_init(&s_mpx);
+        wfm_mpx_set_mono(&s_mpx, lr);
+        fm_dsp_init(&dsp);
+        ls_rng_t rng; ls_rng_seed(&rng, 74);
+        double ph = 0, sigma = 48 / sqrt(2 * pow(10, db / 10.0));
+        /* A separate sensitivity check with a nominal +/-96 kHz low
+           pass. This windowed sinc is a model, not the chip response.
+           Put both the carrier and the noise through it before the ADC. */
+        enum { TAPS = 49 };
+        double taps[TAPS], hist[2][TAPS] = {0}, sum = 0;
+        int pos = 0;
+        for (int k = 0; k < TAPS; ++k) {
+            double x = PI_F * (k - TAPS/2);
+            double bw = 192000.0 / rate;
+            taps[k] = (x ? sin(x*bw)/x : bw) * (.54 - .46*cos(2*PI_F*k/(TAPS-1)));
+            sum += taps[k];
+        }
+        for (int k = 0; k < TAPS; ++k) taps[k] /= sum;
+        int out = 0;
+        for (int start = 0; start < rate * 4; ) {
+            uint8_t iq[1024];
+            int n = rate * 4 - start;
+            if (n > 509) n = 509;
+            for (int i = 0; i < n; ++i) {
+                ph += 2 * PI_F * (75000 * mpx_next(&g) + 1500) / rate;
+                for (int j = 0; j < 2; ++j) {
+                    double v = 48 * (j ? sin(ph) : cos(ph)) + sigma * gauss(&rng);
+                    if (filtered) {
+                        hist[j][pos] = v;
+                        v = 0;
+                        for (int k = 0; k < TAPS; ++k)
+                            v += taps[k] * hist[j][(pos + TAPS - k) % TAPS];
+                    }
+                    v += 128;
+                    iq[2*i+j] = (uint8_t)lrint(fmax(0, fmin(255, v)));
+                }
+                pos = (pos + 1) % TAPS;
+            }
+            int nd = fm_demod_disc(&dsp, iq, n*2, s_disc, 512);
+            out += lr ? wfm_mpx_250(&s_mpx, s_disc, nd, s_l, NULL, 40)
+                      : wfm_mpx_process(&s_mpx, s_disc, nd, s_l, NULL, 40);
+            start += n;
+        }
+        const rds_info_t *r = &s_mpx.rds.info;
+        printf("%d pairs/s %s %d dB: pilot %d groups %u fixed %u bad %u PS %d RT %d\n",
+            rate, filtered ? "192k model" : "flat", db, s_mpx.pilot,
+            (unsigned)r->groups, (unsigned)r->blocks_fixed,
+            (unsigned)r->blocks_bad, !strcmp(r->ps, ps), !strcmp(r->rt, "WEATHER AT NOON"));
+        LS_EQ_INT(out, 64000);
+        LS_CHECK(!lr || !s_mpx.stereo);
+        if (db >= 12) {
+            LS_CHECK(s_mpx.pilot);
+            LS_EQ_STR(r->ps, ps);
+            LS_EQ_STR(r->rt, "WEATHER AT NOON");
+            LS_EQ_INT(r->pty, 6);
+        }
+    }
+}
+
+LS_CASE(deemphasis_poles_and_retune)
+{
+    for (int eu = 0; eu < 2; ++eu) {
+        wfm_mpx_init(&s_mpx);
+        wfm_mpx_deemphasis(&s_mpx, eu);
+        LS_CHECK(fabs((1 - s_mpx.de_a) - exp(-62.5 / (eu ? 50 : 75))) < 1e-6);
+        wfm_mpx_250(&s_mpx, s_disc, 37, s_l, NULL, 12);
+        wfm_mpx_reset(&s_mpx);
+        LS_EQ_INT(s_mpx.phase125, 0);
+        LS_CHECK(!s_mpx.pilot && !s_mpx.rds.info.synced);
+    }
+}
+
+LS_CASE(wfm_speaker_follows_the_envelope_at_all_input_levels)
+{
+    const double levels[] = {40, 3, 60, 110};
+    static fm_dsp_t d;
+    for (int i = 0; i < 4; ++i) {
+        fm_dsp_init(&d);
+        const float hiss = wfm_noise_reading(NO_CARRIER, false, levels[i], 13 + i);
+        const float station = wfm_noise_reading(12, false, levels[i], 23 + i);
+        d.demod_noise = hiss;
+        LS_CHECK(fm_wfm_squelch(&d, 0, 512));
+        for (int j = 0; j < 12; ++j) LS_CHECK(!fm_wfm_squelch(&d, 1, 512));
+        d.demod_noise = station;
+        for (int j = 0; j < 5; ++j) fm_wfm_squelch(&d, 20, 512);
+        LS_CHECK(fm_wfm_squelch(&d, 20, 512));
+        for (int j = 0; j < 12; ++j) {
+            d.demod_noise = j % 3 ? hiss : station;
+            LS_CHECK(fm_wfm_squelch(&d, 20, 512));
+        }
+        for (int j = 0; j < 8; ++j) fm_wfm_squelch(&d, 20, 512);
+        LS_CHECK(!fm_wfm_squelch(&d, 20, 512));
+        LS_CHECK(fm_wfm_squelch(&d, 0, 512));
+        d.demod_noise = 0;
+        LS_CHECK(!fm_wfm_squelch(&d, 100, 512));
+    }
+}
+
+LS_CASE(wfm_mono_fallback_still_measures_the_envelope)
+{
+    static fm_dsp_t d;
+    static uint8_t iq[16384];
+    int16_t audio[600];
+    fm_dsp_init(&d);
+    ls_rng_t rng; ls_rng_seed(&rng, 73);
+    for (unsigned i = 0; i < sizeof(iq); ++i)
+        iq[i] = (uint8_t)(127 + 20 * gauss(&rng));
+    LS_EQ_INT(512, fm_demod_wide(&d, iq, sizeof(iq), audio, 600));
+    LS_CHECK(d.demod_noise > 0.85f);
+    for (unsigned i = 0; i < sizeof(iq); i += 2) {
+        iq[i] = (uint8_t)(127 + 35 * cos(i * 0.25));
+        iq[i + 1] = (uint8_t)(127 + 35 * sin(i * 0.25));
+    }
+    LS_EQ_INT(512, fm_demod_wide(&d, iq, sizeof(iq), audio, 600));
+    LS_CHECK(d.demod_noise < 0.01f);
+    memset(iq, 128, sizeof(iq));
+    fm_demod_wide(&d, iq, sizeof(iq), audio, 600);
+    LS_CHECK(d.demod_noise > 0.85f);
 }

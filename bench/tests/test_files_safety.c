@@ -42,6 +42,7 @@ static char keyboard_initial[768];
 static const char *text_data;
 static size_t text_data_len;
 static void (*picker_parent)(void);
+static void (*picker_sort_step)(int, int);
 static ls_picker_done_t picker_done;
 
 DIR *opendir(const char *path) { static DIR d; d.cursor = 0; return &d; }
@@ -114,9 +115,19 @@ void ls_keyboard_open(const char *t, const char *s, int n, ls_keyboard_done_t cb
     keyboard_limit = n; snprintf(keyboard_initial, sizeof(keyboard_initial), "%.*s", n, s);
 }
 void ls_picker_back(void (*cb)(void)) { picker_parent = cb; }
-void ls_picker_stepper(int i, void (*cb)(int, int)) {}
+void ls_picker_options(int depth, bool settings) { (void)depth; (void)settings; }
+void ls_picker_stepper_words(int i, void (*cb)(int, int))
+{
+    if (i == 0) picker_sort_step = cb;
+}
 void ls_picker_set_detail(int i, const char *d) {}
-void ls_picker_open(const char *t, ls_picker_done_t cb) { picker_cursor = 0; picker_count = 0; picker_done = cb; }
+void ls_picker_open(const char *t, ls_picker_done_t cb)
+{
+    picker_cursor = 0;
+    picker_count = 0;
+    picker_done = cb;
+    picker_sort_step = NULL;
+}
 bool ls_picker_add(const char *l, const char *d) { picker_count++; return true; }
 void ls_picker_select(int i) { picker_cursor = i; }
 void subghz_file_begin(subghz_file_t *f) { memset(f, 0, sizeof(*f)); }
@@ -393,7 +404,9 @@ LS_CASE(case_rename_and_depth_limit) {
 }
 LS_CASE(options_child_back_and_steppers) {
     reset(); more_open(); LS_EQ_INT(s_menu_n, 9); LS_EQ_INT(s_menu[8], 'L');
-    option_step(0, 1); LS_EQ_INT(s_sort, SORT_OLDEST);
+    LS_CHECK(picker_sort_step);
+    picker_sort_step(0, 1);
+    LS_EQ_INT(s_sort, SORT_OLDEST);
     more_done(5); LS_CHECK(picker_parent == more_open); picker_parent();
     LS_EQ_INT(s_menu_n, 9); LS_EQ_INT(s_menu[8], 'L');
 }

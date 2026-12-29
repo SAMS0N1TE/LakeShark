@@ -4,6 +4,9 @@
 CONFIG_LS_BOARD_M5_COREP4X=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+# Only a rollback-capable bootloader can put a new app on trial.
+# App-only installs on older bootloaders still boot without a trial.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="boards/partitions_16m_corep4x.csv"
 
@@ -24,6 +27,7 @@ CONFIG_LS_NANO_RAM_BUDGET=y
 # The optional ESP32-C6 add-on on SDIO slot 1, 4 bit (the vendor's pin map).
 # GPIO42 is its reset. Without the add-on the board runs with no Wi-Fi.
 CONFIG_LS_C6_LINK=y
+CONFIG_LS_C6_SDR=y
 CONFIG_LS_BLE_HEAD=y
 # CONFIG_SLAVE_IDF_TARGET_ESP32C5 is not set
 CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
@@ -39,6 +43,8 @@ CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D1_4BIT_BUS_SLOT_1=46
 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1=47
 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=48
 CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=42
+# Board startup handles the supply. Hosted must try SDIO before pulsing it.
+CONFIG_ESP_HOSTED_SLAVE_RESET_ONLY_IF_NECESSARY=y
 # A C6 that does not answer must not take the board down with it.
 # CONFIG_ESP_HOSTED_HOST_RESTART_NO_COMMUNICATION_WITH_SLAVE is not set
 

@@ -1,6 +1,6 @@
 import os, pathlib, re, shutil, subprocess, time
 root=pathlib.Path(__file__).resolve().parents[2]
-out=root/'bench/out/cell'
+out=root/os.environ.get('LS_CELL_OUT','bench/out/cell')
 out.mkdir(parents=True,exist_ok=True)
 build=root/os.environ.get('LS_CELL_BUILD','bench/build')
 ninja=(build/'build.ninja').read_text()
@@ -16,9 +16,13 @@ args=[]
 for name in ['DEFINES','INCLUDES','FLAGS']:
     line=re.search(r'^  '+name+r' = (.*)$',block,re.M).group(1)
     args+=line.replace('\\"','"').split()
-args+=['-I'+str(root/'components/lakeshark/apps/cell')]
+args+=['-I'+str(root/'components/lakeshark/apps/cell'),'-I'+str(root/'components/apps/tui')]
 source=(root/'bench/tools/lssim.c').read_text()
-source=source.replace('static const ls_app_t APPS[] = {','extern const ls_tui_screen_t ls_scr_cell;\nstatic const ls_app_t APPS[] = {\n {"cell","CELL WATCH","cell survey",LS_ICON_TOWER,TUI_CYAN,LS_APP_MAIN,&ls_scr_cell,NULL,&ls_doc_cell},')
+source=source.replace('static const ls_app_t APPS[] = {','extern const ls_tui_screen_t ls_scr_cell;\nstatic const ls_app_t APPS[] = {')
+# The router reserves screen zero for Home, including when testing edge Back.
+source=source.replace('LS_APP_MAIN, &ls_scr_home, NULL, &ls_doc_home },',
+                      'LS_APP_MAIN, &ls_scr_home, NULL, &ls_doc_home },\n'
+                      ' {"cell","CELL WATCH","cell survey",LS_ICON_TOWER,TUI_CYAN,LS_APP_MAIN,&ls_scr_cell,NULL,&ls_doc_cell},',1)
 source=source.replace('ls_tui_set_font_index(ls_tui_font_for_view(font, APPS[idx].screen->name, false));','ls_tui_set_font_index(getenv("CELL_HIGH")?font:ls_tui_font_for_view(font, APPS[idx].screen->name, false));')
 source=source.replace('int rc = ls_app_register(&APPS[i]);','if(getenv("CELL_HIGH") && strcmp(APPS[i].id,"cell"))continue; int rc = ls_app_register(&APPS[i]);')
 source=source.replace('void lssim_set_empty(bool on);','ls_scr_cell.enter();\n    void lssim_set_empty(bool on);')
@@ -153,9 +157,11 @@ bool cell_monitor_set_gain(int t){if(!cell_gain_valid(t))return false;survey.gai
 bool cell_monitor_clear_ppm(void){survey.ppm_known=false;return true;}
 bool cell_monitor_request(int j,unsigned b,bool m){survey.band=b;survey.manual_site=m;survey.busy=j!=CELL_LOAD;survey.lte=j==CELL_LTE || j==CELL_LTE_ALL;survey.learning=j==CELL_LEARN;return true;}
 void cell_monitor_stop(void){survey.busy=false;}
+bool cell_monitor_receiver_closing(void){return false;}
+const void *cell_monitor_gain_owner(void){static const char owner;return &owner;}
 /* CELL_LR: the search is on the LR2021, its levels in dBm. */
 int cell_monitor_receiver(void){return getenv("CELL_LR")?CELL_RX_LR:CELL_RX_RTL;}
-unsigned cell_monitor_bands(void){return getenv("CELL_LR")?cell_band_total:cell_band_count;}
+unsigned cell_monitor_reach(void){return getenv("CELL_LR")?CELL_REACH_LR:CELL_REACH_RTL;}
 void cell_lr_front(bool on){(void)on;}
 void cell_monitor_wait_stopped(void){cell_monitor_stop();}
 void cell_monitor_get(cell_status_t *s){*s=survey;s->lte_count=cell_count;if(survey.lte && getenv("CELL_LR")){s->lr=true;s->ppm_applied=false;s->ppm_value=0;}}
@@ -179,11 +185,16 @@ static void hear(uint32_t hz,int pci,float level,int rb,int ports,uint32_t eci,u
 }
 static void preview_state(void)
 {
-    const char *is=getenv("CELL_STATE");const uint32_t whole=(1u<<cell_band_count)-1;
+    /* CELL_REGION=N: a profile other than the one the cells speak for. */
+    if(getenv("CELL_REGION"))cell_store_set_region((unsigned)atoi(getenv("CELL_REGION")));
+    cell_store_region_refresh();
+    uint8_t row[32];const unsigned rows=cell_region_walk(cell_region(),cell_monitor_reach(),row);
+    const char *is=getenv("CELL_STATE");const uint32_t whole=cell_rows_mask(row,rows);
+    survey.band_plan=whole;
     if(is){survey.lte=true;survey.searched=true;survey.band_done=whole;survey.tunes=survey.tune=37;}
     if(is && !strcmp(is,"failed")){survey.band_missed=1u<<8|1u<<7;survey.band_done=whole&~survey.band_missed;}
-    if(is && !strcmp(is,"half")){survey.searched=false;survey.stopped=true;survey.band_done=1|1u<<1|1u<<2|1u<<3;}
-    if(is && !strcmp(is,"run")){survey.searched=false;survey.busy=true;survey.phase=CELL_PH_SYNC;survey.tune=11;survey.band=5;survey.frequency=763000000;survey.band_done=1|1u<<1|1u<<2|1u<<3|1u<<4;}
+    if(is && !strcmp(is,"half")){survey.searched=false;survey.stopped=true;survey.band_done=cell_rows_mask(row,4);}
+    if(is && !strcmp(is,"run")){survey.searched=false;survey.busy=true;survey.phase=CELL_PH_SYNC;survey.tune=11;survey.band=5;survey.frequency=763000000;survey.band_done=cell_rows_mask(row,5);}
 }
 /* CELL_PAST=N: N earlier visits to this place, days apart, the levels as they
  * might have been; CELL_BEARINGS=N: that many bearings taken of one mast. */
@@ -193,7 +204,7 @@ static void past_clock(void){
     extern int64_t preview_past_s;const int n=getenv("CELL_PAST")?atoi(getenv("CELL_PAST")):0;
     for(int v=0;v<n && v<6;v++)preview_past_s+=past_days[v]*86400;
 }
-static void searched(uint8_t by){for(unsigned b=0;b<cell_band_count;b++)cell_store_searched(b,by);}
+static void searched(uint8_t by){uint8_t row[32];cell_store_region_refresh();const unsigned n=cell_region_walk(cell_region(),by==CELL_BY_HACKRF?CELL_REACH_HACKRF:cell_monitor_reach(),row);for(unsigned b=0;b<n;b++)cell_store_searched(row[b],by);}
 static void seed_past(uint8_t by,bool named){
     static const lte_plmn_t VZW[]={{311,480,3,false}},ATT[]={{310,410,3,false},{313,100,3,false}};
     extern int64_t preview_clock_us;
@@ -230,6 +241,41 @@ static void seed_book(const char *how){
         USC[]={{311,580,3,false},{310,260,3,false},{311,588,3,false},{311,589,3,false}},TMO[]={{310,260,3,false}},ODD[]={{310,99,3,false}};
     bool rtl=!strcmp(how,"rtl");uint8_t by=rtl?getenv("CELL_LR")?CELL_BY_LR:CELL_BY_RTL:CELL_BY_HACKRF;
 #define NET(x) rtl?0:x
+    if(!strcmp(how,"followup")){
+        extern int64_t preview_clock_us;
+        const lte_plmn_t test[]={{901,98,2,false}};
+        const char *stage=getenv("CELL_NAMES");
+        survey.c6=stage && !strcmp(stage,"c6");
+        by=survey.c6?CELL_BY_C6:CELL_BY_RTL;
+        hear(2135800000u,73,-102,25,2,711,203,1,test,by);
+        preview_clock_us+=1200*1000000LL;
+        survey.search_at=cell_store_uptime();
+        hear(2123700000u,47,-69,25,2,417,203,1,test,by);
+        hear(2123700000u,47,-69,25,2,0,0,0,NULL,by);
+        survey.lte=true;
+        survey.lte_sure=2;
+        survey.busy=stage && strcmp(stage,"weak");
+        survey.searched=!survey.busy;
+        if(survey.busy){
+            survey.phase=CELL_PH_NAMES;survey.name_at=2;survey.name_total=5;
+            survey.frequency=2123700000u;
+        }else{
+            survey.name_weak=1;survey.name_margin10=-16;
+        }
+        return;
+    }
+    if(!strcmp(how,"c6")){
+        survey.c6=survey.lte=survey.searched=true;
+        survey.search_at=cell_store_uptime();
+        strcpy(survey.message,"C6 looks / simulated");
+        hear(763000000,266,-98,50,2,0,0,0,NULL,CELL_BY_LR);
+        hear(2150000000u,88,-200,50,2,51200771,9011,1,TMO,CELL_BY_C6);
+        hear(1981200000u,112,-200,50,2,0,0,0,NULL,CELL_BY_C6);
+        cell_look_t nr={.count=1};
+        nr.cell[0]=(cell_seen_t){.pci=901,.nr_mib=322,.nr_sfn=726,.nr_scs=30,.level_dbfs=-200,.mib_sure=true};
+        cell_store_look(2593350000u,CELL_BY_C6|CELL_BY_NR,0,&nr);
+        return;
+    }
     past_clock();
     if(strcmp(how,"sites"))seed_past(by,!rtl);
     hear(763000000,266,-98,50,2,NET(17946029),4118,2,ATT,by);
@@ -263,6 +309,9 @@ static void seed_book(const char *how){
         if(getenv("CELL_PAST")){preview_clock_us+=3600*1000000LL;seed_past(CELL_BY_LR,false);}
         for(int old=1;old>=0;old--){for(unsigned i=0;i<sizeof(W)/sizeof(W[0]);i++)if(W[i].old==old)hear(W[i].hz,W[i].pci,W[i].level,W[i].rb,W[i].ports,0,0,0,NULL,CELL_BY_LR);
             if(old)preview_clock_us+=4*3600*1000000LL;}
+        /* CELL_MORE=N: so many of the other bands have a cell as well; 6 is all of them. */
+        static const struct{uint32_t hz;int pci,level,rb;}M[]={{2145000000u,41,-104,100},{722500000,12,-111,25},{1972500000,89,-97,75},{2007500000,57,-109,50},{2355000000u,204,-113,50},{2600000000u,118,-101,100}};
+        for(int i=0;getenv("CELL_MORE") && i<atoi(getenv("CELL_MORE")) && i<6;i++)for(int k=0;k<2;k++)hear(M[i].hz,M[i].pci+k,M[i].level-7*k,M[i].rb,4,0,0,0,NULL,CELL_BY_LR);
         survey.lte=true;survey.search_at=cell_store_uptime();survey.searched=true;by=CELL_BY_LR;
     }
     preview_state();
@@ -310,7 +359,7 @@ else:
     if not gcc:
         raise RuntimeError('Host gcc required when no CMake cache is available')
 objects=[]
-for src in [out/'lssim_cell.c',root/'components/apps/tui/screens/ext/scr_cell.c',root/'components/apps/tui/screens/ext/scr_cell_list.c',root/'components/apps/tui/screens/ext/cell_who.c',root/'components/apps/tui/screens/ext/cell_here.c',root/'components/lakeshark/apps/cell/cell_core.c',
+for src in [out/'lssim_cell.c',root/'components/apps/tui/screens/ext/scr_cell.c',root/'components/apps/tui/screens/ext/scr_cell_list.c',root/'components/apps/tui/screens/ext/cell_who.c',root/'components/apps/tui/screens/ext/cell_here.c',root/'components/apps/tui/screens/ext/cell_paper.c',root/'components/apps/tui/screens/ext/cell_paper_save.c',root/'components/lakeshark/apps/cell/cell_core.c',
             root/'components/lakeshark/apps/cell/cell_book.c',out/'cell_store_host.c',root/'app-sdk/lib/lap_visits.c',root/'app-sdk/lib/lap_cross.c',
             root/'components/lakeshark/apps/cell/lte_sib1.c',root/'components/lakeshark/apps/cell/lte_fft.c',root/'components/lakeshark/apps/cell/lte_code.c',out/'cell_stub.c']:
     obj=out/(src.stem+'.obj')
@@ -339,6 +388,7 @@ libs=[str(build/w) if w.endswith('.a') else w
 # and its link flags: the SDK contract wrappers need lssim's --wrap list
 flags=re.search(r'^\s*LINK_FLAGS = (.*)$',link_block,re.M)
 flags=flags.group(1).split() if flags else []
+flags=['-Wl,-Map='+str(out/'lssim-cell.map') if f.startswith('-Wl,-Map=') else f for f in flags]
 (out/'link.rsp').write_text('\n'.join('"'+x.replace('\\','/')+'"' for x in objects+libs)+'\n-lm\n')
 # from the build directory: its link flags name files relative to it (link.d)
 # Link to a fresh name and swap it in: on Windows the exe a render just ran can

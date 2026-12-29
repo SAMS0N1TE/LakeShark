@@ -8,6 +8,8 @@
 #include "ls_tui.h"
 #include "ls_panel.h"
 #include "ls_pixel_wf.h"
+#include "ls_pull.h"
+#include "ls_slide.h"
 #include "esp_timer.h"
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +17,7 @@
 
 static uint16_t g_fb[568 * 1232];
 static unsigned flushed_rows, flush_calls;
+bool ls_tui_is_square(void) { return false; }
 bool ls_panel_fb(ls_panel_fb_t *out)
 {
     if (!out) return false;
@@ -165,6 +168,109 @@ LS_CASE(left_landscape_ccw_moves_exactly){exact_and_bounded(true, false, LS_PWF_
 LS_CASE(down_portrait_moves_exactly){exact_and_bounded(false, true, LS_PWF_DOWN, 2);}
 LS_CASE(down_landscape_cw_moves_exactly){exact_and_bounded(true, true, LS_PWF_DOWN, 1);}
 LS_CASE(down_landscape_ccw_moves_exactly){exact_and_bounded(true, false, LS_PWF_DOWN, 5);}
+
+static void check_pull_gaps(int width, int height, bool clockwise)
+{
+    ls_tui_set_rotation_cw(clockwise);
+    LS_CHECK(ls_tui_begin(width,height));
+    int cols,rows,cw,ch;
+    ls_tui_geometry(&cols,&rows,&cw,&ch);
+    int ox,oy;
+    ls_tui_inset(&ox,&oy);
+    const tui_rect picture=tui_rect_make(2,3,cols-4,rows-6);
+    const tui_rect pane=tui_rect_make(picture.x,picture.y+picture.h-1,picture.w,1);
+    ls_pwf_t p={0};
+    LS_CHECK(ls_pwf_size(&p,LS_PWF_DOWN,picture.w*cw,picture.h*ch,300));
+    ls_pwf_colours(&p,STOPS,5,0,255);
+    int64_t now=0;
+    for (int i=0;i<4;i++) frame(&p,picture,2,&now);
+    uint16_t *with_hem=snapshot();
+    LS_CHECK(with_hem);
+    if (!with_hem) return;
+
+    for (int finger=1;finger<=3;finger++) {
+        for (int travel=10;travel<=40;travel+=10) {
+            ls_tui_slide_rows(pane,0,pane.x*cw+pane.w*cw*finger/4,travel,travel>10,0,0);
+            frame(&p,picture,2,&now);
+            memcpy(with_hem,g_fb,sizeof(g_fb));
+            ls_tui_present();
+
+            const int base=oy+(pane.y+1)*ch;
+            const int first=ox%cw, end=first+(width-first)/cw*cw;
+            int first_painted=width, last_painted=-1;
+            int painted=0, wrong=0;
+            for (int y=0;y<height;y++) {
+                for (int x=0;x<width;x++) {
+                    const int i=width<height?y*568+x:clockwise?(width-1-x)*568+y:x*568+height-1-y;
+                    if (with_hem[i]==g_fb[i]) continue;
+                    const int gap=(x-first)%cw;
+                    if (x<first || x>=end || gap<LS_HEM_GAP ||
+                        gap>=cw-LS_HEM_GAP || y>=base || y<base-(height*7+30)/60)
+                        wrong++;
+                    if (x<first_painted) first_painted=x;
+                    if (x>last_painted) last_painted=x;
+                    painted++;
+                }
+            }
+            LS_EQ_INT(wrong,0);
+            LS_CHECK(painted>0);
+            LS_EQ_INT(first_painted,first+LS_HEM_GAP);
+            LS_EQ_INT(last_painted,end-LS_HEM_GAP-1);
+            memcpy(with_hem,g_fb,sizeof(g_fb));
+            ls_tui_invalidate();
+            ls_tui_present();
+            LS_CHECK(!memcmp(with_hem,g_fb,sizeof(g_fb)));
+        }
+    }
+    free(with_hem);
+    ls_pwf_free(&p);
+    ls_tui_end();
+    ls_tui_set_rotation_cw(true);
+}
+
+LS_CASE(pull_hem_preserves_gaps_and_restores_the_moving_picture)
+{
+    check_pull_gaps(568,1232,true);
+    check_pull_gaps(1232,568,true);
+    check_pull_gaps(1232,568,false);
+}
+
+static void paint_held_tray(tui_rect pane, uint8_t above)
+{
+    tui_surface *sf=ls_tui_surface();
+    tui_frame_begin(sf);
+    tui_fill(sf,tui_rect_make(pane.x,pane.y+1,pane.w,pane.h-1),' ',
+             TUI_ATTR(TUI_WHITE,TUI_BLUE));
+    tui_fill(sf,tui_rect_make(pane.x+2,pane.y,1,1),' ',TUI_ATTR(TUI_WHITE,above));
+    int cw;
+    ls_tui_geometry(NULL,NULL,&cw,NULL);
+    ls_tui_slide_rows(pane,5,(pane.x+pane.w/2)*cw,40,true,0,0);
+}
+
+LS_CASE(stationary_fractional_tray_preserves_pixels_outside_the_updated_cells)
+{
+    LS_CHECK(ls_tui_begin(568,1232));
+    const tui_rect pane=tui_rect_make(2,25,26,6);
+    paint_held_tray(pane,TUI_RED);
+    ls_tui_present();
+
+    paint_held_tray(pane,TUI_RED);
+    LS_EQ_INT(ls_tui_present(),0);
+    uint32_t flushed;
+    ls_tui_last_traffic(NULL,&flushed);
+    LS_EQ_UINT(flushed,0);
+
+    paint_held_tray(pane,TUI_GREEN);
+    const int repainted=ls_tui_present();
+    LS_CHECK(repainted>=2 && repainted<pane.w);
+    uint16_t *incremental=snapshot();
+    ls_tui_invalidate();
+    paint_held_tray(pane,TUI_GREEN);
+    ls_tui_present();
+    LS_CHECK(incremental && !memcmp(incremental,g_fb,sizeof(g_fb)));
+    free(incremental);
+    ls_tui_end();
+}
 
 LS_CASE(clean_present_preserves_ring_and_overlay_forces_repaint)
 {

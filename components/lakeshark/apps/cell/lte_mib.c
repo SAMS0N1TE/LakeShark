@@ -214,6 +214,22 @@ static bool find(const uint8_t *iq,size_t samples,int pci,int frame_start,
     if(out->frames>=2)return true;
     memset(out,0,sizeof(*out));return false;
 }
+bool lte_mib_once(const uint8_t *iq,size_t samples,int pci,int frame_start,int cfo_hz,
+                  void *memory,lte_mib_result_t *out)
+{
+    if(!out)return false;
+    memset(out,0,sizeof(*out));
+    if(!iq || !memory || pci<0 || pci>503 || frame_start< -968 || (int64_t)frame_start+1644>(int64_t)samples ||
+       cfo_hz<-85000 || cfo_hz>85000)return false;
+    workspace_t *w=memory;memset(w,0,sizeof(*w));initialize(w,pci);
+    extract(w,iq,frame_start,cfo_hz,pci);
+    for(int ports=1;ports<=4;ports*=2) {
+        demodulate(w,ports);
+        for(int q=0;q<4;q++)if(decode(w,q,ports,out))return true;
+    }
+    memset(out,0,sizeof(*out));
+    return false;
+}
 bool lte_mib_find(const uint8_t *iq,size_t samples,int pci,int frame_start,
                   int cfo_hz,void *memory,lte_mib_result_t *out,lte_sync_yield_fn yield,void *arg)
 {

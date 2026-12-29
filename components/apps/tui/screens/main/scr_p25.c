@@ -26,9 +26,11 @@
 
 #include "../../ls_quick.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_key_face.h"
 #include "../../ls_waterfall.h"
 #include "../../ls_wf_source.h"
 #include "../../ls_wf_drag.h"
+#include "../../ls_rf_panel.h"
 #include "../../ls_square_tune.h"
 #include "../../ls_drag_scroll.h"
 #include "scan_channels.h"
@@ -381,8 +383,10 @@ static void draw_signal_history(tui_surface *sf, tui_rect r)
        sits at between calls is no height at all, and the box read as dead. */
     const int h = r.h - 2, x0 = r.x + 6, w = r.w - 8;
     static const char *const AXIS[3] = { "  0", "-30", "-60" };
+    static const char *const SX_AXIS[3] = { "-32", "-80", "-128" };
+    const bool sx = ps_sx_receiver();
     for (int k = 0; k < 3 && h >= 3; k++)
-        tui_put_str(sf, r, r.x + 2, r.y + 1 + k * (h - 1) / 2, AXIS[k], LS_ATTR_DIM);
+        tui_put_str(sf, r, r.x + 2, r.y + 1 + k * (h - 1) / 2, sx ? SX_AXIS[k] : AXIS[k], LS_ATTR_DIM);
     const int n = s_glass.trace_n < w ? s_glass.trace_n : w;
     for (int i = 0; i < w; i++) {
         const int idx = s_glass.trace_n - w + i;
@@ -391,6 +395,7 @@ static void draw_signal_history(tui_surface *sf, tui_rect r)
             v = s_glass.trace[(s_glass.trace_head - s_glass.trace_n + idx + LS_RADIO_TRACE_N) % LS_RADIO_TRACE_N];
         float db = v > 0 ? 20.0f * log10f((float)v / 255.0f) : -99.0f;
         int q = db <= -60.0f ? 0 : (int)((db + 60.0f) / 60.0f * (float)(h * 8));
+        if (sx) q = v * (h * 8) / 255;
         if (q > h * 8) q = h * 8;
         if (i < w - n || !q) {
             tui_put_char(sf, r, x0 + i, r.y + h, LS_TUI_TRACE(1), TUI_ATTR(LS_FAINT_FG, TUI_BLACK));
@@ -778,6 +783,11 @@ static void draw_decode(tui_surface *sf, tui_rect area)
     }
 
     const float signal = level < 0.0f ? 0.0f : level > 1.0f ? 1.0f : level;
+    static bool sx_trace;
+    if (sx_trace != ps_sx_receiver()) {
+        sx_trace = ps_sx_receiver();
+        s_glass.trace_n = s_glass.trace_head = 0;
+    }
     ls_radio_glass_sample(&s_glass, st.receiver_streaming ? signal : 0.0f);
     const int meter_y = dial.y + dial.h - 2;
     const int trace_h = meter_y - below - 1;
@@ -1028,7 +1038,8 @@ static void draw_square(tui_surface *sf, tui_rect a)
 
     /* The calls; before the first one, the level as it moves, so a carrier
        that comes and goes shows before anything decodes. */
-    const int keys_y = a.y + a.h - LS_SQ_KEY_H, tune_y = keys_y - LS_SQ_KEY_H;
+    const bool room = a.h >= 18;
+    const int tune_y = a.y + a.h - (room ? 2*LS_SQ_KEY_H : 0);
     tui_rect list = tui_rect_make(a.x, g.y + 8, a.w, tune_y - g.y - 8);
     s_pick_key = s_call_list = tui_rect_make(0, -1, 0, 0);
     if (gone) {
@@ -1038,7 +1049,7 @@ static void draw_square(tui_surface *sf, tui_rect a)
     }
     if (dmr) {
         dmr_lanes(sf, list);
-        sq_tune_draw(sf, tui_rect_make(a.x, tune_y, a.w, LS_SQ_KEY_H));
+        if (room) sq_tune_draw(sf, tui_rect_make(a.x, tune_y, a.w, LS_SQ_KEY_H));
         return;
     }
     uint16_t live_tg = 0;
@@ -1057,7 +1068,7 @@ static void draw_square(tui_surface *sf, tui_rect a)
     } else if (s_tg_have && s_tg.count) draw_activity(sf, list, sync, now_us, true);
     else draw_signal_history(sf, list);
 
-    sq_tune_draw(sf, tui_rect_make(a.x, tune_y, a.w, LS_SQ_KEY_H));
+    if (room) sq_tune_draw(sf, tui_rect_make(a.x, tune_y, a.w, LS_SQ_KEY_H));
 }
 
 /* A level, since landscape has nowhere else to put one. */
@@ -1086,6 +1097,8 @@ static void draw_iq_gauge(tui_surface *sf, tui_rect r, float level)
     ls_radio_bargraph(sf, r, r.x + 4, r.y, r.w - 9, 1, level, peak);
 }
 
+static EXT_RAM_BSS_ATTR ls_rf_panel_t tray;
+
 static void draw_signal(tui_surface *sf, tui_rect area)
 {
     ls_wf_note_full_view();
@@ -1104,7 +1117,7 @@ static void draw_signal(tui_surface *sf, tui_rect area)
     }
 
     if (P25.lora_rx && !P25.lr_iq_active) {
-        ls_panel_notice(sf, area, "SPECTRUM", "LR IQ acquiring", LS_TEXT(t_scr_p25_waiting_for_the_iq, "waiting for the IQ stream"));
+        ls_panel_notice(sf, area, "SPECTRUM", "SX1262 / C4FM", "No I/Q spectrum on this receiver");
         return;
     }
     const char *why = ls_wf_idle_reason();
@@ -1115,7 +1128,8 @@ static void draw_signal(tui_surface *sf, tui_rect area)
         return;
     }
 
-    if (ls_tui_is_square()) ls_sq_falls_draw(&s_falls, sf, area, NULL, 0, s_tune_freq_hz, 12500);
+    if (tray.enabled) ls_wf_scope(s_tune_freq_hz,12500,tray.boundary);
+    if (ls_tui_is_square()) ls_sq_falls_draw(&s_falls, sf, area, NULL, 0, s_tune_freq_hz, 0);
     else ls_wf_draw(sf, area);
 }
 
@@ -1173,7 +1187,7 @@ static void mark_observation(void)
             "the note was kept, not the location of the transmitter.");
 
     /* Tagged with the radio that heard it: the LR2021's I/Q, or the dongle. */
-    const ls_field_source_t heard_on = P25.lr_iq_active ? LS_FIELD_LORA
+    const ls_field_source_t heard_on = P25.lora_rx ? LS_FIELD_LORA
         : ls_rsel_sdr_held_by("p25") == LS_RSEL_SDR_HACKRF ? LS_FIELD_HACKRF : LS_FIELD_RTL;
     const bool ok = ls_field_mark_radio(title, text, heard_on,
                                         (uint32_t)s_tune_freq_hz,
@@ -1364,7 +1378,7 @@ static void radio_chosen(ls_rsel_radio_t radio)
         held != LS_RSEL_NONE && held != radio) ls_rsel_restart_sdr();
 }
 
-static void open_radio(void) { ls_wf_source_release(); ls_rsel_open(LS_RSEL_P25, radio_chosen); }
+static void open_radio(void) { ls_rsel_open(LS_RSEL_P25, radio_chosen); }
 
 /* SETTINGS and OPTIONS share one tree and the same backend callbacks. */
 static void o_p25_act(const ls_opt_t *o)
@@ -1467,7 +1481,7 @@ static void hunt_tick(void)
 
 static const ls_here_cfg_t HERE = { .kinds = LS_PK_P25, .hue = TUI_GREEN,
                                     .site_label = "HUNT CONTROL", .site = here_site };
-static void here_open(void) { ls_wf_source_release(); ls_here_open(&HERE); }
+static void here_open(void) { ls_here_open(&HERE); }
 
 /* Where GPS has it now: the site, its system and how far, or why not. */
 static void o_geo_show(const ls_opt_t *o, char *out, size_t n)
@@ -1561,7 +1575,7 @@ static const ls_opt_t OPT_P25[] = {
 };
 static const ls_opt_ctx_t CTX_P25 = { .name = "P25", .job = LS_RSEL_P25, .radio = LS_RSEL_NONE,
     .refresh_ms = 250, .covers_screen = true, LS_OPT_ROWS(OPT_P25) };
-static void open_options(void) { ls_wf_source_release(); ls_opt_open(s_dmr ? &CTX_DMR : &CTX_P25); }
+static void open_options(void) { ls_opt_open(s_dmr ? &CTX_DMR : &CTX_P25); }
 
 static const char *s_said;      /* the name last given to the bar, NULL the screen's own */
 static void enter(void)
@@ -1674,7 +1688,7 @@ static bool s_deck_flash_up;
 static int  s_deck_flash_ttl;
 #define P25_FLASH_FRAMES 6
 
-/* RTL gain is in tenths of a dB. LR IQ has no editable gain control. */
+/* The legacy deck uses SDR dB. The tray handles LR IQ steps. */
 static int gain_now(void)
 {
     const char *s = ls_quick_state(&QUICK[2]);
@@ -1713,12 +1727,15 @@ static void deck_fill(void)
         .label = "VOLUME", .value = vol_text, .frac = vol / 100.0f,
         .hue = TUI_GREEN, .live = true, .settable = true };
 
-    const char *state = ls_quick_state(&QUICK[2]);
-    const int g = gain_now();
-    snprintf(gain_text, sizeof(gain_text), "%s", g <= 0 ? "AUTO" : state ? state : "-");
+    static ls_gain_t gain;
+    bool available = !lr_receiver() && ls_gain_read(&gain,LS_RSEL_P25);
+    if (!available || !gain.live) snprintf(gain_text,sizeof(gain_text),"--");
+    else if (gain.automatic) snprintf(gain_text,sizeof(gain_text),"AUTO");
+    else snprintf(gain_text,sizeof(gain_text),"%.1f", gain.applied/10.0);
     s_deck[P25_CARD_GAIN] = (ls_radio_card_t){
-        .label = "GAIN dB", .value = gain_text, .frac = (float)g / 500.0f,
-        .hue = TUI_MAGENTA, .live = true, .settable = true };
+        .label = "GAIN dB", .value = gain_text,
+        .frac = available && !gain.automatic ? (float)gain.index/(gain.count-1) : 0,
+        .hue = TUI_MAGENTA, .live = available, .settable = available };
 
     const bool lit = s_deck_flash_ttl > 0;
     for (int i = 0; i < P25_N_CARD; i++) {
@@ -1929,14 +1946,21 @@ bool ls_scr_p25_pad_rect(char c, int *x, int *y)
 static double deck_bar_value(int i, tui_rect bar, int col)
 {
     const float f = ls_radio_vfo_card_bar_frac(bar, col);
-    return i == P25_CARD_VOL ? f * 100.0 : f * 50.0;
+    return i == P25_CARD_VOL ? f * 100.0 : f;
 }
 
 /* The tap's own setters: the actions, which save. */
+static void deck_gain(double fraction, bool save)
+{
+    ls_gain_t g = {0};
+    if (!lr_receiver() && ls_gain_read(&g, LS_RSEL_P25))
+        ls_gain_set(&g,(int)(fraction*(g.count-1)+0.5),save);
+}
+
 static void deck_set(int i, double v)
 {
     if (i == P25_CARD_VOL) volume_apply(v);
-    else gain_apply(v);
+    else deck_gain(v,true);
 }
 
 /* While a finger drags a bar: heard and received at once, saved by deck_set
@@ -1946,9 +1970,7 @@ static void deck_preview(int i, double v)
 {
     if (i == P25_CARD_VOL) {
         if (v >= 0 && v <= 100) audio_volume_preview((int)(v + 0.5));
-    } else if (!lr_receiver()) {
-        p25_request_gain((int)((v < 0 ? 0 : v > 50 ? 50 : v) * 10.0 + 0.5));
-    }
+    } else deck_gain(v,false);
 }
 
 /* Once a frame, before the deck is laid out again, against the bars the
@@ -2024,8 +2046,13 @@ static void radio_view(void)
     else LS_SNPUTS(t_scr_p25_nac_tg_unit, s_view.detail[0], 64, "NAC ---   TG ---   UNIT ---");
     snprintf(s_view.detail[1],64,"%s",receive_label());
     if(lr_receiver()) {
-        snprintf(s_view.detail[2],64,"LR IQ receive");
-    } else snprintf(s_view.detail[2],64,"GAIN %.1f dB",P25.rtl_gain_tenths/10.0);
+        if(ps_sx_receiver())snprintf(s_view.detail[2],64,"SX1262 / C4FM  %.0f dBm",(double)P25.lora_rssi_dbm);
+        else snprintf(s_view.detail[2],64,"LR IQ receive");
+    } else {
+        char gain[16];
+        ls_gain_text(LS_RSEL_P25,gain,sizeof(gain));
+        snprintf(s_view.detail[2],64,"GAIN %s",gain);
+    }
     snprintf(s_view.detail[3],64,"AUDIO %s",s_view.receiver.receiver_streaming?voice_status():"OFFLINE");
     if(p25_p2_enabled()) {
         s_view.mode="P25 II EXP";
@@ -2069,12 +2096,44 @@ static void title(const char *word)
     if (word != s_said) ls_tui_screen_title(s_said = word);
 }
 
-static void draw(tui_surface *sf, tui_rect area)
+
+
+static void tray_action(char id, int direction)
+{
+    switch (id) {
+    case 'V':
+        if (direction) {
+            int v = audio_volume_get() + direction*5;
+            volume_apply(v < 0 ? 0 : v > 100 ? 100 : v);
+        } else ls_numpad_open("VOLUME","0 to 100",audio_volume_get(),volume_apply);
+        return;
+    case 'F': p25_set_auto_follow(!p25_get_auto_follow()); return;
+    case 'H': if (s_dmr) dmr_hold(); else p25_ui_hold_toggle(); return;
+    case 'B': audio_toggle_mute(); return;
+    case '<': case '>': tune_step(id == '<' ? -1 : 1); return;
+    case 'D': dmr_voice_flip(); return;
+    }
+    tray.open = false;
+    switch (id) {
+    case 'A': open_radio(); break;
+    case 'T':
+        if (s_page==PV_WATERFALL && ls_wf_pending()) ls_wf_key(LS_TK_CHAR,'y');
+        else ls_quick_fire(&QUICK[0],ls_quick_grant_builtin());
+        break;
+    case 'O': open_options(); break;
+    case 'S': here_open(); break;
+    case 'C': ls_calls_open("P25"); ls_wf_source_release(); break;
+    case 'K': set_page(s_dmr ? 5 : PV_VFO); keypad_set(true); break;
+    case '1': case '2': case '3': case '4': case '6': set_page(id-'1'); break;
+    }
+}
+
+static void draw_receiver(tui_surface *sf, tui_rect area)
 {
     /* Every frame, whatever is shown, so a drag always sees its finger lift;
        then the deck is forgotten until it draws again, so a page without it
        has no bar for a finger to take. */
-    deck_follow();
+    if (!tray.depth && !tray.moving) deck_follow();
     s_deck_n = 0;
     /* Every page follows the call, so CALLS opens on the truth. */
     p25_calls_live_tick();
@@ -2166,7 +2225,7 @@ static void draw(tui_surface *sf, tui_rect area)
         const tui_rect probe = tui_rect_make(area.x, area.y, area.w, 3);
         const bool fits = ls_btn_compact_fits(probe, tabs, ntabs);
         const int bar_h = compact ? 1
-                        : (ls_tui_keyboard_mode() && fits) || area.h < 24 || vfo_face() ? 3 : 4;
+                        : (ls_tui_keyboard_mode() && fits) || area.h < 14 ? 3 : 4;
         s_bar = tui_rect_make(area.x, area.y, area.w, bar_h);
         body = tui_rect_make(area.x, area.y + bar_h, area.w, area.h - bar_h);
 #if LS_TUI_HAS_COMPACT
@@ -2214,6 +2273,7 @@ static void draw(tui_surface *sf, tui_rect area)
            tabs at the very bottom with KEYBOARD in the corner. The scanner
            gets the same row: its own bar is down to LISTS / SETUP / BACK,
            so CALLS, DMR, the radio and P25 OPTIONS are reached from here. */
+        area=ls_key_clear_camera(area);
         const int tabs_h = 5;
         const int ctl_h = area.h >= 55 ? 5 : 4;
         if (ctl_h) s_ctl_rect = tui_rect_make(area.x, area.y, area.w, ctl_h);
@@ -2225,21 +2285,26 @@ static void draw(tui_surface *sf, tui_rect area)
                slack first, then the separating blank row on shorter panes. */
             int deck_h = s_keypad ? body.h - (body.h >= 40 ? 19 : 12)
                                  : lr_receiver() ? 8 : body.h >= 54 ? 17 : 14;
-            if (!s_keypad && body.h - deck_h < 21) deck_h = body.h - 19;
+            if (!s_keypad && body.h - deck_h < 21) {
+                /* The grip costs one row. Preserve both six-row controls
+                   and their touch gap when activity can spare that row. */
+                const int both = 12 + ls_level_gap(6, 2);
+                deck_h = body.h - 19;
+                if (!lr_receiver() && deck_h + 1 == both) deck_h = both;
+            }
             if (deck_h >= 8) {
                 s_quick_rect = tui_rect_make(body.x, body.y + body.h - deck_h,
                                              body.w, deck_h);
                 body.h -= deck_h;
             }
-            int kw = s_bar.w / 5;
-            if (kw < 10) kw = 10;
-            if (kw > 14) kw = 14;
-            if (s_quick_rect.h > 0 && s_bar.w - kw >= 24) {
-                s_bar.w -= kw;
-                s_kbd_btn = tui_rect_make(s_bar.x + s_bar.w, s_bar.y, kw, tabs_h);
+            if (s_quick_rect.h>0 && s_bar.w>=36) {
+                tabs[PV_WATERFALL].label="FALLS";
+                if (!s_dmr) tabs[PV_SCANNER].label="SCAN";
+                tabs[ntabs++]=(ls_btn_t){s_keypad ? "LEVELS" : "KEYPAD",NULL,'K',s_keypad,false,false};
             }
         }
     }
+    if (!square && !wide && !compact && area.w < 56) tabs[PV_WATERFALL].label="FALLS";
     if (s_quick_rect.h <= 0 && !square) s_keypad = false;
 
     if (body.h > 0) {
@@ -2278,8 +2343,12 @@ static void draw(tui_surface *sf, tui_rect area)
 
     /* Bars after the panes, so each keeps its own hit slot: the scanner
        panel clears every slot when it is too small to draw. */
-    if (s_ctl_rect.h > 0)
-        ls_btn_bar_raised_slot(sf, s_ctl_rect, ctl, N_CTLS, -1, LS_BTN_SLOT_SCREEN);
+    if (s_ctl_rect.h>=4 && !wide && !square && !ls_tui_keyboard_mode())
+        ls_btn_bar_radio(sf, s_ctl_rect, ctl, N_CTLS, -1, LS_BTN_SLOT_SCREEN,
+                         LS_BTN_RADIO_RAISED, 1, NULL);
+    else if (s_ctl_rect.h>0)
+        ls_btn_bar_radio(sf, s_ctl_rect, ctl, N_CTLS, -1, LS_BTN_SLOT_SCREEN,
+                         LS_BTN_RADIO_RAISED, 0, NULL);
 #if LS_TUI_HAS_COMPACT
     if (compact && desk_body()) s_bar = ls_p25_desk_tabs();
     if (compact && ntabs == N_VIEWS) {
@@ -2287,8 +2356,13 @@ static void draw(tui_surface *sf, tui_rect area)
     } else
 #endif
     if (square) { }     /* sq_keys drew them */
-    else if (wide) ls_btn_bar_raised_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
-    else ls_btn_bar_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
+    else if (wide && !compact && s_bar.h>=4)
+        ls_btn_bar_radio(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK,
+                         LS_BTN_RADIO_RAISED, 1, NULL);
+    else if (wide) ls_btn_bar_radio(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK,
+                                    LS_BTN_RADIO_RAISED, 0, NULL);
+    else ls_btn_bar_radio(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK,
+                          LS_BTN_RADIO_BAR, 0, NULL);
     if (s_kbd_btn.h > 0) kbd_toggle_draw(sf, s_kbd_btn);
 #if LS_TUI_HAS_COMPACT
     /* The talkgroup view's open menu goes over the tabs and the deck. */
@@ -2296,10 +2370,44 @@ static void draw(tui_surface *sf, tui_rect area)
 #endif
 }
 
+static void draw(tui_surface *sf, tui_rect area)
+{
+    bool show = !s_keypad && !ls_here_up(&HERE) && !ls_calls_active();
+    ls_rf_begin(&tray,area,show,ls_tui_is_square() || ls_tui_is_wide() ? 8 : 16);
+    tui_rect face = area;
+    if (tray.enabled) face.h--;
+    draw_receiver(sf,face);
+    if (tray.depth) {
+        char volume[12];
+        snprintf(volume,sizeof(volume),"%d%%",audio_volume_get());
+        ls_rf_gain(&tray,LS_RSEL_P25);
+        ls_rf_add(&tray,'V',"VOLUME",volume,TUI_GREEN,false,true);
+        ls_rf_add(&tray,'A',"RADIO",ls_rsel_button(LS_RSEL_P25).value,TUI_CYAN,false,false);
+        ls_rf_add(&tray,'T',"TUNE","MHz",TUI_BLUE,false,false);
+        if (s_dmr) ls_rf_add(&tray,'D',"VOICE",dmr_app_voice()?"ON":"off",TUI_GREEN,dmr_app_voice(),false);
+        else ls_rf_add(&tray,'F',"FOLLOW",p25_get_auto_follow()?"ON":"off",TUI_GREEN,p25_get_auto_follow(),false);
+        ls_rf_add(&tray,'H',"HOLD",s_dmr?"slot":P25.hold_tg?"release":"TG",TUI_YELLOW,!s_dmr && P25.hold_tg,false);
+        ls_rf_add(&tray,'S',"SITE","HERE",TUI_CYAN,false,false);
+        ls_rf_add(&tray,'O',"OPTIONS",s_dmr?"DMR":"P25",TUI_WHITE,false,false);
+        ls_rf_add(&tray,'<',"DOWN","step",TUI_BLUE,false,false);
+        ls_rf_add(&tray,'>',"UP","step",TUI_BLUE,false,false);
+        ls_rf_add(&tray,'K',"KEYPAD","MHz",TUI_BLUE,false,false);
+        ls_rf_add(&tray,'B',"MUTE",audio_is_muted()?"ON":"off",TUI_WHITE,audio_is_muted(),false);
+        ls_rf_add(&tray,'1',"P25","VFO",TUI_BLUE,s_page==PV_VFO,false);
+        ls_rf_add(&tray,'2',"FALLS","band",TUI_CYAN,s_page==PV_WATERFALL,false);
+        ls_rf_add(&tray,'3',"SCAN","channels",TUI_MAGENTA,s_page==PV_SCANNER,false);
+        ls_rf_add(&tray,'4',"TALK","groups",TUI_YELLOW,s_page==PV_TALK,false);
+        ls_rf_add(&tray,'6',"DMR","decoder",TUI_CYAN,s_dmr,false);
+        ls_rf_add(&tray,'C',"CALLS","archive",TUI_GREEN,false,false);
+    }
+    ls_rf_draw(&tray,sf,area,tray_action);
+}
+
 /* The feed follows the page, and leaving the app releases it whichever page
    was up - the spectrum must not keep costing FFTs behind another screen. */
 static void leave(void)
 {
+    tray = (ls_rf_panel_t){0};
     /* Leaving under a finger still on a bar saves what it set. */
     if (ls_slider_drag_drop(&s_deck_drag))
         deck_set(s_deck_drag.bar, deck_bar_value(s_deck_drag.bar, s_deck_drag.rect,
@@ -2310,6 +2418,7 @@ static void leave(void)
 
 static bool key(ls_tk_t k, char ch)
 {
+    if (ls_rf_key(&tray,k,ch,tray_action)) return true;
     if (ls_here_up(&HERE)) return ls_here_key(k, ch);
     if (ls_calls_active()) return ls_calls_key(k, ch);
     if (k == LS_TK_CHAR && ch == '7' && !(s_keypad && vfo_face()) && s_page != PV_SCANNER) { here_open(); return true; }
@@ -2379,6 +2488,10 @@ static bool key(ls_tk_t k, char ch)
         const ls_talk_ask_t ask = talk_ask();
         if (ls_talk_key(k, ch, &ask)) return true;
     }
+    if (k == LS_TK_ESC && s_dmr && (s_page == PV_WATERFALL || s_page == PV_TALK)) {
+        set_page(5);
+        return true;
+    }
     /* 'l' for load. The profile chooser gets no quick-bar slot on purpose:
        every control there costs rows the waterfall and the activity table
        need, and choosing a profile is not what a thumb does while watching a
@@ -2408,11 +2521,9 @@ static bool key(ls_tk_t k, char ch)
     if (s_page!=2 && (k==LS_TK_LEFT || k==LS_TK_RIGHT)) {
         radio_action(k==LS_TK_LEFT ? '[' : ']'); return true;
     }
+    if (k == LS_TK_ESC) return false;
     if (s_page==2) { radio_view(); radio_action(ls_radio_panel_key(&s_radio,&s_view,k,ch)); return true; }
-    /* ESC on another page comes back to the VFO; on the VFO it leaves, as
-       it does on FM. */
-    if (k==LS_TK_ESC && s_page==0) return false;
-    if (k==LS_TK_ESC || (k==LS_TK_CHAR && ch=='0')) { set_page(s_dmr ? 5 : 0); return true; }
+    if (k == LS_TK_CHAR && ch == '0') { set_page(s_dmr ? 5 : 0); return true; }
     if (k == LS_TK_CHAR) {
         /* The same controls the panel draws, so a keyboard and a thumb reach
            them by one path. After the page keys, so a digit still pages. */
@@ -2438,6 +2549,11 @@ static void other_open(void)
 
 static bool touch(int col, int row)
 {
+    /* A direct level bar can touch the grip's upper tap margin on the
+       landscape deck. Keep that bar live while the tray is closed. */
+    if (tray.enabled && !tray.open && row == tray.top - 1 && s_deck_n &&
+        tui_rect_contains(s_quick_rect, col, row) && deck_touch(col, row)) return true;
+    if (ls_rf_touch(&tray,col,row,tray_action)) return true;
     if (ls_here_up(&HERE)) return ls_here_touch(col, row);
     if (ls_calls_active()) return ls_calls_touch(col, row);
     if (s_page == 5 && !dmr_face()) {
@@ -2493,6 +2609,10 @@ static bool touch(int col, int row)
         const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
         if (s_dmr && i == PV_SCANNER) return key(LS_TK_CHAR, 'v');
         if (i >= 0 && i < N_VIEWS) { set_page(s_dmr && i == PV_VFO ? 5 : i); return true; }
+        if (i==N_VIEWS && !ls_tui_is_wide() && !ls_tui_compact()) {
+            keypad_set(!s_keypad);
+            return true;
+        }
         /* Landscape carries the controls on the same bar, after the views. */
         if (i == N_VIEWS + PC_CALLS) { ls_calls_open("P25"); ls_wf_source_release(); }
         else if (i == N_VIEWS + PC_DMR) set_page(s_dmr ? PV_VFO : 5);
@@ -2526,6 +2646,7 @@ static bool touch(int col, int row)
    the dial, or on FALLS the band under the finger. */
 static bool swipe(int dx, int dy, int col, int row)
 {
+    if (tray.enabled && row >= tray.boundary) return true;
     if (!ls_tui_is_square()) return false;
     (void)dy; (void)col; (void)row;
     if (ls_calls_active()) return ls_calls_swipe(dx);
@@ -2534,7 +2655,7 @@ static bool swipe(int dx, int dy, int col, int row)
         if (scan_engine_active()) return ls_radio_scan_key('N');
         return tune_step(dx < 0 ? 1 : -1);
     }
-    return tune_to(ls_sq_falls_drag(&s_falls, s_tune_freq_hz, dx, 12500));
+    return true; /* The waterfall consumes pixel motion in scope_follow. */
 }
 
 const ls_tui_screen_t ls_scr_p25 = {

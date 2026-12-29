@@ -365,6 +365,11 @@
     "reason": "Shared validation/queues; host action, notice or watcher producers differ from device services."
   },
   {
+    "name": "lap_air_picture",
+    "status": "faked",
+    "reason": "Simulator aircraft and Remote ID fixtures only."
+  },
+  {
     "name": "lap_aircraft",
     "status": "faked",
     "reason": "Host snapshots or scripted synthetic input; no hardware acquisition."
@@ -373,6 +378,11 @@
     "name": "lap_aircraft_demo",
     "status": "faked",
     "reason": "Host snapshots or scripted synthetic input; no hardware acquisition."
+  },
+  {
+    "name": "lap_aircraft_heard",
+    "status": "faked",
+    "reason": "The board's own table and rules over the made-up aircraft of lap_aircraft_demo or a script. No reception. See AIRCRAFT.md."
   },
   {
     "name": "lap_aircraft_track",
@@ -623,6 +633,31 @@
     "name": "lap_burst_tune",
     "status": "limited",
     "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_c6_read",
+    "status": "limited",
+    "reason": "LAPSIM_C6=fixture supplies one synthetic tone per read and polls a finite burst plan through pending and complete. No RF, packet, envelope, listen or hardware timing. Without the fixture the simulator reports no device."
+  },
+  {
+    "name": "lap_c6_result",
+    "status": "limited",
+    "reason": "LAPSIM_C6=fixture supplies one synthetic tone per read and polls a finite burst plan through pending and complete. No RF, packet, envelope, listen or hardware timing. Without the fixture the simulator reports no device."
+  },
+  {
+    "name": "lap_c6_start",
+    "status": "limited",
+    "reason": "LAPSIM_C6=fixture supplies one synthetic tone per read and polls a finite burst plan through pending and complete. No RF, packet, envelope, listen or hardware timing. Without the fixture the simulator reports no device."
+  },
+  {
+    "name": "lap_c6_stop",
+    "status": "limited",
+    "reason": "LAPSIM_C6=fixture supplies one synthetic tone per read and polls a finite burst plan through pending and complete. No RF, packet, envelope, listen or hardware timing. Without the fixture the simulator reports no device."
+  },
+  {
+    "name": "lap_c6_tx",
+    "status": "limited",
+    "reason": "LAPSIM_C6=fixture supplies one synthetic tone per read and polls a finite burst plan through pending and complete. No RF, packet, envelope, listen or hardware timing. Without the fixture the simulator reports no device."
   },
   {
     "name": "lap_caps",
@@ -1325,6 +1360,11 @@
     "reason": "Shared mixer, PCM queues and WAV file parsing/recording; synthetic microphone; no host speaker. Hardware codec arbitration, mic indicator and real-time timing require board tests."
   },
   {
+    "name": "lap_mic_open_voice",
+    "status": "limited",
+    "reason": "Synthetic microphone with shared ownership and PCM queues. Voice gain and limiting run on the board."
+  },
+  {
     "name": "lap_mic_read",
     "status": "limited",
     "reason": "Shared mixer, PCM queues and WAV file parsing/recording; synthetic microphone; no host speaker. Hardware codec arbitration, mic indicator and real-time timing require board tests."
@@ -1515,6 +1555,21 @@
     "reason": "Shared bounded radio-I/O queues, framed SD files and replay; scripted synthetic radio/NFC backend, no RF. See RADIO_IO.md."
   },
   {
+    "name": "lap_nfm_arm",
+    "status": "limited",
+    "reason": "Returns LAP_RX_EUNSUPPORTED in the simulator. NFM transmission and foreground consent require T-Display P4 radio firmware."
+  },
+  {
+    "name": "lap_nfm_auto",
+    "status": "limited",
+    "reason": "Returns LAP_RX_EUNSUPPORTED in the simulator. NFM transmission and foreground consent require T-Display P4 radio firmware."
+  },
+  {
+    "name": "lap_nfm_write",
+    "status": "limited",
+    "reason": "Returns LAP_RX_EUNSUPPORTED in the simulator. NFM transmission and foreground consent require T-Display P4 radio firmware."
+  },
+  {
     "name": "lap_node_put",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
@@ -1573,6 +1628,11 @@
     "name": "lap_options_showing",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_p25",
+    "status": "limited",
+    "reason": "Returns LAP_IO_ENOTSUP in the simulator. The P25 module runs on T-Display P4 firmware."
   },
   {
     "name": "lap_packet_close",
@@ -1980,7 +2040,17 @@
     "reason": "Queue/count/log behavior only; no speaker, receiver PCM or haptic hardware; host drains immediately."
   },
   {
+    "name": "lap_say_ranked",
+    "status": "limited",
+    "reason": "Queue/count/log behavior only; no speaker, receiver PCM or haptic hardware; host drains immediately."
+  },
+  {
     "name": "lap_say_stop",
+    "status": "limited",
+    "reason": "Queue/count/log behavior only; no speaker, receiver PCM or haptic hardware; host drains immediately."
+  },
+  {
+    "name": "lap_say_voice",
     "status": "limited",
     "reason": "Queue/count/log behavior only; no speaker, receiver PCM or haptic hardware; host drains immediately."
   },
@@ -2345,6 +2415,11 @@
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
   },
   {
+    "name": "lap_ui_face",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
     "name": "lap_ui_freq_hit",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
@@ -2458,6 +2533,21 @@
     "name": "lap_vline",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_voice_play",
+    "status": "limited",
+    "reason": "PCM feeds the simulator mixer. The board uses its live speaker ring and equalization."
+  },
+  {
+    "name": "lap_voice_prepare",
+    "status": "limited",
+    "reason": "Returns LAP_IO_ENOTSUP in the simulator. Prepared speech uses the T-Display P4 speech renderer."
+  },
+  {
+    "name": "lap_voice_read",
+    "status": "limited",
+    "reason": "Returns LAP_IO_ENOTSUP in the simulator. Prepared speech uses the T-Display P4 speech renderer."
   },
   {
     "name": "lap_wf_draw",

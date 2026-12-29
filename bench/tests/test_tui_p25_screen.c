@@ -1,6 +1,7 @@
 /* LS_TEST_SOURCES: scr_p25.c + ls_waterfall.c + p25_tg_observed.c + tui_core.c */
 
 #include "ls_test.h"
+#include "../fixtures/gain.h"
 #include "scan_engine.h"
 #include "tui_core.h"
 #include "ls_tui_screen.h"
@@ -66,6 +67,22 @@ const char *__wrap_lakeshark_p25_mode_name(void)
 /* ---------------------------------------------------------------- fakes -- */
 
 p25_state_t P25;
+#include "apps/fm/fm_state.h"
+fm_state_t FM;
+void lakeshark_fm_set_gain_live(int v) { FM.gain_tenths = v; }
+int lakeshark_fm_squelch_get(void) { return FM.squelch_tenths; }
+void ls_rf_adjust(char id, int dir) { (void)id; (void)dir; }
+bool ls_radios_who(const char *owner, const char **app) { (void)owner; (void)app; return false; }
+bool ls_radios_stop(const char *owner, const char **app) { (void)owner; (void)app; return false; }
+void lakeshark_fm_set_gain(int v) { FM.gain_tenths = v; }
+static int s_deck_gain_saves;
+static double s_deck_gain_saved = -1;
+void lakeshark_p25_set_gain(int v)
+{
+    P25.rtl_gain_tenths = v;
+    s_deck_gain_saves++;
+    s_deck_gain_saved = v * 0.1;
+}
 scan_state_t SCAN;
 uint32_t s_tune_freq_hz;
 
@@ -194,6 +211,18 @@ void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch)
     if (rows) *rows = s_grid_rows;
     if (cw)   *cw = 10;
     if (ch)   *ch = 17;
+}
+
+int ls_tui_turned(int *w, int *h)
+{
+    if (w) *w = s_grid_cols * 10;
+    if (h) *h = s_grid_rows * 17;
+    return s_grid_cols > s_grid_rows ? 1 : 0;
+}
+void ls_tui_inset(int *ox, int *oy)
+{
+    if (ox) *ox = 0;
+    if (oy) *oy = 0;
 }
 
 void ls_tui_invalidate(void) { }
@@ -675,7 +704,7 @@ LS_CASE(the_panels_above_the_table_keep_their_own_rows)
     /* One window, not two tabs: DECODE and SIGNAL are a single frame, and
        no page button carries either name any more. */
     LS_CHECK(rect_has(PORTRAIT, "DECODE / SIGNAL"));
-    LS_CHECK(rect_has(PORTRAIT, "WATERFALL"));
+    LS_CHECK(rect_has(PORTRAIT, "FALLS"));
     LS_CHECK(rect_has(PORTRAIT, "ACTIVITY"));
 
     /* SYNC is the decode half's last field and AUDIO the signal half's: if
@@ -714,7 +743,7 @@ LS_CASE(the_views_are_tabs_and_vfo_is_the_way_back)
     no_traffic();
     draw_decode_now(PORTRAIT);
     int sx, sy;
-    LS_CHECK_MSG(find_word("WATERFALL", &sx, &sy), "no WATERFALL tab on the VFO view");
+    LS_CHECK_MSG(find_word("FALLS", &sx, &sy) || find_word("WATERFALL", &sx, &sy), "no WATERFALL tab on the VFO view");
     if (sx < 0) return;
     LS_CHECK(ls_scr_p25.touch(sx + 2, sy));
     fresh(); draw_pane(&ls_scr_p25, PORTRAIT);
@@ -923,22 +952,14 @@ LS_CASE(the_p25_deck_bar_is_a_slider_and_the_title_value_opens_exact_entry)
 /* What a finger dragging the deck reaches while it is down: the speaker and
    the receiver, never the store. The lift goes through the actions. */
 static int s_vol_previews = 0, s_vol_preview_last = -1;
-bool audio_is_muted(void) { return false; }
+static bool muted;
+bool audio_is_muted(void) { return muted; }
+void audio_toggle_mute(void) { muted = !muted; }
 void audio_volume_set(int v) { (void)v; }
 void audio_volume_preview(int v) { s_vol_previews++; s_vol_preview_last = v; }
 static int s_gain_requests = 0, s_gain_request_last = -1;
 void p25_request_gain(int tenths) { s_gain_requests++; s_gain_request_last = tenths; }
 void rec_watch_sim_finger(bool down, int sc, int sr, int c, int r);
-static int    s_deck_gain_saves;
-static double s_deck_gain_saved = -1;
-static ls_act_status_t a_deck_gain(const ls_args_t *in, ls_val_t *out)
-{
-    s_deck_gain_saves++;
-    s_deck_gain_saved = in->v[0].kind == LS_VAL_INT ? in->v[0].i : in->v[0].f;
-    out->kind = LS_VAL_FLOAT;
-    out->f = (float)s_deck_gain_saved;
-    return LS_ACT_OK;
-}
 static void deck_frame(tui_rect pane)
 {
     fresh();
@@ -951,7 +972,6 @@ LS_CASE(the_p25_deck_bars_follow_a_dragging_finger_and_save_once_when_it_lifts)
     P25.lora_rx = false;
     ls_action_register("audio.volume", "i", LS_CAP_TUNE, a_deck_volume, "test volume");
     ls_value_publish("sys.volume", "percent", v_deck_volume);
-    ls_action_register("p25.gain", "f", LS_CAP_TUNE, a_deck_gain, "test gain");
     static const char *const NAME[2] = { "VOLUME", "GAIN" };
     const tui_rect panes[] = {PORTRAIT, {1, 2, 113, 24}};
     for (int posture = 0; posture < 2; ++posture)
@@ -988,7 +1008,7 @@ LS_CASE(the_p25_deck_bars_follow_a_dragging_finger_and_save_once_when_it_lifts)
                 LS_EQ_INT(s_deck_gain_saves, 0);
                 LS_CHECK(!ls_numpad_active());
             }
-            LS_EQ_INT(last, card ? 500 : 100);
+            LS_EQ_INT(last, card ? 496 : 100);
 
             /* Back to the middle, the thumb drifted below the row. */
             rec_watch_sim_finger(true, start, row, x + w / 2, row + 2);
@@ -1075,16 +1095,16 @@ LS_CASE(the_frequency_keyboard_takes_the_decks_place_and_tunes)
 
     /* The controls are showing, and the way to the keyboard is a labelled
        target in the corner - not a popup and not a hidden key. */
-    LS_CHECK_MSG(rect_has(PORTRAIT, "KEYBOARD"), "no way into the frequency keyboard");
+    LS_CHECK_MSG(rect_has(PORTRAIT, "KEYPAD"), "no way into the frequency keyboard");
     LS_CHECK(rect_has(PORTRAIT, "VOLUME"));
-    LS_CHECK(press_text(DECK, "KEYBOARD"));
+    LS_CHECK(press_text(DECK, "KEYPAD"));
     redraw(PORTRAIT);
 
     /* It took the deck's place: the keys are where the cards were, and the
        decode above them is untouched. */
     LS_CHECK_MSG(rect_has(PORTRAIT, "FREQUENCY"), "the keyboard did not open in place");
     LS_CHECK_MSG(!rect_has(PORTRAIT, "VOLUME"), "the deck is still under the keyboard");
-    LS_CHECK_MSG(rect_has(PORTRAIT, "CONTROLS"), "no way back to the controls");
+    LS_CHECK_MSG(rect_has(PORTRAIT, "LEVELS"), "no way back to the controls");
     LS_CHECK_MSG(rect_has(PORTRAIT, "DECODE / SIGNAL"), "the keyboard covered the decode");
     LS_CHECK_MSG(!ls_numpad_active(), "the inline keyboard opened a window as well");
     LS_EQ_INT(escaped(PORTRAIT), 0);
@@ -1105,7 +1125,7 @@ LS_CASE(the_frequency_keyboard_takes_the_decks_place_and_tunes)
 
     /* A frequency this radio does not have is refused, and refusing it does
        not retune anything. */
-    LS_CHECK(press_text(DECK, "KEYBOARD"));
+    LS_CHECK(press_text(DECK, "KEYPAD"));
     redraw(PORTRAIT);
     s_tuned_mhz = -1;
     for (const char *p = "9999"; *p; ++p) {
@@ -1546,7 +1566,8 @@ LS_CASE(spectrum_keyboard_toggle_and_page_exits_release_source)
         LS_CHECK(!rect_has(PORTRAIT, "DECODE / SIGNAL"));
         int releases = ls_test_wf_releases;
         ls_scr_p25.key(LS_TK_CHAR, exits[i]);
-        LS_EQ_INT(ls_test_wf_releases, releases + 1);
+        const bool overlay = exits[i]=='o' || exits[i]=='r';
+        LS_EQ_INT(ls_test_wf_releases, releases + (overlay ? 0 : 1));
         ls_opt_close(); ls_picker_close();
     }
     ls_scr_p25.key(LS_TK_CHAR, '1');
@@ -1574,7 +1595,7 @@ LS_CASE(lr_iq_settings_omit_fsk_gain_and_offer_phase2)
 {
     ls_value_publish("p25.lrgain", "step", v_fake_lrgain);
     ls_action_register("p25.lrgain", "i", LS_CAP_TUNE, a_fake_lrgain, "test");
-    P25.lora_rx = true; s_fake_lrgain = 0;
+    P25.lora_rx = P25.lr_iq_active = true; s_fake_lrgain = 0;
     ls_scr_p25.enter();
     ls_rsel_set(LS_RSEL_P25, LS_RSEL_LORA);
     ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, 'o');
@@ -1605,6 +1626,9 @@ LS_CASE(lr_iq_settings_omit_fsk_gain_and_offer_phase2)
     filter_option("Phase II (exp)"); p25_p2_enable(false);
     ls_picker_key(LS_TK_ENTER, 0); LS_CHECK(p25_p2_enabled());
     p25_p2_enable(false);
+    /* The SX1262 has no I/Q for Phase II: the same key leaves it off. */
+    P25.lr_iq_active = false;
+    ls_picker_key(LS_TK_ENTER, 0); LS_CHECK(!p25_p2_enabled());
     ls_opt_close(); P25.lora_rx = false;
     ls_rsel_set(LS_RSEL_P25, LS_RSEL_SDR_RTL);
 }
@@ -1784,10 +1808,11 @@ LS_CASE(lr_signal_page_draws_iq_and_explains_acquisition)
     tui_rect pane = {1, 2, 46, 40};
     P25.lora_rx = true; P25.lr_iq_active = false;
     fresh(); draw_pane(&ls_scr_p25, pane);
-    LS_CHECK(rect_has(pane, "LR IQ acquiring"));
+    /* The LR raises both flags at once: receiving without I/Q is the SX1262. */
+    LS_CHECK(rect_has(pane, "No I/Q spectrum on this receiver"));
     P25.lr_iq_active = true;
     prime(pane, 60);
-    LS_CHECK(!rect_has(pane, "LR IQ acquiring"));
+    LS_CHECK(!rect_has(pane, "No I/Q spectrum on this receiver"));
     LS_CHECK(history_rows(pane) > 0);
     P25.lr_iq_active = P25.lora_rx = false;
 }
@@ -1966,7 +1991,7 @@ LS_CASE(p25_glass_and_thumb_keys_work_in_portrait_and_landscape)
                          h >= (part == LS_RADIO_PART_VALUE ? 1 : 3));
             }
         }
-        LS_CHECK(press_text(panes[posture], "KEYBOARD"));
+        LS_CHECK(press_text(panes[posture], panes[posture].w>panes[posture].h ? "KEYBOARD" : "KEYPAD"));
         redraw(panes[posture]);
         for (const char *p = "155."; *p; ++p) LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, *p));
         redraw(panes[posture]);

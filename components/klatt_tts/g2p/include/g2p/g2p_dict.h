@@ -25,6 +25,16 @@ namespace g2p {
 // baked flash dictionary. On a hit, writes the IPA to *ipa and returns true.
 bool DictLookup(std::string_view word, std::string* ipa);
 
+// LakeShark: also use the second word table (make_compact.py CLEAR). Off at
+// start, so everything is read as it was before that table existed.
+void SetClearWords(bool on);
+
+// LakeShark: asked before the tables and the rules; null at start. Writes the
+// word's IPA and returns true when it knows the word.
+using WordReader = bool (*)(const char* word, char* ipa, unsigned cap);
+void SetWordReader(WordReader fn);
+bool ReadWord(std::string_view word, std::string* ipa);
+
 // Runtime, user-supplied pronunciation overrides. Sorted vector + binary
 // search; checked before the baked dictionary.
 class Lexicon {

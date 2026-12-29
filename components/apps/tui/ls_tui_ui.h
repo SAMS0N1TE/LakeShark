@@ -59,8 +59,7 @@ int ls_btn_raised_height_shown(tui_rect area, int n);
 /* For a screen that sizes its own key bar: those rows, or none where the keys
    are on the bottom sheet. */
 int ls_btn_bar_height(int rows);
-/* The same for a page that is worked from its keys: a small square keeps one
-   row of them on the glass, the first few and MORE for the sheet. */
+/* A small square keeps one row of keys on the glass, with overflow on the sheet. */
 int ls_btn_page_height(int rows);
 #define LS_DECK_MAX 32
 #define LS_DECK_ROW 1000
@@ -68,10 +67,11 @@ typedef struct { char label[24], value[20]; char key; bool on, dim; uint8_t hue;
 void ls_btn_deck_set(bool on);
 bool ls_btn_deck_on(void);
 int  ls_btn_deck_count(void);
-/* A store app's keys on the square glass: a row of up to four, the last one
-   MORE when there are others, and all of them on the bottom sheet. */
+/* A row of up to four keys, with the remaining keys on the bottom sheet. */
 void ls_btn_bar_square(tui_surface *sf, tui_rect r, const ls_btn_t *btn, int n, int focus, int slot);
-bool ls_btn_square_more(int col, int row);
+void ls_btn_note_visible(const char *label);
+bool ls_btn_label_visible(const char *label, size_t length);
+bool ls_btn_key_visible(char ch);
 uint32_t ls_btn_deck_hits(void);
 const ls_deck_key_t *ls_btn_deck_at(int i);
 /* Stretch each row to the usable width, insetting only its own corners. */
@@ -94,8 +94,17 @@ void ls_btn_bar_rows_slot(tui_surface *sf,tui_rect bar,const ls_btn_t *btn,int n
    `hues` (or NULL) gives each key a colour of its own, as on HOME. */
 void ls_btn_bar_grid_slot(tui_surface *sf,tui_rect bar,const ls_btn_t *btn,int n,int focus,int slot,int rows,
                           const uint8_t *hues);
+void ls_btn_bar_app_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn,
+                          int n, int focus, int slot);
 void ls_btn_bar_raised_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn,
                             int n, int focus, int slot);
+/* Radio pages share their tray's frame and keep the tinted face on selection.
+   Use rows > 0 for a full-width grid, or 0 to preserve a regular bar. */
+typedef enum { LS_BTN_RADIO_BAR, LS_BTN_RADIO_RAISED, LS_BTN_RADIO_TRANSPORT,
+               LS_BTN_RADIO_APP } ls_btn_radio_layout_t;
+void ls_btn_bar_radio(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n,
+                      int focus, int slot, ls_btn_radio_layout_t layout, int rows,
+                      const uint8_t *hues);
 /* Clip and inset one line against the physical corner at its absolute row. */
 void ls_safe_line(tui_surface *sf, tui_rect area, int row,
                   const char *text, uint8_t attr);
@@ -117,6 +126,11 @@ bool ls_btn_rect_slot(int slot, int i, int *x, int *y, int *w, int *h);
 /* Resolve the shortcuts actually displayed in a bar, including availability. */
 int ls_btn_shortcut(char ch, int slot);
 void ls_btn_clear_hits(void);
+#ifdef LSSIM_AIR
+void ls_layout_key(const char *kind, tui_rect r, int x, int y, int n, int x2, int n2);
+#else
+#define ls_layout_key(...) ((void)0)
+#endif
 /* A key lights for a moment when its value changes. Not for a page drawn off
    the glass, and not for the keys of a screen that has only now opened. */
 void ls_btn_unseen(bool on);
@@ -367,6 +381,8 @@ void ls_bar(tui_surface *sf, tui_rect r, int row, int x, int w, float v);
    Caller supplies the physical scale/value beside it. No storage or I/O. */
 void ls_meter_ascii(tui_surface *sf, tui_rect clip, int x, int y, int w,
                     float fraction, uint8_t hue);
+void ls_meter_steps(tui_surface *sf, tui_rect clip, int x, int y, int w,
+                    int index, int count, uint8_t hue);
 
 #ifdef __cplusplus
 }

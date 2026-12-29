@@ -80,7 +80,7 @@ static EXT_RAM_BSS_ATTR struct {
     const char *why;
     ls_map_stats_t stats;
 } field;
-enum { FIELD_IDLE, FIELD_WORK, FIELD_READY, FIELD_DROP };
+enum { FIELD_IDLE, FIELD_WORK, FIELD_READY, FIELD_DROP, FIELD_CANCEL };
 static atomic_uint field_state;
 static bool async_field,field_busy,s_external_view;
 static unsigned opened_source;
@@ -969,20 +969,12 @@ static void step_abandon(void)
     s_step_on = false;
 }
 
-/* A render for a view the map has since moved from is still worth finishing
-   while it overlaps by half: the screen moves the finished frame to the view
-   (ls_map_render_view), and a drag gets fresh pictures as it goes instead of
-   none until it stops. Another zoom or size, or further away, it is dropped. */
+/* The visible frame already follows the gesture. Spend the next tile
+   budget on the current view, even if its predecessor overlaps it. */
 static bool step_useful(double lat,double lon,int zoom)
 {
-    if (!s_step_on || s_step_zoom != zoom || s_step_w != s_w || s_step_h != s_h) return false;
-    if (s_step_lat == lat && s_step_lon == lon) return true;
-    const double world = ldexp(1.0, zoom) * (double)s_tile_px;
-    double dx = carto_lon_to_norm(lon) - carto_lon_to_norm(s_step_lon);
-    if (dx > 0.5) dx -= 1;
-    if (dx < -0.5) dx += 1;
-    const double dy = carto_lat_to_norm(lat) - carto_lat_to_norm(s_step_lat);
-    return fabs(dx * world) < s_w / 2.0 && fabs(dy * world) < s_h / 2.0;
+    return s_step_on && s_step_zoom==zoom && s_step_w==s_w && s_step_h==s_h &&
+           s_step_lat==lat && s_step_lon==lon;
 }
 
 static const uint16_t *shown_frame(void) { return s_front_ok ? s_pixels : s_draw; }
@@ -1536,6 +1528,11 @@ static void field_step(void)
         atomic_store(&field_state,FIELD_IDLE);
         return;
     }
+    if(state==FIELD_CANCEL) {
+        step_abandon();
+        atomic_compare_exchange_strong(&field_state,&state,FIELD_IDLE);
+        return;
+    }
     if(state!=FIELD_WORK) return;
     if(job.source!=opened_source) {
         opened_source=job.source;view_due=false;
@@ -1552,7 +1549,8 @@ static void field_step(void)
             if(s_step_on) return;
         }
     }
-    atomic_compare_exchange_strong(&field_state,&state,FIELD_READY);
+    if(!atomic_compare_exchange_strong(&field_state,&state,FIELD_READY) && state==FIELD_CANCEL)
+        atomic_compare_exchange_strong(&field_state,&state,FIELD_READY);
 }
 
 void ls_map_worker_step(void)
@@ -1575,6 +1573,11 @@ const uint16_t *ls_map_render(int *w,int *h)
     if(h) *h=wanted.h;
     if(s_external_view || !wanted.w || !wanted.h) return NULL;
     unsigned state=atomic_load(&field_state);
+    if(state==FIELD_WORK && (requested_lat!=s_lat || requested_lon!=s_lon || requested_z!=s_zoom)) {
+        /* The worker may have swapped its back buffer just before this
+           request. Let READY reconcile pointers in that case. */
+        if(atomic_compare_exchange_strong(&field_state,&state,FIELD_CANCEL)) return field.front;
+    }
     if(state==FIELD_READY) {
         bool same=job.source==wanted.source && job.w==wanted.w && job.h==wanted.h &&
             job.tile==wanted.tile && job.thin==wanted.thin &&

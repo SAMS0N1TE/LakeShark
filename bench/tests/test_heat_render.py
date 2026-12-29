@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as scratch:
             env["LSSIM_MAP_QUIET"]="1"
         bmp=Path(scratch)/"map.bmp"
         log=subprocess.check_output([exe,"map","-A","40","-f","30","-d","-x",
-            "~20,+x,~20"+(tap or ',~5'),"-o",bmp],env=env,stderr=subprocess.STDOUT,text=True)
+            "~40"+(tap or ',~5'),"-o",bmp],env=env,stderr=subprocess.STDOUT,text=True)
         assert "v=FLD" in log and "z=13" in log and "0 overlaps" in log
         if scene:
             assert all(w in log for w in ("1 h","24 h","7 d","30 d"))

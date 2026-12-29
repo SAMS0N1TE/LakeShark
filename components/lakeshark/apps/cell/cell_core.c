@@ -4,9 +4,9 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
-/* No RTL row may move: a saved baseline names its window by index, in its
- * file name (_b<index>_) and in its band field. New RTL windows go after the
- * last one, ahead of the HackRF rows. */
+/* No row may move: a saved baseline names its window by index, in its file
+ * name (_b<index>_) and in its band field, and so do visits, LoRa reports and
+ * apps. New rows go to the end. */
 const cell_band_t cell_bands[] = {
     {"850 DL / B5",869000000,894000000,5,2400},
     {"900 DL / B8",925000000,960000000,8,3450},
@@ -32,8 +32,24 @@ const cell_band_t cell_bands[] = {
     {"AWS DL / B4",2110000000,2155000000,4,1950},
     {"1900 DL / B25",1930000000,1995000000,25,8040},
     {"AWS DL / B66",2110000000,2200000000,66,66436},
+    /* From here on in the order they were added. */
+    {"2100 DL / B1",2110000000,2170000000,1,0},
+    {"1800 DL / B3",1805000000,1880000000,3,1200},
+    {"2600 DL / B7",2620000000,2690000000,7,2750},
+    {"2300 DL / B30",2350000000,2360000000,30,9770},
+    {"2600 TD / B38",2570000000,2620000000,38,37750},
+    {"2300 TD / B40",2300000000,2400000000,40,38650},
+    {"2500 TD / B41",2496000000,2690000000,41,39650},
+    {"3500 TD / B48",3550000000u,3700000000u,48,55240},     /* CBRS */
+    {"700 DL / B29",717000000,728000000,29,9660},           /* downlink only, beside another band */
+    {"AWS DL / B70",1995000000,2020000000,70,68336},
+    {"2000 TD / B34",2010000000,2025000000,34,36200},
+    {"1900 TD / B39",1880000000,1920000000,39,38250},
+    {"3500 TD / B42",3400000000u,3600000000u,42,41590},
 };
-const unsigned cell_band_count = 11;
+enum { B5, B8, B12, B13, B20, B14, B17, B26, B71, B28L, B28H, B2, B4, B25, B66,
+       B1, B3, B7, B30, B38, B40, B41, B48, B29, B70, B34, B39, B42, ROWS };
+_Static_assert(ROWS==sizeof(cell_bands)/sizeof(cell_bands[0]),"a name for every row");
 const unsigned cell_band_total = sizeof(cell_bands)/sizeof(cell_bands[0]);
 /* A report names its band by row; CW1 must hold every row. */
 _Static_assert(sizeof(cell_bands)/sizeof(cell_bands[0]) <= CELL_REPORT_BAND_ROWS, "CW1 band rows");
@@ -54,11 +70,99 @@ bool cell_overloaded(uint32_t rails,uint32_t samples)
 {
     return samples && (uint64_t)rails*1000u>(uint64_t)samples*CELL_RAIL_PER_MILLE;
 }
+unsigned cell_row_reach(unsigned row)
+{
+    if(row>=cell_band_total)return 0;
+    const cell_band_t *b=&cell_bands[row];
+    /* The R820T stops at 1766 MHz, and a survey pass holds 35 MHz; the LR2021
+     * locks up to about 2740 MHz. */
+    return CELL_REACH_HACKRF|(b->high<=2690000000u?CELL_REACH_LR:0)|
+        (b->high<=1766000000u && b->high-b->low<=CELL_MAX_BINS*CELL_BIN?CELL_REACH_RTL:0);
+}
+
+/* The bands in use by country: operators' LTE networks as listed per region.
+ * Of two that hold one frequency the first gives the name, so the narrower
+ * comes first (5 before 26, 2 before 25, 4 before 66). */
+static const uint8_t US[]={B12,B13,B5,B26,B14,B17,B71,B29,B2,B4,B25,B66,B30,B70,B41,B48};
+static const uint8_t CANADA[]={B12,B13,B5,B26,B17,B71,B29,B2,B4,B25,B66,B30,B7,B38,B41,B42};
+static const uint8_t LATIN[]={B28L,B28H,B5,B8,B2,B4,B66,B3,B1,B7,B38};
+static const uint8_t EUROPE[]={B20,B8,B28L,B28H,B3,B1,B7,B38,B40,B42};
+static const uint8_t ASIA[]={B28L,B28H,B5,B8,B3,B1,B40,B7,B38,B41,B42};
+static const uint8_t JAPAN[]={B8,B26,B28L,B28H,B3,B1,B41,B42};
+static const uint8_t CHINA[]={B5,B8,B3,B1,B34,B39,B40,B41};
+static const uint8_t ALL[]={B5,B8,B12,B13,B20,B14,B17,B26,B71,B28L,B28H,B2,B4,B25,B66,
+    B1,B3,B7,B30,B38,B40,B41,B48,B29,B70,B34,B39,B42};
+_Static_assert(sizeof(ALL)==ROWS,"ALL is all of them");
+#define PROFILE(a) a,sizeof(a)
+static const struct { const char *name,*where; const uint8_t *row; uint8_t n; } REGION[CELL_REGIONS]={
+    [CELL_REGION_AUTO]={"AUTO","from the cells and the GPS",PROFILE(ALL)},
+    [CELL_REGION_US]={"US","United States",PROFILE(US)},
+    [CELL_REGION_CANADA]={"CANADA","Canada",PROFILE(CANADA)},
+    [CELL_REGION_LATIN]={"LATIN AM.","Mexico, Caribbean, South America",PROFILE(LATIN)},
+    [CELL_REGION_EUROPE]={"EUROPE","Europe, Africa, Middle East",PROFILE(EUROPE)},
+    [CELL_REGION_ASIA]={"ASIA PAC.","Asia, Australia, New Zealand",PROFILE(ASIA)},
+    [CELL_REGION_JAPAN]={"JAPAN","Japan",PROFILE(JAPAN)},
+    [CELL_REGION_CHINA]={"CHINA","China",PROFILE(CHINA)},
+    [CELL_REGION_ALL]={"ALL","every band known here",PROFILE(ALL)},
+};
+static volatile uint8_t region_now=CELL_REGION_ALL;
+static unsigned profile(unsigned r){return r==CELL_REGION_AUTO || r>=CELL_REGIONS?CELL_REGION_ALL:r;}
+const char *cell_region_name(unsigned r){return r<CELL_REGIONS?REGION[r].name:"?";}
+const char *cell_region_where(unsigned r){return r<CELL_REGIONS?REGION[r].where:"";}
+void cell_region_use(unsigned r){region_now=(uint8_t)profile(r);}
+unsigned cell_region(void){return region_now;}
+uint32_t cell_rows_mask(const uint8_t *row,unsigned n)
+{
+    uint32_t m=0;
+    for(unsigned i=0;i<n;i++)m|=1u<<row[i];
+    return m;
+}
+uint32_t cell_region_rows(unsigned r){r=profile(r);return cell_rows_mask(REGION[r].row,REGION[r].n);}
+unsigned cell_region_walk(unsigned r,unsigned reach,uint8_t *out)
+{
+    unsigned n=0;
+    r=profile(r);
+    for(unsigned i=0;i<REGION[r].n;i++) {
+        const unsigned a=REGION[r].row[i];
+        if(!(cell_row_reach(a)&reach))continue;
+        bool inside=false;
+        for(unsigned k=0;k<REGION[r].n;k++) {
+            const unsigned b=REGION[r].row[k];
+            if(b!=a && (cell_row_reach(b)&reach) && cell_bands[b].low<=cell_bands[a].low && cell_bands[b].high>=cell_bands[a].high)inside=true;
+        }
+        if(!inside)out[n++]=(uint8_t)a;
+    }
+    return n;
+}
+unsigned cell_region_for_mcc(unsigned mcc)
+{
+    if((mcc>=310 && mcc<=316) || mcc==330 || mcc==332)return CELL_REGION_US;      /* and Puerto Rico, the Virgin Islands */
+    if(mcc==302)return CELL_REGION_CANADA;
+    if(mcc==440 || mcc==441)return CELL_REGION_JAPAN;
+    if(mcc==460 || mcc==461)return CELL_REGION_CHINA;
+    if((mcc>=334 && mcc<=376) || (mcc>=700 && mcc<=759))return CELL_REGION_LATIN;
+    if((mcc>=202 && mcc<=297) || (mcc>=415 && mcc<=438) || (mcc>=602 && mcc<=659))return CELL_REGION_EUROPE;
+    if((mcc>=400 && mcc<=472) || (mcc>=502 && mcc<=555))return CELL_REGION_ASIA;
+    return CELL_REGION_AUTO;                                /* 001 and 999 are no country */
+}
+unsigned cell_region_for_place(const char *p)
+{
+    static const struct { char in[3]; uint8_t region; } code[]={
+        {"US",CELL_REGION_US},{"PR",CELL_REGION_US},{"CA",CELL_REGION_CANADA},{"JP",CELL_REGION_JAPAN},{"CN",CELL_REGION_CHINA},
+        {"MX",CELL_REGION_LATIN},{"AR",CELL_REGION_LATIN},{"BR",CELL_REGION_LATIN},{"CL",CELL_REGION_LATIN},{"CO",CELL_REGION_LATIN},{"PE",CELL_REGION_LATIN},
+        {"AU",CELL_REGION_ASIA},{"NZ",CELL_REGION_ASIA},{"KR",CELL_REGION_ASIA},{"IN",CELL_REGION_ASIA},{"ID",CELL_REGION_ASIA},{"PH",CELL_REGION_ASIA},{"TH",CELL_REGION_ASIA}};
+    static const char europe[]="GB IE FR ES PT DE IT NL BE CH AT PL CZ SE NO FI DK UA RO GR TR RU ZA IL SA AE EG ";
+    if(!p || !p[0] || !p[1] || (p[2] && p[2]!='-'))return CELL_REGION_AUTO;
+    for(unsigned i=0;i<sizeof(code)/sizeof(code[0]);i++)if(!strncmp(p,code[i].in,2))return code[i].region;
+    for(const char *e=europe;*e;e+=3)if(!strncmp(p,e,2))return CELL_REGION_EUROPE;
+    return CELL_REGION_AUTO;
+}
+
 bool cell_earfcn_to_hz(unsigned band,unsigned earfcn,uint32_t *hz)
 {
-    if(band>=cell_band_total || earfcn<cell_bands[band].offs) return false;
-    uint32_t f=cell_bands[band].low+(uint32_t)(earfcn-cell_bands[band].offs)*CELL_RASTER_HZ;
-    if(f>=cell_bands[band].high) return false;
+    if(band>=cell_band_total || earfcn<cell_bands[band].offs ||
+       earfcn-cell_bands[band].offs>=(cell_bands[band].high-cell_bands[band].low)/CELL_RASTER_HZ) return false;
+    const uint32_t f=cell_bands[band].low+(uint32_t)(earfcn-cell_bands[band].offs)*CELL_RASTER_HZ;
     if(hz)*hz=f;
     return true;
 }
@@ -86,13 +190,25 @@ unsigned cell_bands_at(uint32_t hz,int selected,unsigned *out,unsigned max)
     unsigned n=0;
     if(!out || !max) return 0;
     if(selected>=0 && holds((unsigned)selected,hz)) out[n++]=(unsigned)selected;
-    for(unsigned i=0;i<cell_band_total && n<max;i++) {
-        if(!holds(i,hz)) continue;
-        bool seen=false;
-        for(unsigned k=0;k<n;k++) if(cell_bands[out[k]].band==cell_bands[i].band) seen=true;
-        if(!seen) out[n++]=i;
+    const unsigned region=region_now;
+    for(int pass=0;pass<2;pass++) {
+        const uint8_t *row=pass?ALL:REGION[region].row;
+        for(unsigned at=0;at<(pass?ROWS:REGION[region].n) && n<max;at++) {
+            const unsigned i=row[at];
+            if(!holds(i,hz)) continue;
+            bool seen=false;
+            for(unsigned k=0;k<n;k++) if(cell_bands[out[k]].band==cell_bands[i].band) seen=true;
+            if(!seen) out[n++]=i;
+        }
+        if(n)break;
     }
     return n;
+}
+uint32_t cell_rows_at(uint32_t hz)
+{
+    uint32_t m=0;
+    for(unsigned i=0;i<cell_band_total;i++)if(holds(i,hz))m|=1u<<i;
+    return m;
 }
 int cell_band_for_hz(uint32_t hz)
 {
@@ -134,7 +250,7 @@ uint32_t cell_checksum(const cell_baseline_t *b)
 }
 bool cell_baseline_valid(const cell_baseline_t *b,unsigned band,int gain,int lat,int lon,bool located,bool antenna)
 {
-    if(band>=cell_band_count || b->magic!=0x43454c4c || b->version!=CELL_BASELINE_VERSION ||
+    if(!cell_row_rtl(band) || b->magic!=0x43454c4c || b->version!=CELL_BASELINE_VERSION ||
        b->receiver!=CELL_RECEIVER_RTL || b->calibration!=CELL_CALIBRATION ||
        b->band!=band || b->rate!=CELL_RATE || gain<=0 || b->gain!=(uint32_t)gain || b->passes!=3 ||
        b->count!=(cell_bands[band].high-cell_bands[band].low)/CELL_BIN ||
@@ -403,9 +519,10 @@ unsigned cell_candidates(const cell_plateau_t *p,unsigned np,uint32_t first,uint
 unsigned cell_duplex(uint32_t hz)
 {
     static const struct { uint16_t low,high; uint8_t kind; } tdd[]={   /* MHz */
-        {1880,1920,2},{2010,2025,2},
+        {1880,1920,2},{2010,2020,3},{2020,2025,2},  /* 39; 34, over 70 */
         {2300,2350,2},{2350,2360,3},{2360,2400,2},  /* 40, over 30 */
-        {2483,2620,2},{2620,2690,3}};               /* 53, 38, 41, over 7 */
+        {2483,2620,2},{2620,2690,3},                /* 53, 38, 41, over 7 */
+        {3400,3800,2}};                             /* 42, 43, 48 */
     for(unsigned i=0;i<sizeof(tdd)/sizeof(tdd[0]);i++)
         if(hz>=tdd[i].low*1000000u && hz<tdd[i].high*1000000u)return tdd[i].kind;
     return 1;
@@ -414,11 +531,16 @@ unsigned cell_duplex(uint32_t hz)
 unsigned cell_plan_points(unsigned band,uint32_t *out,unsigned n,unsigned max)
 {
     /* Licence blocks are 5 MHz (6 in the lower 700), so centres sit on a
-     * 2.5 MHz grid within each; the rest are the known exceptions. */
+     * 2.5 MHz grid within each; the rest are the known exceptions. Europe's
+     * 800 band is three blocks of 10. Bands 41 and 42 have no common grid:
+     * there the occupancy pass alone says where to look. */
     static const struct { uint32_t first_khz; uint16_t step_khz; uint8_t count; } plan[]={
-        {619500,2500,13},{731500,2500,6},{737000,6000,2},{751000,0,1},{763000,0,1},
+        {619500,2500,13},{719000,6000,2},{731500,2500,6},{737000,6000,2},{751000,0,1},{763000,0,1},
+        {773000,10000,2},{785500,0,1},{796000,10000,3},
         {871500,2500,9},{872500,2500,7},{862900,0,1},
-        {1932500,2500,25},{2112500,2500,35},{2355000,0,1}};
+        {1807500,2500,29},{1882500,2500,15},{1932500,2500,25},{1997500,2500,9},{2012500,2500,5},{2112500,2500,35},
+        {2302500,2500,39},{2355000,0,1},{2572500,2500,19},{2622500,2500,27},
+        {3555000,5000,28}};
     if(band>=cell_band_total || !out)return n;
     const uint32_t low=cell_bands[band].low+700000,high=cell_bands[band].high-700000;
     for(unsigned i=0;i<sizeof(plan)/sizeof(plan[0]);i++)for(unsigned k=0;k<plan[i].count;k++) {

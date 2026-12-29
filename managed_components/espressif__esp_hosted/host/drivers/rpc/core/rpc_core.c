@@ -620,6 +620,10 @@ static int cancel_rpc_threads(void)
 }
 
 
+#ifdef LS_HOSTED_COMPACT_RPC_NAMES
+const char *ls_hosted_rpc_id_name(int id, char out[static LS_HOSTED_COMPACT_RPC_NAMES]);
+#define rpc_id_name(id) ls_hosted_rpc_id_name((id), (char[LS_HOSTED_COMPACT_RPC_NAMES]){0})
+#else
 static const char *rpc_id_name(int id)
 {
     const ProtobufCEnumValue *v =
@@ -627,6 +631,7 @@ static const char *rpc_id_name(int id)
 
     return v ? v->name : "UNKNOWN";
 }
+#endif
 
 
 /* This function will be only invoked in synchrounous rpc response path,

@@ -108,6 +108,7 @@ typedef struct {
 
 #define WD_F_PLACED 1           /* lat/lon hold where it was strongest */
 #define WD_F_ROW    2           /* a CSV row has been written */
+#define WD_F_KNOWN  4           /* the atlas matched this find to an earlier drive */
 typedef struct {
     uint8_t kind, auth, channel, flags;
     uint8_t addr[6];
@@ -246,7 +247,7 @@ typedef struct {
    there, else in the drive's folder; make creates the folder (to write). */
 bool wd_drive_path(char *out, size_t cap, const char *stem, const char *ext, bool make);
 /* The drives on the card, newest first. */
-int  wd_drives(char (*stem)[WD_STEM], int max);
+int  wd_drives(char (*stem)[WD_STEM], int max, bool (*cancelled)(void));
 /* A drive's summary as far as it is known without reading its files:
    drive.txt, sizes, the date in its stem (summary false: no drive.txt yet). */
 bool wd_drive_info(const char *stem, wd_drive_info_t *out);
@@ -256,7 +257,7 @@ bool wd_drive_info(const char *stem, wd_drive_info_t *out);
    one half done and closes its file. */
 int  wd_drive_summarize(const char *stem, size_t budget, wd_drive_info_t *out);
 /* Move loose old drives into their folders; returns how many files moved. */
-int  wd_drives_tidy(void);
+int  wd_drives_tidy(bool (*cancelled)(void));
 
 /* ---- what the worker and the screen ask each other ---- */
 
@@ -265,6 +266,8 @@ void wd_request(int req);                   /* under wd_lock */
 
 /* One worker pass: read the feed, note, write. Takes the lock itself. */
 void wd_step(uint32_t now_ms);
+void wd_sample(uint32_t now_ms);
+void wd_store(uint32_t now_ms);
 /* Something is left for the worker: a session, a request, an open log. */
 bool wd_busy(void);
 

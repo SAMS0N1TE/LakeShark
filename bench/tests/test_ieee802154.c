@@ -283,3 +283,69 @@ LS_CASE(fifo_with_anything_in_it_stays_in_bounds)
         LS_CHECK(!c || at + sum + rest == n);
     }
 }
+
+/* A queued frame followed by a stop. The writer must commit a complete
+   record before it waits again, even when the queue never goes idle. */
+#include <errno.h>
+#include <fcntl.h>
+#include <setjmp.h>
+#include <stdatomic.h>
+#include <unistd.h>
+typedef struct {
+    unsigned generation;
+    uint64_t wall_us;
+    struct { uint8_t psdu[4], length, channel, lqi_quarter_db; int rssi_half_dbm; } frame;
+} zb_record_t;
+static atomic_uint zb_failed, zb_recording;
+static int step, syncs, removes, closes, fail_sync;
+static long committed;
+static jmp_buf done;
+static FILE *stream;
+static FILE *attach(int fd) { (void)fd; return stream = ls_test_tmpfile(); }
+static int sync_frame(int fd) {
+    (void)fd;
+    syncs++;
+    committed = ftell(stream);
+    return fail_sync ? -1 : 0;
+}
+static int close_file(FILE *f) { closes++; return fclose(f); }
+static int receive_record(zb_record_t *r) {
+    if (++step == 1) {
+        *r = (zb_record_t){.generation=1, .frame={.length=4, .channel=15}};
+        return 1;
+    }
+    if (step == 2) return 0;
+    longjmp(done, 1);
+}
+#define LS_SDCARD_MOUNT "/test"
+#define pdTRUE 1
+#define xQueueReceive(q,r,t) receive_record(r)
+#define uxQueueMessagesWaiting(q) 0
+#define ESP_LOGI(...)
+#define open(...) 7
+#define fdopen(fd,mode) attach(fd)
+#define close(fd) ((void)0)
+#define fclose(f) close_file(f)
+#define fsync(fd) sync_frame(fd)
+#define unlink(path) ((void)++removes)
+#include "lr2021_zb_writer.inc"
+#undef open
+#undef close
+#undef fdopen
+#undef fclose
+#undef fsync
+#undef unlink
+
+LS_CASE(pcap_first_frame_committed_or_removed)
+{
+    for (fail_sync = 0; fail_sync < 2; fail_sync++) {
+        committed = step = closes = removes = syncs = 0;
+        atomic_store(&zb_failed, 0);
+        if (!setjmp(done)) zb_writer(NULL);
+        LS_EQ_INT(1, syncs);
+        LS_EQ_INT(24 + 16 + 20 + 4, committed);
+        LS_EQ_INT(1, closes);
+        LS_EQ_INT(fail_sync, removes);
+        LS_EQ_INT(fail_sync, atomic_load(&zb_failed));
+    }
+}

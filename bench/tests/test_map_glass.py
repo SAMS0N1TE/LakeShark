@@ -162,7 +162,9 @@ def pulse():
     print(checked, 'transparent pixels match the source')
     # -f 0 prevents a second, already settled frame after the last key.
     for app, keys in [('adsb', '~1'), ('notes', '~5,' + NOTE_MAP), ('wardrive', '~5,+2')]:
-        p = render(app, keys, frames=0)
+        # The synthetic HUNT banner covers the loading message in row 2.
+        flags = dict(LSSIM_WD_NO_HUNT="1") if app == "wardrive" else {}
+        p = render(app, keys, frames=0, **flags)
         assert 'LOADING MAP' in p.log, app
 
 

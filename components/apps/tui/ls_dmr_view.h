@@ -218,6 +218,7 @@ static void dmr_lanes(tui_surface *sf, tui_rect r)
         return;
     }
     ls_wf_source_release();
+    r = ls_clear_side_camera(r);
     s_lanes = r;
     s_lane_keys = r.w >= 40 && !ls_tui_real_keys() && !ls_tui_compact();
     if (!ls_talk_slots(sf, r, &s_dmr_snapshot, &s_dmr_filter, s_dmr_heard)) {

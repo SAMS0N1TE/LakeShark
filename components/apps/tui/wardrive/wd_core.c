@@ -1,5 +1,5 @@
 /* WARDRIVE's session (wd_core.h). Plain C and stdio: the same file runs on
-   the board's worker task and in the simulator's frame. */
+   the board's receiver and card tasks and in the simulator. */
 #include "wd_core.h"
 #include "../geo/ls_geo.h"
 #include "wd_feed.h"
@@ -70,6 +70,7 @@ static heard_t *L;
 static uint16_t *LH;
 static int l_next;
 static bool s_saving;            /* under wd_lock: the worker is writing the stopped drive's export */
+static bool s_writing, s_csv_open; /* under wd_lock: card work in flight, or a file to close */
 
 /* ------------------------------------------------------------ helpers */
 
@@ -267,7 +268,7 @@ static bool drive_folder(const char *dir, const char *s)
     return exists(p);
 }
 
-int wd_drives(char (*stem)[WD_STEM], int max)
+int wd_drives(char (*stem)[WD_STEM], int max, bool (*cancelled)(void))
 {
     const char *dir = wd_feed_dir();
     if (!dir || !*dir || max <= 0) return 0;
@@ -275,6 +276,7 @@ int wd_drives(char (*stem)[WD_STEM], int max)
     if (!d) return 0;
     int n = 0;
     for (struct dirent *e; (e = readdir(d)) != NULL;) {
+        if (cancelled && cancelled()) { n = 0; break; }
         char s[WD_STEM];
         const size_t l = strlen(e->d_name);
         if (drive_folder(dir, e->d_name)) snprintf(s, sizeof(s), "%s", e->d_name);    /* a drive's folder */
@@ -295,7 +297,7 @@ int wd_drives(char (*stem)[WD_STEM], int max)
     return n;
 }
 
-int wd_drives_tidy(void)
+int wd_drives_tidy(bool (*cancelled)(void))
 {
     const char *dir = wd_feed_dir();
     if (!dir || !*dir) return 0;
@@ -303,6 +305,7 @@ int wd_drives_tidy(void)
     if (!d) return 0;
     int moved = 0;
     for (struct dirent *e; (e = readdir(d)) != NULL;) {
+        if (cancelled && cancelled()) break;
         const size_t l = strlen(e->d_name);
         if (l <= 4 || l - 4 >= WD_STEM) continue;
         const char *ext = e->d_name + l - 4;
@@ -323,20 +326,24 @@ int wd_drives_tidy(void)
 /* drive.txt: key=value lines, written when a drive stops. */
 static void summary_write(void)
 {
-    if (!S.stamp[0] || S.replay) return;
+    wd_lock();
+    const wd_stats_t saved = S;
+    unsigned targets = 0;
+    for (int i = 0; i < nd; i++) targets += (D[i].tags & (uint16_t)~(WD_T_REGULAR | WD_T_NEWHERE)) != 0;
+    wd_unlock();
+    if (!saved.stamp[0] || saved.replay) return;
     char p[160];
-    wd_drive_path(p, sizeof(p), S.stamp, "txt", true);
+    wd_drive_path(p, sizeof(p), saved.stamp, "txt", true);
     char *slash = strrchr(p, '/');
     if (slash) snprintf(slash + 1, sizeof(p) - (size_t)(slash + 1 - p), "drive.txt");
     FILE *f = fopen(p, "w");
     if (!f) return;
-    unsigned finds = 0, targets = 0;
-    for (int k = 0; k < WD_KINDS; k++) finds += S.total[k];
-    for (int i = 0; i < nd; i++) targets += (D[i].tags & (uint16_t)~(WD_T_REGULAR | WD_T_NEWHERE)) != 0;
-    const long start = S.utc_base >= UTC_MIN / 2 ? S.utc_base + (long)(S.start_ms / 1000) : 0;
+    unsigned finds = 0;
+    for (int k = 0; k < WD_KINDS; k++) finds += saved.total[k];
+    const long start = saved.utc_base >= UTC_MIN / 2 ? saved.utc_base + (long)(saved.start_ms / 1000) : 0;
     fprintf(f, "start_utc=%ld\nsecs=%lu\nkm=%.2f\nfinds=%u\nwifi=%u\nble=%u\ntargets=%u\nrows=%u\ndropped=%u\nlat=%.5f\nlon=%.5f\nboard=%s\n",
-            start, (unsigned long)((S.stop_ms - S.start_ms) / 1000), (double)S.dist_m / 1000.0, finds,
-            S.total[WD_WIFI], S.total[WD_BLE], targets, S.rows, S.fixes_dropped, S.lat0, S.lon0, wd_feed_board());
+            start, (unsigned long)((saved.stop_ms - saved.start_ms) / 1000), (double)saved.dist_m / 1000.0, finds,
+            saved.total[WD_WIFI], saved.total[WD_BLE], targets, saved.rows, saved.fixes_dropped, saved.lat0, saved.lon0, wd_feed_board());
     fclose(f);
 }
 
@@ -526,7 +533,7 @@ bool wd_begin(uint32_t now, const bool src[WD_KINDS], bool only_fix)
 {
     /* A START right after STOP (a bounced double tap) would clear the rows,
        the track and the file name the queued export is about to write. */
-    if ((req & WD_REQ_EXPORT) || s_saving || (csv_f && !S.running)) {
+    if ((req & WD_REQ_EXPORT) || s_saving || (!S.running && (s_writing || s_csv_open || rows_n))) {
         say("saving the last drive; START again in a moment");
         return false;
     }
@@ -1076,15 +1083,20 @@ static bool csv_open(void)
 {
     if (csv_f && S.csv[0]) return true;
     if (csv_f) { fclose(csv_f); csv_f = NULL; }   /* a new session began before the last one's file closed */
-    if (!wd_feed_card()) { S.card = 0; say("no card: the log waits for one"); return false; }
+    if (!wd_feed_card()) { wd_lock(); S.card = 0; say("no card: the log waits for one"); wd_unlock(); return false; }
     const char *dir = wd_feed_dir();
-    if (!*dir) { S.card = -1; say("cannot make the wardrive folder"); return false; }
+    if (!*dir) { wd_lock(); S.card = -1; say("cannot make the wardrive folder"); wd_unlock(); return false; }
+    wd_lock();
     stamp_make();
+    char stamp[sizeof(S.stamp)];
+    memcpy(stamp, S.stamp, sizeof(stamp));
+    const bool append = S.csv[0] != 0;
+    wd_unlock();
     char path[160];
-    wd_drive_path(path, sizeof(path), S.stamp, "csv", true);       /* the drive's own folder */
+    wd_drive_path(path, sizeof(path), stamp, "csv", true);       /* the drive's own folder */
     /* New for a new session; after a failed write it is carried on. */
-    csv_f = fopen(path, S.csv[0] ? "a" : "w");
-    if (!csv_f) { S.card = -1; say("cannot write %s", path); return false; }
+    csv_f = fopen(path, append ? "a" : "w");
+    if (!csv_f) { wd_lock(); S.card = -1; say("cannot write %s", path); wd_unlock(); return false; }
     fseek(csv_f, 0, SEEK_END);
     if (ftell(csv_f) == 0) {
         char head[320];
@@ -1094,6 +1106,7 @@ static bool csv_open(void)
     wd_lock();
     snprintf(S.csv, sizeof(S.csv), "%s", path);
     S.card = 1;
+    s_csv_open = true;
     wd_unlock();
     return true;
 }
@@ -1106,15 +1119,18 @@ static void csv_flush(uint32_t now, bool close)
     fsync(fileno(csv_f));
 #endif
     csv_flush_ms = now;
-    if (close) { fclose(csv_f); csv_f = NULL; }
+    if (close) {
+        fclose(csv_f); csv_f = NULL;
+        wd_lock(); s_csv_open = false; wd_unlock();
+    }
 }
 
 static void csv_append(const char *text, size_t n, uint32_t now)
 {
     if (!csv_open()) return;
     if (fwrite(text, 1, n, csv_f) != n) {
-        wd_lock(); S.card = -1; say("card write failed"); wd_unlock();
         fclose(csv_f); csv_f = NULL;
+        wd_lock(); s_csv_open = false; S.card = -1; say("card write failed"); wd_unlock();
         return;
     }
     if (now - csv_flush_ms >= 5000) csv_flush(now, false);
@@ -1170,24 +1186,34 @@ static bool gpx_write(void)
     if (!wd_feed_card()) return false;
     const char *dir = wd_feed_dir();
     if (!*dir) return false;
+    wd_lock();
     stamp_make();
+    char stamp[sizeof(S.stamp)];
+    memcpy(stamp, S.stamp, sizeof(stamp));
+    const long utc_base = S.utc_base;
+    const uint32_t start_ms = S.start_ms;
+    wd_unlock();
     char path[160], when[24];
-    wd_drive_path(path, sizeof(path), S.stamp, "gpx", true);
+    wd_drive_path(path, sizeof(path), stamp, "gpx", true);
     FILE *f = fopen(path, "w");
     if (!f) return false;
     fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
           "<gpx version=\"1.1\" creator=\"LakeShark WARDRIVE\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n", f);
-    iso(when, S.utc_base + (long)(S.start_ms / 1000));
-    fprintf(f, "<metadata><name>%s</name>%s%s%s</metadata>\n", S.stamp, when[0] ? "<time>" : "", when, when[0] ? "</time>" : "");
+    iso(when, utc_base + (long)(start_ms / 1000));
+    fprintf(f, "<metadata><name>%s</name>%s%s%s</metadata>\n", stamp, when[0] ? "<time>" : "", when, when[0] ? "</time>" : "");
     /* Cells and drones are waypoints here: few of them have a WiGLE row. */
+    static EXT_RAM_BSS_ATTR wd_dev_t waypoints[32];
     for (int base = 0;; base += 32) {
         wd_lock();
         const int count = nd;
-        for (int i = base; i < count && i < base + 32; i++) {
-            const wd_dev_t *e = &D[i];
+        const int n = count > base ? (count - base < 32 ? count - base : 32) : 0;
+        if (n) memcpy(waypoints, D + base, (size_t)n * sizeof(*waypoints));
+        wd_unlock();
+        for (int i = 0; i < n; i++) {
+            const wd_dev_t *e = &waypoints[i];
             if ((e->kind != WD_CELL && e->kind != WD_DRONE) || !(e->flags & WD_F_PLACED)) continue;
             fprintf(f, "<wpt lat=\"%.7f\" lon=\"%.7f\">", e->lat, e->lon);
-            iso(when, S.utc_base + (long)(e->first_ms / 1000));
+            iso(when, utc_base + (long)(e->first_ms / 1000));
             if (when[0]) fprintf(f, "<time>%s</time>", when);
             fputs("<name>", f);
             xml_text(f, e->name[0] ? e->name : e->kind == WD_CELL ? "cell" : "drone");
@@ -1199,22 +1225,24 @@ static bool gpx_write(void)
             fprintf(f, ", strongest %d dBm, heard %lu times</desc><type>%s</type></wpt>\n", e->rssi, (unsigned long)e->seen,
                     e->kind == WD_CELL ? "cell" : "drone");
         }
-        wd_unlock();
         if (base + 32 >= count) break;
     }
-    fprintf(f, "<trk><name>%s</name><trkseg>\n", S.stamp);
+    fprintf(f, "<trk><name>%s</name><trkseg>\n", stamp);
+    static EXT_RAM_BSS_ATTR wd_pt_t points[64];
     for (int base = 0;; base += 64) {
         wd_lock();
         const int count = nt;
-        for (int i = base; i < count && i < base + 64; i++) {
-            const wd_pt_t *p = &T[i];
+        const int n = count > base ? (count - base < 64 ? count - base : 64) : 0;
+        if (n) memcpy(points, T + base, (size_t)n * sizeof(*points));
+        wd_unlock();
+        for (int i = 0; i < n; i++) {
+            const wd_pt_t *p = &points[i];
             fprintf(f, "<trkpt lat=\"%.7f\" lon=\"%.7f\">", p->lat, p->lon);
             if (isfinite(p->alt)) fprintf(f, "<ele>%.1f</ele>", (double)p->alt);
-            iso(when, S.utc_base + (long)(p->ms / 1000));
+            iso(when, utc_base + (long)(p->ms / 1000));
             if (when[0]) fprintf(f, "<time>%s</time>", when);
             fputs("</trkpt>\n", f);
         }
-        wd_unlock();
         if (base + 64 >= count) break;
     }
     fputs("</trkseg></trk>\n</gpx>\n", f);
@@ -1228,9 +1256,10 @@ static void do_export(uint32_t now)
 {
     csv_complete(now);
     const bool g = gpx_write();
+    const bool card = wd_feed_card();
+    if (card) summary_write();       /* drive.txt: what the replay list shows */
     wd_lock();
-    if (wd_feed_card()) summary_write();       /* drive.txt: what the replay list shows */
-    if (!wd_feed_card()) say("no card: nothing written");
+    if (!card) say("no card: nothing written");
     else if (S.card < 0) say("card write failed");
     else say("saved %u rows%s", S.rows, g ? " + GPX track" : ", GPX failed");
     wd_unlock();
@@ -1253,7 +1282,10 @@ static void do_locker(void)
 
 static void locker_next(void)
 {
-    if (!gpx_pending) return;
+    wd_lock();
+    const bool pending = gpx_pending;
+    wd_unlock();
+    if (!pending) return;
     char text[72];
     bool busy = true;
     if (!wd_feed_hub(text, sizeof(text), &busy) || busy) return;
@@ -1262,21 +1294,25 @@ static void locker_next(void)
     snprintf(gpx, sizeof(gpx), "%s", S.gpx);
     wd_unlock();
     if (!gpx_sent) {
-        gpx_sent = wd_feed_upload(gpx);
-        wd_lock(); say(gpx_sent ? "locker: sending the track" : "locker: %s", text); wd_unlock();
-        if (!gpx_sent) gpx_pending = false;
+        const bool sent = wd_feed_upload(gpx);
+        wd_lock();
+        gpx_sent = sent;
+        if (!sent) gpx_pending = false;
+        say(sent ? "locker: sending the track" : "locker: %s", text);
+        wd_unlock();
         return;
     }
+    wd_lock();
     gpx_pending = false;
-    wd_lock(); say("locker: %s", text); wd_unlock();
+    say("locker: %s", text);
+    wd_unlock();
 }
 
 /* ------------------------------------------------------------ the worker */
 
-void wd_step(uint32_t now)
+void wd_sample(uint32_t now)
 {
     static EXT_RAM_BSS_ATTR wd_obs_t obs[128];
-    static EXT_RAM_BSS_ATTR char out[WD_ROWS_BUF];
     wd_fix_t f;
     memset(&f, 0, sizeof(f));
     f.speed_mps = f.course_deg = f.compass_deg = -1;
@@ -1302,11 +1338,19 @@ void wd_step(uint32_t now)
         if (S.wifi_fix && now - S.wifi_ms > 30000) S.wifi_fix = false;
     }
     if (S.running) wd_track_tick(now);
+    wd_unlock();
+}
+
+void wd_store(uint32_t now)
+{
+    static EXT_RAM_BSS_ATTR char out[WD_ROWS_BUF];
+    wd_lock();
     const size_t len = rows ? wd_take_rows(out, sizeof(out)) : 0;
     const int r = req;
     req = 0;
     if (r & WD_REQ_EXPORT) s_saving = true;
     const bool stopped = !S.running;
+    s_writing = len != 0 || (stopped && s_csv_open);
     wd_unlock();
     if (len) csv_append(out, len, now);
     else if (csv_f && now - csv_flush_ms >= 5000) csv_flush(now, false);
@@ -1314,7 +1358,20 @@ void wd_step(uint32_t now)
     else if (stopped && csv_f) csv_flush(now, true);
     if (r & WD_REQ_LOCKER) do_locker();
     locker_next();
+    wd_lock(); s_writing = false; wd_unlock();
     wd_atlas_step(now);
 }
 
-bool wd_busy(void) { return (S.running && !S.replay) || req || gpx_pending || csv_f || wd_atlas_pending(); }   /* the atlas compacts right after a drive */
+void wd_step(uint32_t now)
+{
+    wd_sample(now);
+    wd_store(now);
+}
+
+bool wd_busy(void)
+{
+    wd_lock();
+    const bool busy = (S.running && !S.replay) || req || gpx_pending || s_csv_open || s_writing || s_saving || rows_n;
+    wd_unlock();
+    return busy || wd_atlas_pending();     /* the atlas compacts right after a drive */
+}

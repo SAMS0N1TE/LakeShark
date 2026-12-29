@@ -17,6 +17,19 @@ static int near_n;
 static bool immersive,exit_requested;
 int lap_cols(void) { return cols; }
 int lap_rows(void) { return rows; }
+bool lap_value_text(const char *path, char *out, size_t cap)
+{
+    (void)path; (void)out; (void)cap;
+    return false;
+}
+void lap_ui_face(int x, int y, int w, int h, int count, int index, const char *name,
+                 const char *value, uint8_t hue, bool active)
+{
+    (void)value; (void)hue; (void)active;
+    assert(name && *name && index >= 0 && index < count);
+    assert(x >= 0 && x + w <= cols && y >= 0 && y + h <= rows);
+    assert(w >= count * 3 && h >= 3);
+}
 uint32_t lap_millis(void) { return clock_now; }
 uint32_t lap_random(void) { static uint32_t r=42; r=r*1664525u+1013904223u; return r; }
 void lap_clear(uint8_t a) { (void)a; }

@@ -100,7 +100,7 @@ static int edit_slot;
 static int slot_map[CATCH_CHAN_MAX];
 static unsigned slot_n;
 static const char *slot_why(const ls_opt_t *o)
-{ (void)o;catch_watch_t w;catch_watch_get(&w);return catch_watch_count(&w)?NULL:"No channels yet"; }
+{ (void)o;catch_watch_t w;catch_watch_get(&w);return catch_watch_count(&w)?NULL:"No channels"; }
 static void slot_width_done(double v)
 {
     catch_watch_t w;catch_watch_get(&w);

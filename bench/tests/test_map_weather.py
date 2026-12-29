@@ -22,7 +22,7 @@ for p in packed:
         missing.append(((p[4]&15)*65536+p[5]*256+p[6])//450)
 assert missing==[product['missing_row']]
 
-def replay(scene,grid,full,keys='~30,+x,~40',look=0,imperial=False):
+def replay(scene,grid,full,keys='~30,~40',look=0,imperial=False):
     z=[0,12,11,10,10,11,11][scene]
     env={k:v for k,v in os.environ.items() if not k.startswith('LSSIM_')}
     xy="40.7549,-73.9840"
@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 log=replay(scene,grid,full)
                 assert all(word in log for word in words),(scene,grid,words,log[-700:])
     for look in (0,1,2,3,4,5):
-        log=replay(3,'120x45',True,keys='~30,+x,~40,@right,~30,@left,~40',look=look)
+        log=replay(3,'120x45',True,keys='~30,~40,@right,~30,@left,~40',look=look)
         assert 'not for warnings' in log
     # a tap on a station, on its dot or on the value beside it, opens its card
     # with what was measured and where it came from; readings are never from the future
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
     rows=dict((int(m[1]),m[2]) for m in re.finditer(r'^\s*(\d+) (.*)$',first,re.M))
     y,x=next((y,r.index('15.6 C')) for y,r in rows.items() if y>40 and '15.6 C' in r)
     for at in (x-1,x+4):
-        log=replay(1,'52x70',False,keys='~30,+x,~40,%d:%d,~10'%(at,y))
+        log=replay(1,'52x70',False,keys='~30,~40,%d:%d,~10'%(at,y))
         assert all(word in log for word in ('NYWX05','APRS WEATHER','HUMIDITY','hPa','FROM YOU')),(at,y,log[-3000:])
         assert ' 0 s ago' in log and 'days ago' not in log,log[-3000:]
     miles=[

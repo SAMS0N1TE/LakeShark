@@ -94,7 +94,7 @@ logged only while routines are on.
 | P25 | `p25 talkgroup 1201`, `p25 emergency` |
 | A page or a mesh message | `page contains "FIRE"`, `mesh message contains "help"` |
 | A mesh node is heard again after a silence | `mesh heard "Sam" after 1h` |
-| An aircraft | `aircraft within 3mi`, `aircraft within 2mi below 2000ft`, `aircraft squawk 7700` |
+| An aircraft | `aircraft within 3mi`, `aircraft within 2mi below 2000ft`, `aircraft within 5mi of lake` (one of your places), `aircraft squawk 7700` |
 | A weather radio alert | `weather alert`, `weather alert with "Warning"` |
 | Falling air pressure | `pressure falls 2mb in 3h` |
 | An app of yours | `app says timer/done` |

@@ -6,6 +6,7 @@
  * level in a bearing map (lap_bearing_*). Receive only. */
 #include "lakeshark_app.h"
 #include "lakeshark_ui.h"
+#include "lap_cutout.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -369,7 +370,11 @@ static void draw(void)
     }
     key_rows = lap_ui_keys_rows(k);
     const int h = full - key_rows;
-    if (followed) tower(w, h);
+    if (followed) {
+        tower(w, h);
+        if (st.state == LAP_CELL_WAITING && !strcmp(st.text,"Receiver closing"))
+            put(1,6,w-2,HI(LAP_YELLOW),st.text);
+    }
     else if (w > 90) {                      /* landscape: the skyline beside the list */
         const int half = w / 2 - 1;
         header(half);
@@ -379,7 +384,7 @@ static void draw(void)
         rows(8 + ops, half, room - over);
         if (over) level(h - over, half, over, hue_of(who(&cells[sel])), cells[sel].name);
         ox = half + 2;
-        skyline(0, w - ox, h);
+        skyline(0, lap_text_right(w, 0, h) - ox, h);
         ox = 0;
     } else {
         header(w);
@@ -415,7 +420,6 @@ static bool press(char ch)
 static bool key(lap_key_t k, char ch)
 {
     if (k == LAP_KEY_CHAR) return press(ch);
-    if (k == LAP_KEY_BACK && followed) { back_to_list(); return true; }
     if (followed || !n) return false;
     if (k == LAP_KEY_UP && sel > 0) sel--;
     else if (k == LAP_KEY_DOWN && sel < n - 1) sel++;
@@ -444,8 +448,7 @@ static void enter(void)
     lap_keep_awake(true);
     search();
 }
-static void leave(void) { lap_cell_stop(); }
 
 LAP_APP(.id = "towers", .name = "TOWERS", .sub = "LTE towers around you", .version = "1.0.0", .author = "LakeShark",
         .icon = LAP_ICON_TOWER, .color = LAP_YELLOW, .flags = LAP_CAP_RADIO_RX,
-        .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);
+        .enter = enter, .draw = draw, .key = key, .touch = touch);

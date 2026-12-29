@@ -269,6 +269,22 @@ LS_CASE(detector_app_log_line_has_no_address) {
     LS_CHECK(line[strlen(line) - 1] == '\n');
 }
 
+LS_CASE(mesh_summary_leaves_observations_local) {
+    char out[128];
+    det_event_t e = {.source = DET_POCSAG, .text = "PRIVATE", .num = {123456, 42}};
+    det_describe(&e, out, sizeof(out));
+    LS_CHECK(strstr(out, "PRIVATE") != NULL);
+    det_mesh_summary(&e, out, sizeof(out));
+    LS_EQ_STR(out, "PAGER alert");
+    e.source = DET_REC;
+    det_mesh_summary(&e, out, sizeof(out));
+    LS_EQ_STR(out, "SUB-GHZ alert");
+    e.source = DET_P25;
+    e.emergency = 1;
+    det_mesh_summary(&e, out, sizeof(out));
+    LS_EQ_STR(out, "P25 EMERGENCY");
+}
+
 LS_CASE(detector_app_seen_mask) {
     fresh(NULL);
     const uint32_t m = det_seen_mask(d);

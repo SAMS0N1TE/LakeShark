@@ -28,6 +28,10 @@
 #undef LS_HAS_SLIDES
 #define LS_HAS_SLIDES 1
 #endif
+/* After ls_board.h, which is where a board's build may switch the swipes on. */
+#if defined(LS_SWIPE_TRIAL)
+#include "tuilib/tui_core.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -107,9 +111,30 @@ int ls_sg_glide(int pos, int target, int pace);
 /* A curtain's lower edge: per bar, px of the sheet it uncovers and px to the
    end of the bar that hangs from there. lo, hi: the least and the most of all. */
 #define LS_HEM_BARS 180
-typedef struct { int16_t n, lo, hi, base[LS_HEM_BARS], tip[LS_HEM_BARS]; } ls_hem_t;
-#define LS_HEM_PAST 40               /* px a bar hangs past the sheet at the most */
+typedef struct { int16_t n, lo, hi, pos, base[LS_HEM_BARS], tip[LS_HEM_BARS]; } ls_hem_t;
+#define LS_HEM_PAST 40               /* extra background for non-tray sheets */
 #define LS_HEM_GAP  2                /* px a bar leaves free at either side of its step */
+#define LS_HEM_TIP  6
+
+/* The same soft-ended hump for a curtain and an edge confined to a grid row. */
+static inline int ls_slide_hill(int d, int half)
+{
+    if (d <= -half || d >= half) return 0;
+    const int u = d * 256 / half, b = (65536 - u * u) >> 8;
+    return b * b >> 8;
+}
+
+/* HOME and the receiver must request the same footprint. The eight-pixel
+   resting seam is not a limit on how far the moving bars reach into the app. */
+static inline int ls_tray_rise(int height) { return (height*7+30)/60; }
+static inline int ls_tray_bar_height(int at,int finger,int width,int full,int strength)
+{
+    const int radius=at<finger ? finger : width-finger;
+    const int hill=strength ? ls_slide_hill(at-finger,radius) : 0;
+    const int sides=(full+2)/4;
+    const int rise=sides+((full-sides)*hill+128)/256;
+    return (8*(256-strength)+rise*strength+128)/256;
+}
 
 typedef struct {
     uint16_t *glass;                 /* what the panel scans */
@@ -133,10 +158,18 @@ typedef struct {
        it, a hump under the finger first, then along its whole width. For two
        frames, what each one shows, and room for the next; NULL: no curtain. */
     ls_hem_t *hem;
+    int tray_page, tray_pages;
+    uint16_t tray_mark;
+    bool tray;                       /* an opaque tray that moves under its thin bars */
+    int travel;
     int fringe;                      /* 0: that. Else a glass with no rows to spare: bars this long at the most, within
                                         the extent, each of one length from first to last and level with the finger */
     int top;                         /* px at the edge that are not its own: the status bar */
     int hem_at, hem_from, hem_step;  /* the finger, the first bar and from one to the next, along the edge */
+#if defined(LS_SWIPE_TRIAL)
+    tui_rect sheet_box;              /* native bounds of a packed sheet, or empty for a full frame */
+    bool fixed_under;                /* the spare panel frame holds the app and cannot be flipped */
+#endif
 } ls_slide_pic_t;
 
 void ls_slide_hem(const ls_slide_pic_t *p, ls_hem_t *h, int pos);

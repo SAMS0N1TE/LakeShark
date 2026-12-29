@@ -22,7 +22,35 @@ typedef int udp_fd;
 #endif
 #if !LAP_DEVICE
 #include <stdlib.h>
+#include <stdio.h>
 static bool sim_drop;
+/* LAPSIM_UDP=local[,delay=LOW-HIGH][,loss=PERCENT]: several simulators on this PC as boards on one
+   Wi-Fi. Sockets stay on 127.0.0.1, a port already taken is the next free one, and a broadcast to a
+   port reaches the eight from there on. A packet comes LOW to HIGH ms late on the app's clock, or not
+   at all. Without it the sockets are the PC's own, as before. */
+#define SIM_BOARDS 8
+#define SIM_LATE 256
+static struct { bool set, local; int low, high, loss; uint32_t rnd; } sim_net;
+static struct { uint32_t due; int id, len; struct sockaddr_in to; uint8_t data[512]; } sim_late[SIM_LATE];
+static bool sim_local(void) {
+    if (!sim_net.set) {
+        const char *e = getenv("LAPSIM_UDP"), *p;
+        sim_net.set = true;
+        sim_net.local = e && !strncmp(e, "local", 5);
+        if (sim_net.local && (p = strstr(e, "delay="))) {
+            sim_net.low = atoi(p + 6);
+            p = strpbrk(p, "-,");
+            sim_net.high = p && *p == '-' ? atoi(p + 1) : sim_net.low;
+        }
+        if (sim_net.local && (p = strstr(e, "loss="))) sim_net.loss = atoi(p + 5);
+        sim_net.rnd = ls_lap_av_now() * 2654435761u + 1;
+    }
+    return sim_net.local;
+}
+static uint32_t sim_random(uint32_t n) {
+    sim_net.rnd = sim_net.rnd * 1664525 + 1013904223;
+    return n ? (sim_net.rnd >> 8) % n : 0;
+}
 void ls_lap_udp_script(const char *c) {
     if (!strncmp(c, "udpdrop=", 8))
         sim_drop = atoi(c + 8) != 0;
@@ -199,9 +227,43 @@ void lap_udp_close(int h) {
         av_close(&p4_canceled[(unsigned)h % 4], &p4_published[(unsigned)h % 4], h);
     ls_lap_av_wake();
 }
+#if !LAP_DEVICE
+/* On its way: false when it is lost or there is no room. */
+static bool sim_send(const struct udp *s, const packet *p, struct sockaddr_in to) {
+    const bool all = to.sin_addr.s_addr == INADDR_NONE;
+    const int port = ntohs(to.sin_port);
+    if (!all && (ntohl(to.sin_addr.s_addr) >> 24) != 127) return false;     /* nothing leaves this PC */
+    bool sent = false;
+    for (int k = 0; k < (all ? SIM_BOARDS : 1); k++) {
+        if (all && port + k == s->local.port) continue;
+        if (p->len > sizeof(sim_late[0].data) || (int)sim_random(100) < sim_net.loss) continue;
+        for (int i = 0; i < SIM_LATE; i++)
+            if (!sim_late[i].id) {
+                sim_late[i].due = ls_lap_av_now() + sim_net.low + sim_random(sim_net.high - sim_net.low + 1);
+                sim_late[i].len = p->len;
+                memcpy(sim_late[i].data, p->data, p->len);
+                sim_late[i].to = to;
+                sim_late[i].to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                sim_late[i].to.sin_port = htons(port + k);
+                sim_late[i].id = s->id;
+                sent = true;
+                break;
+            }
+    }
+    return sent;
+}
+static void sim_arrive(const struct udp *s) {
+    for (int i = 0; i < SIM_LATE; i++)
+        if (sim_late[i].id == s->id && (int32_t)(ls_lap_av_now() - sim_late[i].due) >= 0) {
+            sendto(s->fd, (char *)sim_late[i].data, sim_late[i].len, 0, (void *)&sim_late[i].to, sizeof(sim_late[i].to));
+            sim_late[i].id = 0;
+        }
+}
+#endif
 static bool would_block(void) {
 #ifdef _WIN32
-    return WSAGetLastError() == WSAEWOULDBLOCK;
+    /* Windows reports a port nobody listens on (a board that has gone) here; no board does. */
+    return WSAGetLastError() == WSAEWOULDBLOCK || WSAGetLastError() == WSAECONNRESET;
 #else
     return errno == EAGAIN || errno == EWOULDBLOCK;
 #endif
@@ -227,6 +289,9 @@ bool ls_lap_udp_service(void) {
             if (s->epoch != epoch || atomic_load(&p4_canceled[i]) == s->id) {
                 if (s->fd != (udp_fd)-1)
                     UDP_CLOSE(s->fd);
+#if !LAP_DEVICE
+                for (int k = 0; k < SIM_LATE; k++) if (sim_late[k].id == s->id) sim_late[k].id = 0;
+#endif
                 atomic_store(&p4_published[i], 0);
                 memset(s, 0, sizeof(*s));
                 continue;
@@ -255,7 +320,17 @@ bool ls_lap_udp_service(void) {
                 a.sin_port = htons(s->local.port);
                 if (s->local.ip[0])
                     inet_pton(AF_INET, s->local.ip, &a.sin_addr);
+#if !LAP_DEVICE
+                if (sim_local()) {
+                    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    int k = 0;
+                    while (!r && bind(s->fd, (void *)&a, sizeof(a)) && !(r = !s->local.port || ++k == SIM_BOARDS))
+                        a.sin_port = htons(++s->local.port);
+                } else r = r || bind(s->fd, (void *)&a, sizeof(a));
+                if (r) {
+#else
                 if (r || bind(s->fd, (void *)&a, sizeof(a))) {
+#endif
                     s->status.error = LAP_IO_EIO;
                     continue;
                 }
@@ -274,6 +349,14 @@ bool ls_lap_udp_service(void) {
             if (sim_drop && s->th != s->tt) {
                 s->tt++;
                 s->status.dropped++;
+            } else if (sim_local()) {
+                while (s->th != s->tt) {
+                    const packet *p = &s->tx[s->tt++ % PACKETS];
+                    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(p->addr.port)};
+                    inet_pton(AF_INET, p->addr.ip, &a.sin_addr);
+                    if (sim_send(s, p, a)) s->status.transferred += p->len; else s->status.dropped++;
+                }
+                sim_arrive(s);
             } else
 #endif
                 if (s->th != s->tt) {

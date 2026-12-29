@@ -26,6 +26,12 @@ jobs:
           - name: t-display-p4-tft
             idf_version: v5.5.4
             defaults: boards/t_display_p4.defaults;boards/t_display_p4_tft.defaults
+          - name: t-display-p4-universal
+            idf_version: v5.5.4
+            defaults: boards/t_display_p4.defaults;boards/t_display_p4_universal.defaults
+          - name: m5-corep4x
+            idf_version: v5.5.4
+            defaults: boards/m5_corep4x.defaults;boards/p4_rev3.defaults
 
     name: ${{ matrix.name }}
     steps:
@@ -38,6 +44,7 @@ jobs:
           target: esp32p4
           command: |
             set -eu
+            test ! -e build
             for patch in "$PWD"/bench/patches/esp-idf-${{ matrix.idf_version }}-*.patch; do
               git -C "$IDF_PATH" apply "$patch"
             done

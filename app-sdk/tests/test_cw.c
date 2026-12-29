@@ -11,7 +11,7 @@ static double g(void) { return sqrt(-2 * log(u() + 1e-18)) * cos(TAU * u()); }
 
 typedef struct { int n, i; double at[6000]; double hz, amp, level, phase, tone; } key_t_;     /* tone: keyed on an FM carrier */
 static key_t_ K[8];
-static int failed;
+static int failed, pieces;
 static void check(int ok, const char *what) { if (!ok) { failed++; printf("  FAILED: "); printf("%s\n", what); } }
 
 static double put(key_t_ *k, double t, const char *text, double wpm, double sloppy)
@@ -40,6 +40,7 @@ static lap_cw_t *play(double rate, double secs, int n)
     static double re[10000], im[10000];
     static int16_t iq[20000];
     lap_cw_t *c = lap_cw_open((uint32_t)rate);
+    c->later = pieces > 0;
     const int block = (int)(rate / 25);
     for (double t = 0; t < secs; t += block / rate) {
         for (int i = 0; i < block; i++) { re[i] = 20 * g(); im[i] = 20 * g(); }
@@ -57,6 +58,7 @@ static lap_cw_t *play(double rate, double secs, int n)
         for (int i = 0; i < block; i++) { iq[2 * i] = (int16_t)lrint(re[i]); iq[2 * i + 1] = (int16_t)lrint(im[i]); }
         lap_cw_feed(c, iq, block);
         lap_cw_work(c);
+        for (int i = 0; i < pieces && lap_cw_guess(c); i++) ;
     }
     return c;
 }
@@ -114,6 +116,22 @@ static double wrong(double wpm, double snr, double sloppy)
 }
 static int letters(const lap_cw_t *c) { int n = 0; for (int i = 0; i < LAP_CW_MAX; i++) if (c->st[i].state == LAP_CW_READS) n += (int)c->st[i].letters; return n; }
 
+/* Six at once. */
+static void six(void)
+{
+    static const struct { double hz, snr, wpm; const char *said; } SIX[] = {
+        { -90000, 6, 20, "WEAK ONE BUT STILL HERE" }, { -60000, 12, 18, "CQ CQ DE Q1ABC Q1ABC PSE K" }, { -59400, 30, 25, "Q2XYZ DE Q3QRP GM UR 599 599" },
+        { 12000, 8, 13, "VVV DE TEST TEST QTH" }, { 12700, 20, 30, "QRL? QRL? DE Q1CDE" }, { 80000, 45, 35, "DE BIG GUN CQ TEST CQ TEST" } };
+    for (int k = 0; k < 6; k++) { set(&K[k], SIX[k].hz, SIX[k].snr, 250000); put(&K[k], 1 + 0.4 * k, SIX[k].said, SIX[k].wpm, 0); }
+    lap_cw_t *c = play(250000, 24, 6);
+    for (int k = 0; k < 6; k++) {
+        const char *t = text(near(c, SIX[k].hz));
+        printf("  %+6.0f Hz %+3.0f dB %2.0f wpm: %s\n", SIX[k].hz, SIX[k].snr, SIX[k].wpm, t);
+        check(lost(SIX[k].said, t) <= (k == 0 ? 3 : 1), SIX[k].said);
+    }
+    lap_cw_close(c);
+}
+
 int main(void)
 {
     printf("letters in noise, SNR in 500 Hz\n");
@@ -140,17 +158,8 @@ int main(void)
     }
 
     printf("six at once, 250 kHz\n");
-    static const struct { double hz, snr, wpm; const char *said; } SIX[] = {
-        { -90000, 6, 20, "WEAK ONE BUT STILL HERE" }, { -60000, 12, 18, "CQ CQ DE Q1ABC Q1ABC PSE K" }, { -59400, 30, 25, "Q2XYZ DE Q3QRP GM UR 599 599" },
-        { 12000, 8, 13, "VVV DE TEST TEST QTH" }, { 12700, 20, 30, "QRL? QRL? DE Q1CDE" }, { 80000, 45, 35, "DE BIG GUN CQ TEST CQ TEST" } };
-    for (int k = 0; k < 6; k++) { set(&K[k], SIX[k].hz, SIX[k].snr, 250000); put(&K[k], 1 + 0.4 * k, SIX[k].said, SIX[k].wpm, 0); }
-    lap_cw_t *c = play(250000, 24, 6);
-    for (int k = 0; k < 6; k++) {
-        const char *t = text(near(c, SIX[k].hz));
-        printf("  %+6.0f Hz %+3.0f dB %2.0f wpm: %s\n", SIX[k].hz, SIX[k].snr, SIX[k].wpm, t);
-        check(lost(SIX[k].said, t) <= (k == 0 ? 3 : 1), SIX[k].said);
-    }
-    lap_cw_close(c);
+    six();
+    lap_cw_t *c;
 
     printf("a repeater: 1000 Hz keyed on an FM carrier\n");
     set(&K[0], 15000, 24, 250000);
@@ -162,6 +171,18 @@ int main(void)
     for (int i = 0; i < LAP_CW_MAX; i++) if (c->st[i].state == LAP_CW_READS) { n++; s = &c->st[i]; }
     printf("  %d station, a tone of %.0f Hz on a carrier at %+.0f Hz: %s\n", n, s ? (double)s->tone_hz : 0, s ? (double)s->carrier_hz : 0, text(s));
     check(n == 1 && s && fabsf(s->tone_hz - 1000) < 5 && fabsf(s->carrier_hz - 15000) < 10 && strstr(text(s), "Q7RPT/R"), "one sender with its call");
+    lap_cw_close(c);
+
+    printf("one station among six that send data\n");
+    set(&K[0], 20000, 12, 250000);
+    put(&K[0], 4, "CQ CQ DE Q1ABC Q1ABC NAME IS ANN 599 QTH LAKE", 20, 0);
+    for (int k = 1; k < 7; k++) {
+        set(&K[k], -105000 + 30000 * k + (k > 3 ? 12000 : 0), 12 + 3 * k, 250000);
+        for (double t = 0.2 * k; t < 38;) { K[k].at[K[k].n++] = t; t += 0.02 + 0.3 * u(); K[k].at[K[k].n++] = t; t += 0.02 + 0.4 * u(); }
+    }
+    c = play(250000, 40, 7);
+    printf("  %s\n", text(near(c, 20000)));
+    check(lost("CQ CQ DE Q1ABC Q1ABC NAME IS ANN 599 QTH LAKE", text(near(c, 20000))) <= 1, "it is read all the same");
     lap_cw_close(c);
 
     printf("no Morse\n");
@@ -180,6 +201,24 @@ int main(void)
     c = play(48000, 40, 1);
     check(!letters(c), "beeps give no letter");
     lap_cw_close(c);
+    printf("six at once, speeds tried when there is time\n");
+    pieces = 12;
+    six();
+    pieces = 0;
+    printf("what has no station\n");
+    for (int secs = 20; secs <= 60; secs += 20) {
+        set(&K[0], 60000, 30, 250000); set(&K[1], -123000, 30, 250000);
+        for (double t = 1; t < 70; t += 1.1) for (int k = 0; k < 2; k++) { K[k].at[K[k].n++] = t; K[k].at[K[k].n++] = t + 0.9 * u() + 0.1; }
+        c = play(250000, secs, 2);
+        lap_cw_place_t p[4];
+        const int m = lap_cw_unread(c, p, 4);
+        int inside = 0, end = 0;
+        for (int i = 0; i < LAP_CW_MAX; i++) inside += (c->st[i].state == LAP_CW_OTHER || c->st[i].state == LAP_CW_CARRIER) && fabsf(c->st[i].hz - 60000) < 200;
+        for (int i = 0; i < m; i++) { inside += fabsf(p[i].hz - 60000) < 200; end += fabsf(p[i].hz + 123000) < 200 && p[i].why == LAP_CW_EDGE; }
+        printf("  after %d s: %d places without one\n", secs, m);
+        check(inside == 1 && end == 1 && m <= 2, "each is named once");
+        lap_cw_close(c);
+    }
     printf(failed ? "%d FAILED\n" : "all good\n", failed);
     return failed != 0;
 }

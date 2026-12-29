@@ -17,6 +17,7 @@ uint32_t ls_lap_sys_caps(void);
 void ls_lap_sys_begin(void);
 void ls_lap_sys_frame(tui_rect area);
 void ls_lap_sys_end(void);
+void ls_lap_sys_close_radios(void);
 /* API 2.1: the screen closed but a service keeps the app loaded: only the
  * screen is given back (lists, waterfall, brightness, rotation, full screen). */
 void ls_lap_sys_hide(void);

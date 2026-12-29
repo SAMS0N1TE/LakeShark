@@ -11,6 +11,7 @@
 #define ZONE_BOTTOM 36
 #define ZONE_FULL   16      /* a full-screen app keeps all but this */
 #define SLIP        7       /* px before a touch is a slide */
+#define SLIP_BOTTOM 12      /* allow a thumb to settle on a key */
 #define SLIP_CLOSE  10
 #define SLIP_TURN   9       /* sideways on HOME, where a tap is likelier */
 #define HOLD_US     250000  /* the status row held still: its own long press */
@@ -104,11 +105,12 @@ ls_sg_t ls_sg_move(ls_sg_ctx_t *g, int x, int y, int64_t us)
         const bool vert = side == LS_SLIDE_TOP || side == LS_SLIDE_BOTTOM;
         const int along = g->closing ? d0 - d : d - d0;
         const int across = iabs(vert ? x - g->x0 : y - g->y0);
-        if (along >= (g->closing ? SLIP_CLOSE : SLIP) && along > across) {
+        const int slip = g->closing ? SLIP_CLOSE : side == LS_SLIDE_BOTTOM ? SLIP_BOTTOM : SLIP;
+        if (along >= slip && along > across) {
             g->state = LS_SG_DRAG;
             /* What is under the finger stays under it, slip included. */
             g->grab = g->closing ? ext - d0 : side == LS_SLIDE_TOP && g->bar ? g->bar - d0 - 1
-                    : side >= LS_SLIDE_LEFT && g->side_zone ? -d0 - 1 : 0;      /* no sheet there: how far it went */
+                    : side == LS_SLIDE_BOTTOM || (side >= LS_SLIDE_LEFT && g->side_zone) ? -d0 - 1 : 0;
         } else if (across > SLIP_CLOSE && across > along) {
             g->state = g->closing ? LS_SG_SHEET : LS_SG_APP;
             return g->state;
@@ -258,7 +260,7 @@ static void beside(const ls_slide_pic_t *p, int y)
 /* The swell is made of bars this far apart, this wide, their ends this bright. */
 #define BAR_STEP 12
 #define BAR_WIDE 6
-#define BAR_TIP  6
+#define BAR_TIP  LS_HEM_TIP
 
 int ls_slide_swell(const ls_slide_pic_t *p, int along, int pos)
 {
@@ -321,14 +323,6 @@ void ls_slide_swell_row(const ls_slide_pic_t *p, uint16_t *out, int y, int pos)
     }
 }
 
-/* 256 in the middle, 0 from `half` on, soft at both. */
-static int hill(int d, int half)
-{
-    if (iabs(d) >= half) return 0;
-    const int u = d * 256 / half, b = 65536 - u * u;
-    return (b >> 8) * (b >> 8) >> 8;
-}
-
 void ls_slide_hem(const ls_slide_pic_t *p, ls_hem_t *h, int pos)
 {
     const int along = p->side >= LS_SLIDE_LEFT ? p->h : p->w, body = p->extent - p->top, q = clampi(pos - p->top, 0, body);
@@ -336,11 +330,28 @@ void ls_slide_hem(const ls_slide_pic_t *p, ls_hem_t *h, int pos)
     const int mid = (p->hem_at * (256 - f) + along / 2 * f) >> 8, half = along / 3 + (along * 3 / 4 * t >> 8);
     h->n = (int16_t)clampi((along - p->hem_from + p->hem_step - 1) / p->hem_step, 0, LS_HEM_BARS);
     h->lo = h->hi = 0;
+    h->pos=pos;
+    if (p->tray) {
+        const int bleed=p->travel?0:p->fringe;
+        const int base=clampi(q-p->fringe-bleed,0,q);
+        const int glass_h=p->side>=LS_SLIDE_LEFT?p->w:p->h;
+        const int full=ls_tray_rise(glass_h);
+        const int strength=clampi(p->travel,0,40)*256/40;
+        for (int b=0;b<h->n;b++) {
+            const int c=p->hem_from+b*p->hem_step+p->hem_step/2;
+            const int height=ls_tray_bar_height(c,p->hem_at,along,full,strength);
+            h->base[b]=base;
+            h->tip[b]=clampi(base+height,0,p->travel && q ? glass_h-p->top : q);
+            if (h->tip[b]>h->hi) h->hi=h->tip[b];
+        }
+        if (base>h->hi) h->hi=base;
+        return;
+    }
     if (p->fringe > 0) {                         /* the whole edge at once, a shallow arch: all of it moves as the finger does */
         const int least = p->fringe / 2, front = q - p->fringe;
         for (int b = 0; b < h->n; b++) {
             const int c = p->hem_from + b * p->hem_step + p->hem_step / 2;
-            const int tip = front + least + ((p->fringe - least) * hill(c - along / 2, along * 9 / 16) + 128) / 256;
+            const int tip = front + least + ((p->fringe - least) * ls_slide_hill(c - along / 2, along * 9 / 16) + 128) / 256;
             h->base[b] = (int16_t)(front > 0 ? front : 0);
             h->tip[b] = (int16_t)(tip > 0 ? tip : 0);
             if (h->tip[b] > h->hi) h->hi = h->tip[b];
@@ -350,8 +361,8 @@ void ls_slide_hem(const ls_slide_pic_t *p, ls_hem_t *h, int pos)
     }
     for (int b = 0; b < h->n; b++) {
         const int c = p->hem_from + b * p->hem_step + p->hem_step / 2;
-        const int front = q * (hill(c - mid, half) * (256 - f) + 256 * f) >> 16;
-        const int len = (70 * (256 - f) + (10 + (24 * hill(c - along / 2, along * 27 / 64) >> 8)) * f) >> 8, held = len * (256 - f) >> 8;
+        const int front = q * (ls_slide_hill(c - mid, half) * (256 - f) + 256 * f) >> 16;
+        const int len = (70 * (256 - f) + (10 + (24 * ls_slide_hill(c - along / 2, along * 27 / 64) >> 8)) * f) >> 8, held = len * (256 - f) >> 8;
         const int base = front > held ? front - held : 0, tip = base + (front < len ? front : len);
         h->base[b] = (int16_t)base;
         h->tip[b] = (int16_t)tip;
@@ -361,40 +372,67 @@ void ls_slide_hem(const ls_slide_pic_t *p, ls_hem_t *h, int pos)
 }
 
 /* A pixel of a bar `in` px down that ends at `tip`, or of the app between two. */
-static inline uint16_t hem_px(const ls_slide_pic_t *p, uint16_t app, int k, int in, int tip)
+static inline uint16_t hem_px(const ls_slide_pic_t *p, uint16_t app, int bar, int k,int in,int tip,bool settled)
 {
-    if (k < LS_HEM_GAP || k >= p->hem_step - LS_HEM_GAP) return (uint16_t)shade(app, 2, p->swell_ground - shade(p->swell_ground, 2, 0));
-    return in >= tip - BAR_TIP ? p->swell_tip : p->swell_bar;
+    if (k < LS_HEM_GAP || k >= p->hem_step - LS_HEM_GAP)
+        return p->tray?app:(uint16_t)shade(app,2,p->swell_ground-shade(p->swell_ground,2,0));
+    if (p->tray && settled && p->tray_pages) {
+        const int along=p->side>=LS_SLIDE_LEFT?p->h:p->w;
+        const int center=(along/2-p->hem_from)/p->hem_step;
+        const int chosen=center-p->tray_pages/2+p->tray_page;
+        if (bar==chosen) return p->tray_mark;
+    }
+    const int cap=p->tray && settled ? 2 : LS_HEM_TIP;
+    return in >= tip-cap ? p->swell_tip : p->swell_bar;
 }
 
 void ls_slide_hem_row(const ls_slide_pic_t *p, uint16_t *out, int y, const ls_hem_t *h, const ls_hem_t *was)
 {
-    const uint16_t *u = p->under + (size_t)y * p->w, *s = p->sheet + (size_t)y * p->w;
+    const uint16_t *u = p->under + (size_t)y * p->w;
+    const int shift=p->tray?p->extent-h->pos:0;
+    const bool moving=p->tray && was && was->pos!=h->pos;
+    int xoff = 0, yoff = 0, stride = p->w;
+#if defined(LS_SWIPE_TRIAL)
+    if (p->sheet_box.w) {
+        xoff = p->sheet_box.x;
+        yoff = p->sheet_box.y;
+        stride = p->sheet_box.w;
+    }
+#endif
 #define LESS(a, b) ((a) < (b) ? (a) : (b))
 #define MORE(a, b) ((a) > (b) ? (a) : (b))
     if (p->side < LS_SLIDE_LEFT) {
         const int in = (p->side == LS_SLIDE_TOP ? y : p->h - 1 - y) - p->top;
         for (int b = 0; b < h->n; b++) {
             const int base = h->base[b], tip = h->tip[b], x = p->hem_from + b * p->hem_step;
-            if (was && (in < LESS(base, was->base[b]) || in >= MORE(tip, was->tip[b]))) continue;
+            if (was && ((!moving && in < LESS(base, was->base[b])) || in >= MORE(tip, was->tip[b]))) continue;
             const int x0 = MORE(x, 0), x1 = LESS(x + p->hem_step, p->w);
-            if (in < base && in >= 0) for (int i = x0; i < x1; i++) out[i] = s[i];
+            if (in < base && in >= 0) {
+                const int sy=p->side==LS_SLIDE_TOP?y+shift:y-shift;
+                const uint16_t *src = p->sheet + (sy - yoff) * stride + (x0 - xoff);
+                for (int i = x0; i < x1; i++) out[i] = *src++;
+            }
             else if (in < 0 || in >= tip) for (int i = x0; i < x1; i++) out[i] = u[i];
-            else for (int i = x0; i < x1; i++) out[i] = hem_px(p, u[i], i - x, in, tip);
+            else for (int i = x0; i < x1; i++) out[i] = hem_px(p,u[i],b,i-x,in,tip,h->pos==p->extent && !p->travel);
         }
         return;
     }
     /* The glass on its side: this row is one line down the reader's sheet. */
     const int b = clampi((y - p->hem_from) / p->hem_step, 0, h->n - 1), k = y - p->hem_from - b * p->hem_step;
     const int base = p->top + h->base[b], tip = p->top + h->tip[b];
-    const int from = was ? p->top + LESS(h->base[b], was->base[b]) : 0, to = LESS(was ? p->top + MORE(h->tip[b], was->tip[b]) : p->w, p->w);
+    const int from=was && !moving?p->top+LESS(h->base[b],was->base[b]):0;
+    const int to=LESS(was?p->top+MORE(h->tip[b],was->tip[b]):p->w,p->w);
     for (int i = from; i < to;) {
         const int end = LESS(i < p->top ? p->top : i < base ? base : i < tip ? tip : to, to), n = end - i;
         const int x = p->side == LS_SLIDE_LEFT ? i : p->w - end;
         if (i >= base && i < tip) for (int j = i; j < end; j++) {
             const int at = p->side == LS_SLIDE_LEFT ? j : p->w - 1 - j;
-            out[at] = hem_px(p, u[at], k, j - p->top, tip - p->top);
-        } else memcpy(out + x, (i >= p->top && i < base ? s : u) + x, (size_t)n * sizeof(uint16_t));
+            out[at] = hem_px(p,u[at],b,k,j-p->top,tip-p->top,h->pos==p->extent && !p->travel);
+        } else {
+            const int sx=p->side==LS_SLIDE_LEFT?x+shift:x-shift;
+            const uint16_t *src = i >= p->top && i < base ? p->sheet + (y - yoff) * stride + (sx - xoff) : u + x;
+            memcpy(out + x, src, (size_t)n * sizeof(uint16_t));
+        }
         i = end;
     }
 #undef LESS
@@ -461,7 +499,8 @@ bool ls_slide_pic_move(ls_slide_pic_t *p, int pos, int *y0, int *y1)
 {
     pos = clampi(pos, 0, p->extent);
     const int was = p->pos, reach = pos > was ? pos : was;
-    if (pos == was) return false;
+    /* A full pull can lose its swell on lift without moving the sheet. */
+    if (pos == was && !(p->tray && p->hem && (p->travel || pos == p->extent))) return false;
     p->pos = pos;
     if (p->hem) {                                /* where a bar was or is: hem[1] is what the glass shows */
         ls_hem_t *before = &p->hem[1], *now = &p->hem[2];

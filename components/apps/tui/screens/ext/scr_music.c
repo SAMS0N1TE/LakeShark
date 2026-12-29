@@ -21,6 +21,7 @@
 #include "../../ls_spectro.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_key_face.h"
 #include "../../ls_slide.h"
 #include "../../ls_drag_scroll.h"
 #include "../../ls_slider_drag.h"
@@ -438,7 +439,10 @@ static void play_handed(void) {
     focus = -1;
   }
 }
+static bool enter_after_close;
 static void enter(void) {
+  enter_after_close = ls_music_close_pending();
+  if (enter_after_close) return;
   selected = top = 0;
   current = -1;
   outside[0] = 0;
@@ -465,14 +469,15 @@ static void enter(void) {
 }
 static EXT_RAM_BSS_ATTR ls_level_t SPEAKER;
 static void leave(void) {
+  if (enter_after_close) { enter_after_close = false; return; }
   ls_volume_leave(&SPEAKER);
-  ls_music_close();
   ls_audio_view_close();
   ls_audio_layers_free(layers);layers=NULL;
   ls_music_options_cursor(NULL);
   ready = false;
   current = -1;
   outside[0] = 0;
+  ls_music_close_request();
 }
 
 /* Writes text at *x and moves *x past it: for lines in several colours. */
@@ -484,44 +489,7 @@ static void seg(tui_surface *sf, tui_rect clip, int *x, int y, const char *text,
 
 /* --------------------------------------------------------- the pictures -- */
 
-/* A bitmap drawn in sextants, two pixels across and three down a cell:
-   '#' is ink. Cells with no ink are a black plate, so the picture reads on
-   the dithered field the way the lettering does. */
-static void art(tui_surface *sf, tui_rect clip, int x, int y,
-                const char *const *rows, int h_px, uint8_t ink) {
-  int w_px = (int)strlen(rows[0]);
-  for (int cy = 0; cy * 3 < h_px; cy++)
-    for (int cx = 0; cx * 2 < w_px; cx++) {
-      int bits = 0;
-      for (int r = 0; r < 3; r++)
-        for (int c = 0; c < 2; c++) {
-          int px = cx * 2 + c, py = cy * 3 + r;
-          if (py < h_px && px < w_px && rows[py][px] == '#')
-            bits |= 1 << (r * 2 + c);
-        }
-      char g = bits == 0x3F ? LS_TUI_BLOCK_FULL : bits ? LS_TUI_SEXT(bits) : ' ';
-      tui_put_char(sf, clip, x + cx, y + cy, g, ink);
-    }
-}
-static const char *const ART_PLAY[9] = {"#.......","###.....","#####...","#######.","########","#######.","#####...","###.....","#......."};
-static const char *const ART_PAUSE[9] = {"###..###","###..###","###..###","###..###","###..###","###..###","###..###","###..###","###..###"};
-static const char *const ART_NEXT[9] = {"#....#....##","##...##...##","###..###..##","####.####.##","############","####.####.##","###..###..##","##...##...##","#....#....##"};
-static const char *const ART_PREV[9] = {"##....#....#","##...##...##","##..###..###","##.####.####","############","##.####.####","##..###..###","##...##...##","##....#....#"};
-static const char *const ART_QUIETER[9] = {"....#.......","...##.......","#####.......","#####.......","#####..#####","#####.......","#####.......","...##.......","....#......."};
-static const char *const ART_LOUDER[9] = {"....#.......","...##.......","#####....#..","#####....#..","#####..#####","#####....#..","#####....#..","...##.......","....#......."};
-static const char *const ART_MUTE[9] = {"....#.......","...##.......","#####..#...#","#####...#.#.","#####....#..","#####...#.#.","#####..#...#","...##.......","....#......."};
-static const char *const *button_art(int id) {
-  switch (id) {
-  case PREV: return ART_PREV;
-  case PLAY: return ls_music_state() == LS_MUSIC_PLAYING ? ART_PAUSE : ART_PLAY;
-  case NEXT: return ART_NEXT;
-  case QUIETER: return ART_QUIETER;
-  case SILENCE: return ART_MUTE;
-  case LOUDER: return ART_LOUDER;
-  default: return NULL;
-  }
-}
-/* One cell of the same picture beside a label on a short key. */
+/* Keep the transport symbols in the label where space permits. */
 static int small_art(int id, char out[3]) {
   switch (id) {
   case PREV: out[0] = out[1] = LS_TUI_SEXT(0x2E); return 2;
@@ -537,8 +505,9 @@ static int small_art(int id, char out[3]) {
 static uint8_t role_hue(int id) {
   switch (id) {
   case PLAY: case RESCAN: return TUI_GREEN;
-  case QUIETER: case LOUDER: case TONE: case HOLD: return TUI_YELLOW;
-  case SILENCE: case REC: return TUI_RED;
+  case QUIETER: case LOUDER: case TONE: case SILENCE: return TUI_YELLOW;
+  case HOLD: return TUI_MAGENTA;
+  case REC: return TUI_RED;
   case MIC: return TUI_MAGENTA;
   case COLOUR: return PALETTE_HUE[palette];
   case TAB_LEVEL: case TAB_BANDS: case TAB_SCAN: case TAB_WATERFALL:
@@ -550,9 +519,7 @@ static uint8_t role_hue(int id) {
   default: return TUI_CYAN;
   }
 }
-/* A framed tile on a dithered field: light when it is there to press,
-   heavy when it is on, cyan and heavy with the keyboard's focus on it. */
-static void button(tui_surface *sf, int id, tui_rect r, const char *label,
+static void control_face(tui_surface *sf, int id, tui_rect r, int split, const char *label,
                    bool on, bool available) {
   if (ls_tui_compact()) {
     /* A desk window: a one-row key, centred in the room it was given. */
@@ -583,76 +550,30 @@ static void button(tui_surface *sf, int id, tui_rect r, const char *label,
   enabled[id] = available;
   const bool sel = id == focus;
   uint8_t hue = role_hue(id);
-  int density = LS_DITHER_LIGHT;
-  if (!available)
-    hue = LS_FAINT_FG;
-  else if (sel)
-    hue = TUI_CYAN | TUI_BRIGHT, density = LS_DITHER_HEAVY;
-  else if (on)
-    hue |= TUI_BRIGHT, density = LS_DITHER_HEAVY;
-  ls_fill_dither(sf, r, density, hue);
-  const bool tall = r.h >= 5;
-  const uint8_t edge = ls_ink_hue(TUI_ATTR(hue, TUI_BLACK));
-  for (int x = r.x + 1; x < r.x + r.w - 1; x++) {
-    tui_put_char(sf, r, x, r.y, tall ? '=' : '-', edge);
-    tui_put_char(sf, r, x, r.y + r.h - 1, tall ? '=' : '-', edge);
-  }
-  for (int y = r.y + 1; y < r.y + r.h - 1; y++) {
-    tui_put_char(sf, r, r.x, y, '|', edge);
-    tui_put_char(sf, r, r.x + r.w - 1, y, '|', edge);
-  }
-  tui_put_char(sf, r, r.x, r.y, '+', edge);
-  tui_put_char(sf, r, r.x + r.w - 1, r.y, '+', edge);
-  tui_put_char(sf, r, r.x, r.y + r.h - 1, '+', edge);
-  tui_put_char(sf, r, r.x + r.w - 1, r.y + r.h - 1, '+', edge);
-  const uint8_t face =
-      available ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM;
-  const uint8_t ink = ls_ink_hue(TUI_ATTR(available ? (role_hue(id) | TUI_BRIGHT) : LS_FAINT_FG,
-                               TUI_BLACK));
-  const int inner_y = r.y + 1, inner_h = r.h - 2;
-  int label_y = inner_y + (inner_h - 1) / 2;
-  const char *const *pic = button_art(id);
-  if (pic && inner_h >= 4 && r.w >= 9) {
-    /* The picture, then the word under it, centred together. */
-    int block = inner_h >= 5 ? 5 : 4, y0 = inner_y + (inner_h - block) / 2;
-    int cells = ((int)strlen(pic[0]) + 1) / 2, ax = r.x + (r.w - cells) / 2;
-    /* On a black plate a cell wider than the picture, so it reads on a lit
-       key as well as a dark one. */
-    tui_fill(sf, tui_rect_make(ax - 1, y0, cells + 2, 3), ' ', ink);
-    art(sf, r, ax, y0, pic, 9, ink);
-    label_y = y0 + block - 1;
-  }
-  if (label) {
-    int n = (int)strlen(label);
-    if (n > r.w - 2)
-      n = r.w - 2;
-    char g[3] = {0};
-    int gn = pic && inner_h < 4 ? small_art(id, g) : 0;
-    if (gn && n + gn + 1 > r.w - 4)
-      gn = 0;
-    int lx = r.x + (r.w - (n + (gn ? gn + 1 : 0))) / 2;
-    if (gn) {
-      if (lx - 1 > r.x) tui_put_char(sf, r, lx - 1, label_y, ' ', ink);
-      for (int i = 0; i < gn; i++) tui_put_char(sf, r, lx + i, label_y, g[i], ink);
-      lx += gn;
-    }
-    char cut[48];
-    snprintf(cut, sizeof(cut), " %.*s ", n, label);
-    /* A space either side on black: the field around it is texture. */
-    tui_rect inside = tui_rect_make(r.x + 1, r.y, r.w - 2, r.h);
-    tui_put_str(sf, inside, lx - (gn ? 0 : 1), label_y, cut, face);
-  }
-  if (tall && on && available && r.w >= 7)
-    tui_put_str(sf, r, r.x + (r.w - 3) / 2, r.y + r.h - 1, "[*]", edge);
-  if (sel)
-    tui_put_char(sf, r, r.x, label_y, '>', face);
+  if (!available) hue = LS_FAINT_FG;
+  else if (sel) hue = TUI_CYAN | TUI_BRIGHT;
+  else if (on) hue |= TUI_BRIGHT;
+  char title[48], glyph[3] = {0};
+  int n = small_art(id, glyph);
+  if (n)
+    snprintf(title, sizeof(title), "%s %s", glyph, label);
+  else
+    snprintf(title, sizeof(title), "%s", label);
+  ls_key_paint(sf, r, (int)strlen(title) <= r.w - 3 ? title : label,
+               NULL, hue, available && (on || sel), "widget", split);
+  /* Shortcuts belong on the frame even when the label fills the key. */
   if (ls_tui_keyboard_mode() && *KEYS[id]) {
     char badge[8];
-    int n = snprintf(badge, sizeof(badge), "[%s]", KEYS[id]);
-    if (n + 2 < r.w)
-      tui_put_str(sf, r, r.x + r.w - 1 - n, r.y, badge,
+    int len = snprintf(badge, sizeof(badge), "[%s]", KEYS[id]);
+    if (len + 2 < r.w && len < (int)sizeof(badge))
+      tui_put_str(sf, r, r.x + r.w - len - 1, r.y, badge,
                   ls_ink_hue(TUI_ATTR(available ? TUI_YELLOW | TUI_BRIGHT : TUI_WHITE, TUI_BLACK)));
   }
+}
+
+static void button(tui_surface *sf, int id, tui_rect r, const char *label,
+                   bool on, bool available) {
+  control_face(sf, id, r, 0, label, on, available);
 }
 
 /* --------------------------------------------------------- the panel -- */
@@ -1039,15 +960,15 @@ static uint8_t state_hue(bool playing) {
                                                : TUI_CYAN;
 }
 /* Listen, record, the track list and OPTIONS, in a row of tiles. */
-static void top_keys(tui_surface *sf, int x, int y, int bw, int h) {
-  ls_music_mic_t mic = ls_music_mic_state();
-  button(sf, MIC, tui_rect_make(x, y, bw, h), "MIC", mic == LS_MIC_LIVE, ready);
-  button(sf, REC, tui_rect_make(x + bw + 1, y, bw, h), "REC",
-         mic == LS_MIC_RECORDING, ready);
-  button(sf, LIBRARY, tui_rect_make(x + 2 * (bw + 1), y, bw, h),
-         bw >= 8 ? "TRACKS" : "LIST", false, true);
-  button(sf, OPTIONS, tui_rect_make(x + 3 * (bw + 1), y, bw, h),
-         bw >= 9 ? "OPTIONS" : "OPT", false, true);
+static void top_keys(tui_surface *sf, tui_rect row) {
+  const int bw = (row.w - 3) / 4;
+  const ls_music_mic_t mic = ls_music_mic_state();
+  const int ids[] = {MIC, REC, LIBRARY, OPTIONS};
+  const char *const labels[] = {"MIC", "REC", bw >= 8 ? "TRACKS" : "LIST", bw >= 9 ? "OPTIONS" : "OPT"};
+  const bool on[] = {mic == LS_MIC_LIVE, mic == LS_MIC_RECORDING, false, false};
+  for (int i = 0; i < 4; i++)
+    control_face(sf, ids[i], ls_key_slot(row, 4, i), ls_key_split(row.w, 4, i),
+                 labels[i], on[i], i >= 2 || ready);
 }
 static void clock_text(char *out, size_t n, uint32_t elapsed_ms,
                        uint32_t total_ms) {
@@ -1086,6 +1007,7 @@ static void seek_bar(tui_surface *sf, tui_rect r, bool show, uint32_t elapsed, u
    the track beside it and the seek bar, wh rows of it, under both. wh + 11
    rows with the keys under it. */
 static void info_boxed(tui_surface *sf, tui_rect r, bool playing, int wh) {
+  const tui_rect keys = r;
   int pad = 0;
   for (int y = r.y; y < r.y + 11 + wh; y++)
     if (ls_tui_corner_pad(y) > pad)
@@ -1158,8 +1080,7 @@ static void info_boxed(tui_surface *sf, tui_rect r, bool playing, int wh) {
            total * 1000);
   if (ls_tui_compact())
     return;
-  int bw = (r.w - 3) / 4;
-  top_keys(sf, r.x + (r.w - (4 * bw + 3)) / 2, r.y + 8 + wh, bw, 3);
+  top_keys(sf, tui_rect_make(keys.x, r.y + 8 + wh, keys.w, 3));
 }
 /* The tight form, for a narrow side pane: status, title, clock and
    progress in eight rows, the keys across the top. */
@@ -1177,7 +1098,7 @@ static void info_flat(tui_surface *sf, tui_rect r, bool playing, int wh) {
   ls_safe_line(sf, left, r.y + 1, state_name(playing),
                mic == LS_MIC_RECORDING ? TUI_ATTR(TUI_BLACK, TUI_RED | TUI_BRIGHT)
                                        : ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK)));
-  top_keys(sf, x, r.y, bw, 3);
+  top_keys(sf, tui_rect_make(x, r.y, r.x + r.w - x, 3));
   unsigned elapsed, total;
   const char *error = ls_music_error();
   if (mic != LS_MIC_OFF) {
@@ -1229,18 +1150,19 @@ static tui_rect key_row(tui_surface *sf, tui_rect r, int y, int h) {
   for (int i = y; i < y + h; i++)
     if (ls_tui_corner_pad(i) > pad)
       pad = ls_tui_corner_pad(i);
-  int x0 = r.x < pad ? pad : r.x, x1 = r.x + r.w > cols - pad ? cols - pad : r.x + r.w;
-  return tui_rect_make(x0, y, x1 - x0, h);
+  /* Trim both edges of the player pane by the same amount, including
+     when only its right edge meets the glass. */
+  const int spare = cols - r.x - r.w;
+  const int inset = r.x < spare ? r.x : spare;
+  pad = pad > inset ? pad - inset : 0;
+  return tui_rect_make(r.x + pad, y, r.w - 2 * pad, h);
 }
-/* Splits a row into n keys one cell apart, the middle one `wide` times as
-   wide as the others, and draws them. */
-static void key_split(tui_surface *sf, tui_rect row, int n, int wide_at, int wide, const int *ids,
+/* Use the same pixel pitch for transport, seek and mute keys. */
+static void key_split(tui_surface *sf, tui_rect row, int n, const int *ids,
                       const char *const *labels, const bool *on, const bool *can) {
-  int units = n - 1 + wide, unit = (row.w - (n - 1)) / units, x = row.x;
   for (int i = 0; i < n; i++) {
-    int w = i == n - 1 ? row.x + row.w - x : unit * (i == wide_at ? wide : 1);
-    button(sf, ids[i], tui_rect_make(x, row.y, w, row.h), labels[i], on[i], can[i]);
-    x += w + 1;
+    control_face(sf, ids[i], ls_key_slot(row,n,i), ls_key_split(row.w,n,i),
+                 labels[i], on[i], can[i]);
   }
 }
 /* The player keys, the whole width: PREV, PLAY and NEXT; the volume row; then
@@ -1254,7 +1176,7 @@ static void controls(tui_surface *sf, tui_rect r, bool playing, int h) {
     const int ids[3] = {PREV, PLAY, NEXT};
     const char *const labels[3] = {"PREV", playing ? "PAUSE" : "PLAY", "NEXT"};
     const bool on[3] = {false, true, false}, ok[3] = {can, can || outside[0], can};
-    key_split(sf, key_row(sf, r, y, h), 3, 1, 2, ids, labels, on, ok);
+    key_split(sf, key_row(sf, r, y, h), 3, ids, labels, on, ok);
   }
   y += h + 1;
   /* The volume row, clear of the corner; short of rows, MUTE beside it and no
@@ -1284,12 +1206,12 @@ static void controls(tui_surface *sf, tui_rect r, bool playing, int h) {
     const int ids[4] = {SEEK_BACK, STOP, SEEK_FWD, SILENCE};
     const char *const labels[4] = {back, "STOP", fwd, mute};
     const bool on[4] = {false, false, false, muted}, ok[4] = {going, stop_ok, going, true};
-    key_split(sf, row, 4, 0, 1, ids, labels, on, ok);
+    key_split(sf, row, 4, ids, labels, on, ok);
   } else {
     const int ids[3] = {SEEK_BACK, SEEK_FWD, SILENCE};
     const char *const labels[3] = {back, fwd, mute};
     const bool on[3] = {false, false, muted}, ok[3] = {going, going, true};
-    key_split(sf, row, 3, 0, 1, ids, labels, on, ok);
+    key_split(sf, row, 3, ids, labels, on, ok);
   }
 }
 
@@ -1659,10 +1581,8 @@ static void sq_position(tui_surface *sf, tui_rect a, tui_rect r) {
     tui_put_char(sf, a, in.x + now / 2, in.y + y, '|', SQ_BRIGHT(TUI_WHITE));
 }
 
-static void sq_transport(tui_surface *sf, tui_rect a, int id, tui_rect r, uint8_t hue, const char *const *pic, const char *word) {
-  sq_key(sf, a, r, pic ? "" : word, NULL, hue, false);
-  if (pic) art(sf, a, r.x + (r.w - ((int)strlen(pic[0]) + 1) / 2) / 2, r.y + (r.h - 3) / 2, pic, 9, SQ_BRIGHT(hue));
-  hits[id] = r;
+static void sq_transport(tui_surface *sf, tui_rect row, int count, int index, int id, uint8_t hue, const char *word) {
+  sq_slot(sf, row, count, index, &hits[id], word, NULL, hue, false);
   enabled[id] = true;
 }
 
@@ -1759,18 +1679,18 @@ static void draw_square(tui_surface *sf, tui_rect r, bool playing, bool live) {
     }
   }
   if (open) sq_position(sf, a, tui_rect_make(r.x, bar, r.w, 4));
-  const int half = (r.w - 3) / 2;                /* two keys side by side */
+  const tui_rect transport = tui_rect_make(r.x + 1, keys, r.w - 2, 5);
   if (mic != LS_MIC_OFF)
-    sq_transport(sf, a, STOP, tui_rect_make(r.x + 1, keys, r.w - 2, 5), TUI_RED, NULL, mic == LS_MIC_RECORDING ? "STOP AND KEEP" : "STOP LISTENING");
+    sq_transport(sf, transport, 1, 0, STOP, TUI_RED, mic == LS_MIC_RECORDING ? "STOP AND KEEP" : "STOP LISTENING");
   else if (!ls_music_count() && !on_track()) {
     const bool mic_too = ls_audio_hw_has_mic && ls_audio_hw_has_mic();
-    sq_transport(sf, a, RESCAN, tui_rect_make(r.x + 1, keys, bare && !mic_too ? r.w - 2 : half, 5), TUI_CYAN, NULL, "SCAN AGAIN");
-    if (!bare) sq_transport(sf, a, SOURCE, tui_rect_make(r.x + r.w - 1 - half, keys, half, 5), TUI_YELLOW, NULL, source ? "SD CARD" : "BUILT IN");
-    else if (mic_too) sq_transport(sf, a, MIC, tui_rect_make(r.x + r.w - 1 - half, keys, half, 5), TUI_GREEN, NULL, "LISTEN");
+    sq_transport(sf, transport, bare && !mic_too ? 1 : 2, 0, RESCAN, TUI_CYAN, "SCAN AGAIN");
+    if (!bare) sq_transport(sf, transport, 2, 1, SOURCE, TUI_YELLOW, source ? "SD CARD" : "BUILT IN");
+    else if (mic_too) sq_transport(sf, transport, 2, 1, MIC, TUI_GREEN, "LISTEN");
   } else {
-    sq_transport(sf, a, PREV, tui_rect_make(r.x + 1, keys, 11, 5), TUI_CYAN, ART_PREV, "PREVIOUS");
-    sq_transport(sf, a, PLAY, tui_rect_make(r.x + 13, keys, r.w - 26, 5), playing ? TUI_YELLOW : TUI_GREEN, playing ? ART_PAUSE : ART_PLAY, "PLAY");
-    sq_transport(sf, a, NEXT, tui_rect_make(r.x + r.w - 12, keys, 11, 5), TUI_CYAN, ART_NEXT, "NEXT");
+    sq_transport(sf, transport, 3, 0, PREV, TUI_CYAN, "PREVIOUS");
+    sq_transport(sf, transport, 3, 1, PLAY, playing ? TUI_YELLOW : TUI_GREEN, playing ? "PAUSE" : "PLAY");
+    sq_transport(sf, transport, 3, 2, NEXT, TUI_CYAN, "NEXT");
   }
   ls_btn_t b[8];
   ls_btn_bar_raised(sf, tui_rect_make(r.x, r.y, r.w, 0), b, sq_deck(b), -1);
@@ -1809,6 +1729,14 @@ static bool swipe(int dx, int dy, int x, int y) {
 }
 
 static void draw(tui_surface *sf, tui_rect r) {
+  if (enter_after_close) {
+    if (ls_music_close_pending()) {
+      ls_panel_box(sf,r,"MUSIC",TUI_CYAN);
+      ls_safe_line(sf,r,r.y+2,"Audio closing",LS_ATTR_DIM);
+      return;
+    }
+    enter();
+  }
 #if LS_TUI_HAS_COMPACT
   const bool framed = ls_dui_desk() && !library && r.w >= 60 && r.h >= 16;
   if (framed) { r = ls_df_begin(sf, r, &DESK, false); r = tui_rect_make(r.x + 1, r.y, r.w - 2, r.h); }
@@ -1907,6 +1835,7 @@ static void draw(tui_surface *sf, tui_rect r) {
   }
 }
 static bool key(ls_tk_t key, char ch) {
+  if (enter_after_close) return false;
 #if LS_TUI_HAS_COMPACT
   if (ls_df_on(&DESK) && !library && ls_df_key(key, ch))
     return true;
@@ -1914,10 +1843,6 @@ static bool key(ls_tk_t key, char ch) {
   if (key == LS_TK_ESC) {
     if (library) {
       library = false;
-      focus = -1;
-      return true;
-    }
-    if (focus >= 0) {
       focus = -1;
       return true;
     }
@@ -2044,6 +1969,7 @@ static bool key(ls_tk_t key, char ch) {
   return true;
 }
 static bool touch(int x, int y) {
+  if (enter_after_close) return false;
   if (ls_tui_is_square()) return touch_square(x, y);
   if (!library && ls_volume_touch(&SPEAKER, x, y)) return true;
 #if LS_TUI_HAS_COMPACT
@@ -2123,4 +2049,4 @@ bool ls_scr_music_play_file(const char *path) {
 /* Before the module leaves memory (ls_mod.c): the codecs live in it too, so not
    while anything plays. */
 bool ls_music_release(void);
-bool ls_music_release(void) { return ls_music_state() == LS_MUSIC_STOPPED; }
+bool ls_music_release(void) { return !ls_music_close_pending() && ls_music_state() == LS_MUSIC_STOPPED; }

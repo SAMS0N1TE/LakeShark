@@ -17,6 +17,10 @@ bool ls_rid_touch_body(int x,int y);
 bool ls_rid_in_detail(void);
 void ls_rid_close_detail(void);
 void ls_rid_leave(void);
+/* An app has the radio Remote ID needs, and nothing was heard before: the
+   page takes its first LS_RID_LENT_ROWS rows and leaves the rest free. */
+#define LS_RID_LENT_ROWS 7
+bool ls_rid_lent_page(void);
 #ifdef __cplusplus
 }
 #endif

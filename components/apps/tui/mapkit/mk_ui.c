@@ -638,8 +638,10 @@ static const char *title(void)
 }
 static void bind(const mk_host *host) { mk_h = host; }
 
+bool mk_crossing(char *,size_t);
+static void tick(void) { mk_feed();mk_photo_step(); }
 const ls_mapkit *ls_mapkit_module(void)
 {
-    static const ls_mapkit api = { mk_feed, bind, begin, canvas, text, finish, past, title, keys, key, tap, mk_where, mk_seed, mk_things, mk_track };
+    static const ls_mapkit api = { tick, bind, begin, canvas, text, finish, past, title, keys, key, tap, mk_where, mk_seed, mk_things, mk_track, mk_crossing, mk_photo };
     return &api;
 }

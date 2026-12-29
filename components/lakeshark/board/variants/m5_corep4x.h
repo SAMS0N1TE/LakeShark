@@ -55,6 +55,7 @@
 #define LS_BOARD_BUILTIN_PANEL   1
 /* The one USB-C port is the chip's own USB serial: boot steps and commands. */
 #define LS_BOARD_USB_DIAG        1
+#define LS_BOARD_USB_CONSOLE_ONLY 1
 
 /* ES8311 output; the ES7210 microphone ADC has no driver here. */
 #define LS_BOARD_CODEC_I2C_BUS   LS_I2C_PRIMARY

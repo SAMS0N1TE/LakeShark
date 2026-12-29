@@ -144,6 +144,15 @@ void snd_boot(void)
     if (!audio_write_cue_wait(s_boot_buf, n, 500)) printf("boot chirp: not queued whole\n");
 }
 
+void snd_boot_with_tail(void)
+{
+    snd_boot();
+    /* The ring has copied the chirp, so its buffer can supply the quiet tail. */
+    _Static_assert(BOOT_MAX >= 1600, "boot buffer must hold the tail");
+    memset(s_boot_buf, 0, 1600 * sizeof(*s_boot_buf));
+    audio_write_cue(s_boot_buf, 1600);
+}
+
 void snd_new_contact(void)
 {
     audio_tone(1200.0f, 0.03f, 5000.0f);
@@ -360,9 +369,7 @@ static void play_boot_chime(void)
     audio_out_ensure_unmuted();
     const uint32_t starved0 = ls_audio_hw_starved(NULL, NULL);
     const TickType_t t0 = xTaskGetTickCount();
-    snd_boot();
-    static const int16_t sil[1600] = { 0 };
-    audio_write_cue(sil, 1600);
+    snd_boot_with_tail();
     for (int i = 0; i < 250 && audio_out_ring_avail() > 320; i++)
         vTaskDelay(pdMS_TO_TICKS(20));
     LS_PRINTF(t_tone_boot_chirp_at_lu, "boot chirp: at %lu ms, %lu ms to play, speaker starved %u times\n",

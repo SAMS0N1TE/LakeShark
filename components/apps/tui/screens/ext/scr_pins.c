@@ -361,7 +361,8 @@ static void draw(tui_surface *sf, tui_rect area)
    cards, and the pins the chosen line may move to. */
 static const char *const PART[] = { "GPS", "LORA", "IMU", "LINK" };
 static tui_rect s_sq_card[8], s_sq_foot[2];
-static int s_sq_at[8], s_sq_n, s_sq_part_y = -1;
+static int s_sq_at[8], s_sq_n;
+static tui_rect s_sq_part[4];
 static sq_grid_t s_sq_grid;
 EXT_RAM_BSS_ATTR static sq_pin_t s_sq_pin[GPIO_TOP + 2];
 
@@ -391,9 +392,10 @@ static void draw_square(tui_surface *sf, tui_rect a)
         !ls_gps_running() ? "off" : gs.fix ? "fix" : gs.alive ? "no fix" : "silent",
         chip == LS_LORA_CHIP_NONE ? "none" : ls_lora_fitted_name(), ls_imu_present() ? "found" : "none", "Flipper",
     };
-    s_sq_part_y = a.y;
-    for (int p = 0; p < 4; p++)
-        sq_key(sf, a, tui_rect_make(a.x + 1 + p * 11, a.y, 10, 4), PART[p], say_of[p], group_hue(PART[p]) & 7, p == cur);
+    for (int p = 0; p < 4; p++) {
+        s_sq_part[p] = ls_key_slot(tui_rect_make(a.x, a.y, a.w, 4), 4, p);
+        sq_key(sf, a, s_sq_part[p], PART[p], say_of[p], group_hue(PART[p]) & 7, p == cur);
+    }
 
     int y = a.y + 4;
     s_sq_n = 0;
@@ -450,8 +452,8 @@ static void draw_square(tui_surface *sf, tui_rect a)
     }
     s_sq_grid = sq_pins(sf, tui_rect_make(a.x + 1, y + 1, a.w - 1, foot - y - 1), s_sq_pin, n, addr ? s_imu : s_stage[s_sel], hue, addr);
 
-    s_sq_foot[0] = tui_rect_make(a.x + 1, foot, 25, 4);
-    s_sq_foot[1] = tui_rect_make(a.x + 27, foot, a.w - 28, 4);
+    for (int k = 0; k < 2; ++k)
+        s_sq_foot[k] = ls_key_slot(tui_rect_make(a.x, foot, a.w, 4), 2, k);
     const bool edits = staged_dirty(), wait = ls_pins_pending();
     sq_key(sf, a, s_sq_foot[0], "SAVE", edits ? "changed" : rej ? "not in use" : wait ? "saved" : "in use", edits ? TUI_GREEN : rej ? TUI_RED : TUI_WHITE, edits);
     sq_key(sf, a, s_sq_foot[1], "REBOOT", wait ? "to use them" : "no need", wait && !edits ? TUI_YELLOW : TUI_WHITE, wait && !edits);
@@ -461,7 +463,8 @@ static bool sq_touch(int x, int y)
     const int b = ls_btn_hit(x, y);
     if (b == 0 || b == 1) { activate(b + 1); s_msg[0] = 0; return true; }
     s_msg[0] = 0;
-    if (y >= s_sq_part_y && y < s_sq_part_y + 4) { const int p = (x - 1) / 11; part_open(p < 0 ? 0 : p > 3 ? 3 : p); return true; }
+    for (int p = 0; p < 4; ++p)
+        if (tui_rect_contains(s_sq_part[p], x, y)) { part_open(p); return true; }
     for (int k = 0; k < s_sq_n; k++) if (tui_rect_contains(s_sq_card[k], x, y)) { s_sel = s_sq_at[k]; return true; }
     const int c = sq_pins_hit(&s_sq_grid, x, y);
     if (c >= 0) {

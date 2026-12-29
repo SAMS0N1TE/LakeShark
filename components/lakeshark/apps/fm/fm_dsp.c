@@ -127,12 +127,12 @@ static void IRAM_ATTR deemph_filter(fm_dsp_t *fm)
     fm->deemph_avg = avg;
 }
 
-static int IRAM_ATTR load_iq(fm_dsp_t *s, const uint8_t *iq, int iq_len)
+static int IRAM_ATTR load_centered(fm_dsp_t *s, const uint8_t *iq, int iq_len, int bias)
 {
     if (iq_len > FM_DSP_CHUNK) iq_len = FM_DSP_CHUNK;
     int ipeak = 0;
     for (int i = 0; i < iq_len; i++) {
-        int v = (int)iq[i] - 127;
+        int v = (int)iq[i] - bias;
         s->lowpassed[i] = (int16_t)v;
         int a = v < 0 ? -v : v;
         if (a > ipeak) ipeak = a;
@@ -145,6 +145,11 @@ static int IRAM_ATTR load_iq(fm_dsp_t *s, const uint8_t *iq, int iq_len)
     if (now > peak) peak = now;
     s->iq_peak = peak > 1.0f ? 1.0f : peak;
     return iq_len;
+}
+
+static inline int load_iq(fm_dsp_t *s, const uint8_t *iq, int iq_len)
+{
+    return load_centered(s, iq, iq_len, 127);
 }
 
 void fm_dsp_init(fm_dsp_t *s)
@@ -161,18 +166,21 @@ void fm_dsp_init(fm_dsp_t *s)
 int IRAM_ATTR fm_demod_wide(fm_dsp_t *s, const uint8_t *iq, int iq_len,
                             int16_t *pcm16k, int max)
 {
-    int out = 0;
+    int out = 0, chunks = 0;
+    float noise = 0.0f;
     for (int off = 0; off < iq_len && out < max; off += FM_DSP_CHUNK) {
         int n = iq_len - off;
         if (n > FM_DSP_CHUNK) n = FM_DSP_CHUNK;
-        load_iq(s, iq + off, n);
-
-        fm_demod(s);
+        /* Keep the envelope meter alive when the multiplex decoder cannot allocate. */
+        fm_demod_disc(s, iq + off, n, NULL, FM_DSP_CHUNK / 2);
+        noise += s->demod_noise;
+        chunks++;
         deemph_filter(s);
         low_pass_real(s);
         for (int i = 0; i < s->result_len && out < max; i++)
             pcm16k[out++] = s->result[i];
     }
+    if (chunks) s->demod_noise = noise / (float)chunks;
     return out;
 }
 
@@ -201,7 +209,7 @@ int fm_demod_disc(fm_dsp_t *s, const uint8_t *iq, int iq_len,
     for (int off = 0; off < iq_len && out < max; off += FM_DSP_CHUNK) {
         int n = iq_len - off;
         if (n > FM_DSP_CHUNK) n = FM_DSP_CHUNK;
-        load_iq(s, iq + off, n);
+        load_centered(s, iq + off, n, 128);
         const int16_t *lp = s->lowpassed;
         for (int i = 0; i + 1 < s->lp_len; i += 2) {
             const uint32_t p = (uint32_t)(lp[i] * lp[i] + lp[i + 1] * lp[i + 1]);
@@ -212,12 +220,29 @@ int fm_demod_disc(fm_dsp_t *s, const uint8_t *iq, int iq_len,
         fm_demod(s);
         int take = s->result_len;
         if (take > max - out) take = max - out;
-        memcpy(disc + out, s->result, (size_t)take * sizeof(int16_t));
+        if (disc) memcpy(disc + out, s->result, (size_t)take * sizeof(int16_t));
         out += take;
     }
+    s->demod_noise = 1.0f;
     if (pairs > 0 && sum_p > 0)
         s->demod_noise = (float)((double)pairs * (double)sum_p2 /
                                  ((double)sum_p * (double)sum_p) - 1.0);
+    /* Clipping can flatten even unmodulated white noise. In the ambiguous
+       range check every fourth adjacent pair for a coherent carrier. Center
+       at the ADC midpoint so tiny samples do not look correlated at DC. */
+    if (pairs >= 512 && s->demod_noise > 0.30f && s->demod_noise < 0.95f) {
+        int64_t re = 0, im = 0, power = 0;
+        for (uint32_t i = 0; i + 1 < pairs; i += 4) {
+            const uint8_t *p = iq + 2 * i;
+            int a = 2 * p[0] - 255, b = 2 * p[1] - 255;
+            int x = 2 * p[2] - 255, y = 2 * p[3] - 255;
+            re += a*x + b*y;
+            im += a*y - b*x;
+            power += a*a + b*b;
+        }
+        if ((double)re*re + (double)im*im < 0.01 * (double)power*power)
+            s->demod_noise = 1.0f;
+    }
     return out;
 }
 
@@ -235,6 +260,23 @@ int IRAM_ATTR fm_demod_iq(fm_dsp_t *s, const uint8_t *iq, int iq_len,
         if (n > FM_DSP_CHUNK) n = FM_DSP_CHUNK;
         load_iq(s, iq + off, n);
 
+        /* At minimum gain the ADC can toggle between just 127 and 128.
+           Integer shifts in three decimators then turn hiss into DC. Centre
+           small blocks on their I and Q means with seven fractional bits.
+           At most 16 counts of swing times 128 times eight filter gain. */
+        if (s->iq_block_peak <= 8.0f / 127.0f && n >= 2) {
+            int si = 0, sq = 0;
+            for (int i = 0; i + 1 < n; i += 2) {
+                si += s->lowpassed[i];
+                sq += s->lowpassed[i + 1];
+            }
+            si = si * 128 / (n / 2);
+            sq = sq * 128 / (n / 2);
+            for (int i = 0; i + 1 < n; i += 2) {
+                s->lowpassed[i] = s->lowpassed[i] * 128 - si;
+                s->lowpassed[i + 1] = s->lowpassed[i + 1] * 128 - sq;
+            }
+        }
         for (int p = 0; p < FM_NBFM_PASSES; p++) {
             fifth_order(s->lowpassed,     s->lp_len >> p,       s->lp_i_hist[p]);
             fifth_order(s->lowpassed + 1, (s->lp_len >> p) - 1, s->lp_q_hist[p]);
@@ -257,86 +299,45 @@ int IRAM_ATTR fm_demod_iq(fm_dsp_t *s, const uint8_t *iq, int iq_len,
 }
 
 #define FM_NB_DEEMPH_A   0.30f
-/* How much quieter than the gate the noise must get to open, versus how much
-   louder to shut: 0.06 of full scale, against a gate that sits at 0.70 by
-   default. The release window is about 250 ms at FM_DEMOD_RATE, long enough
-   that a burst of noise inside a transmission rides through. */
-#define FM_SQUELCH_HYSTERESIS       0.06f
-#define FM_SQUELCH_RELEASE_SAMPLES  (FM_DEMOD_RATE * 250 / 1000)
-/* Open on quiet, not on level.
-
-   This used to gate on iq_block_peak, the carrier level across the whole IQ
-   block, and that cannot do the job: a 12.5 kHz channel barely moves the peak
-   of a wideband block. Measured on a T-Display-P4 with an RTL-SDR, the
-   strongest broadcast in the area read 5% of full scale and dead air read 3%,
-   against a default threshold of 15. The squelch could never open, which is
-   what "NFM never picks anything up" was.
-
-   Post-demod noise separates the same two cases cleanly, which is what an FM
-   noise squelch has always measured: with no carrier the discriminator puts
-   out loud hiss, and a carrier quietens it. Same bench, demod_noise x1000:
-   broadcast 280..593, dead air 809..973. The gate sits between them.
-
-   threshold_pct keeps its direction, higher is more squelch: 0 opens on
-   anything, 100 never opens, and the default 30 puts the gate at 0.70.
-
-   The low end used to run straight down to a 0.99 gate at 1%, which hiss
-   at high gain still exceeds, so 1% did not let noise through as it does on
-   every other receiver, and 0 still asked for noise under 1.0. Now 0 is open,
-   and 1..30 ease from a 1.25 gate (above any hiss measured) to the same 0.70
-   at 30, so saved settings from 30 up behave as before. */
-int fm_nfm_squelch(fm_dsp_t *s, int threshold_pct, int samples)
+/* A tighter manual setting takes effect on this block. Only a fade gets
+   the release interval. Keep all timers in discriminator samples so the
+   small LR blocks and the USB blocks use the same time constants. */
+static int noise_gate(fm_dsp_t *s, int sql, int samples, float gate, int release_ms)
 {
-    const int qualify = FM_DEMOD_RATE * 64 / 1000;
     if (samples <= 0) return 0;
-    if (threshold_pct <= 0) {                 /* open: no gate, no qualify */
-        s->squelch_is_open = true;
-        s->squelch_samples = 0;
-        return 1;
+    const bool changed = sql != s->squelch_setting;
+    s->squelch_setting = (uint8_t)sql;
+    const bool settling = s->squelch_settle_samples > 0;
+    if (settling) s->squelch_settle_samples -= samples;
+    if (sql <= 0 || sql >= 100 || settling || (changed && s->demod_noise >= gate)) {
+        s->squelch_samples = s->squelch_release_samples = 0;
+        s->squelch_is_open = sql <= 0;
+        return s->squelch_is_open;
     }
-    if (s->squelch_settle_samples > 0) {
-        s->squelch_settle_samples -= samples;
-        s->squelch_samples = 0;
-        return 0;
-    }
-    const float gate = fm_nfm_squelch_gate(threshold_pct);
-
-    /* Two thresholds and a release timer, which is what stops the chop.
-       Closing on the same number it opens on means a single noisy block
-       drops the audio and costs another 64 ms qualify window to recover,
-       and the player splices a silence chunk into the speaker for every one
-       of those. Measured on hardware: a solid broadcast reads 0.24 to 0.55
-       against a 0.70 gate and still produced ~1.6 underruns a second, all
-       of them audible. So once open it takes a clear rise and a sustained
-       one to shut again. */
-    const float release = gate + FM_SQUELCH_HYSTERESIS;
-
     if (s->squelch_is_open) {
-        if (s->demod_noise > release) {
-            s->squelch_release_samples += samples;
-            if (s->squelch_release_samples >= FM_SQUELCH_RELEASE_SAMPLES) {
-                s->squelch_is_open = false;
-                s->squelch_samples = 0;
-                s->squelch_release_samples = 0;
-                return 0;
-            }
-        } else {
-            s->squelch_release_samples = 0;
+        if (s->demod_noise <= gate + 0.02f) s->squelch_release_samples = 0;
+        else if ((s->squelch_release_samples += samples) >= FM_DEMOD_RATE * release_ms / 1000) {
+            s->squelch_is_open = false;
+            s->squelch_samples = s->squelch_release_samples = 0;
         }
-        return 1;
-    }
-
-    if (s->demod_noise >= gate) {
+    } else if (s->demod_noise >= gate) {
         s->squelch_samples = 0;
-        return 0;
-    }
-    if (s->squelch_samples < qualify) s->squelch_samples += samples;
-    if (s->squelch_samples >= qualify) {
+    } else if ((s->squelch_samples += samples) >= FM_DEMOD_RATE * 64 / 1000) {
         s->squelch_is_open = true;
         s->squelch_release_samples = 0;
-        return 1;
     }
-    return 0;
+    return s->squelch_is_open;
+}
+
+int fm_nfm_squelch(fm_dsp_t *s, int sql, int samples)
+{
+    return noise_gate(s, sql, samples, fm_nfm_squelch_gate(sql), 64);
+}
+
+int fm_wfm_squelch(fm_dsp_t *s, int sql, int audio_samples)
+{
+    return noise_gate(s, sql, audio_samples * (FM_DEMOD_RATE / FM_AUDIO_RATE),
+                      fm_wfm_squelch_gate(sql), 160);
 }
 
 #define FM_NB_SCALE      9000.0f

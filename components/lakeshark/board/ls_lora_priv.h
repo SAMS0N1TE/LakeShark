@@ -12,6 +12,7 @@
 #include "esp_err.h"
 
 #include "ls_lora.h"
+#include "ls_sx_slope.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -141,6 +142,8 @@ uint32_t ls_lora_hw_spi_bytes(void);
    radio lock throughout and disable before unlocking. The next transfer
    after disabling restores the normal 2 MHz device clock. */
 esp_err_t ls_lora_hw_capture_fast(bool enable);
+/* If acquired, release with ls_lora_hw_capture_fast(false) under the same lock. */
+bool ls_lora_hw_pram_begin(void);
 bool ls_lora_hw_capture_active(void);
 uint32_t ls_lora_hw_capture_hz(void);
 esp_err_t ls_lora_hw_capture_set_hz(uint32_t hz);
@@ -182,6 +185,20 @@ esp_err_t ls_lora_hw_busy_sleep(bool on);
 esp_err_t ls_lora_hw_irq_wake(bool on);
 uint32_t  ls_lora_hw_irq_edges(void);
 int  ls_lora_hw_busy_level(void);
+#if LS_BOARD_DEVIATION
+esp_err_t ls_lora_hw_slope_spi(bool enable);
+bool ls_lora_hw_slope_shared(void);
+bool ls_lora_hw_slope_launch(uint32_t *launched_at);
+bool ls_lora_hw_slope_result(uint8_t *status, uint8_t *rssi);
+esp_err_t sx_deviation_begin(uint32_t hz);
+esp_err_t sx_deviation_send(const uint8_t *data, size_t len, uint32_t limit_us, int64_t end_us);
+esp_err_t sx_deviation_status(bool *done);
+esp_err_t sx_deviation_end(void);
+esp_err_t lr_deviation_begin(uint32_t hz, int dbm);
+esp_err_t lr_deviation_feed(const uint8_t *data, size_t len, int64_t end_us);
+esp_err_t lr_deviation_finish(int64_t end_us);
+esp_err_t lr_deviation_end(void);
+#endif
 /* A pulse on the part's NRESET and the wait for it to come back up, for a
    backend whose part has stopped taking commands. The part then holds none of
    what it was told; the backend reprograms it. Takes the lock itself. */

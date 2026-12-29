@@ -222,11 +222,24 @@ esp_err_t lr20xx_link_window(lr_link_detect_t *link, lr_link_cursor_t *c, int64_
         end <= esp_timer_get_time()) return ESP_ERR_INVALID_ARG;
     /* Retain coverage across long gaps but discard old hits and cadence. */
     int64_t now = esp_timer_get_time();
-    if (!c->bank || !c->evidence_since_us || now-c->evidence_since_us > 60000000) {
+    if (!c->evidence_since_us || now-c->evidence_since_us > 60000000) {
         lr_link_init(link, c->profile == 5 ? 0 : 5+c->profile);
         c->evidence_since_us = now;
     }
-    return survey_bank(link, c, end, keep, out, 1);
+    unsigned band = c->band, profile = c->profile;
+    esp_err_t err = survey_bank(link, c, end, keep, out, 1);
+    if (err == ESP_OK && band != c->band) {
+        /* At SF9 packets arrive every 40 ms and several use the same channel.
+           Sample more banks when there are bursts but too few independent
+           hops. Bound extra time so other profiles keep their turns. */
+        if (profile == 4 && link->intervals && link->matches[0] &&
+            lr_link_result(link).kind == LR_LINK_ACTIVITY &&
+            now-c->evidence_since_us < 24000000) {
+            c->band = band;
+            c->profile = profile;
+        } else c->evidence_since_us = 0;
+    }
+    return err;
 }
 
 static esp_err_t survey_link_cycle(lr_link_survey_t *out, int64_t end)

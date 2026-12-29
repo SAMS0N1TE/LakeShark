@@ -1,5 +1,8 @@
 /* See ls_map_ink.h. */
 #include "ls_map_ink.h"
+#ifdef ESP_PLATFORM
+#include "ls_board.h"
+#endif
 
 #include <math.h>
 #include <stdlib.h>
@@ -17,7 +20,7 @@
    boards and exercise the same layout in lssim. The Wi-Fi 6 desk has
    room for a byte per cell in its hot compositor path. As for s_attr,
    a priority is read only if that cell has ink in the current frame. */
-#if CONFIG_LS_BOARD_P4_WIFI6
+#if defined(ESP_PLATFORM) && LS_MAP_BYTE_PRIORITY
 EXT_RAM_BSS_ATTR static uint8_t s_bits[INK_CELLS], s_attr[INK_CELLS], s_prio[INK_CELLS];
 #define ink_rank(i) s_prio[i]
 #define set_rank(i, value) (s_prio[i] = (value))

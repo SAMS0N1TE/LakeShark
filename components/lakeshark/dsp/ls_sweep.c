@@ -104,16 +104,16 @@ ls_radio_err_t ls_sweep_run_rails(const ls_sweep_plan_t *plan, int gain_tenths,
         size_t got = 0;
         for (int d = 0; d < LS_SWEEP_DISCARD_BUFFERS; d++) {
             if (cancel && cancel(user)) { error = LS_RADIO_ERR_STOPPED; break; }
-            if (ls_radio_iq_read(session, iq, iq_bytes, READ_TIMEOUT_MS,
-                                 &got) != LS_RADIO_OK) break;
+            ls_radio_err_t discard = ls_radio_iq_read_cancel(session,iq,iq_bytes,READ_TIMEOUT_MS,&got,cancel,user);
+            if (discard == LS_RADIO_ERR_STOPPED) error = discard;
+            if (discard != LS_RADIO_OK) break;
         }
 
         uint32_t done = 0, tune_rails = 0, tune_samples = 0;
         while (error == LS_RADIO_OK && done < dwell_ffts) {
             if (cancel && cancel(user)) { error = LS_RADIO_ERR_STOPPED; break; }
             got = 0;
-            error = ls_radio_iq_read(session, iq, iq_bytes, READ_TIMEOUT_MS,
-                                     &got);
+            error = ls_radio_iq_read_cancel(session,iq,iq_bytes,READ_TIMEOUT_MS,&got,cancel,user);
             if (error != LS_RADIO_OK) break;
 
             /* spectrum_accum transforms the FIRST 512 complex samples of what
@@ -122,6 +122,7 @@ ls_radio_err_t ls_sweep_run_rails(const ls_sweep_plan_t *plan, int gain_tenths,
                eight times. */
             size_t whole = got / IQ_BYTES_PER_FFT;
             for (size_t i = 0; i < whole && done < dwell_ffts; i++, done++) {
+                if ((i & 7) == 0 && cancel && cancel(user)) { error = LS_RADIO_ERR_STOPPED; break; }
                 spectrum_accum(iq + i * IQ_BYTES_PER_FFT, IQ_BYTES_PER_FFT);
                 tune_rails += ls_sweep_rail_count(iq + i * IQ_BYTES_PER_FFT,
                                                   IQ_BYTES_PER_FFT);

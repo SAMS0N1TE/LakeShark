@@ -30,7 +30,7 @@ for style in ('picture','smooth','braille'):
         if place.startswith('40.8'): seen(text)
 # a tap on the chip goes to that cell
 # -73.828125 is an exact tie at five places: the C runtimes print it either way, so match the prefix
-text=run('picture','39.3131,-73.8117','5:61,~14')
+text=run('picture','39.3131,-73.8117','5:67,~14')
 assert '40.44695, -73.8281' in text and 'NO MAP' not in text,text
 # nothing on the card at all
 text=run('picture',None,cellsdir=None)

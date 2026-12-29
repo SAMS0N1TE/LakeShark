@@ -6,6 +6,8 @@ extern mk_log *mk_book;                 /* NULL until there is room for it */
 bool mk_hold(void);                     /* the book is this task's until mk_drop */
 void mk_drop(void);
 void mk_feed(void);
+void mk_photo_step(void);
+unsigned mk_photo(unsigned,int,double,double,double,int,int,const uint16_t *,uint16_t *,uint16_t,unsigned);
 void mk_seed(int minutes);
 /* Seconds since the board started. The simulator starts two hours in, so
    that a made-up past has somewhere to be. */

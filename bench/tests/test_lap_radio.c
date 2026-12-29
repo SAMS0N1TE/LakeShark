@@ -8,8 +8,11 @@
 #include "ls_lap_api.h"
 #include "ls_lap_grants.h"
 #include "ls_lap_radio.h"
+#include "ls_lap_usage.h"
 #include "ls_lap_sys.h"
 #include "core/ls_decoded.h"
+#include "../../app-sdk/include/lap_nfm.h"
+#include "../../app-sdk/include/lap_p25.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -36,12 +39,13 @@ static struct {
     int again;                           /* answer EAGAIN this many times */
     int open_error, poll_error;
     uint64_t tuned;
+    bool lr;
 } fake;
 static int f_list(lap_radio_info_t *out, int max) {
     if (max < 2) return 0;
     memset(out, 0, 2 * sizeof(*out));
     snprintf(out[0].name, sizeof(out[0].name), "FAKE");
-    out[0].kind = LAP_RADIO_KIND_SIM;
+    out[0].kind = fake.lr ? LAP_RADIO_KIND_LR2021 : LAP_RADIO_KIND_SIM;
     out[0].features = LAP_RXF_IQ | LAP_RXF_SPECTRUM | LAP_RXF_GAIN | LAP_RXF_RATE;
     out[0].present = true;
     out[0].min_hz = 100000000; out[0].max_hz = 200000000;
@@ -152,6 +156,28 @@ static void abi(const char *api13, const char *now) {
     const ls_lap_export_t *e = ls_lap_exports(&n);
     for (size_t i=0;i<n;i++)for(size_t j=0;j<i;j++) CHECK(strcmp(e[j].name,e[i].name)!=0);
     CHECK(!ls_lap_resolve("lap_rx_transmit") && ls_lap_resolve("lap_rx_open") && ls_lap_resolve("lap_tcp_connect"));
+}
+
+static void starlight_host_fallbacks(void) {
+    const uint32_t hz = 446006250;
+    const uint8_t packed[] = {0x55};
+    lap_p25_config_t config = {.nac = 0x293, .tg = 1, .unit = 1001};
+    int16_t pcm[1];
+
+    enter(LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX | LAP_CAP_MIC);
+    CHECK(ls_lap_resolve("lap_nfm_arm") == (uintptr_t)lap_nfm_arm);
+    CHECK(lap_nfm_arm(0, hz, 0, 0) == LAP_RX_EUNSUPPORTED);
+    CHECK(ls_lap_resolve("lap_nfm_auto") == (uintptr_t)lap_nfm_auto);
+    CHECK(lap_nfm_auto(0, 0, hz, 0, 1) == LAP_RX_EUNSUPPORTED);
+    CHECK(ls_lap_resolve("lap_nfm_write") == (uintptr_t)lap_nfm_write);
+    CHECK(lap_nfm_write(0, 0, hz, packed, sizeof(packed)) == LAP_RX_EUNSUPPORTED);
+    CHECK(ls_lap_resolve("lap_p25") == (uintptr_t)lap_p25);
+    CHECK(lap_p25(LAP_P25_RX, &config, sizeof(config)) == LAP_IO_ENOTSUP);
+    CHECK(ls_lap_resolve("lap_voice_prepare") == (uintptr_t)lap_voice_prepare);
+    CHECK(lap_voice_prepare("Fixture speech") == LAP_IO_ENOTSUP);
+    CHECK(ls_lap_resolve("lap_voice_read") == (uintptr_t)lap_voice_read);
+    CHECK(lap_voice_read(1, 0, pcm, 1) == LAP_IO_ENOTSUP);
+    leave();
 }
 
 /* The bench's action table: records what the app was granted. */
@@ -325,6 +351,59 @@ static void overflow(void) {
     leave();
 }
 
+static void lr_tray_pause(void) {
+    memset(&fake, 0, sizeof(fake));
+    fake.lr = true;
+    enter(LAP_CAP_RADIO_RX);
+    lap_rx_config_t *cfg = ls_lap_malloc(sizeof(*cfg));
+    lap_rx_status_t *st = ls_lap_malloc(sizeof(*st));
+    int16_t *iq = ls_lap_malloc(4 * LS_LAP_RX_SLOT_PAIRS);
+    lap_iq_meta_t meta;
+    pump(1);
+    *cfg = (lap_rx_config_t){150000000, 125000, LAP_GAIN_AUTO, 0};
+    const int h = lap_rx_open(0, cfg);
+    CHECK(h > 0);
+    pump(1);
+    CHECK(lap_rx_status(h, st) == 0 && st->capacity == 64);
+    const uint32_t rx_bytes = ls_lap_radio_usage(0).bytes;
+
+    /* LR delivers 256-pair pieces. Stall the app for about 656 ms. */
+    const int block = 256;
+    const int parts = 320;
+    for (int i = 0; i < parts; i++) ls_lap_rx_push(tone(block, 0.05f, i), block);
+    CHECK(lap_rx_status(h, st) == 0 && st->queued == 40 && !st->dropped && !st->overflows);
+    CHECK(st->gaps == 1);
+    for (uint64_t i = 0; i < st->queued; i++) {
+        CHECK(lap_rx_read(h, iq, LS_LAP_RX_SLOT_PAIRS, &meta) == (int)LS_LAP_RX_SLOT_PAIRS);
+        CHECK(meta.first_sample == i * LS_LAP_RX_SLOT_PAIRS && meta.rate_hz == 125000);
+        CHECK(i ? !meta.flags : meta.flags == (LAP_IQ_GAP | LAP_IQ_RETUNED));
+    }
+    CHECK(lap_rx_read(h, iq, LS_LAP_RX_SLOT_PAIRS, &meta) == 0);
+    CHECK(lap_rx_status(h, st) == 0 && st->delivered == (uint64_t)block * parts);
+
+    /* Wrap the wider ring and verify overflow still marks the next block. */
+    const uint32_t slot_pairs = LS_LAP_RX_SLOT_PAIRS;
+    for (unsigned i = 0; i < 65; i++) ls_lap_rx_push(tone(slot_pairs, 0.05f, 1000), slot_pairs);
+    CHECK(lap_rx_status(h, st) == 0 && st->queued == 64 && st->dropped == slot_pairs);
+    CHECK(st->overflows == 1 && st->gaps == 2);
+    for (uint64_t i = 0; i < 64; i++) {
+        CHECK(lap_rx_read(h, iq, slot_pairs, &meta) == (int)slot_pairs);
+        CHECK(meta.first_sample == (i + 40) * slot_pairs && !meta.flags);
+    }
+    ls_lap_rx_push(tone(slot_pairs, 0.05f, 1000), slot_pairs);
+    CHECK(lap_rx_read(h, iq, slot_pairs, &meta) == (int)slot_pairs);
+    CHECK(meta.first_sample == 105u * slot_pairs && meta.flags == LAP_IQ_GAP);
+    lap_rx_close(h);
+    pump(1);
+    cfg->flags = LAP_RX_SPECTRUM_ONLY;
+    const int spectrum_h = lap_rx_open(0, cfg);
+    CHECK(spectrum_h > 0);
+    pump(1);
+    CHECK(lap_rx_status(spectrum_h, st) == 0 && st->capacity == LS_LAP_RX_SLOTS);
+    CHECK(rx_bytes - ls_lap_radio_usage(0).bytes >= 32u * slot_pairs * 4u);
+    leave();
+}
+
 static void spectrum(void) {
     memset(&fake, 0, sizeof(fake));
     enter(LAP_CAP_RADIO_RX);
@@ -476,9 +555,11 @@ int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: test_lap_radio <api13 exports> <exports.txt>\n"); return 2; }
     manifests();
     abi(argv[1], argv[2]);
+    starlight_host_fallbacks();
     permissions();
     lifetime();
     overflow();
+    lr_tray_pause();
     spectrum();
     audio();
     events();

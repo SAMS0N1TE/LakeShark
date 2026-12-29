@@ -5,6 +5,9 @@
 
 #include <stdio.h>
 #include <string.h>
+#ifdef LSSIM_AIR
+#include <stdlib.h>
+#endif
 
 #define GAP 2   /* columns between two neighbouring fields */
 
@@ -317,6 +320,10 @@ void ls_tui_cutout_runaround(tui_surface *sf, tui_rect hole)
     for (int r = top; r <= bot && r < H; r++)
         for (int c = hole.x; c < hole.x + hole.w && c < W; c++) {
             tui_cell *cell = at(sf, c, r);
+#ifdef LSSIM_AIR
+            if (is_text(cell->ch) && getenv("LSSIM_LAYOUT"))
+                printf("layout-masked %d,%d,%d\n", c, r, (int)cell->ch);
+#endif
             if (is_text(cell->ch) || is_line(cell->ch)) cell->ch = ' ';
         }
 }

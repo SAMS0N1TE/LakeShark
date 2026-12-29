@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    LakeShark original. Not librtlsdr - see UPSTREAM.md in this
    directory for which files here are third-party and which are ours. */
+#include "rx_gain.h"
+static rx_meter_t rtl_meter;
+static bool rtl_gain_valid;
 #include "rtlsdr_dev.h"
 
 #include <errno.h>
@@ -57,6 +60,15 @@ static void finish_lifecycle(bool setup)
 
 static volatile bool s_read_cancelled;
 static volatile bool s_adapter_streaming;
+/* A fresh timestamp can belong to the previous receiver while the
+   stream is being transferred to a new app. */
+rx_meter_t *rx_rtl_meter(void)
+{
+    if (!__atomic_load_n(&s_adapter_streaming, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&s_read_cancelled, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&rtl_gain_valid, __ATOMIC_ACQUIRE)) return NULL;
+    return &rtl_meter;
+}
 static uint64_t s_fifo_reset_epoch;
 static portMUX_TYPE s_provenance_mux=portMUX_INITIALIZER_UNLOCKED;
 
@@ -144,10 +156,6 @@ static int rtl_route(rtlsdr_dev_t *dev, uint64_t hz)
             error = rtlsdr_set_direct_sampling(dev, 0);
             /* 0 is what FM asks for: the filter follows the sample rate. */
             if (error == 0) error = rtlsdr_set_tuner_bandwidth(dev, s_bw_hz);
-            int actual = 0;
-            if (error == 0 &&
-                rtl_iq_set_gain(dev, s_gain_mode, s_gain_tenths, &actual) != LS_RADIO_OK)
-                error = -EIO;
         }
     }
     if (error == 0) s_path = path;
@@ -253,13 +261,21 @@ LS_COLD static ls_radio_err_t rtl_iq_set_gain(void *ctx, ls_radio_gain_mode_t mo
                                       int *actual_tenths_db)
 {
     rtlsdr_dev_t *dev = (rtlsdr_dev_t *)ctx;
-    s_gain_mode = mode;
-    s_gain_tenths = tenths_db;
+    __atomic_store_n(&rtl_gain_valid, false, __ATOMIC_RELEASE);
+    rtl_meter.stamp = 0;
     if (rtlsdr_get_direct_sampling(dev) > 0) {
         /* The tuner is in standby and its gain means nothing; the RTL2832U's
            digital AGC is all there is, so AUTO turns it on. */
         *actual_tenths_db = 0;
-        return rtl_error(rtlsdr_set_agc_mode(dev, mode == LS_RADIO_GAIN_AUTO));
+        int err = rtlsdr_set_agc_mode(dev, mode == LS_RADIO_GAIN_AUTO);
+        if (err) return rtl_error(err);
+        rtl_meter.read_step = -1;
+        rtl_meter.automatic = mode == LS_RADIO_GAIN_AUTO;
+        rtl_meter.applied = 0;
+        s_gain_mode = mode;
+        s_gain_tenths = tenths_db;
+        __atomic_store_n(&rtl_gain_valid, true, __ATOMIC_RELEASE);
+        return LS_RADIO_OK;
     }
     int error = rtlsdr_set_tuner_gain_mode(dev,
                                            mode == LS_RADIO_GAIN_MANUAL);
@@ -268,12 +284,27 @@ LS_COLD static ls_radio_err_t rtl_iq_set_gain(void *ctx, ls_radio_gain_mode_t mo
     error = rtl_apply_dagc(dev);
     if (error != 0) return rtl_error(error);
     if (mode == LS_RADIO_GAIN_MANUAL) {
+        int steps[64];
+        int n = rtlsdr_get_tuner_gains(dev, NULL);
+        if (n > 0 && n <= 64 && rtlsdr_get_tuner_gains(dev, steps) == n) {
+            int best = steps[0];
+            for (int i = 1; i < n; i++)
+                if (abs(steps[i]-tenths_db) < abs(best-tenths_db)) best = steps[i];
+            tenths_db = best;
+        }
         error = rtlsdr_set_tuner_gain(dev, tenths_db);
         if (error != 0) return rtl_error(error);
         *actual_tenths_db = rtlsdr_get_tuner_gain(dev);
+        rtl_meter.read_step = rtlsdr_manual_gain_status(dev);
     } else {
+        rtl_meter.read_step = -1;
         *actual_tenths_db = 0;
     }
+    rtl_meter.automatic = mode == LS_RADIO_GAIN_AUTO;
+    rtl_meter.applied = *actual_tenths_db;
+    s_gain_mode = mode;
+    s_gain_tenths = tenths_db;
+    __atomic_store_n(&rtl_gain_valid, true, __ATOMIC_RELEASE);
     return LS_RADIO_OK;
 }
 
@@ -412,6 +443,8 @@ static ls_radio_err_t rtl_iq_read(void *ctx, void *dst, size_t bytes,
         int count = rtlsdr_stream_read_timeout(dst, max_bytes,
                                                timeout_ms == 0 ? 0 : 1);
         if (count > 0) {
+            if (__atomic_load_n(&rtl_gain_valid, __ATOMIC_ACQUIRE))
+                rx_meter_block(&rtl_meter, dst, count, 1, 128, 128, (uint32_t)esp_timer_get_time());
             *read_bytes = (size_t)count;
             return LS_RADIO_OK;
         }
@@ -444,6 +477,11 @@ LS_COLD static ls_radio_err_t rtl_iq_retune(void *ctx, uint64_t center_hz, bool 
 
     int error = rtl_route(dev, center_hz);
     if (error == 0) error = rtlsdr_set_center_freq(dev, (uint32_t)center_hz);
+    /* Route changes can reinitialise the tuner. Restore the last
+       successful selection after tuning, before restarting the FIFO. */
+    int actual_gain;
+    if (!error && rtl_iq_set_gain(dev, s_gain_mode, s_gain_tenths, &actual_gain) != LS_RADIO_OK)
+        error = -EIO;
     if (error == 0 && !fast)
         error = rtlsdr_reset_buffer(dev);
     rtlsdr_stream_reset();
@@ -529,7 +567,7 @@ LS_COLD static ls_radio_err_t rtl_fe_ctl(void *ctx, ls_radio_fe_ctl_t ctl, bool 
 static int rtl_fe_gains(void *ctx, int *tenths, int max)
 {
     rtlsdr_dev_t *dev = (rtlsdr_dev_t *)ctx;
-    if (!dev) return 0;
+    if (!dev || rtlsdr_get_direct_sampling(dev) > 0) return 0;
     const int n = rtlsdr_get_tuner_gains(dev, NULL);
     if (n <= 0 || n > 64) return 0;
     int all[64];
@@ -555,6 +593,7 @@ static ls_radio_err_t rtl_iq_stop(void *ctx)
     __atomic_store_n(&s_read_cancelled, true, __ATOMIC_RELEASE);
     rtlsdr_stream_stop_for((rtlsdr_dev_t *)ctx);
     __atomic_store_n(&s_adapter_streaming, false, __ATOMIC_RELEASE);
+    rtl_meter.stamp = 0;
     return LS_RADIO_OK;
 }
 
@@ -822,6 +861,10 @@ LS_COLD static void rtlsdr_setup_task(void *arg)
        claims it within LS_RADIO_STANDBY_FREE_MS. */
     __atomic_store_n(&s_standby, false, __ATOMIC_RELEASE);
     s_have_last = false;
+    __atomic_store_n(&rtl_gain_valid, false, __ATOMIC_RELEASE);
+    rtl_meter.stamp = 0;
+    s_gain_mode = LS_RADIO_GAIN_AUTO;
+    s_gain_tenths = 0;
     rtl_fe_attach(dev);
     rtlsdr_reset_buffer(dev);
     for (int attempt = 0; attempt < 200; ++attempt) {

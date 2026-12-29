@@ -129,7 +129,7 @@ void mk_feed(void)
     seed_step();
     const int64_t us = esp_timer_get_time();
     if (!mk_hold()) return;
-    for (int i = 0; i < ADSB_MAX_TRACKED; i++) {
+    for (int i = 0; i < ADSB_MAX_TRACKED && !adsb_state_replay(); i++) {
         const adsb_aircraft_t *a = adsb_state_get(i);
         if (!a || !a->active || !a->pos_valid || a->pos_ts_us <= 0) continue;
         mk_log_put(mk_book, MK_AIR, 0, adsb_state_key(a), a->callsign, sec(a->pos_ts_us), a->lat, a->lon,

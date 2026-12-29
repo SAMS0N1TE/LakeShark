@@ -127,6 +127,40 @@ static bool cop_hello_locked(const cop_image_t *img)
            !memcmp(r, img->magic, 4);
 }
 
+/* A successful SPI transaction and CMD_OK do not guarantee that a PRAM
+   write stuck. Check the host window while it is still writable. After
+   activation only verify the execution window, never patch live code. */
+static esp_err_t cop_verify_locked(const cop_image_t *img, uint32_t base)
+{
+    unsigned repairs = 0;
+    for (unsigned i = 0; i < img->n; i += 32) {
+        LORA_TABLE static uint8_t b[128];
+        LS_PLAIN_STATIC(b);
+        const unsigned n = img->n - i > 32 ? 32 : img->n - i;
+        esp_err_t err = cop_mem_read_locked(base + 4u * i, b, n);
+        if (err != ESP_OK) return err;
+        for (unsigned j = 0; j < n; j++) {
+            const uint32_t w = b[4 * j] | (uint32_t)b[4 * j + 1] << 8 | (uint32_t)b[4 * j + 2] << 16 |
+                               (uint32_t)b[4 * j + 3] << 24;
+            const unsigned k = i + j;
+            if (w == img->words[k]) continue;
+            ESP_LOGW(TAG, "chip program %s at %06lx: expected %08lx, read %08lx",
+                     img->magic, (unsigned long)(base + 4u * k),
+                     (unsigned long)img->words[k], (unsigned long)w);
+            if (base != COP_PRAM_HOST || repairs >= 8) return ESP_ERR_INVALID_CRC;
+            repairs++;
+            const uint32_t addr = base + 4u * k;
+            err = lr20xx_write_reg32(addr, img->words[k]);
+            uint32_t check;
+            if (err == ESP_OK) err = lr20xx_read_reg32(addr, &check);
+            if (err != ESP_OK) return err;
+            if (check != img->words[k]) return ESP_ERR_INVALID_CRC;
+        }
+    }
+    if (repairs) ESP_LOGW(TAG, "chip program repaired %u PRAM words", repairs);
+    return ESP_OK;
+}
+
 /* Standby, the image into PRAM, ActivatePram, the image read back where it
    runs, and its hello. A different program already active goes first, by
    the reset (an active program's write window moves). Under the lock. */
@@ -135,26 +169,21 @@ static esp_err_t cop_upload_image_locked(const cop_image_t *img)
     if (s_cop_loaded && s_cop_image == img) return ESP_OK;
     if (s_cop_loaded) { s_recovered = false; (void)recover_locked("chip program swap"); }
     s_cop.uploads++;
+    /* On P4 the queued DMA path lost whole words during startup, even at
+       1 MHz. Use the CPU FIFO for the upload and both verification passes. */
+    const bool fifo = ls_lora_hw_pram_begin();
     esp_err_t err = step_ok(lr20xx_set_standby(false), "chip program standby");
     for (unsigned i = 0; err == ESP_OK && i < img->n; i++)
         err = lr20xx_write_reg32(COP_PRAM_HOST + 4u * i, img->words[i]);
+    if (err == ESP_OK) err = cop_verify_locked(img, COP_PRAM_HOST);
     if (err == ESP_OK) {
         const uint8_t activate = 0;
         err = lr20xx_write(0x012D, &activate, 1);
         if (err == ESP_OK) err = lr20xx_check_last_ok();
     }
-    for (unsigned i = 0; err == ESP_OK && i < img->n; i += 32) {
-        LORA_TABLE static uint8_t b[128];
-        LS_PLAIN_STATIC(b);
-        const unsigned n = img->n - i > 32 ? 32 : img->n - i;
-        err = cop_mem_read_locked(COP_PRAM_CPU + 4u * i, b, n);
-        for (unsigned j = 0; err == ESP_OK && j < n; j++) {
-            const uint32_t w = b[4 * j] | (uint32_t)b[4 * j + 1] << 8 | (uint32_t)b[4 * j + 2] << 16 |
-                               (uint32_t)b[4 * j + 3] << 24;
-            if (w != img->words[i + j]) err = ESP_ERR_INVALID_CRC;
-        }
-    }
+    if (err == ESP_OK) err = cop_verify_locked(img, COP_PRAM_CPU);
     if (err == ESP_OK && !cop_hello_locked(img)) err = ESP_ERR_INVALID_RESPONSE;
+    if (fifo) (void)ls_lora_hw_capture_fast(false);
     s_cop_loaded = err == ESP_OK;
     s_cop_image = s_cop_loaded ? img : NULL;
     if (err != ESP_OK) { s_cop.upload_fail++; ESP_LOGW(TAG, "chip program upload: %s", esp_err_to_name(err)); }
@@ -254,6 +283,15 @@ esp_err_t lr20xx_chip_spectrum(const lr20xx_chip_spec_cfg_t *cfg, lr20xx_chip_sp
     cop_evidence_t evidence = {0};
     int returned_segments = -1, capture_pointer = -1;
     if (err == ESP_OK) err = cop_upload_locked();
+    if (err == ESP_ERR_INVALID_CRC || err == ESP_ERR_INVALID_RESPONSE) {
+        /* Activation may have moved the PRAM window. Do not write again
+           until NRESET has put it back. Keep the original RX lease. */
+        ESP_LOGW(TAG, "FFT program verification failed, resetting and retrying once");
+        s_recovered = false;
+        const esp_err_t reset = recover_locked("chip FFT retry");
+        if (reset == ESP_OK) err = cop_upload_locked();
+        else ESP_LOGW(TAG, "FFT retry reset failed: %s", esp_err_to_name(reset));
+    }
     if (err == ESP_OK) {
         stage = "rx-setup";
         err = cop_program_rx_locked(cfg->hz, cfg->bw_hz, cfg->gain, &evidence);
@@ -436,6 +474,7 @@ EXT_RAM_BSS_ATTR static float s_wide_acc[256], s_wide_power[256];
 
 void lr20xx_scan_wide(bool on) { s_wide_asked = on; }
 bool lr20xx_scan_is_wide(void) { return s_wide; }
+uint32_t lr20xx_scan_wide_passes(void) { return s_wide_passes; }
 uint32_t lr20xx_scan_wide_gap_ms(void) { return (s_wide_gap_us + 999u) / 1000u; }
 
 static esp_err_t cop_wide_setup_locked(void)
@@ -955,7 +994,7 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
        moves: 13 with boost 7 to start, down on a peak near full scale (the
        same carrier settled at step 4, products at -33 dBc). On noise both
        read the same level. */
-    const int gmode = cfg->lrgain ? s_iq_gain_mode : (int)cfg->gain;
+    const int gmode = cfg->lrgain ? iq_mode() : (int)cfg->gain;
     const uint8_t gain0 = (uint8_t)(gmode == LS_IQ_GAIN_AUTO ? 13 : gmode);
     /* The output's full scale: 6-bit input (+-32) times the CIC's gain, shifted. */
     const uint32_t full = ls_iqagc_chip_full(cfg->dec, cfg->shift, cfg->order3);
@@ -994,7 +1033,7 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
     /* `lora lrgain` reports this run as it does a raw one. */
     memset(&s_iqagc, 0, sizeof(s_iqagc));
     s_iqagc.mode = gmode;
-    if (err == ESP_OK) s_iqagc.gain = gain0;
+    if (err == ESP_OK) { s_iqagc.gain = gain0; iq_report(); }
     s_iqagc.since_us = s_iqagc.last_change_us = esp_timer_get_time();
     /* The FIFO stops when full and the pairs that arrive before the program's
        handler restarts it at the other buffer are lost: 2 at 1 MS/s, at every
@@ -1079,8 +1118,9 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
                    thresholds as the raw routes (IQAGC_CLIP, IQAGC_QUIET). */
                 const int top = ls_iqagc_chip_peak(buf, COP_DDC_BLK_DATA, full);
                 if (top > s_iqagc.peak) s_iqagc.peak = top;
-                iqagc_after_drain(now);
             }
+            rx_meter_block(&lr_meter, buf, COP_DDC_BLK_DATA, 1, 0, full, (uint32_t)now);
+            if (cfg->lrgain) iqagc_after_drain(now);
             more = sink(ctx, buf, COP_DDC_BLK_DATA, first);
             first += COP_DDC_BLK_PAIRS; res.out_pairs += COP_DDC_BLK_PAIRS;
             blk++;

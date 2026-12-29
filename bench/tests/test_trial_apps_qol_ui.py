@@ -102,15 +102,20 @@ assert re.search(r"SNR +\d+\.\d dB", g) and re.search(r"IMAGE +\d+ dB +DC +-\d+ 
 # COMPARE: two runs of the same signal, a name, one measured again; the next visit still has them.
 g = grid("rflab", "rf-compare", "60:key=a", 120, "-l")
 assert re.search(r"MEASURING, \d+ s", g) and "SNR NOW" in g, g
-# SPECTRE: a carrier that keys and one that stays, on all three pages, and a tap that finds one.
-g = grid("spectre", "spectre-cloud", "", 200)
+# SPECTRE: a carrier that keys and one that stays, on all four pages, and a tap that finds one.
+g = grid("spectre", "spectre-live", "", 200)
+assert "*LIVE*" in g and "dBFS" in g and "HIGHEST" in g, g
+g = grid("spectre", "spectre-cloud", "3:key=p", 200)
 assert "HOW OFTEN EACH LEVEL WAS THERE" in g and re.search(r"STRONGEST 433\.(8|9)\d\d\.\d+ ", g) and "SINCE THE START" in g, g
 assert re.search(r"433\.86\d +-\d+ +1 +100% +now", g), g
-g = grid("spectre", "spectre-sitting", "3:key=p", 200, "-l")
+g = grid("spectre", "spectre-sitting", "3:key=p;4:key=p", 200, "-l")
 assert "EVERYTHING SINCE THE START" in g and "THIS ONE" in g and re.search(r"came \d+ times?|came once", g), g
-g = grid("spectre", "spectre-signals", "3:key=p;4:key=p", 200)
+g = grid("spectre", "spectre-signals", "3:key=p;4:key=p;5:key=p", 200)
 assert "RAREST first" in g and "ORDER" in g and re.search(r"up \d", g), g
 g = grid("spectre", "spectre-peak", "150:key=k;152:key=c", 200)
+center = re.search(r"SPECTRE +(433\.[89]\d\d\.\d{3}) MHz", g)
+assert center and "M " + center[1] in g and "*MKR*" in g, g
+g = grid("spectre", "spectre-peak-cloud", "3:key=p;150:key=k;152:key=c", 200)
 assert re.search(r"MARKER 433\.(8|9)\d\d", g) and "CENTRE" in g, g
 g = grid("spectre", "spectre-noradio", "", 60, radio="none")
 assert "NO RADIO WITH A SPECTRUM" in g and "RADIO" in g, g

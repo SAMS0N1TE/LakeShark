@@ -9,6 +9,8 @@
 #include <stdio.h>
 
 #include "apps/fm/fm_bcast.h"
+#include "ls_action.h"
+#include "ls_lora.h"
 #include "apps/fm/fm_state.h"
 #include "apps/sstv/sstv.h"
 
@@ -20,12 +22,32 @@ static void seed_wfm(void)
     FM.iq_level = 0.62f;
     /* A strong station's quieting, and the dongle's real rate. */
     FM.noise = 0.07f;
+    FM.squelch_tenths = v && !strcmp(v, "shut") ? 100 : 0;
+    FM.squelch_open = FM.squelch_tenths == 0;
     FM.iq_bytes_sec = 512000;
     fm_wfm_status_t s;
     memset(&s, 0, sizeof(s));
     s.running = true;
+    s.hz = FM.freq_hz;
     const bool none = v && !strcmp(v, "none");
     s.pilot = s.stereo = !none;
+    if (!strcmp(v, "lr")) {
+        FM.lr_iq_active = true;
+        FM.iq_bytes_sec = 500000;
+        s.stereo = false;
+    }
+    if (!strcmp(v, "band")) {
+        /* Exercise the real search over a made-up dial. No live input. */
+        fm_band_request(true);
+        uint32_t hz = fm_band_poll(FM.freq_hz, 0, true);
+        int16_t d[512];
+        for (int i = 0; i < 512; ++i) d[i] = (i & 8) ? 3200 : -3200;
+        for (int i = 0; i < FM_BAND_COUNT; ++i) {
+            float noise = i % 17 == 8 ? .07f + .03f * (i % 11) : .95f;
+            for (int k = 0; k < 48; ++k) fm_band_measure(hz, d, 512, noise, false);
+            hz = fm_band_poll(hz, (i+1)*110, true);
+        }
+    }
     s.pilot_level = none ? 0.0f : 0.09f;
     s.lvl_l = 0.31f;
     s.lvl_r = 0.18f;
@@ -56,7 +78,7 @@ static void seed_wfm(void)
     for (int i = 0; i < FM_WFM_HIST; ++i) {
         const float beat = 0.55f + 0.45f * sinf((float)i * 0.9f);
         s.lvl_l = 0.02f + 0.30f * beat * (0.6f + 0.4f * sinf((float)i * 0.11f));
-        s.lvl_r = none ? s.lvl_l : 0.02f + 0.26f * (0.55f + 0.45f * sinf((float)i * 0.9f + 1.3f)) *
+        s.lvl_r = !s.stereo ? s.lvl_l : 0.02f + 0.26f * (0.55f + 0.45f * sinf((float)i * 0.9f + 1.3f)) *
                                    (0.6f + 0.4f * cosf((float)i * 0.07f));
         if (!none) {
             s.rds.blocks_ok += 5;
@@ -310,4 +332,41 @@ void lssim_bcast_seed(void)
     if (getenv("LSSIM_AIR")) seed_air();
     if (getenv("LSSIM_SSTV")) seed_sstv();
     if (getenv("LSSIM_WX")) seed_wx();
+}
+
+/* Exercise both sides of the SDK grant, without opening a receiver. */
+int lssim_wfm_actions(void)
+{
+    if (ls_lora_chip() == LS_LORA_CHIP_LR20XX) {
+        ls_args_t in = {.n=1};
+        ls_val_t out;
+        in.v[0].kind = LS_VAL_TEXT;
+        in.v[0].s = "lr";
+        if (ls_action_call("fm.broadcast", &in, &out, LS_CAP_READ) != LS_ACT_DENIED ||
+            fm_wfm_lr_preferred() ||
+            ls_action_call("fm.broadcast", &in, &out, LS_CAP_TUNE) != LS_ACT_OK ||
+            !fm_wfm_lr_preferred()) return 1;
+    }
+    static const struct { const char *arg, *want; } probes[] = {
+        {"source", "usb"}, {"radio", ""},
+        {"ps", "LAKESHRK"}, {"pilot", "1 1"}, {"hit0", "88300000 "},
+        {"text", "NOW PLAYING"}, {"pty", "9 "}, {"hit12", ""},
+        {"50", ""}, {"status", "live 206 22660 50"}, {"default", ""}
+    };
+    for (unsigned i = 0; i < sizeof(probes)/sizeof(*probes); ++i) {
+        ls_args_t in = {.n=1};
+        ls_val_t out;
+        in.v[0].kind = LS_VAL_TEXT;
+        in.v[0].s = probes[i].arg;
+        if (ls_action_call("fm.broadcast", &in, &out, LS_CAP_READ) != LS_ACT_DENIED ||
+            ls_action_call("fm.broadcast", &in, &out, LS_CAP_TUNE) != LS_ACT_OK ||
+            out.kind != LS_VAL_TEXT || !out.s ||
+            (*probes[i].want ? strncmp(out.s, probes[i].want, strlen(probes[i].want)) : *out.s)) {
+            printf("FM action failed: %s\\n", probes[i].arg);
+            return 1;
+        }
+    }
+    if (fm_wfm_lr_preferred()) return 1;
+    puts("WFM: SDK station and search actions passed");
+    return 0;
 }

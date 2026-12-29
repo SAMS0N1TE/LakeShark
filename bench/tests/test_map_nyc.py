@@ -27,7 +27,7 @@ def replay(grid, zoom, look, mode=1, heat=0, obs=0, tap=None, events=None, **fla
         env['LSSIM_HEAT'] = str(heat)
     if obs:
         env['LSSIM_OBSERVATIONS'] = str(obs)
-    keys = '~20,+x,~25' + (','+tap+',~20' if tap else '')
+    keys = '~20,~25' + (','+tap+',~20' if tap else '')
     env.update(flags)
     proc = subprocess.run([exe,'map','-m',root/'midtown.pmtiles','-A','40',
                                    '-f','30','-x',events or keys,'-d','-o',Path(tmp)/'map.bmp'],
@@ -69,7 +69,10 @@ def detail():
     print('grid    zoom  shown hidden lost (before)  memory  tile pool, KB')
     for grid,rows in BEFORE.items():
         for zoom,old in enumerate(rows,8):
-            log = replay(grid,zoom,1,LSSIM_CARTO_COLD='21',LSSIM_CARTO_DECODED='18',LSSIM_MF_ALL='1')
+            # The recorded pair measures the Classic key rows before and after HIDE.
+            # The pull-up keeps one viewport and does not render a second map.
+            log = replay(grid,zoom,1,events='~20,+x,~25',LSSIM_MAP_CLASSIC='1',
+                         LSSIM_CARTO_COLD='21',LSSIM_CARTO_DECODED='18',LSSIM_MF_ALL='1')
             drawn = re.findall(r'carto host: render z\d+ ok=1 coarse=(\d) degraded=(\d+) arena peak=(\d+) size=\d+ decoded peak=(\d+)',log)
             assert len(drawn) >= 2, (grid,zoom,drawn)
             tiles = [1000 if c=='1' else int(n) for c,n,_,_ in drawn]
@@ -128,6 +131,11 @@ with tempfile.TemporaryDirectory() as tmp:
         for look in (2,3,4):
             log = replay('120x45',12,look,events='~30,@right,~50,@left,~50',
                          LSSIM_CARTO_LAG_MS=lag, LSSIM_CARTO_COLD='13',LSSIM_CARTO_DECODED='6')
+            # A dense tile used to force both stationary views of the default
+            # layout to the coarser zoom, even though most tiles fit.
+            if look == 4:
+                coarse = re.findall(r'carto host: render z12 ok=1 coarse=(\d)', log)
+                assert len(coarse) >= 3 and set(coarse) == {'0'}, coarse
             shown = [f for f in log.splitlines() if f.startswith('mf ') and 'pic=0 ' not in f]
             assert 'pend=0 ' in shown[-1] and 'off=0 ' in shown[-1]
             assert all('fill=0 ' in f for f in shown)

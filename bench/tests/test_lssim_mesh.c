@@ -3,6 +3,7 @@
    The simulator's mesh stub prints every send and save on stderr as
    "mesh-stub ...", so a case can see what a tap would have put on the air. */
 #include "ls_test.h"
+#include "lssim_drawn.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -161,8 +162,14 @@ LS_CASE(options_result_is_above_the_list_and_numeric_fields_use_keypad)
     /* Root MESH run/stop action posts a result over the picker. */
     run("-x ~2,43:8,@enter", NULL);
     LS_CHECK_MSG(said("MESH RESULT"), "OPTIONS result invisible:\n%s", s_out);
-    run("-x ~2,+/radio,@enter,@enter,@down,@enter", NULL);
-    LS_CHECK_MSG(said("MHz"), "numeric editor lost its unit:\n%s", s_out);
+    run("-x ~2,+/radio,@enter,@enter", NULL);
+    int c = 0, r = 0;
+    LS_CHECK_MSG(drawn_at(s_out, "FREQUENCY", &c, &r), "radio options lost the frequency key:\n%s", s_out);
+    char opts[120];
+    snprintf(opts, sizeof(opts), "-x ~2,+/radio,@enter,@enter,%d:%d,~2", c, r);
+    run(opts, NULL);
+    LS_CHECK_MSG(said("910.525 MHz"), "numeric editor lost its frequency or unit:\n%s", s_out);
+    LS_CHECK_MSG(said("CANCEL") && said("DEL") && said("OK"), "numeric keypad controls missing:\n%s", s_out);
     LS_CHECK_MSG(!said("Q W E R T Y"), "numeric field used QWERTY:\n%s", s_out);
 }
 

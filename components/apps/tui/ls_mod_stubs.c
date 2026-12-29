@@ -211,6 +211,170 @@ bool nxdn_view_draw(tui_surface *sf, tui_rect area, char *hint, size_t cap, bool
 #endif
 
 #ifdef LS_MOD_HAS_TALK
+#include "ls_audio_view.h"
+#include "screens/main/fm_rds_view.h"
+#include "screens/main/fm_same_view.h"
+#include "screens/main/fm_sstv_view.h"
+/* CALLS and MUSIC share a single history. Keep it with the receiver views
+   so unloading MUSIC cannot strand the buffers while CALLS is open. */
+void ls_audio_view_open(void) {
+    void (*f)(void) = MOD_FN("talk", ls_audio_view_open, true);
+    if (f) f();
+}
+void ls_audio_view_reset(void) {
+    void (*f)(void) = MOD_FN("talk", ls_audio_view_reset, true);
+    if (f) f();
+}
+void ls_audio_view_close(void) {
+    void (*f)(void) = MOD_FN("talk", ls_audio_view_close, false);
+    if (f) f();
+}
+void ls_audio_view_waterfall(const ls_audio_wf_opts_t *opts) {
+    void (*f)(const ls_audio_wf_opts_t *) = MOD_FN("talk", ls_audio_view_waterfall, true);
+    if (f) f(opts);
+}
+uint8_t ls_audio_view_color(int scheme, int level) {
+    uint8_t (*f)(int, int) = MOD_FN("talk", ls_audio_view_color, true);
+    return f ? f(scheme, level) : TUI_WHITE;
+}
+void ls_audio_view_draw(tui_surface *sf, tui_rect r, int mode, int scheme, int span, bool live) {
+    void (*f)(tui_surface *, tui_rect, int, int, int, bool) = MOD_FN("talk", ls_audio_view_draw, true);
+    if (f) f(sf, r, mode, scheme, span, live);
+    else ls_safe_line(sf, r, r.y + r.h / 2, "AUDIO / TALK MODULE UNAVAILABLE", LS_ATTR_DIM);
+}
+
+const ls_opt_ctx_t *fm_wfm_settings(void) {
+    const ls_opt_ctx_t *(*f)(void) = MOD_FN("talk", fm_wfm_settings, true);
+    return f ? f() : NULL;
+}
+void fm_rds_draw(tui_surface *sf, tui_rect r) {
+    void (*f)(tui_surface *, tui_rect) = MOD_FN("talk", fm_rds_draw, true);
+    if (f) f(sf, r);
+    else ls_safe_line(sf, r, r.y + r.h / 2, "RDS / TALK MODULE UNAVAILABLE", LS_ATTR_DIM);
+}
+void fm_rds_glass_line(char *out, int n) {
+    void (*f)(char *, int) = MOD_FN("talk", fm_rds_glass_line, true);
+    if (f) f(out, n);
+    else if (n > 0) out[0] = 0;
+}
+void fm_rds_station(char *out, int n) {
+    void (*f)(char *, int) = MOD_FN("talk", fm_rds_station, true);
+    if (f) f(out, n);
+    else if (n > 0) out[0] = 0;
+}
+bool fm_rds_stereo(void) {
+    bool (*f)(void) = MOD_FN("talk", fm_rds_stereo, true);
+    return f && f();
+}
+bool fm_rds_synced(void) {
+    bool (*f)(void) = MOD_FN("talk", fm_rds_synced, true);
+    return f && f();
+}
+
+const ls_opt_ctx_t *fm_same_settings(void) {
+    const ls_opt_ctx_t *(*f)(void) = MOD_FN("talk", fm_same_settings, true);
+    return f ? f() : NULL;
+}
+void fm_same_enter(void) {
+    void (*f)(void) = MOD_FN("talk", fm_same_enter, true);
+    if (f) f();
+}
+void fm_same_draw(tui_surface *sf, tui_rect r) {
+    void (*f)(tui_surface *, tui_rect) = MOD_FN("talk", fm_same_draw, true);
+    if (f) f(sf, r);
+    else ls_safe_line(sf, r, r.y + r.h / 2, "SAME / TALK MODULE UNAVAILABLE", LS_ATTR_DIM);
+}
+bool fm_same_key(ls_tk_t k, char ch) {
+    bool (*f)(ls_tk_t, char) = MOD_FN("talk", fm_same_key, false);
+    return f && f(k, ch);
+}
+bool fm_same_touch(int col, int row) {
+    bool (*f)(int, int) = MOD_FN("talk", fm_same_touch, false);
+    return f && f(col, row);
+}
+bool fm_same_swipe(int dx) {
+    bool (*f)(int) = MOD_FN("talk", fm_same_swipe, false);
+    return f && f(dx);
+}
+tui_rect fm_same_free(void) {
+    tui_rect (*f)(void) = MOD_FN("talk", fm_same_free, false);
+    return f ? f() : tui_rect_make(0, 0, 0, 0);
+}
+
+void fm_sstv_draw(tui_surface *sf, tui_rect r, uint32_t dial_hz, bool deaf) {
+    void (*f)(tui_surface *, tui_rect, uint32_t, bool) = MOD_FN("talk", fm_sstv_draw, true);
+    if (f) f(sf, r, dial_hz, deaf);
+    else ls_safe_line(sf, r, r.y + r.h / 2, "SSTV / TALK MODULE UNAVAILABLE", LS_ATTR_DIM);
+}
+bool fm_sstv_touch(int col, int row, uint32_t *hz, bool *usb) {
+    bool (*f)(int, int, uint32_t *, bool *) = MOD_FN("talk", fm_sstv_touch, false);
+    return f && f(col, row, hz, usb);
+}
+void fm_sstv_view_idle(void) {
+    void (*f)(void) = MOD_FN("talk", fm_sstv_view_idle, false);
+    if (f) f();
+}
+int fm_sstv_opt_get(const ls_opt_t *o) {
+    int (*f)(const ls_opt_t *) = MOD_FN("talk", fm_sstv_opt_get, true);
+    return f ? f(o) : 0;
+}
+void fm_sstv_opt_set(const ls_opt_t *o, int v) {
+    void (*f)(const ls_opt_t *, int) = MOD_FN("talk", fm_sstv_opt_set, true);
+    if (f) f(o, v);
+}
+
+#include "screens/main/fm_ais_view.h"
+const ls_opt_ctx_t * fm_ais_settings(void) {
+    const ls_opt_ctx_t * (*f)(void) = MOD_FN("talk", fm_ais_settings, true);
+    return f ? f() : NULL;
+}
+void fm_ais_draw(tui_surface *sf, tui_rect r) {
+    void (*f)(tui_surface *, tui_rect) = MOD_FN("talk", fm_ais_draw, true);
+    if (f) f(sf, r);
+    else tui_put_str(sf, r, r.x, r.y, "AIS / TALK MODULE UNAVAILABLE", TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+}
+bool fm_ais_key(ls_tk_t k, char ch) {
+    bool (*f)(ls_tk_t, char) = MOD_FN("talk", fm_ais_key, false);
+    return f && f(k, ch);
+}
+bool fm_ais_touch(int col, int row) {
+    bool (*f)(int, int) = MOD_FN("talk", fm_ais_touch, false);
+    return f && f(col, row);
+}
+bool fm_ais_swipe(int dx) {
+    bool (*f)(int) = MOD_FN("talk", fm_ais_swipe, false);
+    return f && f(dx);
+}
+tui_rect fm_ais_free(void) {
+    tui_rect (*f)(void) = MOD_FN("talk", fm_ais_free, false);
+    return f ? f() : tui_rect_make(0, 0, 0, 0);
+}
+#include "screens/main/fm_aprs_view.h"
+const ls_opt_ctx_t * fm_aprs_settings(void) {
+    const ls_opt_ctx_t * (*f)(void) = MOD_FN("talk", fm_aprs_settings, true);
+    return f ? f() : NULL;
+}
+void fm_aprs_draw(tui_surface *sf, tui_rect r) {
+    void (*f)(tui_surface *, tui_rect) = MOD_FN("talk", fm_aprs_draw, true);
+    if (f) f(sf, r);
+    else tui_put_str(sf, r, r.x, r.y, "APRS / TALK MODULE UNAVAILABLE", TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+}
+bool fm_aprs_key(ls_tk_t k, char ch) {
+    bool (*f)(ls_tk_t, char) = MOD_FN("talk", fm_aprs_key, false);
+    return f && f(k, ch);
+}
+bool fm_aprs_touch(int col, int row) {
+    bool (*f)(int, int) = MOD_FN("talk", fm_aprs_touch, false);
+    return f && f(col, row);
+}
+bool fm_aprs_swipe(int dx) {
+    bool (*f)(int) = MOD_FN("talk", fm_aprs_swipe, false);
+    return f && f(dx);
+}
+tui_rect fm_aprs_free(void) {
+    tui_rect (*f)(void) = MOD_FN("talk", fm_aprs_free, false);
+    return f ? f() : tui_rect_make(0, 0, 0, 0);
+}
 #include "ls_talk_view.h"
 bool ls_talk_draw(tui_surface *sf, tui_rect r, const ls_talk_ask_t *ask) {
     bool (*f)(tui_surface *, tui_rect, const ls_talk_ask_t *) = MOD_FN("talk", ls_talk_draw, true);
@@ -330,48 +494,105 @@ void ls_tiles_search_globe(tui_surface *sf, tui_rect a, float progress, double l
 #endif
 
 #ifdef LS_MOD_HAS_CELL
-/* cell.* values and actions exist once CELL WATCH has been opened: the
-   module's init publishes them. */
-void ls_cell_publish(void) {}
-/* The LTE decoder. The search worker (cell_monitor.c) asks for the room first,
-   before it takes a receiver, and only that brings the module in: the calls
-   that follow come with a capture in hand and load nothing. The module stays. */
+#include "ls_action.h"
+#include "ls_value.h"
 #include "cell_iq.h"
 #include "cell_look.h"
 #include "lte_upsample.h"
+#include "cell_c6.h"
+/* The monitor loads the decoder before asking for the receiver. The registry
+   keeps only firmware callbacks, so a routine cannot hold a stale pointer. */
+#define CELL_FN(sym, load) ls_mod_hold_sym("cell", #sym, load)
+static bool cell_value(const char *name, ls_val_t *out) {
+    ls_val_fn fn = ls_mod_hold_sym("cell", name, false);
+    if (!fn) return false;
+    const bool ok = fn(out);
+    ls_mod_drop("cell");
+    return ok;
+}
+static bool cell_busy(ls_val_t *out) { return cell_value("ls_cell_value_busy",out); }
+static bool cell_changed(ls_val_t *out) { return cell_value("ls_cell_value_changed",out); }
+static bool cell_frequency(ls_val_t *out) { return cell_value("ls_cell_value_frequency",out); }
+static ls_act_status_t cell_action(const char *name,const ls_args_t *in,ls_val_t *out) {
+    ls_act_status_t (*fn)(const ls_args_t *,ls_val_t *) = ls_mod_hold_sym("cell",name,false);
+    if (!fn) return LS_ACT_BUSY;
+    const ls_act_status_t result = fn(in,out);
+    ls_mod_drop("cell");
+    return result;
+}
+static ls_act_status_t cell_start(const ls_args_t *in,ls_val_t *out) { return cell_action("ls_cell_action_start",in,out); }
+static ls_act_status_t cell_stop(const ls_args_t *in,ls_val_t *out) { return cell_action("ls_cell_action_stop",in,out); }
+void ls_cell_publish(void) {
+    ls_value_publish("cell.busy","",cell_busy);
+    ls_value_publish("cell.changed_bins","bins",cell_changed);
+    ls_value_publish("cell.frequency","MHz",cell_frequency);
+    ls_action_register("cell.start","",LS_CAP_TUNE,cell_start,"Start the visible CELL WATCH mode");
+    ls_action_register("cell.stop","",LS_CAP_TUNE,cell_stop,"Stop CELL WATCH searches");
+}
+const char *cell_c6_scan(uint32_t only, const cell_c6_io_t *io) {
+    const char *(*f)(uint32_t,const cell_c6_io_t *) = CELL_FN(cell_c6_scan, false);
+    if (!f) return "C6 decoder unavailable";
+    const char *result = f(only,io);   /* the monitor keeps CELL until it copies the text */
+    ls_mod_drop("cell");
+    return result;
+}
 size_t cell_look_workspace_size(uint32_t rate) {
-    size_t (*f)(uint32_t) = MOD_FN("cell", cell_look_workspace_size, true);
-    return f ? f(rate) : 0;
+    size_t (*f)(uint32_t) = CELL_FN(cell_look_workspace_size, true);
+    if (!f) return 0;
+    const size_t size = f(rate);
+    ls_mod_drop("cell");
+    return size;
 }
 bool cell_look(const uint8_t *iq, size_t samples, uint32_t rate, uint32_t hz, unsigned duplex, int cfo_centre,
                int cfo_span, void *workspace, cell_look_memory_t *memory, const cell_look_io_t *io, cell_look_t *out) {
     bool (*f)(const uint8_t *, size_t, uint32_t, uint32_t, unsigned, int, int, void *, cell_look_memory_t *,
-              const cell_look_io_t *, cell_look_t *) = MOD_FN("cell", cell_look, false);
-    if (f) return f(iq, samples, rate, hz, duplex, cfo_centre, cfo_span, workspace, memory, io, out);
+              const cell_look_io_t *, cell_look_t *) = CELL_FN(cell_look, false);
+    if (f) {
+        const bool ok = f(iq,samples,rate,hz,duplex,cfo_centre,cfo_span,workspace,memory,io,out);
+        ls_mod_drop("cell");
+        return ok;
+    }
     memset(out, 0, sizeof(*out));
     return false;
 }
+bool cell_look_rtl_name(const cell_rtl_name_io_t *io, uint32_t hz, int pci, int cfo, bool tdd,
+                        void *workspace, cell_look_t *out) {
+    bool (*f)(const cell_rtl_name_io_t *, uint32_t, int, int, bool, void *, cell_look_t *) =
+        MOD_FN("cell", cell_look_rtl_name, false);
+    return f && f(io,hz,pci,cfo,tdd,workspace,out);
+}
 size_t lte_upsample_workspace_size(void) {
-    size_t (*f)(void) = MOD_FN("cell", lte_upsample_workspace_size, false);
-    return f ? f() : 0;
+    size_t (*f)(void) = CELL_FN(lte_upsample_workspace_size, false);
+    if (!f) return 0;
+    const size_t size = f();
+    ls_mod_drop("cell");
+    return size;
 }
 size_t lte_upsample_s8(const int8_t *input, size_t pairs, uint8_t *output, size_t capacity, void *workspace, float *dbfs,
                        lte_sync_yield_fn yield, void *arg) {
     size_t (*f)(const int8_t *, size_t, uint8_t *, size_t, void *, float *, lte_sync_yield_fn, void *) =
-        MOD_FN("cell", lte_upsample_s8, false);
-    return f ? f(input, pairs, output, capacity, workspace, dbfs, yield, arg) : 0;
+        CELL_FN(lte_upsample_s8, false);
+    if (!f) return 0;
+    const size_t count = f(input,pairs,output,capacity,workspace,dbfs,yield,arg);
+    ls_mod_drop("cell");
+    return count;
 }
 void cell_iq_get_status(cell_iq_status_t *out) {
-    void (*f)(cell_iq_status_t *) = MOD_FN("cell", cell_iq_get_status, false);
-    if (f) f(out);
+    void (*f)(cell_iq_status_t *) = CELL_FN(cell_iq_get_status, false);
+    if (f) { f(out); ls_mod_drop("cell"); }
     else memset(out, 0, sizeof(*out));      /* no capture ever ran */
 }
+void cell_iq_stop(void) {
+    void (*f)(void) = CELL_FN(cell_iq_stop, false);
+    if (f) { f(); ls_mod_drop("cell"); }
+}
 int cell_iq_command(int argc, char **argv) {
-    int (*f)(int, char **) = MOD_FN("cell", cell_iq_command, true);
-    if (f) return f(argc, argv);
+    int (*f)(int, char **) = CELL_FN(cell_iq_command, true);
+    if (f) { const int rc = f(argc,argv); ls_mod_drop("cell"); return rc; }
     MOD_ABSENT("celliq");
     return 1;
 }
+#undef CELL_FN
 #endif
 
 #ifdef LS_MOD_HAS_NOTES
@@ -637,6 +858,98 @@ const ls_overlay *ls_geo_bind(void)
     const ls_overlay *(*get)(void)=MOD_FN("geo",ls_geo_module,false);
     return get ? get() : NULL;
 }
+
+#ifdef LS_MOD_HAS_VOICE
+#include "voice_player.h"
+#include "ls_voice_tray.h"
+bool ls_voice_tray(voice_tray_t *v, tui_surface *sf, tui_rect a, ls_tk_t key, char ch, int x, int y)
+{
+    bool (*f)(voice_tray_t *, tui_surface *, tui_rect, ls_tk_t, char, int, int) =
+        MOD_FN("voice", ls_voice_tray, true);
+    return f && f(v, sf, a, key, ch, x, y);
+}
+/* Called by the speech task, whose stack is in PSRAM: it may not load a module
+   from flash itself. It asks for it, the built-in voice speaks meanwhile. */
+voice_say_t voice_player_say(const char *id, const char *text, voice_sink_fn sink, void *ctx, uint32_t *samples)
+{
+    ls_mod_used("voice");               /* first, so that it cannot leave between here and the call */
+    voice_say_t (*f)(const char *, const char *, voice_sink_fn, void *, uint32_t *) = MOD_FN("voice", voice_player_say, false);
+    *samples = 0;
+    if (!f) { ls_mod_want("voice"); return VOICE_SAY_NO; }
+    return f(id, text, sink, ctx, samples);
+}
+void voice_player_rest(void)
+{
+    void (*f)(void) = MOD_FN("voice", voice_player_rest, false);
+    if (f) f();
+}
+bool voice_player_ready(void)
+{
+    if (ls_mod_loaded("voice")) return true;
+    ls_mod_want("voice");
+    return false;
+}
+#endif
+
+#ifdef LS_MOD_HAS_WORDS
+#include "audio/words/word_reader.h"
+#include "audio/speech_text.h"
+/* Called by the speech task, whose stack is in PSRAM: it may not load a module
+   from flash itself. It asks for it; the voice's own rules read meanwhile. */
+void word_reader_want(void) { ls_mod_want("words"); }
+bool word_reader_ready(void)
+{
+    ls_mod_used("words");
+    if (ls_mod_loaded("words")) return true;
+    word_reader_want();
+    return false;
+}
+bool speech_text_next(const char **text, char *out, size_t n)
+{
+    ls_mod_used("words");
+    bool (*f)(const char **, char *, size_t) = MOD_FN("words", speech_text_next, false);
+    if (!f) { word_reader_want(); return false; }
+    return f(text, out, n);
+}
+bool word_reader_bind(const void *list, uint32_t bytes, const void *net, uint32_t len)
+{
+    ls_mod_used("words");
+    bool (*f)(const void *, uint32_t, const void *, uint32_t) = MOD_FN("words", word_reader_bind, false);
+    if (!f) { word_reader_want(); return false; }
+    return f(list, bytes, net, len);
+}
+bool word_reader_word(const char *word, char *ipa, unsigned cap)
+{
+    ls_mod_used("words");               /* first, so that it cannot leave between here and the call */
+    bool (*f)(const char *, char *, unsigned) = MOD_FN("words", word_reader_word, false);
+    if (!f) { word_reader_want(); return false; }
+    return f(word, ipa, cap);
+}
+bool word_reader_ids(const char **text, uint8_t *ids, int max, int *n)
+{
+    ls_mod_used("words");
+    bool (*f)(const char **, uint8_t *, int, int *) = MOD_FN("words", word_reader_ids, false);
+    if (!f) { word_reader_want(); return false; }
+    return f(text, ids, max, n);
+}
+void word_reader_rest(void)
+{
+    void (*f)(void) = MOD_FN("words", word_reader_rest, false);
+    if (f) f();
+}
+#endif
+
+#ifdef LS_MOD_HAS_STATIONS
+#include "screens/main/fm_stations.h"
+bool fm_stations_draw(tui_surface *sf, tui_rect a) {
+    bool (*f)(tui_surface *, tui_rect) = MOD_FN("stations", fm_stations_draw, true);
+    return f && f(sf, a);
+}
+bool fm_stations_input(bool touch, int x, int y) {
+    bool (*f)(bool, int, int) = MOD_FN("stations", fm_stations_input, false);
+    return f && f(touch, x, y);
+}
+#endif
 
 #ifdef LS_MOD_HAS_FM
 void ls_scr_fm_show_page(int page) {

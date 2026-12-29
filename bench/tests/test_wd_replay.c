@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 
 static char dir[256];
+static unsigned dir_reads;
+static bool cancel_immediately(void) { return true; }
 void wd_feed_start(const bool src[WD_KINDS], int pace) { (void)src; (void)pace; }
 void wd_feed_stop(void) {}
 void wd_feed_pace(int pace) { (void)pace; }
@@ -34,7 +36,7 @@ void *wd_feed_alloc(size_t bytes)
 }
 void wd_feed_free(void *p) { free(p); }
 bool wd_feed_card(void) { return true; }
-const char *wd_feed_dir(void) { return dir; }
+const char *wd_feed_dir(void) { dir_reads++; return dir; }
 const char *wd_feed_board(void) { return "bench"; }
 bool wd_feed_upload(const char *path) { (void)path; return false; }
 bool wd_feed_hub(char *out, size_t cap, bool *busy) { (void)out; (void)cap; (void)busy; return false; }
@@ -90,7 +92,12 @@ int main(void)
 
     char names[WD_REPLAY_LIST][WD_REPLAY_NAME];
     wd_drive_info_t det[WD_REPLAY_LIST];
-    const int n = wd_replay_list(names, det, WD_REPLAY_LIST);
+    const unsigned before_list = dir_reads;
+    assert(wd_replay_list(names, det, WD_REPLAY_LIST, cancel_immediately) == 0);
+    assert(dir_reads == before_list);
+    assert(wd_drives_tidy(cancel_immediately) == 0);
+    assert(wd_drives(names, WD_REPLAY_LIST, cancel_immediately) == 0);
+    const int n = wd_replay_list(names, det, WD_REPLAY_LIST, NULL);
     assert(n == 2 && !strcmp(names[0], "2026-11-22_100000") && det[0].track && det[0].log);
     /* the list moved the loose files into the drive's own folder and summed its track */
     /* an old drive's summary is read a slice at a time (no drive.txt yet) */
@@ -116,11 +123,24 @@ int main(void)
     assert(wd_drive_path(moved, sizeof(moved), "2026-11-22_100000", "gpx", false) && strstr(moved, "2026-11-22_100000/2026-11-22_100000.gpx"));
 
     char why[64];
-    assert(!wd_replay_open("nope", 1000, why, sizeof(why)));
-    assert(wd_replay_open(names[0], 1000, why, sizeof(why)));
     wd_replay_info_t ri;
+    const unsigned reads_before = dir_reads;
+    assert(wd_replay_open("nope", 1000, why, sizeof(why)));
     wd_replay_info(&ri);
-    /* read a slice a frame, not at once */
+    assert(ri.loading && !ri.on && wd_replay_on() && dir_reads == reads_before);
+    for (int i = 0; i < 10 && (wd_replay_info(&ri), ri.loading); i++) wd_replay_tick(1000);
+    assert(!wd_replay_on() && strstr(wd_replay_error(), "nothing to replay") && dir_reads > reads_before);
+
+    /* Leaving while a stream is open frees it and never starts playback. */
+    assert(wd_replay_open(names[0], 1000, why, sizeof(why)));
+    wd_replay_tick(1000);
+    wd_replay_tick(1000);
+    wd_replay_close();
+    wd_replay_tick(1000);
+    assert(!wd_replay_on() && !wd_stats()->running);
+
+    assert(wd_replay_open(names[0], 1000, why, sizeof(why)));
+    wd_replay_info(&ri);
     assert(ri.loading && !ri.on && wd_replay_on());
     for (int i = 0; i < 10 && (wd_replay_info(&ri), ri.loading); i++) wd_replay_tick(1000);
     wd_replay_info(&ri);
@@ -173,6 +193,9 @@ int main(void)
     alloc_first = 0;
     alloc_limit = 0;
     assert(wd_replay_open(names[0], 20000, why, sizeof(why)));
+    assert(alloc_first == 0);
+    wd_replay_tick(20000);
+    wd_replay_tick(20000);
     const size_t whole = alloc_first;
     assert(whole > 0);
     alloc_limit = whole * 6 / 10;

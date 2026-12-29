@@ -1,4 +1,6 @@
 /* See ls_wf_source.h. The glue between a receiver and the widget. */
+#include "radio/rx_gain.h"
+#pragma weak rx_lr_bind
 #include "ls_wf_source.h"
 #include "ls_field.h"
 #include "ls_radio_select.h"
@@ -10,6 +12,7 @@
 #include "scan_engine.h"
 
 #include <string.h>
+#include <stdatomic.h>
 
 #include "esp_timer.h"
 #include "esp_attr.h"
@@ -27,6 +30,7 @@
 #include "apps/p25/p25_spectrum.h"
 #include "apps/fm/fm_state.h"
 #include "apps/fm/fm_spectrum.h"
+#include "apps/fm/fm_pan.h"
 #include "apps/fm/fm_hf.h"
 #include "radio/ls_radio_hf.h"
 #include "apps/p25/p25_program.h"
@@ -45,14 +49,34 @@ static uint32_t s_lr_span_seen_ms;
 static uint32_t s_live_seq, s_live_center, s_live_span, s_view_hz;
 static ls_wf_owner_t s_live_owner;
 /* The standalone LR view computed by the radio itself (lr_chip_wf.h). Weak:
-   host builds of this file have no radio and keep the I/Q session. Off for
-   the rest of the boot once the chip refuses its program, or when asked. */
+   host builds of this file have no radio and keep the I/Q session. */
 #pragma weak lr_chip_wf_start
 #pragma weak lr_chip_wf_stop
+#pragma weak lr_chip_wf_try_stop
 #pragma weak lr_chip_wf_read
-#pragma weak lr_chip_wf_failed
+static uint32_t s_chip_failed_hz;
 static bool s_chip_owned, s_chip_off;
+#ifdef ESP_PLATFORM
+enum { CLOSE_CHIP = 1, CLOSE_IQ = 2, CLOSE_MESH = 4 };
+static atomic_uint s_close;
+extern void ls_tui_radio_wake(void) __attribute__((weak));
+#endif
+
+bool ls_wf_source_close_pending(void)
+{
+#ifdef ESP_PLATFORM
+    return atomic_load(&s_close) != 0;
+#else
+    return false;
+#endif
+}
 /* `wf` console counters: pumps, asks for the mesh's radio, asks it granted. */
+static uint32_t s_visits, s_visit_ms;
+uint32_t ls_wf_source_visits(uint32_t *last_ms)
+{
+    *last_ms = s_visit_ms;
+    return s_visits;
+}
 static uint32_t s_dbg_pumps, s_dbg_hold_asks, s_dbg_hold_ok, s_dbg_stops, s_dbg_row_ms;
 size_t ls_wf_source_format_status(char *buf, size_t n, uint32_t stops, uint32_t row_ms,
                                   uint32_t pumps, uint32_t asks, uint32_t granted,
@@ -64,7 +88,7 @@ size_t ls_wf_source_format_status(char *buf, size_t n, uint32_t stops, uint32_t 
                        (unsigned long)asks, (unsigned long)granted, reason ? reason : "-");
     return len < 0 ? 0 : (size_t)len;
 }
-void ls_wf_source_lr_chip(bool on) { s_chip_off = !on; }
+void ls_wf_source_lr_chip(bool on) { s_chip_off = !on; s_chip_failed_hz = 0; }
 bool ls_wf_source_lr_chip_get(void) { return lr_chip_wf_start && !s_chip_off; }
 void ls_wf_source_view(uint32_t hz) { s_view_hz = hz; }
 static bool lr_only(void)
@@ -125,6 +149,7 @@ void ls_wf_source_select(ls_wf_src_t src)
 {
     if (src >= LS_WF_SRC__COUNT) src = LS_WF_SRC_AUTO;
     if (src == s_want) return;
+    s_chip_failed_hz = 0;
     s_want = src;
     s_last_src = LS_WF_SRC_AUTO;
     s_live_owner = LS_WF_OWNER_NONE;
@@ -218,10 +243,22 @@ static int64_t  s_lora_row_t0;
 static float s_lora_floor_db = -120.0f, s_lora_top_db = -60.0f;
 static bool  s_lora_window_seeded;
 
+/* Parking clears the live binding. The selector remembers the part
+   that answered this boot until the next probe. The scan or configure
+   path wakes it only after lora_hold has obtained the lease. */
+static uint32_t wf_caps(void)
+{
+    if (ls_lora_present()) return ls_lora_caps();
+    ls_rsel_hw_t hw;
+    ls_rsel_hw(&hw);
+    return hw.present[LS_RSEL_LORA] ? hw.lora_caps : 0;
+}
+
 void ls_wf_source_lora_band(uint32_t min_hz, uint32_t max_hz)
 {
     if (max_hz <= min_hz) return;
-    if (ls_wf_source_w16() ? max_hz - min_hz > W16_SPEC_MAX_HZ : !ls_lora_rx_range_ok(ls_lora_caps(), min_hz, max_hz)) return;
+    if (ls_wf_source_w16() ? max_hz - min_hz > W16_SPEC_MAX_HZ : !ls_lora_rx_range_ok(wf_caps(), min_hz, max_hz)) return;
+    s_view_hz = 0;                 /* BAND supersedes a previous marker tune. */
     s_lora_band_set = true;
     s_lora_min_hz = min_hz;
     s_lora_max_hz = max_hz;
@@ -276,7 +313,7 @@ static const wf_band_t LORA_BANDS[] = {
 /* How many of LORA_BANDS the radio fitted can sweep. */
 static int lora_band_n(void)
 {
-    const uint32_t caps = ls_lora_caps();
+    const uint32_t caps = wf_caps();
     if (!(caps & LS_LORA_CAP_RX_WIDE)) return LORA_BAND_SX;
     if (!(caps & LS_LORA_CAP_BAND_1G5_2G5)) return LORA_BAND_LF;
     return (caps & LS_LORA_CAP_RX_EXT) ? LORA_BAND_ALL : LORA_BAND_HF;
@@ -559,7 +596,7 @@ LS_COLD const char *ls_wf_preset_current(ls_wf_src_t src)
 const char *ls_wf_source_blocked(ls_wf_src_t src)
 {
     if (src == LS_WF_SRC_LORA && ls_field_owned()) return "LoRa Labs is returning the radio";
-    if (src == LS_WF_SRC_LORA && !ls_lora_present() && !ls_wf_source_w16())
+    if (src == LS_WF_SRC_LORA && !ls_lora_present() && !(wf_caps() & LS_LORA_CAP_LORA) && !ls_wf_source_w16())
         return "no LoRa radio on this board";
     return NULL;
 }
@@ -578,8 +615,7 @@ LS_COLD bool ls_wf_source_start(ls_wf_src_t src)
         ls_tui_radio_want("FM");
         break;
     case LS_WF_SRC_LORA:
-        /* Nothing to start: the sweep IS this module, and it begins on the
-           first pump. */
+        s_chip_failed_hz = 0;  /* Retry on the next pump, even on the same radio. */
         break;
     default:
         break;
@@ -661,10 +697,12 @@ static void push_wide(const float *dbm, uint32_t period_ms)
 
 static bool push_live(ls_wf_owner_t owner, uint32_t sequence, const ls_wf_feed_t *feed)
 {
-    if (s_live_owner == owner && s_live_seq == sequence) return true;
+    if (s_live_owner == owner && s_live_seq == sequence &&
+        s_live_center==feed->center_hz && s_live_span==feed->span_hz) return true;
     const bool moved = s_live_owner != owner || s_live_center != feed->center_hz ||
                        s_live_span != feed->span_hz;
-    if (moved) ls_wf_claim(LS_WF_OWNER_NONE, NULL);
+    if (s_live_owner != owner || s_live_span != feed->span_hz ||
+        (moved && owner==LS_WF_OWNER_P25)) ls_wf_claim(LS_WF_OWNER_NONE, NULL);
     s_live_seq = sequence; s_live_owner = owner;
     s_live_center = feed->center_hz; s_live_span = feed->span_hz;
     ls_wf_claim(owner, owner == LS_WF_OWNER_LORA ? "LR IQ" : owner == LS_WF_OWNER_P25 ? "P25" : "FM");
@@ -880,7 +918,7 @@ static bool lora_hold(void)
     /* P25 or ADS-B left listening on the chip gives it up when asked below. */
     if (ls_lora_fsk_active() && !ls_mesh_radio_bg())
         return idle(LS_WF_IDLE_BUSY, LS_TEXT(t_ls_wf_source_lora_busy_stop_fsk, "LoRa busy: stop FSK receiver"));
-    if (!ls_lora_present()) return idle(LS_WF_IDLE_FAILED, LS_TEXT(t_ls_wf_source_no_lora_radio_on, "No LoRa radio on this board"));
+    if (!ls_lora_present() && !(wf_caps() & LS_LORA_CAP_LORA)) return idle(LS_WF_IDLE_FAILED, LS_TEXT(t_ls_wf_source_no_lora_radio_on, "No LoRa radio on this board"));
 
     if (ls_field_owned()) return idle(LS_WF_IDLE_BUSY, LS_TEXT(t_ls_wf_source_lora_busy_stop_labs, "LoRa busy: stop Labs DIRECT"));
     if (!s_lora_held && ls_lora_scanning())
@@ -899,7 +937,7 @@ static bool lora_hold(void)
     return true;
 }
 
-/* A row the radio computed: about twenty FFT frames averaged on its own CPU. */
+/* A row of chip FFTs averaged in linear power across two adjacent hops. */
 static bool pump_chip_line(void)
 {
     const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
@@ -908,7 +946,7 @@ static bool pump_chip_line(void)
     ls_wf_feed_t f = {
         .center_hz = snap.center_hz, .span_hz = LR_CHIP_WF_SPAN_HZ,
         .floor_db = -100, .top_db = 0, .live = true, .note = "on-chip FFT",
-        .period_ms = LR_SPEC_PERIOD_MS, .iq = true,
+        .period_ms = LR_CHIP_WF_HOP_MS, .iq = true,
     };
     return push_live(LS_WF_OWNER_LORA, snap.sequence, &f);
 }
@@ -923,16 +961,34 @@ static void chip_stop(void)
     if (s_chip_owned) { lr_chip_wf_stop(); s_chip_owned = false; }
 }
 
+static bool lr_decoder_active(void)
+{
+    return lr_spec_center() || FM.lr_iq_active || P25.lr_iq_active;
+}
+
 static bool pump_lora_iq(uint32_t hz)
 {
     s_lr_mode = true;
-    /* Ours on the chip already: same frequency is a no-op, a new one restarts.
-       A session the chip ended on its own hands over to the I/Q path below. */
+    /* A decoder may have started since the marker was tapped. Drop only
+       our chip session and let the tap or wait path below handle it. */
+    if (s_chip_owned && lr_decoder_active()) chip_stop();
+    /* On the same frequency start returns the completed worker's error.
+       Give back the lease before waiting for the user. A redraw must not
+       restart a failed upload or silently change the span to host I/Q. */
     if (s_chip_owned) {
-        if (!lr_chip_wf_failed() && lr_chip_wf_start(hz) == ESP_OK) return pump_chip_line();
-        chip_stop();
-        s_chip_off = true;
+        esp_err_t err = lr_chip_wf_start(hz);
+        if (err == ESP_OK) return pump_chip_line();
+        if (err == ESP_ERR_INVALID_CRC || err == ESP_ERR_INVALID_RESPONSE || err == ESP_ERR_TIMEOUT) {
+            lora_stop();
+            s_chip_failed_hz = hz;
+        } else {
+            chip_stop();
+            s_chip_off = true;
+        }
     }
+    if (s_chip_failed_hz && s_chip_failed_hz == hz && !lr_decoder_active())
+        return idle(LS_WF_IDLE_CHIP_FAILED, "Radio program did not respond");
+    s_chip_failed_hz = 0;
     if (!lr_spec_enable(true)) return idle(LS_WF_IDLE_FAILED, LS_TEXT(t_ls_wf_source_lr_iq_memory_unavailable, "LR IQ memory unavailable"));
     /* An existing decoder owns capture and tuning. Only tap its checked blocks. */
     if (lr_spec_center() && !s_lr_owned) return pump_lr_line();
@@ -946,7 +1002,7 @@ static bool pump_lora_iq(uint32_t hz)
     }
     if ((P25.lr_iq_active || FM.lr_iq_active) && !s_lr_owned)
         return idle(LS_WF_IDLE_WAITING, "Waiting for LR IQ");
-    if (!ls_lora_rx_range_ok(ls_lora_caps(), hz, hz)) {
+    if (!ls_lora_rx_range_ok(wf_caps(), hz, hz)) {
         lora_stop(); return idle(LS_WF_IDLE_FAILED, LS_TEXT(t_ls_wf_source_lr_tunes_84_2740, "LR tunes 84-2740 MHz"));
     }
     if (s_want == LS_WF_SRC_FM && FM.mode == FM_MODE_LISTEN && lr_only() && !s_lr_owned)
@@ -956,7 +1012,11 @@ static bool pump_lora_iq(uint32_t hz)
         if (lr_chip_wf_start(hz) == ESP_OK) { s_chip_owned = true; return pump_chip_line(); }
         s_chip_off = true;
     }
-    if (lr_wf_start_consumer(hz, NULL, WF_LR_TAG) != ESP_OK) return idle(LS_WF_IDLE_FAILED, LS_TEXT(t_ls_wf_source_lr_iq_session_failed, "LR IQ session failed"));
+    if (rx_lr_bind) rx_lr_bind(RX_FALLS,true);
+    if (lr_wf_start_consumer(hz, NULL, WF_LR_TAG) != ESP_OK) {
+        if (rx_lr_bind) rx_lr_bind(RX_FALLS,false);
+        return idle(LS_WF_IDLE_FAILED, LS_TEXT(t_ls_wf_source_lr_iq_session_failed, "LR IQ session failed"));
+    }
     s_lr_owned = true;
     return pump_lr_line();
 }
@@ -996,7 +1056,7 @@ static bool pump_w16(void)
     }
     ls_wf_claim(LS_WF_OWNER_LORA, "W16");
     static EXT_RAM_BSS_ATTR w16_spec_row_t row;
-    if (!ls_w16_spec_read(&row, s_w16_serial)) {
+    if (!ls_w16_spec_read(&row, s_w16_serial) || row.lo_hz != s_lora_min_hz || row.hi_hz != s_lora_max_hz) {
         if (s_w16_serial) return true;          /* between two passes */
         static char first[24];
         snprintf(first, sizeof(first), "first pass, %lu s", (unsigned long)(w16_spec_pass_ms(s_lora_max_hz - s_lora_min_hz) + 999) / 1000);
@@ -1008,7 +1068,7 @@ static bool pump_w16(void)
     swept_scale(db, W16_SPEC_BINS);
     const ls_wf_feed_t f = {
         .center_hz = row.lo_hz + (row.hi_hz - row.lo_hz) / 2, .span_hz = row.hi_hz - row.lo_hz,
-        .floor_db = s_lora_floor_db, .top_db = s_lora_top_db, .live = true, .note = "swept by the W16",
+        .floor_db = s_lora_floor_db, .top_db = s_lora_top_db, .mark_hz = row.lo_hz + (row.hi_hz-row.lo_hz)/2, .live = true, .note = "swept by the W16",
         .period_ms = row.pass_ms ? row.pass_ms : 1000, .scaled = true, .full_scale = true,
     };
     ls_wf_push(LS_WF_OWNER_LORA, s_bins, W16_SPEC_BINS, &f);
@@ -1031,7 +1091,7 @@ static bool pump_lora(void)
         }
     } else if (s_want == LS_WF_SRC_P25) hz = s_tune_freq_hz;
     else if (s_view_hz) hz = s_view_hz;
-    else if (s_lora_band_set) {
+    else if (s_lora_band_set || !cfg) {
         span = s_lora_max_hz - s_lora_min_hz;
         hz = s_lora_min_hz + span / 2;
     } else if (cfg) hz = cfg->freq_hz;
@@ -1040,8 +1100,9 @@ static bool pump_lora(void)
     const bool iq = hw.lora_lr20xx && span <= 125000;
     if (iq != s_lr_mode) { lora_stop(); ls_wf_claim(LS_WF_OWNER_NONE, NULL); }
     if (iq) return pump_lora_iq(hz);
+    s_chip_failed_hz = 0;
     s_lr_mode = false; lr_spec_enable(false); lr_span_enable(false);
-    if (hw.lora_lr20xx && !ls_lora_rx_range_ok(ls_lora_caps(), s_lora_min_hz, s_lora_max_hz))
+    if (hw.lora_lr20xx && !ls_lora_rx_range_ok(wf_caps(), s_lora_min_hz, s_lora_max_hz))
         return idle(LS_WF_IDLE_FAILED, LS_TEXT(t_ls_wf_source_lr_sweeps_104_1500, "LR sweeps 104-1500 or 1500-2740 MHz"));
     /* A live I/Q capture (FM, P25, an app) holds the chip's SPI lock for its
        whole run, and the sweep start below would wait on it on the UI task
@@ -1076,6 +1137,10 @@ static bool pump_lora(void)
         (uint32_t)((esp_timer_get_time() - s_lora_row_t0) / 1000);
     s_lora_row_t0 = 0;
     s_dbg_row_ms = period_ms;
+    /* One picture can contain several full passes over the band. Count
+       them before display averaging, decimation or HOLD discards a row. */
+    s_visits += wide ? lr20xx_scan_wide_passes() : 1;
+    s_visit_ms = (uint32_t)(esp_timer_get_time() / 1000);
     if (wide) { push_wide(dbm, period_ms); return true; }
 
     /* The SX1262 reports RSSI in half decibels, so a thirteen dB band is
@@ -1104,7 +1169,7 @@ static void lora_stop(void)
 #endif
     if (s_lora_held) s_dbg_stops++;
     chip_stop();
-    if (s_lr_owned) { lr_wf_stop_if(NULL, WF_LR_TAG); s_lr_owned = false; }
+    if (s_lr_owned) { lr_wf_stop_if(NULL, WF_LR_TAG); if (rx_lr_bind) rx_lr_bind(RX_FALLS,false); s_lr_owned = false; }
     if (s_live_owner == LS_WF_OWNER_LORA) s_live_owner = LS_WF_OWNER_NONE;
     if (s_lora_owned && ls_lora_scanning()) ls_lora_scan_end();
     lr20xx_scan_wide(false);
@@ -1128,14 +1193,10 @@ static bool tune_refused(const char *reason)
 static bool fm_marker(uint32_t hz)
 {
     ls_iq_control_status_t status; fm_get_receiver_status(&status);
-    if (!fm_running() || !status.receiver_streaming)
+    if (!FM.lr_iq_active && !status.receiver_streaming)
         return tune_refused(LS_TEXT(t_ls_wf_source_receiver_not_running, "receiver not running"));
     scan_engine_stop();
-    /* A pixel is a few hundred Hz; land on a channel raster instead. 1.25 kHz
-       holds 6.25, 7.5 and 12.5 kHz channel plans (US VHF sits on 7.5 kHz
-       offsets, so rounding to the 12.5 kHz step would miss real channels). */
-    const uint32_t grid = FM.mode == FM_MODE_WFM ? 50000u : 1250u;
-    hz = (uint32_t)(((uint64_t)hz + grid / 2) / grid * grid);
+    /* The picture snapped the mark to the receiver step at tap time. */
     const bool locked = lakeshark_fm_frequency_locked();
     lakeshark_fm_frequency_lock(false);
     bool ok = lakeshark_fm_set_freq(hz);
@@ -1149,6 +1210,20 @@ static bool fm_zoomable(void)
 {
     return FM.mode != FM_MODE_SCAN && !app_uses_lr(LS_RSEL_FM) && !FM.lr_iq_active;
 }
+bool ls_wf_source_pan(ls_wf_owner_t owner,uint32_t dial,int offset,bool moving)
+{
+    if (owner==LS_WF_OWNER_FM || (owner==LS_WF_OWNER_LORA && FM.lr_iq_active))
+        return fm_pan_request(dial,offset,moving);
+    if (owner!=LS_WF_OWNER_LORA || (!s_lr_owned && !s_chip_owned) || s_lr_span) return false;
+    static uint32_t last;
+    const uint32_t now=esp_timer_get_time()/1000, hz=(uint32_t)((int64_t)dial+offset);
+    if ((!moving || now-last>=210) && hz!=s_view_hz && ls_lora_rx_range_ok(ls_lora_caps(),hz,hz)) {
+        s_view_hz=hz;
+        last=now;
+    }
+    return true;
+}
+
 static bool zoom_source(ls_wf_owner_t owner, unsigned factor, uint32_t hz)
 {
     if (owner != LS_WF_OWNER_FM) return false;
@@ -1171,12 +1246,30 @@ static bool tune_marker(ls_wf_owner_t owner,uint32_t hz)
         return fm_marker(hz);
     }
     if(owner==LS_WF_OWNER_LORA) {
+#if LS_HAS_SLIDES
+        if (ls_wf_source_w16()) {
+            /* The W16 surveys a span. Its next complete pass is the readback. */
+            const uint32_t half = (s_lora_max_hz - s_lora_min_hz) / 2;
+            if (!half || hz < half + W16_SPEC_MIN_HZ || hz > UINT32_MAX - half)
+                return tune_refused("outside W16 range");
+            ls_wf_source_lora_band(hz-half, hz+half);
+            s_w16_serial = 0;
+            ls_wf_claim(LS_WF_OWNER_NONE, NULL);
+            return true;
+        }
+#endif
         if (s_lr_mode) {
             /* Decoder-owned sessions keep their own tuner; never hand them to Labs. */
-            if (!ls_lora_rx_range_ok(ls_lora_caps(), hz, hz))
+            if (!ls_lora_rx_range_ok(wf_caps(), hz, hz) ||
+                (s_chip_owned && !ls_lora_packet_rx_hz_ok(ls_lora_caps(), hz)))
                 return tune_refused(hz < LS_LORA_RX_EXT_MIN_HZ ? "below LR2021 range (84 MHz)" : "outside LR2021 range");
-            if (FM.lr_iq_active && s_want == LS_WF_SRC_FM)
+            if (FM.lr_iq_active && ls_wf_source_get() == LS_WF_SRC_FM)
                 return fm_marker(hz);
+            if (s_chip_owned) {
+                if (lr_decoder_active()) return false;
+                s_view_hz = hz;    /* pump_lora_iq restarts our on-chip session */
+                return true;
+            }
             if (!s_lr_owned) return false;
             if (s_want == LS_WF_SRC_FM) return fm_marker(hz);
             if (s_want == LS_WF_SRC_P25) lakeshark_p25_set_freq(hz);
@@ -1192,16 +1285,14 @@ static bool tune_marker(ls_wf_owner_t owner,uint32_t hz)
 
 void ls_wf_source_pump(void)
 {
+    if (ls_wf_source_close_pending()) {
+        ls_wf_set_tuner(NULL);
+        idle(LS_WF_IDLE_WAITING,"Receiver closing");
+        return;
+    }
     s_dbg_pumps++;
     s_idle = LS_WF_IDLE_WAITING;
     s_idle_reason = "Waiting for first row";
-    uint32_t marker = ls_wf_marker_hz();
-    bool packet_band = marker ? ls_lora_packet_rx_hz_ok(ls_lora_caps(), marker) &&
-                              (marker <= 959000000u || marker >= 1900000000u) :
-                       s_lora_min_hz <= 959000000u ||
-                       (s_lora_max_hz >= 1900000000u &&
-                        ls_lora_packet_rx_hz_ok(ls_lora_caps(), s_lora_max_hz));
-    ls_wf_set_tuner(ls_wf_source_get() == LS_WF_SRC_LORA && (!packet_band || ls_wf_source_w16()) ? NULL : tune_marker);
     ls_wf_set_zoomer(zoom_source);
     if (fm_spectrum_zoom_factor() > 1 && (ls_wf_source_get() != LS_WF_SRC_FM || !fm_zoomable())) {
         (void)fm_spectrum_zoom(1, 0);
@@ -1231,6 +1322,14 @@ void ls_wf_source_pump(void)
     case LS_WF_SRC_LORA: ok = pump_lora(); break;
     default: idle(LS_WF_IDLE_NONE, LS_TEXT(t_ls_wf_source_no_receiver_selected, "No receiver selected")); break;
     }
+    const uint32_t marker = ls_wf_marker_hz();
+    const bool packet_band = marker ? ls_lora_packet_rx_hz_ok(ls_lora_caps(), marker) &&
+                                      (marker <= 959000000u || marker >= 1900000000u) :
+                             s_lora_min_hz <= 959000000u ||
+                             (s_lora_max_hz >= 1900000000u &&
+                              ls_lora_packet_rx_hz_ok(ls_lora_caps(), s_lora_max_hz));
+    ls_wf_set_tuner(use == LS_WF_SRC_LORA && !ls_wf_source_w16() && !s_lr_mode && !packet_band
+                    ? NULL : tune_marker);
     if ((use == LS_WF_SRC_FM && !fm_running() && !FM.lr_iq_active) ||
         (use == LS_WF_SRC_P25 && !p25_running() && !P25.lr_iq_active))
         idle(LS_WF_IDLE_STARTING, LS_TEXT(t_ls_wf_source_waiting_for_receiver_startup, "Waiting for receiver startup"));
@@ -1243,13 +1342,14 @@ void ls_wf_source_pump(void)
 
 bool ls_wf_source_yield_lr_sweep(void)
 {
-    if (s_lr_owned || FM.lr_iq_active || P25.lr_iq_active) return false;
+    if (s_lr_owned || FM.lr_iq_active || P25.lr_iq_active || ls_wf_source_close_pending()) return false;
     lora_stop();
     return true;
 }
 
 void ls_wf_source_release(void)
 {
+    s_chip_failed_hz = 0;
     s_view_hz = 0; s_lr_mode = false; s_lr_span_seen_ms = 0;
     s_last_src = LS_WF_SRC_AUTO;
     lr_spec_enable(false); lr_span_enable(false);
@@ -1257,7 +1357,33 @@ void ls_wf_source_release(void)
     fm_spectrum_enable(false);
     s_live_owner = LS_WF_OWNER_NONE;
     p25_feed(false);
+#ifdef ESP_PLATFORM
+    if (s_chip_owned || s_lr_owned) {
+        const unsigned close = (s_chip_owned ? CLOSE_CHIP : 0) | (s_lr_owned ? CLOSE_IQ : 0) |
+                               (s_lora_held ? CLOSE_MESH : 0);
+        s_chip_owned = s_lr_owned = s_lora_held = false;
+        atomic_fetch_or(&s_close,close);
+        if (ls_tui_radio_wake) ls_tui_radio_wake();
+    }
+#endif
     lora_stop();
     s_fm_seq_have = false;
     s_active = LS_WF_SRC_AUTO;
 }
+
+bool ls_wf_source_finish_close(void)
+{
+#ifdef ESP_PLATFORM
+    const unsigned close = atomic_load(&s_close);
+    if ((close & CLOSE_CHIP) && lr_chip_wf_try_stop && !lr_chip_wf_try_stop()) return true;
+    if (close & CLOSE_IQ) {
+        lr_wf_stop_if(NULL,WF_LR_TAG);
+        if (rx_lr_bind) rx_lr_bind(RX_FALLS,false);
+    }
+    if (close & CLOSE_MESH) ls_mesh_radio_hold(false);
+    if (close) atomic_fetch_and(&s_close,~close);
+#endif
+    return ls_wf_source_close_pending();
+}
+
+bool ls_wf_owns_iq(void) { return s_lr_owned; }

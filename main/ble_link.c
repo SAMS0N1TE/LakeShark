@@ -22,6 +22,7 @@ extern uint64_t ble_hs_hci_get_le_supported_feat(void); /* IDF 5.5 NimBLE startu
 static volatile bool s_scanning, s_scan_connected, s_scan_failed;
 static volatile bool s_quiet;   /* LAKE TV plays: no search for a head */
 static bool s_c6_inhibit;
+static bool s_radio_hold;               /* the coprocessor's radio records for an app */
 static bool s_c6_stopped;
 static int s_c6_stop_error;
 
@@ -864,7 +865,7 @@ static void scan_refresh(struct ble_npl_event *event)
         if(ble_hid_discovery_active())want=BLE_SCAN_HEAD;
         else if(want==BLE_SCAN_OFF)want=BLE_SCAN_OBSERVER;
     }
-    if (ble_gap_conn_active()) want=BLE_SCAN_OFF;
+    if (ble_gap_conn_active() || __atomic_load_n(&s_radio_hold, __ATOMIC_ACQUIRE)) want=BLE_SCAN_OFF;
     bool active = ble_gap_disc_active();
     ble_scan_action_t action = ble_scan_action(want, s_scan_mode, active);
     /* Looking for the head with the screen dark: the observer's 30 % duty
@@ -1823,6 +1824,18 @@ esp_err_t ble_link_rssi(int *rssi)
     if (ble_gap_conn_rssi(conn, &value) != 0) return ESP_FAIL;
     *rssi = value;
     return ESP_OK;
+}
+
+const char *ble_link_radio_user(void)
+{
+    if (__atomic_load_n(&s_c6_inhibit, __ATOMIC_ACQUIRE)) return "an update";
+    if (s_sdk_peripheral) return "an app on Bluetooth";
+    return s_run && (s_conn != BLE_HS_CONN_HANDLE_NONE || ble_gap_conn_active()) ? "a Bluetooth connection" : NULL;
+}
+void ble_link_radio_hold(bool hold)
+{
+    __atomic_store_n(&s_radio_hold, hold, __ATOMIC_RELEASE);
+    start_scan();                        /* the host task looks again what it should do */
 }
 
 bool ble_link_is_connected(void)

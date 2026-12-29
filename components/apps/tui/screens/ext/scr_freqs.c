@@ -327,7 +327,7 @@ static void filters(tui_surface *sf, tui_rect r)
     };
     /* A group without a tag of its own shows its own name. */
     if (s_f.group[0] && !strcmp(b[1].value, "---")) b[1].value = s_f.group;
-    ls_btn_bar_rows_slot(sf, r, b, 5, -1, LS_BTN_SLOT_QUICK, 1);      /* two rows: a word over its value, no frame */
+    ls_btn_bar_rows_slot(sf, r, b, 5, -1, LS_BTN_SLOT_QUICK, 1);
 }
 
 static uint32_t s_lic_hz;
@@ -688,8 +688,8 @@ static void draw_square(tui_surface *sf, tui_rect a, const ls_btn_t *bar)
     sq_rule(sf, in, keys - 5, t, NULL, fresh ? HUE : e && !hears ? TUI_RED : TUI_GREEN);
     if (e) ls_freq_mhz_text(e->hz, mhz, sizeof(mhz));
     if (e) snprintf(t, sizeof(t), "%s in %s", mhz, tune_value());
-    s_sq_key[0] = tui_rect_make(a.x + 1, keys, 28, 4);
-    s_sq_key[1] = tui_rect_make(a.x + 30, keys, a.w - 31, 4);
+    for (int k = 0; k < 2; ++k)
+        s_sq_key[k] = ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, k);
     const bool clear = !s_n && (s_f.band || s_f.group[0] || s_f.near || s_f.find[0]);
     if (clear) sq_key(sf, a, s_sq_key[0], "SHOW ALL", "every band and group", TUI_GREEN, false);
     else if (!s_n) sq_key(sf, a, s_sq_key[0], "SAVE ONE", "typed or from FM", TUI_GREEN, false);
@@ -894,7 +894,7 @@ static void days(tui_surface *sf, tui_rect box, int rows, int tall)
 static void list_and_days(tui_surface *sf, tui_rect r, bool wide)
 {
     s_days = tui_rect_make(0, -1, 0, 0);
-    if (!s_n || r.h < 16) { list(sf, r, wide); return; }
+    if (!s_n || r.h < (wide ? 13 : 16)) { list(sf, r, wide); return; }
     const int need = s_n * (wide ? 1 : 2) + 2, over = r.h - need - 3;
     int rows, tall = 1, h;
     if (over >= s_n && s_n <= DAYS_MAX) {
@@ -931,32 +931,32 @@ static void draw(tui_surface *sf, tui_rect a)
        out as portrait is. */
     const bool wide = a.w > a.h * 2 && a.w >= 100;
     int bar_h = ls_btn_raised_height(a, 4);
-    if (wide && bar_h < 3) bar_h = 3;
+    if (wide && bar_h < 4) bar_h = 4;
     const ls_freq_t *e = selected();
     const ls_freq_route_t r = e ? ls_freq_route(e->mode, e->hz) : (ls_freq_route_t){ LS_FR_NONE, NULL, NULL, NULL };
     ls_btn_t bar[4] = {
         { "TUNE", tune_value(), 't', false, !e || r.target == LS_FR_NONE, false },
         { "SAVE", "NEW", 's', false, false, false },
-        { "BANK", bank_label(ls_freqs_which()), 'k', false, false, false },
+        { "BANK", ls_tui_is_square() && ls_freqs_which()==LS_FREQS_ALL && !ls_freqs_banks()
+                    ? "BUILT-IN" : bank_label(ls_freqs_which()), 'k', false, false, false },
         { "OPTIONS", NULL, 'o', false, false, false },
     };
     if (ls_tui_is_square()) { draw_square(sf, a, bar); return; }
-    const tui_rect body = tui_rect_make(a.x, a.y, a.w, a.h - bar_h - 1);
+    const tui_rect body = tui_rect_make(a.x, a.y, a.w, a.h - bar_h - 1 - (wide ? 4 : 0));
     if (wide) {
-        /* Landscape: the header and the filters on the left, the list on the
-           right, the keys along the bottom as in portrait. */
+        /* Both panes share the filter strip and the action row below it. */
         const int lw = body.w * 2 / 5 < 44 ? 44 : body.w * 2 / 5;
         tui_rect left = tui_rect_make(body.x, body.y, lw, body.h);
         int y = header(sf, left, true);
         ruler(sf, tui_rect_make(left.x + 1, y, left.w - 2, 3));
-        filters(sf, tui_rect_make(left.x, y + 3, left.w, 2));
-        detail(sf, tui_rect_make(left.x, y + 5, left.w, body.y + body.h - y - 5));
+        filters(sf, tui_rect_make(body.x, body.y + body.h, body.w, 4));
+        detail(sf, tui_rect_make(left.x, y + 3, left.w, body.y + body.h - y - 3));
         list_and_days(sf, tui_rect_make(body.x + lw + 1, body.y, body.w - lw - 1, body.h), true);
     } else {
         int y = header(sf, body, false);
         ruler(sf, tui_rect_make(body.x + 1, y, body.w - 2, 3));
-        filters(sf, tui_rect_make(body.x, y + 3, body.w, 2));
-        y += 5;
+        filters(sf, tui_rect_make(body.x, y + 3, body.w, 4));
+        y += 7;
         list_and_days(sf, tui_rect_make(body.x, y, body.w, body.y + body.h - y), false);
     }
     ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y + a.h - bar_h - 1, a.w, bar_h), bar, 4, button_focus,
@@ -1306,7 +1306,8 @@ static void options_done(int i)
     switch (i) {
     case O_SORT:
         ls_picker_open("SORT", sort_done);
-        for (int s = 0; s < LS_FS__COUNT; s++) ls_picker_add(ls_freq_sort_name(s), s == LS_FS_NEAR ? "needs a GPS fix" : "");
+        for (int s = 0; s < LS_FS__COUNT; s++)
+            ls_picker_add(ls_freq_sort_name(s), s == LS_FS_NEAR && !s_fix ? "No GPS fix" : "");
         ls_picker_select(s_f.sort);
         break;
     case O_RENAME: if (e) ls_keyboard_open("NAME", e->name, LS_FREQ_NAME - 1, rename_done); break;

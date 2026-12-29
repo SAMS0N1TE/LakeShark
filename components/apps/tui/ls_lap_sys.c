@@ -448,6 +448,19 @@ bool lap_say(const char *text)
     p4_sys.spoke = true;
     return speech_say_async(text) == SPEECH_SPOKEN;
 }
+bool lap_say_ranked(const char *text, int rank)
+{
+    if (!ls_lap_api_inside() || (unsigned)rank > LAP_SAY_URGENT ||
+        !speech_alert(SPEAK_APP, (speak_rank_t)rank, text)) return false;
+    p4_sys.spoke = true;
+    return true;
+}
+bool lap_say_voice(char *out, size_t capacity)
+{
+    if (!ls_lap_api_inside() || !out || capacity < SPEECH_VOICE_NAME_MAX) return false;
+    speech_voice_used(out, SPEECH_VOICE_NAME_MAX);
+    return true;
+}
 void lap_say_stop(void) { if (ls_lap_api_inside()) speech_cancel(); }
 bool ls_lap_sys_immersive(void) { return p4_sys.open && p4_sys.immersive; }
 void lap_hold_rotation(bool on) { if (ls_lap_api_inside()&&ls_lap_service_shown()) ls_tui_screen_hold_rotation(on); }
@@ -954,11 +967,6 @@ void ls_lap_sys_end(void)
     ls_lap_input_enable(false);
     ls_lap_net_end(); ls_lap_av_end(); ls_lap_capture_end();
     ls_lap_pins_end();                   /* the pin map's GPIO, PWM, I2C and UART */
-    ls_lap_mixrf_end();                  /* the keyboard's CC1101, nRF24 and NFC */
-    ls_lap_cell_end();                   /* its cell search */
-    ls_lap_heard_end();                  /* and what it listens for */
-    ls_lap_range_end();                  /* the distance to another board */
-    ls_lap_radio_end();                  /* the worker closes the session and frees the radio */
     if (!p4_sys.open) return;
     p4_sys.open = false;
     jobs_abandon();
@@ -980,6 +988,16 @@ void ls_lap_sys_end(void)
         ls_tui_screen_hold_rotation(false);
     }
     mesh_wanted_us = 0;
+}
+
+/* The worker owns receiver shutdown after the successor has drawn. */
+void ls_lap_sys_close_radios(void)
+{
+    ls_lap_mixrf_end();
+    ls_lap_cell_end();
+    ls_lap_heard_end();
+    ls_lap_range_end();
+    ls_lap_radio_end();
 }
 
 bool ls_lap_sys_service(void)
@@ -1010,7 +1028,20 @@ void lap_fullscreen(bool on) { (void)on; }
 #include "ls_tui_screen.h"
 /* lssim draws the full glass only when asked (LSSIM_IMMERSIVE=1), so scripted tests keep their rows. */
 void lap_immersive(bool on) { if (getenv("LSSIM_IMMERSIVE")) ls_tui_screen_set_full(on); }
-bool lap_say(const char *text) { if (text) printf("lap_say: %s\n", text); return text && text[0]; }
+bool lap_say(const char *text) { if (text && strlen(text) > 4095) return false; if (text) printf("lap_say: %s\n", text); return text && text[0]; }
+bool lap_say_ranked(const char *text, int rank)
+{
+    const char *on = getenv("LSSIM_APP_ALERTS");
+    return on && !strcmp(on, "1") && (unsigned)rank <= LAP_SAY_URGENT &&
+           text && strlen(text) < 192 && lap_say(text);
+}
+bool lap_say_voice(char *out, size_t capacity)
+{
+    if (!out || capacity < 17) return false;
+    const char *id = getenv("LSSIM_VOICE");
+    snprintf(out, 17, "%.16s", id && *id ? id : "cockpit");
+    return true;
+}
 void lap_say_stop(void) {}
 bool ls_lap_sys_immersive(void) { return false; }
 void lap_hold_rotation(bool on) { (void)on; }

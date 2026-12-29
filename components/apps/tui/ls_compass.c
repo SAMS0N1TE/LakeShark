@@ -15,7 +15,7 @@ void ls_compass_begin(ls_compass_fit_t *f) { memset(f, 0, sizeof(*f)); }
    desk read 167 degrees off level and rolled the wrong way. */
 static float reversed(void)
 {
-#if CONFIG_LS_BOARD_M5_COREP4X
+#if defined(LS_BOARD_IMU_LSM6DS3_ADDR)
     if (!ls_imu_has_compass()) return 1;
 #endif
     return -1;

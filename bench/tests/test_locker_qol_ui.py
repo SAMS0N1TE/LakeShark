@@ -36,8 +36,13 @@ assert "sessions ended" in grid("unlink-yes", UNLINK + ",@up,@enter")
 print("PASS UNLINK COMPUTERS asks first")
 
 # A folder with more files than the list holds says how many it left out.
+g = grid("many-open", "+u,@enter")
+assert "UPLOAD FROM /many" in g and "f00.txt" in g and "Nothing in this folder" not in g, g
 g = grid("many", "+u,@enter,+more")
-assert "UPLOAD FROM /many" in g and "+6 more" in g, g
+assert "/more" in g and "+6 more" in g and "not listed" in g, g
+(out / "locker_card/empty").mkdir()
+g = grid("empty", "+u,+empty,@enter")
+assert "Nothing in this folder" in g and ".. UP" in g, g
 print("PASS the upload list counts what it could not show")
 
 # The legacy ID opens RECEIVE. SEND and RECEIVE show the correct file direction.

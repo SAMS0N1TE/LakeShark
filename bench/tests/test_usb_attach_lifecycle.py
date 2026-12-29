@@ -82,6 +82,10 @@ typedef struct {unsigned generation;uint8_t dev_addr;void *client;} setup_arg_t,
 typedef struct {uint16_t idVendor,idProduct,bcdDevice;} usb_device_desc_t;
 static usb_device_desc_t descriptor={1,2,3};
 static device_t *s_dev,*s_tx_dev;
+static bool rtl_gain_valid;
+static struct { uint32_t stamp; } rtl_meter;
+enum { LS_RADIO_GAIN_AUTO };
+static int s_gain_mode,s_gain_tenths;
 static atomic_bool s_tx_cancelled,s_tx_amp_allowed;
 static atomic_uint s_tx_max_vga;
 static int xTaskCreate(void(*fn)(void *),const char *n,int stack,void *p,int pri,void *out){(void)fn;(void)n;(void)stack;(void)p;(void)pri;(void)out;return 1;}

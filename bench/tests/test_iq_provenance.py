@@ -36,7 +36,12 @@ int main(void){rtlsdr_dev_t d=0;CHECK(rtlsdr_reset_buffer(0)<0);
 #include <stdint.h>
 #include <stdio.h>
 #include "''' + (ROOT / 'components/lakeshark/radio/ls_radio_hf.h').as_posix() + r'''"
+#include <errno.h>
 typedef int rtlsdr_dev_t,ls_radio_err_t;
+static int s_gain_mode,s_gain_tenths,gains;
+static int rtl_iq_set_gain(void *dev,int mode,int value,int *actual){
+ (void)dev;(void)mode;*actual=value;++gains;return 0;
+}
 typedef struct {bool known,fifo_reset_known,counters_saturated;uint64_t epoch;} ls_radio_iq_transport_t;
 enum {LS_RADIO_OK=0,LS_RADIO_ERR_IO=-1,LS_RADIO_ERR_BUSY=-2,LS_RADIO_ERR_NO_MEMORY=-3,
  LS_RADIO_ERR_INVALID=-4,ESP_LIBUSB_ERR_BUSY=-2,ESP_LIBUSB_ERR_NO_MEM=-3};
@@ -66,7 +71,7 @@ int main(void){rtlsdr_dev_t d=0;ls_radio_iq_transport_t p;uint64_t actual;
  CHECK(rtl_transport_status(&d,&p)&&p.fifo_reset_known);uint64_t old=p.epoch;
  CHECK(rtl_iq_retune(&d,100300000,true,&actual)==0);CHECK(stops==1&&resets==2&&routes==1);
  CHECK(rtl_transport_status(&d,&p)&&!p.fifo_reset_known&&p.epoch>old);
- CHECK(rtl_iq_retune(&d,100100000,false,&actual)==0);CHECK(resets==3);
+ CHECK(rtl_iq_retune(&d,100100000,false,&actual)==0);CHECK(resets==3 && gains==2); /* Both retunes restore gain before restarting the FIFO. */
  CHECK(rtl_transport_status(&d,&p)&&p.fifo_reset_known);
  ++epoch;CHECK(rtl_transport_status(&d,&p)&&!p.fifo_reset_known); /* pipe reprime */
  tune_error=-1;CHECK(rtl_iq_retune(&d,100300000,false,&actual)==LS_RADIO_ERR_IO);

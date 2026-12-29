@@ -1,4 +1,4 @@
-"""docs/CALLS.md: a program for every call of API 2.15 to 2.21. Each one
+"""docs/CALLS.md: a program for every call of API 2.15 to 2.23. Each one
 builds for the board, runs in lssim and shows the words the guide says
 (build lssim first; LS_BENCH_BUILD names the build folder)."""
 import os
@@ -44,7 +44,7 @@ class Calls(unittest.TestCase):
         header=(SDK/'include/lakeshark_app.h').read_text(encoding='utf-8')
         for n in (SDK/'exports.txt').read_text().split():
             if n.startswith('lap_') and re.search(r'^[^/*\n]*\b'+n+r'\(',header,re.M) and \
-                    api_registry.since({'name':n,'header':'lakeshark_app.h'},SDK) in ('2.15','2.16','2.17','2.18','2.19','2.20','2.21'):
+                    api_registry.since({'name':n,'header':'lakeshark_app.h'},SDK) in ('2.15','2.16','2.17','2.18','2.19','2.20','2.21','2.22','2.23'):
                 self.assertIn(n,have)
 
     def test_they_build_and_show_what_the_guide_says(self):

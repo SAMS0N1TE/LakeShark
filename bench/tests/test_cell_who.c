@@ -1,6 +1,7 @@
 /* Names for cells whose message was not read (cell_who.c), on made-up cells round 28.54, -81.38. */
 #include "ls_test.h"
 #include "cell_who.h"
+#include "cell_core.h"
 #include <string.h>
 
 static cell_entry_t e[8];
@@ -24,6 +25,13 @@ LS_CASE(what_it_says_itself_comes_first)
     add(622.0, 3, 0, 310, 99);                                      /* reads as nobody we know: no guess on top */
     LS_CHECK(who(3).how == CELL_WHO_NOBODY);
 }
+LS_CASE(no_operator_inferred_from_a_narrow_radio_look)
+{
+    n = 0;
+    add(751.0, 5, 0, 311, 480);
+    add(751.0, 5, 0, 0, 0)->sources = CELL_BY_LR;
+    LS_CHECK(who(1).how == CELL_WHO_NOBODY);
+}
 LS_CASE(the_same_sector_read_earlier)
 {
     n = 0;
@@ -45,38 +53,51 @@ LS_CASE(another_cell_on_the_channel)
     add(886.5, 233, 1, 311, 480);                                   /* but this very sector was read */
     LS_CHECK(who(1).how == CELL_WHO_EARLIER && !strcmp(who(1).name, "Verizon"));
 }
-LS_CASE(a_channel_with_one_holder)
+LS_CASE(nationwide_licence_requires_us_and_a_covered_lte_channel)
 {
     n = 0;
-    add(751.0, 5, 0, 0, 0); add(763.0, 5, 0, 0, 0); add(2355.0, 5, 0, 0, 0); add(740.0, 5, 0, 0, 0);
-    LS_CHECK(who(0).how == CELL_WHO_CHANNEL && !strcmp(who(0).name, "Verizon"));
-    LS_CHECK(!strcmp(who(1).name, "AT&T") && !strcmp(who(2).name, "AT&T"));
-    LS_CHECK(who(3).how == CELL_WHO_NOBODY);
-    static const struct { double lat, lon; bool us; } AT[] = {
-        { 43.65, -79.38, false }, { 45.5, -73.57, false }, { 49.28, -123.1, false }, { 48.43, -123.37, false }, { 51.5, -0.12, false },
-        { 32.5, -117.0, false }, { 47.6, -122.3, true }, { 41.0, -74.0, true }, { 29.4, -98.5, true } };
-    for (unsigned i = 0; i < sizeof(AT) / sizeof(AT[0]); i++) {
-        e[0].lat6 = (int32_t)(AT[i].lat * 1e6); e[0].lon6 = (int32_t)(AT[i].lon * 1e6);
-        LS_CHECK((who(0).how == CELL_WHO_CHANNEL) == AT[i].us);
-    }
-    e[0].fix = false;
-    LS_CHECK(who(0).how == CELL_WHO_NOBODY);                        /* no idea which country */
-    add(1935.0, 8, 0, 310, 260);
-    LS_CHECK(who(0).how == CELL_WHO_CHANNEL);                       /* a US network was read */
+    cell_entry_t *firstnet = add(763.0, 17, 0, 0, 0);
+    firstnet->sources = CELL_BY_RTL;
+    firstnet->n_rb = 50;
+    add(751.0, 13, 0, 0, 0)->n_rb = 50;
+    add(2355.0, 14, 0, 0, 0)->n_rb = 50;
+    add(642.5, 15, 0, 0, 0)->n_rb = 25;
+    add(763.0, 18, 0, 311, 480); /* an adjacent reading can't supply the fallback */
+    cell_region_use(CELL_REGION_US);
+    LS_CHECK(who(0).how == CELL_WHO_CHANNEL && !strcmp(who(0).name, "AT&T") && !who(0).from);
+    LS_CHECK(!firstnet->named && !firstnet->plmns);
+    for (unsigned i = 1; i < 4; i++) LS_CHECK(who(i).how == CELL_WHO_NOBODY);
+    firstnet->hz = 759000000;
+    LS_CHECK(who(0).how == CELL_WHO_NOBODY);
+    firstnet->hz = 763000000;
+    firstnet->tdd = true;
+    LS_CHECK(who(0).how == CELL_WHO_NOBODY);
+    firstnet->tdd = false;
+    firstnet->n_rb = 0;
+    LS_CHECK(who(0).how == CELL_WHO_NOBODY);
+    firstnet->n_rb = 50;
+    cell_region_use(CELL_REGION_CANADA);
+    LS_CHECK(who(0).how == CELL_WHO_NOBODY);
+    cell_region_use(CELL_REGION_ALL);
+    LS_CHECK(who(0).how == CELL_WHO_NOBODY);
 }
+
 LS_CASE(the_best_of_each_carrier)
 {
     n = 0;
-    add(751.0, 5, 0, 0, 0)->level10 = -990; add(751.0, 6, 0, 0, 0)->level10 = -880;
-    add(740.0, 95, 0, 310, 410)->level10 = -800; add(740.0, 45, 0, 0, 0)->level10 = -1100;
+    cell_region_use(CELL_REGION_US);
+    add(763.0, 5, 0, 0, 0)->level10 = -990; add(763.0, 6, 0, 0, 0)->level10 = -880;
+    e[0].n_rb = e[1].n_rb = 50;
+    e[0].sources = e[1].sources = CELL_BY_RTL;
+    add(740.0, 95, 0, 311, 480)->level10 = -800; add(740.0, 45, 0, 0, 0)->level10 = -1100;
     add(622.0, 9, 0, 0, 0)->level10 = -700; add(763.0, 1, 0, 0, 0)->level10 = CELL_LEVEL_NONE;
     bool now[8] = { true, true, true, true, true, true };
     cell_carrier_t c[4];
     unsigned nameless;
     LS_CHECK(cell_carriers(e, now, n, c, 4, &nameless) == 2); LS_CHECK(nameless == 1);
-    LS_CHECK(!strcmp(c[0].name, "AT&T") && c[0].best == &e[2] && c[0].cells == 2 && c[0].sure);
-    LS_CHECK(!strcmp(c[1].name, "Verizon") && c[1].best == &e[1] && c[1].cells == 2 && !c[1].sure);
+    LS_CHECK(!strcmp(c[0].name, "Verizon") && c[0].best == &e[2] && c[0].cells == 2 && c[0].sure);
+    LS_CHECK(!strcmp(c[1].name, "AT&T") && c[1].best == &e[1] && c[1].cells == 2 && !c[1].sure && c[1].by_frequency);
     now[2] = false;                                                 /* heard earlier: still names its channel */
     LS_CHECK(cell_carriers(e, now, n, c, 4, &nameless) == 2);
-    LS_CHECK(!strcmp(c[0].name, "Verizon") && c[1].best == &e[3] && !c[1].sure);
+    LS_CHECK(!strcmp(c[0].name, "AT&T") && c[1].best == &e[3] && !c[1].sure);
 }

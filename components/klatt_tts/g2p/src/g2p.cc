@@ -23,6 +23,7 @@ std::string ResolveToken(const std::string& tok, const Lexicon* overrides) {
   std::string ipa;
   if (overrides != nullptr && overrides->Lookup(tok, &ipa)) return ipa;
   if (HasDigit(tok) && NumberWordToIpa(tok, &ipa)) return ipa;
+  if (ReadWord(tok, &ipa)) return ipa;
   if (LetterHomophoneToIpa(tok, &ipa)) return ipa;
   if (DictLookup(tok, &ipa)) return ipa;
   return RulesWordToIpa(tok);

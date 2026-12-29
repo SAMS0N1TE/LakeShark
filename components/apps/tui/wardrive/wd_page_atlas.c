@@ -495,7 +495,7 @@ static void actions(tui_surface *sf, tui_rect r)
     const bool busy = s_in.job != WD_ATLAS_JOB_NONE;
     /* a narrow tall column stacks the keys; otherwise side by side */
     const bool stack = r.w < 30 && r.h >= 11;
-    const int bw = stack ? r.w : r.w >= 60 ? 16 : 12, kh = 3;
+    const int bw = stack ? r.w : r.w >= 67 ? 16 : r.w >= 52 ? 11 : 10, kh = 3;
     char t[64];
     s_btn_map = tui_rect_make(r.x, r.y, bw, stack ? kh : r.h);
     ls_plate_key(sf, r, s_btn_map, "ON MAP", TUI_GREEN, false, s_in.cells > 0);
@@ -521,9 +521,11 @@ static void actions(tui_surface *sf, tui_rect r)
         }
         return;
     }
-    snprintf(t, sizeof(t), "%.*s", st.w, s_in.note);
+    const char *note = s_in.note;
+    if ((int)strlen(note) > st.w && !strncmp(note, "atlas ", 6)) note += 6;
+    snprintf(t, sizeof(t), "%.*s", st.w, note);
     put(sf, st, st.x, st.y, t, a_strong());
-    if (s_in.live) snprintf(t, sizeof(t), "after the drive");
+    if (s_in.live) snprintf(t, sizeof(t), "%s", st.w >= 15 ? "after the drive" : "after drive");
     else if (s_in.import_left == 0) snprintf(t, sizeof(t), "all drives in");
     else snprintf(t, sizeof(t), "seq %u", (unsigned)s_in.seq);
     if (st.h >= 2 && (int)strlen(t) <= st.w) put(sf, st, st.x, st.y + 1, t, a_text());
@@ -604,7 +606,7 @@ static void sq_draw(tui_surface *sf, tui_rect a, int cur, uint32_t now)
         { s_sq_seen ? "ROUTE" : "NEW HERE", s_sq_seen ? "its road" : n, any ? TUI_YELLOW : TUI_BLACK, 1, any ? 'x' : 0, s_sq_seen },
         { "IMPORT", i, imp || busy ? TUI_CYAN : TUI_BLACK, 1, imp ? 'i' : 0, busy },
     };
-    square_bar(sf, tui_rect_make(a.x, a.y + a.h - 4, a.w, 4), b, 3, &s_sq_bar);
+    square_grid(sf, tui_rect_make(a.x, a.y + a.h - 4, a.w, 4), b, 3, &s_sq_bar);
     a.h -= 4;
     if (!any) { empty_plate(sf, a); return; }
     header(sf, a);

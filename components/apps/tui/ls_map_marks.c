@@ -6,6 +6,7 @@
      P <lat> <lon>        (points of the S line above)
    Anything else is ignored, so a comment or a blank line is harmless. */
 #include "ls_map_marks.h"
+#include "../../../app-sdk/include/lap_fence.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -156,6 +157,8 @@ static void read_marks(marks_io *j) {
             memset(cur, 0, sizeof(*cur));origin=&cur->origin;
             cur->hue = (uint8_t)(hue & 7);
             clean_name(cur->name, sizeof(cur->name), line + 1 + used);
+        } else if (!strcmp(line,"F") && cur) {
+            cur->fence = true;
         } else if (line[0] == 'T' && origin) {
             unsigned stamp=0;
             if(sscanf(line+1,"%u %n",&stamp,&used)==1) {
@@ -170,6 +173,10 @@ static void read_marks(marks_io *j) {
         }
     }
     fclose(f);
+    for(int i=0;i<j->nsketch;i++) {
+        ls_sketch_t *s=&j->sketch[i];
+        if(s->fence && !lap_fence_valid(s->lat,s->lon,s->n)) s->fence=false;
+    }
     /* A line that lost its points to a bad edit is not a line. */
     for (int i = j->nsketch - 1; i >= 0; i--)
         if (j->sketch[i].n < 2) { memmove(&j->sketch[i],&j->sketch[i+1],(size_t)(j->nsketch-i-1)*sizeof(j->sketch[0]));j->nsketch--; }
@@ -203,6 +210,7 @@ static bool write_marks(marks_io *j) {
         if(j->sketch[i].origin.received) continue;
         ok = fprintf(f, "S %d %s\n", j->sketch[i].hue, j->sketch[i].name) > 0;
         if(ok) ok=fprintf(f,"T %u %s\n",(unsigned)j->sketch[i].origin.created,j->sketch[i].origin.sender)>0;
+        if(ok && j->sketch[i].fence) ok=fputs("F\n",f)>=0;
         for (int k = 0; k < j->sketch[i].n && ok; k++)
             ok = fprintf(f, "P %.6f %.6f\n", j->sketch[i].lat[k], j->sketch[i].lon[k]) > 0;
     }
@@ -358,11 +366,17 @@ void ls_sketch_begin(void)
     s_drawing = true;
 }
 
+void ls_fence_begin(void)
+{
+    ls_sketch_begin();
+    if(s_drawing) s_open.fence=true;
+}
+
 bool ls_sketch_drawing(void) { return s_drawing; }
 
 bool ls_sketch_add_point(double lat, double lon)
 {
-    if (!s_drawing || s_open.n >= LS_SKETCH_PTS || !valid_place(lat, lon)) return false;
+    if (!s_drawing || s_open.n >= LS_SKETCH_PTS - s_open.fence || !valid_place(lat, lon)) return false;
     s_open.lat[s_open.n] = lat;
     s_open.lon[s_open.n] = lon;
     s_open.n++;
@@ -381,15 +395,19 @@ const ls_sketch_t *ls_sketch_open(void) { return s_drawing ? &s_open : NULL; }
 int ls_sketch_finish(void)
 {
     if (!s_drawing) return -1;
+    if (s_open.fence && !lap_fence_valid(s_open.lat,s_open.lon,s_open.n)) return -3;
     if (s_open.n < 2) return -1;
     if (s_nsketch >= LS_SKETCH_MAX) return -2;
+    if(s_open.fence && (s_open.lat[0]!=s_open.lat[s_open.n-1] || s_open.lon[0]!=s_open.lon[s_open.n-1])) {
+        s_open.lat[s_open.n]=s_open.lat[0];s_open.lon[s_open.n]=s_open.lon[0];s_open.n++;
+    }
     s_drawing = false;
     int k = 1;
     for (int i = 0; i < s_nsketch; i++) {
         int m = 0;
-        if (sscanf(s_sketch[i].name, "LINE %d", &m) == 1 && m >= k) k = m + 1;
+        if (sscanf(s_sketch[i].name, s_open.fence ? "FENCE %d" : "LINE %d", &m) == 1 && m >= k) k = m + 1;
     }
-    snprintf(s_open.name, sizeof(s_open.name), "LINE %d", k);
+    snprintf(s_open.name, sizeof(s_open.name), s_open.fence ? "FENCE %d" : "LINE %d", k);
     time_t now=time(NULL);
     s_open.origin.created=now>=1577836800 ? (uint32_t)now : 0;
     s_open.id=++s_next_id;

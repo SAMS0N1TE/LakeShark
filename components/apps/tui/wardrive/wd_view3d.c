@@ -16,6 +16,7 @@
 #include "wd_view3d.h"
 #include "wd_core.h"
 #include "wd_names.h"
+#include "wd_page.h"
 #include "wd_feed.h"
 #include "wd_replay.h"
 #include "wd_atlas.h"
@@ -23,6 +24,8 @@
 #include "../ls_tui_ui.h"
 #include "../ls_tui_touch.h"
 #include "../ls_cartocore_map.h"
+#include "../ls_dist.h"
+#include "../ls_map_colours.h"
 #include "../ls_trace.h"
 #include "esp_timer.h"
 #include <math.h>
@@ -62,9 +65,10 @@ static int s_pw, s_ph;
 static uint32_t s_img_serial, s_tex_serial;
 static bool s_tex_have;
 static double s_tex_lat, s_tex_lon;          /* the picture's centre */
-static unsigned s_tex_z;
 static float s_tex_mpp;                       /* metres a picture pixel */
-static bool s_style_set;
+static uint32_t s_buffer_retry;
+static bool s_tex_empty;
+static unsigned s_map_lo = 5, s_map_hi = 16;
 
 /* Camera: looks at (tx, tz), session metres (x east, z south), from `dist`
    metres away, `pitch` degrees above the ground, facing `yaw` (0 north). */
@@ -91,6 +95,61 @@ static unsigned st_us, st_dots;
 static v3 c_pos, c_f, c_r, c_u;
 static float c_F, c_cx, c_cy;
 static uint32_t s_sig;
+
+/* Draw and hit-test a single copy of the drive. The logger's mutex is used
+   for RAM copies only, and a busy logger leaves the previous scene on screen. */
+static EXT_RAM_BSS_ATTR wd_stats_t s_drive;
+static wd_dev_t *s_devs;
+static wd_pt_t *s_trail;
+static int s_nd, s_nt, s_dev_cap, s_trail_cap, s_need_devs, s_need_trail;
+static uint32_t s_copy_ms, s_scene_serial, s_scene_retry;
+static bool s_scene_ready, s_scene_short;
+
+static const wd_dev_t *scene_dev(int i) { return i >= 0 && i < s_nd ? &s_devs[i] : NULL; }
+static const wd_pt_t *scene_pt(int i) { return &s_trail[i]; }
+
+static void scene_capture(uint32_t now)
+{
+    const bool may_alloc = (int32_t)(now - s_scene_retry) >= 0;
+    const bool first_buffers = may_alloc && ((!s_dev_cap && s_need_devs) || (!s_trail_cap && s_need_trail));
+    const bool copy = !s_scene_ready || first_buffers || now - s_copy_ms >= 125;
+    if (copy && may_alloc && s_need_devs > s_dev_cap) {
+        const int cap = s_need_devs + 128 < WD_CAP ? s_need_devs + 128 : WD_CAP;
+        wd_dev_t *p = V3_ALLOC((size_t)cap * sizeof(*p));
+        if (p) {
+            if (s_nd) memcpy(p, s_devs, (size_t)s_nd * sizeof(*p));
+            V3_FREE(s_devs); s_devs = p; s_dev_cap = cap;
+        } else s_scene_retry = now + 2000;
+    }
+    if (copy && may_alloc && s_need_trail > s_trail_cap) {
+        const int cap = s_need_trail + 256 < WD_TRAIL ? s_need_trail + 256 : WD_TRAIL;
+        wd_pt_t *p = V3_ALLOC((size_t)cap * sizeof(*p));
+        if (p) {
+            if (s_nt) memcpy(p, s_trail, (size_t)s_nt * sizeof(*p));
+            V3_FREE(s_trail); s_trail = p; s_trail_cap = cap;
+        } else s_scene_retry = now + 2000;
+    }
+    if (!wd_try_lock()) return;
+    const wd_stats_t *st = wd_stats();
+    const bool reset = st->start_ms != s_drive.start_ms || st->replay != s_drive.replay ||
+                       st->lat0 != s_drive.lat0 || st->lon0 != s_drive.lon0;
+    const bool changed = st->running || st->running != s_drive.running || s_nd != wd_dev_count() || s_nt != wd_trail_count();
+    if (reset) { s_nd = s_nt = 0; s_sig = 0; c_init = false; }
+    s_drive = *st;
+    if ((copy && (!s_scene_ready || changed)) || reset) {
+        s_need_devs = wd_dev_count();
+        s_need_trail = wd_trail_count();
+        s_nd = s_need_devs < s_dev_cap ? s_need_devs : s_dev_cap;
+        s_nt = s_need_trail < s_trail_cap ? s_need_trail : s_trail_cap;
+        if (s_nd) memcpy(s_devs, wd_dev_at(0), (size_t)s_nd * sizeof(*s_devs));
+        if (s_nt) memcpy(s_trail, wd_trail_at(s_need_trail - s_nt), (size_t)s_nt * sizeof(*s_trail));
+        s_scene_short = s_nd != s_need_devs || s_nt != s_need_trail;
+        s_scene_ready = true;
+        s_copy_ms = now;
+        s_scene_serial++;
+    }
+    wd_unlock();
+}
 
 /* What a tap can land on: last frame's plates and feet, render pixels. */
 typedef struct { int16_t bx, by, tx, ty; uint16_t dev; } hit_t;
@@ -129,10 +188,10 @@ static uint16_t mix(uint16_t a, uint16_t b, int k256)
                       ((ab * (256 - k256) + bb * k256) >> 8));
 }
 
-/* The map in the dark, a little lifted so the drive reads over it. */
-static const uint32_t MAP_STYLE[7] = { 0x0A0F16, 0x0C2340, 0x0F2418, 0x262B33, 0x34404C, 0x5C6C7C, 0xB48C3C };
-/* LIGHT MAP: MAP's PAPER chart, for the sun. */
-static const uint32_t MAP_LIGHT[7] = { 0xECE9E0, 0x96BED6, 0xC4DBB2, 0xCDC6BC, 0x96928C, 0x3E3A34, 0xD6782E };
+#define RGB24(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
+static const uint32_t MAP_STYLE[7] = { LS_MAP_NIGHT(RGB24) };
+static const uint32_t MAP_LIGHT[7] = { LS_MAP_PAPER(RGB24) };
+#undef RGB24
 static bool s_light;
 /* How far the turn keys have swung the view from the heading while following. */
 static float s_yaw_off;
@@ -217,6 +276,8 @@ static void box(int x, int y, int r, uint16_t c)
 
 /* ------------------------------------------------------------ camera */
 
+static float focal_length(void) { return fminf(s_pw * 0.95f, s_ph * 1.5f); }
+
 static void basis(void)
 {
     const float cp = cosf(c_pitch * DEG), sp = sinf(c_pitch * DEG), sy = sinf(c_yaw * DEG), cy = cosf(c_yaw * DEG);
@@ -229,7 +290,7 @@ static void basis(void)
        sideways part and the old cross product was zero (a frame of noise) */
     c_r = (v3){ cy, 0, sy };
     c_u = (v3){ c_r.y * c_f.z - c_r.z * c_f.y, c_r.z * c_f.x - c_r.x * c_f.z, c_r.x * c_f.y - c_r.y * c_f.x };
-    c_F = s_pw * 0.95f;
+    c_F = focal_length();
     c_cx = s_pw / 2.0f;
     c_cy = s_ph * (c_pitch > 80 ? 0.5f : 0.56f);
 }
@@ -249,25 +310,28 @@ static bool project(float x, float y, float z, float *sx, float *sy, float *dept
 
 static void local_of(double lat, double lon, float *x, float *z)
 {
-    wd_local(lat, lon, x, z);
+    double dl = lon - s_drive.lon0;
+    if (dl > 180) dl -= 360;
+    else if (dl < -180) dl += 360;
+    *x = (float)(dl * s_drive.m_lon);
+    *z = (float)((s_drive.lat0 - lat) * s_drive.m_lat);
 }
 
 /* Asks the map worker for the streets around the camera's target: the
    centre snapped to a quarter of the picture, so following the board does
    not ask for a new picture every frame. */
-static bool ground_request(const wd_stats_t *st)
+static void ground_request(const wd_stats_t *st)
 {
-    if (!st->origin) return false;
+    if (!st->origin || !s_tex) return;
     const float want_mpp = c_dist * 3.0f / TEX;   /* fine near the camera; the far rows go to fog past it */
     const double lat_t = st->lat0 - c_tz / st->m_lat;
     const double cl = cos(lat_t * 3.14159265 / 180);
     int z = (int)floor(log2(156543.03 * cl / want_mpp));
     /* never past the deepest zoom the installed maps have (the US cells stop
        at 16): CHASE asked for 18 and never got a picture */
-    unsigned lo = 0, hi = 16;
-    if (!ls_carto_map_limits(&lo, &hi) || hi < 9) { lo = 5; hi = 16; }
-    if (lo < 3) lo = 3;
-    z = z < (int)lo ? (int)lo : z > (int)hi ? (int)hi : z;
+    unsigned lo, hi;
+    if (ls_carto_map_limits(&lo, &hi) && hi >= 9) { s_map_lo = lo < 3 ? 3 : lo; s_map_hi = hi; }
+    z = z < (int)s_map_lo ? (int)s_map_lo : z > (int)s_map_hi ? (int)s_map_hi : z;
     /* Far out, the downloaded cells are the costly way to draw it: one
        picture over a whole drive opened and decoded a dozen of them at once,
        held the map worker for seconds and starved the board (the screen
@@ -305,17 +369,20 @@ static bool ground_request(const wd_stats_t *st)
         if (!r_have || !s_tex_have || real - c_since >= 400) { r_lat = c_lat; r_lon = c_lon; r_z = c_z; r_have = true; }
         lat = r_lat; lon = r_lon; uz = r_z;
     }
-    if (!s_style_set) { ls_carto_map_pixel_style(s_light ? MAP_LIGHT : MAP_STYLE, 35); s_style_set = true; }
+    /* A worker publication can own the try-lock. Submit again next frame if
+       the style setter skipped this one. An identical style leaves the request intact. */
+    ls_carto_map_pixel_style(s_light ? MAP_LIGHT : MAP_STYLE, 35);
     double plat = lat, plon = lon;
     unsigned pz = uz;
-    const bool ready = ls_carto_map_prepare(&plat, &plon, &pz);
+    if (ls_carto_map_prepare(&plat, &plon, &pz)) uz = pz;
     double flat, flon;
     unsigned fz;
     const uint32_t was = s_tex_serial;
     if (ls_carto_map_pixels(lat, lon, uz, TEX, TEX, LAB_COLS, LAB_ROWS, true, s_tex, &s_tex_serial, &flat, &flon, &fz)) {
-        if (!s_tex_have || s_tex_serial != was) {
-            s_tex_have = true;
-            s_tex_lat = flat; s_tex_lon = flon; s_tex_z = fz;
+        if (s_tex_serial != was) {
+            s_tex_have = ls_carto_map_picture_has_tiles();
+            s_tex_empty = !s_tex_have;
+            s_tex_lat = flat; s_tex_lon = flon;
             s_tex_mpp = (float)(156543.03 * cos(flat * 3.14159265 / 180) / (1 << fz));
         }
     }
@@ -332,7 +399,6 @@ static bool ground_request(const wd_stats_t *st)
         }
         s_lab_serial = s_tex_serial;
     }
-    return ready;
 }
 
 /* Row by row: where each row meets the ground, walked across in a line. */
@@ -376,11 +442,15 @@ static void ground_draw(void)
             continue;
         }
         /* no map here: a 100 m grid on the ground */
-        const float px_m = t / c_F * 1.5f;
-        for (int x = 0; x < s_pw; x++, gx += kx, gz += kz) {
-            const float mx = fabsf(fmodf(gx, 100)), mz = fabsf(fmodf(gz, 100));
-            const uint16_t c = (mx < px_m || mx > 100 - px_m || mz < px_m || mz > 100 - px_m) ? grid_line : grid_fill;
-            row[x] = fade ? mix(c, fog, fade) : c;
+        const float frac = 65536.0f / 100.0f;
+        const unsigned edge = (unsigned)fminf(32768, t / c_F * 1.5f * frac);
+        uint32_t u = (uint32_t)(int64_t)floorf(gx * frac), v = (uint32_t)(int64_t)floorf(gz * frac);
+        const uint32_t du = (uint32_t)(int32_t)lroundf(kx * frac), dv = (uint32_t)(int32_t)lroundf(kz * frac);
+        const uint16_t filled = fade ? mix(grid_fill, fog, fade) : grid_fill;
+        const uint16_t marked = fade ? mix(grid_line, fog, fade) : grid_line;
+        for (int x = 0; x < s_pw; x++, u += du, v += dv) {
+            const unsigned mx = u & 65535u, mz = v & 65535u;
+            row[x] = mx < edge || mx > 65535u - edge || mz < edge || mz > 65535u - edge ? marked : filled;
         }
     }
 }
@@ -408,12 +478,16 @@ static uint32_t s_bin_ms;
 
 static void rate_bins(const wd_stats_t *st)
 {
-    memset(s_bins, 0, sizeof(s_bins));
     const uint32_t span = (st->running ? st->scan_ms : st->stop_ms) - st->start_ms;
-    s_bin_ms = 15000;
-    while (span / s_bin_ms >= BINS) s_bin_ms *= 2;
-    for (int i = 0; i < wd_dev_count(); i++) {
-        const wd_dev_t *e = wd_dev_at(i);
+    uint32_t bin_ms = 15000;
+    while (span / bin_ms >= BINS) bin_ms *= 2;
+    static uint32_t serial;
+    if (serial == s_scene_serial && s_bin_ms == bin_ms) return;
+    serial = s_scene_serial;
+    s_bin_ms = bin_ms;
+    memset(s_bins, 0, sizeof(s_bins));
+    for (int i = 0; i < s_nd; i++) {
+        const wd_dev_t *e = scene_dev(i);
         const uint32_t b = (e->first_ms - st->start_ms) / s_bin_ms;
         if (b < BINS && s_bins[b] < 65535) s_bins[b]++;
     }
@@ -492,7 +566,7 @@ static void route_draw(const wd_stats_t *st)
             }
         } else wd_replay_track(ahead_point, NULL);
     } else if (s_rt) rt_free();
-    const int nt = wd_trail_count();
+    const int nt = s_nt;
     /* wider far out, with a dark edge, so the drive reads over any map */
     const int w = c_dist > 1400 ? 3 : 2;
     const uint16_t edge = rgb(0, 0, 0);
@@ -501,7 +575,7 @@ static void route_draw(const wd_stats_t *st)
     for (int pass = 0; pass < 2; pass++) {
         have = false;
         for (int i = 0; i < nt; i++) {
-            const wd_pt_t *p = wd_trail_at(i);
+            const wd_pt_t *p = scene_pt(i);
             float sx, sy, d;
             if (!project(p->x, 0.5f, p->z, &sx, &sy, &d)) { have = false; continue; }
             if (have) {
@@ -551,9 +625,9 @@ static void patches_draw(void)
        colour and size while panning) */
     const float cell = exp2f(roundf(log2f(c_dist / 9.0f)));
     const float x0 = (floorf(c_tx / cell) - AGG_N / 2) * cell, z0 = (floorf(c_tz / cell) - AGG_N / 2) * cell;
-    const int n = wd_dev_count();
+    const int n = s_nd;
     for (int i = 0; i < n; i++) {
-        const wd_dev_t *e = wd_dev_at(i);
+        const wd_dev_t *e = scene_dev(i);
         if (!(e->flags & WD_F_PLACED) || !shown(e)) continue;
         const int gx = (int)floorf((e->x - x0) / cell), gz = (int)floorf((e->z - z0) / cell);
         if (gx < 0 || gz < 0 || gx >= AGG_N || gz >= AGG_N) continue;
@@ -687,7 +761,7 @@ static float s_disp_k;
 static void disp_frame(void)
 {
     const uint32_t real = (uint32_t)(esp_timer_get_time() / 1000);
-    const uint32_t session = wd_stats()->start_ms;
+    const uint32_t session = s_drive.start_ms;
     if (session != s_disp_session) { memset(s_disp, 0, sizeof(s_disp)); s_disp_session = session; }
     const float dt = s_disp_real ? (float)(real - s_disp_real) / 1000.0f : 1.0f;
     s_disp_real = real;
@@ -697,19 +771,19 @@ static void disp_frame(void)
    drive nearest to it while it was heard. */
 static uint8_t kerb_of(const wd_dev_t *e)
 {
-    const int n = wd_trail_count();
+    const int n = s_nt;
     if (n < 2) return 0;
     int lo = 0, hi = n - 1;
-    while (lo < hi) { const int mid = (lo + hi) / 2; if (wd_trail_at(mid)->ms < e->first_ms) lo = mid + 1; else hi = mid; }
+    while (lo < hi) { const int mid = (lo + hi) / 2; if (scene_pt(mid)->ms < e->first_ms) lo = mid + 1; else hi = mid; }
     int at = lo;
     float best = 1e30f;
     for (int i = lo ? lo - 1 : 0; i < n && i < lo + 32; i++) {
-        const wd_pt_t *p = wd_trail_at(i);
+        const wd_pt_t *p = scene_pt(i);
         const float d = (p->x - e->x) * (p->x - e->x) + (p->z - e->z) * (p->z - e->z);
         if (d < best) { best = d; at = i; }
         if (p->ms > e->last_ms) break;
     }
-    const wd_pt_t *a = wd_trail_at(at ? at - 1 : 0), *b = wd_trail_at(at + 1 < n ? at + 1 : n - 1);
+    const wd_pt_t *a = scene_pt(at ? at - 1 : 0), *b = scene_pt(at + 1 < n ? at + 1 : n - 1);
     return (uint8_t)lroundf(atan2f(b->x - a->x, -(b->z - a->z)) * (128 / 3.14159265f));
 }
 static void disp_step(int i, const wd_dev_t *e)
@@ -974,10 +1048,10 @@ static void signs_draw(void)
     if (s_show == SH_ATLAS) { s_nhits = 0; atlas_pins_draw(); return; }
     if (s_agg_on) { s_nhits = 0; return; }
     disp_frame();
-    const int n = wd_dev_count();
+    const int n = s_nd;
     int m = 0;
     for (int i = 0; i < n && i < MAX_SIGNS; i++) {
-        const wd_dev_t *e = wd_dev_at(i);
+        const wd_dev_t *e = scene_dev(i);
         if (!(e->flags & WD_F_PLACED) || (!shown(e) && i != s_sel)) continue;
         disp_step(i, e);
         float sx, sy, zc;                               /* its foot is worked out only for what is in view */
@@ -997,7 +1071,7 @@ static void signs_draw(void)
     memset(pt, 0, sizeof(s_ground.patch));
     const float cell = exp2f(ceilf(log2f(13 * c_dist / c_F)));
     for (int k = 0; k < m; k++) {
-        const wd_dev_t *e = wd_dev_at(s_order[k].i);
+        const wd_dev_t *e = scene_dev(s_order[k].i);
         const uint32_t key = ((uint32_t)(int32_t)floorf(e->x / cell) << 16 | ((uint32_t)(int32_t)floorf(e->z / cell) & 0xFFFF)) + 1;
         const int rank = e->rssi + ((e->tags & ALERT_TAGS) ? 300 : 0) + (s_order[k].i == s_sel ? 600 : 0);
         uint32_t h = (key * 2654435761u) >> 22;
@@ -1009,7 +1083,7 @@ static void signs_draw(void)
     const uint16_t black = rgb(0, 0, 0), steel = s_light ? rgb(70, 74, 82) : rgb(150, 156, 166);
     for (int k = 0; k < m; k++) {
         const int di = s_order[k].i;
-        const wd_dev_t *e = wd_dev_at(di);
+        const wd_dev_t *e = scene_dev(di);
         const float zc = s_order[k].d, scale = c_dist / zc;
         const bool sel = di == s_sel, target = (e->tags & ALERT_TAGS) != 0;
         const int sec = e->kind == WD_WIFI ? wd_sec_class(e->auth) : 0;
@@ -1070,13 +1144,19 @@ static void sighting(double lat, double lon, int rssi, void *ctx)
    its heading inside a white ring, outlined in black so it shows over any
    map, and a short line down to where it is on the ground. */
 static int s_car_x = -99, s_car_y = -99;      /* where it stands in the picture, or off it */
+static char s_car_edge;
 static void board_draw(const wd_stats_t *st)
 {
     s_car_x = s_car_y = -99;
-    if (!st->origin) return;
+    s_car_edge = 0;
+    if (!st->origin || (!st->fix_ms && !st->wifi_fix)) return;
     const float h = (st->heading >= 0 ? st->heading : c_yaw) * DEG;
     float gx, gy, hx, hy, ux, uy;
-    if (!project(b_x, 0, b_z, &gx, &gy, NULL)) return;
+    if (!project(b_x, 0, b_z, &gx, &gy, NULL)) { s_car_edge = 'v'; return; }
+    if (gx < 10 || gx >= s_pw - 10 || gy < 10 || gy >= s_ph - 10) {
+        s_car_edge = gx < 10 ? '<' : gx >= s_pw - 10 ? '>' : gy < 10 ? '^' : 'v';
+        return;
+    }
     /* the heading as seen on screen: project a point a little ahead */
     const float step = fmaxf(2, c_dist * 0.02f);
     if (!project(b_x + sinf(h) * step, 0, b_z - cosf(h) * step, &hx, &hy, NULL)) { hx = gx; hy = gy - 1; }
@@ -1095,6 +1175,7 @@ static void board_draw(const wd_stats_t *st)
         px((int)(ux + cosf(a) * (R + 1)), (int)(uy + sinf(a) * (R + 1)), black);
         px((int)(ux + cosf(a) * R), (int)(uy + sinf(a) * R), white);
     }
+    if (st->heading < 0) { box((int)ux, (int)uy, 3, white); return; }
     /* the arrow: tip ahead, two corners behind, filled */
     const float tx = ux + dx * 7, ty = uy + dy * 7;
     const float lx = ux - dx * 5 - dy * 5, ly = uy - dy * 5 + dx * 5;
@@ -1136,7 +1217,7 @@ static void follow(const wd_stats_t *st, uint32_t now)
     /* the board between fixes: on along its speed and heading, at most a
        second and a half past the last one (no further guessing than that) */
     float bx = st->x, bz = st->z;
-    if (st->fix_ms && now > st->fix_ms && st->speed > 1.0f && st->heading >= 0) {
+    if (st->running && st->fix_ms && now > st->fix_ms && st->speed > 1.0f && st->heading >= 0) {
         const float ahead = fminf(1.5f, (now - st->fix_ms) / 1000.0f) * st->speed;
         bx += sinf(st->heading * DEG) * ahead;
         bz -= cosf(st->heading * DEG) * ahead;
@@ -1204,13 +1285,18 @@ static void drag(uint32_t now)
 
 static bool buffers(int pw, int ph)
 {
-    if (s_img && pw == s_pw && ph == s_ph && s_tex) return true;
-    ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
-    V3_FREE(s_img); s_img = NULL;
-    s_img = V3_ALLOC((size_t)pw * ph * 2);
-    if (!s_tex) { s_tex = V3_ALLOC((size_t)TEX * TEX * 2); s_tex_have = false; s_tex_serial = 0; }
-    s_pw = pw; s_ph = ph; s_sig = 0;
-    return s_img && s_tex;
+    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if (pw != s_pw || ph != s_ph) {
+        ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
+        V3_FREE(s_img); s_img = NULL;
+        s_pw = pw; s_ph = ph; s_sig = 0; s_buffer_retry = now;
+    }
+    if ((!s_img || !s_tex) && (int32_t)(now - s_buffer_retry) >= 0) {
+        if (!s_img) s_img = V3_ALLOC((size_t)pw * ph * sizeof(*s_img));
+        if (s_img && !s_tex) s_tex = V3_ALLOC((size_t)TEX * TEX * sizeof(*s_tex));
+        s_buffer_retry = now + 2000;
+    }
+    return s_img != NULL;
 }
 
 void wd3d_leave(void)
@@ -1220,7 +1306,13 @@ void wd3d_leave(void)
     V3_FREE(s_tex); s_tex = NULL;
     rt_free();
     atlas_free();
-    s_tex_have = false; s_tex_serial = s_lab_serial = 0; s_nlab = 0; s_style_set = false;
+    V3_FREE(s_devs); s_devs = NULL; s_nd = s_dev_cap = s_need_devs = 0;
+    V3_FREE(s_trail); s_trail = NULL; s_nt = s_trail_cap = s_need_trail = 0;
+    s_drive = (wd_stats_t){0}; s_scene_ready = s_scene_short = false;
+    s_scene_retry = (uint32_t)(esp_timer_get_time() / 1000);
+    s_tex_have = s_tex_empty = false; s_tex_serial = s_lab_serial = 0; s_nlab = 0;
+    s_map_lo = 5; s_map_hi = 16;
+    s_pw = s_ph = 0;
     ls_carto_map_leave();
     c_init = false;
     d_on = false;
@@ -1232,23 +1324,32 @@ static void put(tui_surface *sf, tui_rect a, int x, int y, const char *s, uint8_
 }
 
 /* The selected network's card, top left over the view. */
-static void card(tui_surface *sf, tui_rect a, int sightings)
+static int card(tui_surface *sf, tui_rect a, int sightings)
 {
-    if (s_sel < 0 || s_sel >= wd_dev_count()) return;
-    const wd_dev_t *e = wd_dev_at(s_sel);
-    if (memcmp(e->addr, s_sel_addr, 6) || e->kind != s_sel_kind) { s_sel = -1; return; }
-    char l[4][56], lb[LS_BLE_NAMES_LEN];
+    if (s_sel < 0 || s_sel >= s_nd) return 0;
+    const wd_dev_t *e = scene_dev(s_sel);
+    if (memcmp(e->addr, s_sel_addr, 6) || e->kind != s_sel_kind) { s_sel = -1; return 0; }
+    char l[6][56], lb[LS_BLE_NAMES_LEN], at[24], distance[16];
     const char *own = WD_DEV_LABEL(e, lb, NULL);
     snprintf(l[0], sizeof(l[0]), " %.30s ", own ? own : e->kind == WD_WIFI ? "<hidden>" : "(no name)");
-    char at[24];
-    snprintf(l[1], sizeof(l[1]), " %s  %s ", wd_addr_text(at, sizeof(at), e->kind, e->addr), e->kind == WD_WIFI ? wd_auth_short(e->auth) : e->kind == WD_BLE ? "BT" : e->kind == WD_CELL ? "LTE" : "UAS");
-    snprintf(l[2], sizeof(l[2]), " best %d dBm  heard %lux%s ", e->rssi, (unsigned long)e->seen,
-             e->kind == WD_WIFI && e->channel ? "" : "");
-    if (sightings > 0) snprintf(l[3], sizeof(l[3]), " %d places in the log  (dots) ", sightings);
-    else snprintf(l[3], sizeof(l[3]), " %.5f, %.5f ", e->lat, e->lon);
+    if (s_drive.fix_ms || s_drive.wifi_fix)
+        ls_dist_text_units(distance, sizeof(distance), hypotf(e->x - b_x, e->z - b_z), wd_units_mph());
+    else snprintf(distance, sizeof(distance), "dist --");
+    const char *known = e->tags & WD_T_NEWHERE ? "NEW HERE" :
+                        (e->flags & WD_F_KNOWN) || (e->tags & WD_T_REGULAR) ? "KNOWN" : "HISTORY --";
+    snprintf(l[1], sizeof(l[1]), " %s  %d dBm  %s  %s ", wd_kind_short(e->kind), e->rssi, distance, known);
+    const char *address = wd_addr_text(at, sizeof(at), e->kind, e->addr);
+    if (e->kind == WD_WIFI && e->channel)
+        snprintf(l[2], sizeof(l[2]), " %s  %s ch %u ", address, wd_auth_short(e->auth), (unsigned)e->channel);
+    else snprintf(l[2], sizeof(l[2]), " %s  %s ", address, e->kind == WD_WIFI ? wd_auth_short(e->auth) : "");
+    snprintf(l[3], sizeof(l[3]), " Heard %lux  %s ", (unsigned long)e->seen, wd_tag_word(e->tags & ALERT_TAGS));
+    snprintf(l[4], sizeof(l[4]), " %.5f, %.5f ", e->lat, e->lon);
+    snprintf(l[5], sizeof(l[5]), " %d places in the log (dots) ", sightings);
     const uint8_t hue = e->kind == WD_WIFI ? TUI_GREEN : e->kind == WD_BLE ? TUI_MAGENTA : TUI_WHITE;
     put(sf, a, a.x, a.y + 1, l[0], TUI_ATTR(TUI_BLACK, hue | TUI_BRIGHT));
-    for (int i = 1; i < 4; i++) put(sf, a, a.x, a.y + 1 + i, l[i], TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    const int rows = sightings > 0 ? 6 : 5;
+    for (int i = 1; i < rows; i++) put(sf, a, a.x, a.y + 1 + i, l[i], TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    return rows;
 }
 
 /* What the view's cells hold already. A text goes where its whole box fits
@@ -1265,12 +1366,17 @@ static bool text_box(tui_rect a, int cc, int rr, int len)
 
 /* The map's names where they lie on the ground, near ones first, none on
    top of another; drawn as glass so the map shows round the letters. */
-static void names(tui_surface *sf, tui_rect a)
+static void names(tui_surface *sf, tui_rect a, int card_rows)
 {
     memset(s_used, 0, sizeof(s_used));
+    for (int c = 0; c < NCOL; c++) {
+        for (int y = 1; y <= card_rows && c < 40; y++) s_used[c][y] = 1;
+        if (a.h >= 2 && a.h - 2 < NROW) s_used[c][a.h - 2] = 1;
+        if (s_agg_on && c < (int)strlen(s_patch_text)) s_used[c][1] = 1;
+    }
     /* no text on a sign's plate, nor on the board */
     for (int i = -1; i < s_nhits; i++) {
-        const int x = i < 0 ? s_car_x : s_hits[i].tx, y = i < 0 ? s_car_y : s_hits[i].ty, rx = i < 0 ? 10 : 4, ry = i < 0 ? 9 : 3;
+        const int x = i < 0 ? s_car_x : s_hits[i].tx, y = i < 0 ? s_car_y : s_hits[i].ty, rx = i < 0 ? 10 : 7, ry = i < 0 ? 10 : 7;
         if (i >= 0 && y >= s_hits[i].by) continue;                      /* a stud */
         for (int c = (x - rx) / PX_X; c <= (x + rx) / PX_X; c++)
             for (int v = (y - ry) / PX_Y; v <= (y + ry) / PX_Y; v++)
@@ -1308,7 +1414,6 @@ static void names(tui_surface *sf, tui_rect a)
     }
     if (s_agg_on && s_patch_text[0]) {
         put(sf, a, a.x, a.y + 1, s_patch_text, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-        for (int k = 0; k < (int)strlen(s_patch_text) && k < NCOL; k++) s_used[k][1] = 1;
     }
     if (!s_tex_have) return;
     float tx0, tz0;
@@ -1335,6 +1440,39 @@ static void names(tui_surface *sf, tui_rect a)
             for (int k = 0; k < len; k++) ls_tui_put_glass(sf, a, col + k, row, (int16_t)(unsigned char)l->text[k], at);
             drawn++;
         }
+}
+
+static void map_hud(tui_surface *sf, tui_rect a)
+{
+    const char *message = NULL;
+    if (s_drive.origin && !s_tex_have) {
+        const char *status = ls_carto_map_status();
+        if (!s_tex || ls_carto_map_short()) message = " MAP MEMORY LOW ";
+        else if (s_tex_empty || !strcmp(status, "No map installed")) message = " NO MAP TILES ON CARD HERE ";
+        else if (ls_carto_map_failed()) message = " MAP UNAVAILABLE ";
+        else message = " LOADING MAP ";
+    }
+    if (s_scene_short && !message) message = " DRIVE VIEW MEMORY LOW ";
+    if (message) put(sf, a, a.x, a.y, message, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+    if (s_car_edge && (!message || a.w >= (int)strlen(message) + 7)) {
+        char you[] = " YOU ? ";
+        you[5] = s_car_edge;
+        put(sf, a, a.x + a.w - 7, a.y, you, TUI_ATTR(TUI_BLACK, TUI_WHITE | TUI_BRIGHT));
+    }
+    if (!s_drive.origin) return;
+    /* Measure the ground along the same screen row as the bar. */
+    const int row = a.h - 2;
+    const float ray_y = c_f.y + c_u.y * (c_cy - (row * PX_Y + PX_Y / 2)) / c_F;
+    if (ray_y >= -0.004f) return;
+    const float metres_per_cell = -c_pos.y * PX_X / (ray_y * c_F);
+    char dist[16], bar[32];
+    const double metres = ls_dist_round_units(14 * metres_per_cell, dist, sizeof(dist), wd_units_mph());
+    const int cells = (int)lround(metres / metres_per_cell);
+    if (cells < 2 || cells > 14) return;
+    bar[0] = '+';
+    memset(bar + 1, '-', (size_t)cells - 1);
+    snprintf(bar + cells, sizeof(bar) - (size_t)cells, "+ %s ", dist);
+    put(sf, a, a.x + a.w - (int)strlen(bar), a.y + row, bar, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
 }
 
 static void legend(tui_surface *sf, tui_rect a)
@@ -1365,10 +1503,9 @@ static void legend(tui_surface *sf, tui_rect a)
 /* The tapped atlas mark's card, top left over the view. */
 static void atlas_card(tui_surface *sf, tui_rect a)
 {
-    if (s_asel < 0) return;
+    if (s_asel < 0 || !wd_try_lock()) return;
     const wd_atlas_pin_t *pin;
     wd_atlas_pin_t p;
-    wd_lock();
     const int np = wd_atlas_pins(&pin, NULL);
     const bool ok = s_asel < np && !memcmp(pin[s_asel].addr, s_asel_addr, 6);
     if (ok) p = pin[s_asel];
@@ -1390,22 +1527,22 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
     if (a.w < 16 || a.h < 6) return false;
     s_view = a;
     if (!buffers(s_view.w * PX_X, s_view.h * PX_Y)) return false;
-    wd_lock();
-    if (s_show == SH_ATLAS) atlas_ready();      /* may give the session its place */
-    const wd_stats_t st = *wd_stats();
-    wd_unlock();
-    follow(&st, now);
+    if (s_show == SH_ATLAS && wd_try_lock()) { atlas_ready(); wd_unlock(); }
+    scene_capture((uint32_t)(esp_timer_get_time() / 1000));
+    const wd_stats_t *st = &s_drive;
+    follow(st, now);
     /* ATLAS framed once the camera is set up and the cells are in */
     if (s_fit_atlas && c_init && s_show == SH_ATLAS && s_nac) { s_fit_atlas = false; atlas_fit(); }
     drag(now);
     if (c_pitch > 89.5f) c_pitch = 89.5f;      /* straight down, as near as the maths allows */
     basis();
-    const bool ready = ground_request(&st);
+    ground_request(st);
     /* a still view is not redrawn */
     uint32_t sig = sq(c_tx * 7) ^ sq(c_tz * 13) << 3 ^ sq(c_yaw * 101) << 7 ^ sq(c_pitch * 3) << 11 ^
-                   sq(c_dist) << 13 ^ s_tex_serial * 2654435761u ^ (uint32_t)wd_dev_count() << 17 ^
-                   (uint32_t)wd_trail_count() * 40503u ^ (uint32_t)(s_sel + 2) << 21 ^ (uint32_t)s_show << 27 ^ sq(b_x * 4) ^ sq(b_z * 4) << 5 ^
-                   (uint32_t)s_nap * 2246822519u ^ (uint32_t)s_nac << 9 ^ (uint32_t)(s_asel + 2) * 2654435769u;
+                   sq(c_dist) << 13 ^ s_tex_serial * 2654435761u ^ (uint32_t)s_nd << 17 ^
+                   (uint32_t)s_nt * 40503u ^ (uint32_t)(s_sel + 2) << 21 ^ (uint32_t)s_show << 27 ^ sq(b_x * 4) ^ sq(b_z * 4) << 5 ^
+                   (uint32_t)s_nap * 2246822519u ^ (uint32_t)s_nac << 9 ^ (uint32_t)(s_asel + 2) * 2654435769u ^
+                   s_scene_serial * 3266489917u;
     static int sightings;
     /* where a slow frame's time went, in 'carto trace' (only slow ones) */
     const int64_t t0 = esp_timer_get_time();
@@ -1414,38 +1551,34 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
         s_sig = sig;
         ground_draw();
         t_ground = esp_timer_get_time();
-        wd_lock();
-        rate_bins(&st);
+        rate_bins(st);
         if (s_show == SH_ATLAS) atlas_cells_draw();    /* on the ground, under the drive */
         t_bins = esp_timer_get_time();
         s_agg_on = c_dist > 1400 && s_show != SH_ATLAS;
         if (s_agg_on) patches_draw();                  /* under the drive too */
-        route_draw(&st);
+        route_draw(st);
         t_route = esp_timer_get_time();
         signs_draw();
         sightings = s_sel >= 0 && wd_replay_on() ? wd_replay_sightings(s_sel_addr, s_sel_kind, sighting, NULL) : 0;
-        board_draw(&st);
-        wd_unlock();
+        board_draw(st);
         t_marks = esp_timer_get_time();
         s_img_serial++;
     }
     for (int y = 0; y < s_view.h; y++)
         for (int x = 0; x < s_view.w; x++) tui_put_char(sf, s_view, s_view.x + x, s_view.y + y, LS_TUI_IMAGE_CELL, 0);
     ls_tui_image(s_view, s_img, s_pw, s_ph, s_img_serial);
-    names(sf, s_view);
-    if (st.origin && !s_tex_have && !strncmp(ls_carto_map_status(), "opening", 7))
-        ls_map_loading(sf, tui_rect_make(s_view.x, s_view.y, s_view.w, s_view.h / 2), ready);
-    else if (st.origin && !s_tex_have && !strncmp(ls_carto_map_status(), "Making room", 11))
-        tui_put_str(sf, s_view, s_view.x + 1, s_view.y + 1, " MAKING ROOM FOR THE MAP ", TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
-    if (s_show == SH_ATLAS) atlas_card(sf, s_view);
-    else card(sf, s_view, sightings);
+    int card_rows = 0;
+    if (s_show == SH_ATLAS) { atlas_card(sf, s_view); card_rows = s_asel >= 0 ? 4 : 0; }
+    else card_rows = card(sf, s_view, sightings);
+    names(sf, s_view, card_rows);
+    map_hud(sf, s_view);
     legend(sf, s_view);
     const int64_t t_end = esp_timer_get_time();
     st_us = (unsigned)(t_end - t0);
     if (t_end - t0 > 30000 && t_ground) {
         ls_map_trace("3d ground|bins", (int32_t)((t_ground - t0) / 1000), (int32_t)((t_bins - t_ground) / 1000));
         ls_map_trace("3d route|marks", (int32_t)((t_route - t_bins) / 1000), (int32_t)((t_marks - t_route) / 1000));
-        ls_map_trace("3d text|trail", (int32_t)((t_end - t_marks) / 1000), wd_trail_count());
+        ls_map_trace("3d text|trail", (int32_t)((t_end - t_marks) / 1000), s_nt);
     }
     return true;
 }
@@ -1470,24 +1603,22 @@ static void fit_all(void)
     f_lx = f_lz = 1e30f; f_hx = f_hz = -1e30f;
     if (wd_replay_on()) wd_replay_track(fit_point, NULL);
     float lx = f_lx, hx = f_hx, lz = f_lz, hz = f_hz;
-    wd_lock();
-    for (int i = 0; i < wd_trail_count(); i++) {
-        const wd_pt_t *p = wd_trail_at(i);
+    for (int i = 0; i < s_nt; i++) {
+        const wd_pt_t *p = scene_pt(i);
         lx = fminf(lx, p->x); hx = fmaxf(hx, p->x); lz = fminf(lz, p->z); hz = fmaxf(hz, p->z);
     }
     const bool road = lx <= hx;
     const float l0 = lx - 1609, h0 = hx + 1609, l1 = lz - 1609, h1 = hz + 1609;
-    for (int i = 0; i < wd_dev_count(); i++) {
-        const wd_dev_t *e = wd_dev_at(i);
+    for (int i = 0; i < s_nd; i++) {
+        const wd_dev_t *e = scene_dev(i);
         if (!(e->flags & WD_F_PLACED) || (road && (e->x < l0 || e->x > h0 || e->z < l1 || e->z > h1))) continue;
         lx = fminf(lx, e->x); hx = fmaxf(hx, e->x); lz = fminf(lz, e->z); hz = fmaxf(hz, e->z);
     }
-    wd_unlock();
     if (lx > hx) return;
     /* The whole of it inside what one can see at a 62 degree slant: under the
        four rows an alert's card takes at the top, over the legend's row. The
        near edge is the wide one, the far edge the low one. */
-    const float sp = 0.883f, cp = 0.469f, F = s_pw * 0.95f, L = (hz - lz) * 0.54f, W = (hx - lx) * 0.54f;
+    const float sp = 0.883f, cp = 0.469f, F = focal_length(), L = (hz - lz) * 0.54f, W = (hx - lx) * 0.54f;
     const float above = fmaxf(16, s_ph * 0.56f - 4.5f * PX_Y), below = fmaxf(16, s_ph * 0.44f - 1.5f * PX_Y);
     const float span = fmaxf(fmaxf(L * (sp * F / below + cp), L * (sp * F / above - cp)), fmaxf(W * F / (s_pw * 0.48f) + L * cp, 250));
     c_follow = false; g_pan = true;
@@ -1508,7 +1639,7 @@ void wd3d_act(int k)
     case WD3D_TILT: g_pitch = g_pitch < 30 ? 48 : g_pitch < 60 ? 70 : g_pitch < 89 ? 89.5f : 25; break;
     case WD3D_UP: g_pitch = fminf(89.5f, g_pitch + 12); break;          /* toward straight down */
     case WD3D_DOWN: g_pitch = fmaxf(12, g_pitch - 12); break;           /* toward the horizon */
-    case WD3D_LIGHT: s_light = !s_light; s_style_set = false; break;    /* the map comes back in the other palette */
+    case WD3D_LIGHT: s_light = !s_light; break;    /* the map comes back in the other palette */
     case WD3D_CHASE: g_pitch = 16; g_dist = 110; c_follow = true; s_yaw_off = 0; break;   /* low and close, behind the board */
     case WD3D_IN: g_dist = fmaxf(60, g_dist * 0.7f); break;
     case WD3D_OUT: g_dist = fminf(MAX_DIST, g_dist * 1.43f); break;
@@ -1555,9 +1686,8 @@ bool wd3d_tap(int col, int row, tui_rect a, uint32_t now)
             if (d < pd) { pd = d; pick = s_ahits[i].pin; }
         }
         s_asel = -1;
-        if (pick >= 0) {
+        if (pick >= 0 && wd_try_lock()) {
             const wd_atlas_pin_t *pin;
-            wd_lock();
             const int np = wd_atlas_pins(&pin, NULL);
             if (pick < np) { memcpy(s_asel_addr, pin[pick].addr, 6); s_asel = pick; }
             wd_unlock();
@@ -1589,7 +1719,7 @@ bool wd3d_tap(int col, int row, tui_rect a, uint32_t now)
        tilted the camera (owner 11-27) */
     if (best < 0) { if (s_sel >= 0) sel_none(); return true; }
     s_sel = best;
-    const wd_dev_t *e = wd_dev_at(best);
+    const wd_dev_t *e = scene_dev(best);
     memcpy(s_sel_addr, e->addr, 6);
     s_sel_kind = e->kind;
     s_sig = 0;

@@ -15,6 +15,9 @@ esp_err_t lr_wf_start(uint32_t hz);
  * Consumer registration is immutable until stop returns. */
 typedef void (*lr_wf_consumer_t)(void *, const uint8_t *, size_t, bool spare);
 esp_err_t lr_wf_start_consumer(uint32_t hz, lr_wf_consumer_t consume, void *ctx);
+/* Signed IQ8, 250000 pairs/s, widest matched filter (192 kHz).
+ * The ordinary 125k taps still see the down-converted channel. */
+esp_err_t lr_wf_start_broadcast(uint32_t hz, lr_wf_consumer_t consume);
 typedef struct { uint32_t lost_pairs, gaps; bool done; esp_err_t error; } lr_wf_stats;
 void lr_wf_get_stats(lr_wf_stats *out);
 void lr_wf_stop_stats(lr_wf_stats *out);

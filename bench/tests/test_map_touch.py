@@ -9,7 +9,7 @@ out.mkdir(parents=True,exist_ok=True)
 def run(name,wide,script='',received=False,extra=(),**more):
     tag=name+('-landscape' if wide else '-portrait')
     with tempfile.TemporaryDirectory(prefix='map-touch-') as tmp:
-        env=dict(os.environ,TEMP=tmp,TMP=tmp)
+        env=dict(os.environ,TEMP=tmp,TMP=tmp,LSSIM_MAP_CLASSIC='1')
         env.pop('LSSIM_MAP_RECEIVED',None)
         if received: env['LSSIM_MAP_RECEIVED']='1'
         args=[str(exe),'map','--tft','-f','8','-d','-o',str(out/(tag+'.bmp'))]
@@ -61,16 +61,18 @@ for wide in (False,True):
     menu=tap(browse,'OPTIONS')
     options=run('options',wide,menu)
     select_script=menu
-    for page in range(2,5):                     # sideways it is further on
+    for page in range(2,12):                    # sideways it is further on
         if 'Markers' in options: break
-        select_script+=','+tap(options,'PAGE DN')
+        select_script+=',@pgdn'
         options=run('options-%d'%page,wide,select_script)
     select_script+=','+tap(options,'Markers')
     markers=run('markers',wide,select_script)
     select_script+=','+tap(markers,'MARK 1')
     item=run('marker-item',wide,select_script)
     assert all(x in item for x in ('Go to it','Rename'))
-    if not wide: assert all(x in item for x in ('DELETE','MOVE HERE','SEND over MeshCore'))
+    assert all(x in item for x in ('DELETE','MOVE HERE')),item
+    send_page=run('marker-item-send',wide,select_script+',@pgdn') if 'SEND over' not in item else item
+    assert re.search(r'\|\s*SEND over\s*\|',send_page,re.I),send_page
     select_script+=','+tap(item,'Go to it')
     selection=run('select',wide,select_script)
     assert 'RENAME' in selection
@@ -85,18 +87,18 @@ for wide in (False,True):
     deleted=run('deleted',wide,delete+','+tap(confirm,'SURE?'))
     assert 'FOLLOW' in deleted and 'SURE?' not in deleted
     send=run('send-picker',wide,mark+','+tap(selected,'SEND'))
-    assert 'SEND TO' in send and 'TRANSMIT disarmed' in send
+    assert all(word in send for word in ('NORTH','DM','TRANSMIT disarmed'))
     send_script=mark+','+tap(selected,'SEND')
     refused=run('send-refused',wide,send_script+','+tap(send,'NORTH'))
-    assert 'SEND TO' in refused and 'TRANSMIT disarmed' in refused
-    channels=run('send-channels',wide,send_script+','+tap(send,'PAGE DN')) if wide else send
+    assert all(word in refused for word in ('NORTH','DM','TRANSMIT disarmed'))
+    channels=run('send-channels',wide,send_script+',@pgdn') if 'CHANNEL' not in send else send
     assert 'CHANNEL' in channels
     draw_script=menu; options=run('options',wide,menu)
-    for page in range(2,5):
-        if 'Draw a line' in options: break
-        draw_script+=','+tap(options,'PAGE DN')
+    for page in range(2,12):
+        if 'Draw line' in options: break
+        draw_script+=',@pgdn'
         options=run('options-%d'%page,wide,draw_script)
-    draw_script+=','+tap(options,'Draw a line')
+    draw_script+=','+tap(options,'Draw line')
     draw=run('draw-empty',wide,draw_script)
     draw_script+=','+tap(draw,'ADD')
     draw=run('draw-mode',wide,draw_script)

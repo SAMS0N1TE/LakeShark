@@ -847,6 +847,36 @@ LS_CASE(rssi_calibration_goes_out_at_init_and_follows_the_lf_band)
     ls_lora_stop();
 }
 
+static bool unexpected_fft(void *ctx, const uint8_t *bins, uint32_t us)
+{
+    (void)ctx; (void)bins; (void)us;
+    LS_CHECK_MSG(false, "received a frame from an unverified program");
+    return false;
+}
+
+LS_CASE(chip_crc_failure_resets_once_before_retry_and_restores_receive)
+{
+    lr_up();
+    LS_EQ_INT(ls_lora_start(), ESP_OK);
+    ls_lora_cfg_t cfg;
+    ls_lora_cfg_default(&cfg);
+    LS_EQ_INT(ls_lora_configure(&cfg), ESP_OK);
+    LS_EQ_INT(ls_lora_receive(), ESP_OK);
+    fk.model_reset = true;
+    fk.corrupt_pram = true;
+    lr20xx_chip_result_t result;
+    const lr20xx_chip_spec_cfg_t fft = { .hz = 915000000, .bw_hz = 62500, .nseg = 2 };
+    LS_EQ_INT(lr20xx_chip_spectrum(&fft, unexpected_fft, NULL, &result), ESP_ERR_INVALID_CRC);
+    LS_EQ_INT(fk.pram_attempts, 2);
+    LS_EQ_INT(fk.pram_repairs, 2);
+    LS_EQ_INT(fk.pram_activations, 0);
+    LS_EQ_INT(fk.pram_last_reset, fk.pram_first_reset + 1);
+    LS_EQ_INT(result.recovery_error, ESP_OK);
+    LS_EQ_INT(result.frames, 0);
+    LS_CHECK(ls_lora_is_receiving());
+    LS_EQ_UINT(fk.mode, LR20XX_MODE_RX);
+}
+
 LS_CASE(mesh_startup_on_an_lr2021_configures_and_listens)
 {
     /* The sequence ls_mesh_start follows: default config, configure, and on

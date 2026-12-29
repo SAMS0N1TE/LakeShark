@@ -129,7 +129,6 @@ extern "C" void ls_cell_publish(void);
 extern "C" void ls_freqs_register(void);
 extern "C" void ls_freqs_tick(void);
 /* MUSIC: a close that had to wait keeps the speaker until it is retried. */
-extern "C" void ls_music_service(int64_t now_us);
 extern "C" void ls_freqs_console_register(void);
 /* LSX, the LakeShark link: home base and field unit sync (ls_lsx_svc.h). */
 extern "C" void ls_lsx_console_register(void);
@@ -150,6 +149,11 @@ extern "C" bool cell_report_transport_send(const char *peer,const char *text)
 extern "C" int cell_report_transport_state(const char *peer,const char *text)
 {return ls_mesh_dm_state(peer,text);}
 #include "tui/ls_tui_touch.h"
+#include "tui/ls_back_path.h"
+#include "tui/ls_touch_mailbox.h"
+#include <limits.h>
+#include <algorithm>
+#include "tui/ls_pull.h"
 #include "tui/ls_keyboard.h"
 #include "tui/ls_numpad.h"
 #include "tui/ls_tui_png.h"
@@ -217,6 +221,7 @@ extern "C" {
 }
 #include <dirent.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include "esp_rom_crc.h"
 #include <unistd.h>
 #include <cerrno>
@@ -233,7 +238,32 @@ extern "C" {
 static EXT_RAM_BSS_ATTR ls_ui_perf_t s_perf;
 static EXT_RAM_BSS_ATTR ls_ui_perf_snapshot_t s_perf_snapshot;
 static EXT_RAM_BSS_ATTR char s_perf_screen[64];
-static unsigned s_perf_request; /* 0 idle, 1 snapshot, 2 reset + snapshot */
+static unsigned s_perf_request; /* 0 idle, 1 snapshot, 2 reset, 3 live, 4 fast */
+static bool s_tray_fast = true;
+static bool s_tray_fast_snapshot;
+struct TrayPerf {
+    ls_ui_perf_ring_t frame;
+    ls_tui_tray_cost_t cost;
+    uint32_t count, max_us, app_us, resume_max_us;
+    int screen;
+    bool was_frozen;
+};
+static EXT_RAM_BSS_ATTR TrayPerf s_tray_perf, s_tray_snapshot;
+
+static void tui_tray_frame(const ls_tui_tray_cost_t &cost, uint32_t total, uint32_t draw)
+{
+    if (s_tray_perf.was_frozen && !cost.frozen && total > s_tray_perf.resume_max_us)
+        s_tray_perf.resume_max_us = total;
+    s_tray_perf.was_frozen = cost.frozen;
+    if (!cost.moving || !cost.present_us) return;
+    ls_ui_perf_sample(&s_tray_perf.frame, total);
+    if (++s_tray_perf.count == 1 || total > s_tray_perf.max_us) {
+        s_tray_perf.max_us = total;
+        s_tray_perf.app_us = draw > cost.tray_us ? draw - cost.tray_us : 0;
+        s_tray_perf.cost = cost;
+        s_tray_perf.screen = ls_tui_screen_current();
+    }
+}
 
 /* Frames that took longer than a tenth of a second, with the phase that held
  * them and the screen they were on. Each frame is timed whole, keys and taps
@@ -323,7 +353,18 @@ static void tui_perf_service()
     s_slow_snap_count = s_slow_count;
     memcpy(s_slow_snap, s_slow, sizeof(s_slow));
     s_open_snap = s_open;
-    if (request == 2) { ls_ui_perf_reset(&s_perf); s_slow_count = 0; }
+    s_tray_snapshot = s_tray_perf;
+    if (request >= 3) {
+        s_tray_fast = request == 4;
+        ls_tui_tray_fast(s_tray_fast);
+        s_tray_perf = s_tray_snapshot = {};
+    }
+    s_tray_fast_snapshot = s_tray_fast;
+    if (request == 2) {
+        ls_ui_perf_reset(&s_perf);
+        s_slow_count = 0;
+        s_tray_perf = {};
+    }
     const char *name = ls_tui_screen_name(ls_tui_screen_current());
     snprintf(s_perf_screen, sizeof(s_perf_screen), "%s", name ? name : "none");
     for (char *c = s_perf_screen; *c; ++c)
@@ -352,8 +393,11 @@ static RTC_NOINIT_ATTR StackType_t
     s_touch_stack[TOUCH_TASK_STACK_BYTES / sizeof(StackType_t)]
     __attribute__((aligned(16)));
 static StaticTask_t s_touch_tcb;
-struct TouchSample { uint16_t x,y; bool pressed; int64_t received; bool probe; };
+struct TouchSample { uint16_t x,y; bool pressed; int64_t received; bool probe; ls_touch_motion_t motion; };
 static TouchSample s_touch={};
+static bool s_touch_reserved;
+static unsigned s_last_back_px;
+static uint32_t s_last_back_dispatch_us;
 static portMUX_TYPE s_touch_lock=portMUX_INITIALIZER_UNLOCKED;
 static TouchSample touch_snapshot()
 {
@@ -370,8 +414,113 @@ static TouchSample touch_snapshot()
    merged into one. The sampler runs every 10 ms and queues each edge, and
    the TUI replays them in order. */
 #define TOUCH_EDGES 16
-static TouchSample s_edge[TOUCH_EDGES];
-static unsigned s_edge_head, s_edge_tail;
+static ls_touch_mailbox_t<TouchSample, TOUCH_EDGES> s_touch_events;
+static struct {
+    const ls_app_t *app;
+    int screen, turn, w, h;
+    bool enabled;
+    unsigned generation;
+    unsigned cue;
+} s_back_input;
+
+/* The small side cue uses the scan buffer only during a pixel transfer.
+   The screen builds the app's frame without this lock, so a long app draw
+   cannot keep the sampler from presenting the cue. */
+static StaticSemaphore_t s_cue_lock_mem;
+static SemaphoreHandle_t s_cue_lock;
+static struct {
+    ls_panel_fb_t fb;
+    unsigned shown;
+} s_back_cue;
+static EXT_RAM_BSS_ATTR uint16_t s_back_saved[LS_BACK_SWELL_SAVE][LS_BACK_SWELL_DEPTH];
+
+struct BackSwell {
+    ls_back_swell_t shape;
+    uint16_t ink[3];
+};
+
+static BackSwell touch_back_swell(unsigned cue)
+{
+    const auto shape = ls_back_swell(cue);
+    return {shape, {
+        ls_tui_ink565(TUI_BLACK),
+        ls_tui_ink565(ls_slide_bar_colour(TUI_YELLOW, shape.lit, false)),
+        ls_tui_ink565(ls_slide_bar_colour(TUI_YELLOW, shape.lit, true)),
+    }};
+}
+
+static void touch_back_pixels(const ls_panel_fb_t &fb, const BackSwell &self,
+                              const BackSwell &other, bool paint, int &low, int &high)
+{
+    const auto shape = self.shape;
+    if (!shape.depth) return;
+    const int along = shape.turn ? fb.width : fb.height;
+    const int max_depth = shape.turn ? fb.height : fb.width;
+    const int span = shape.half + LS_BACK_SWELL_PITCH / 2;
+    const int first = std::max(0, shape.centre - span);
+    const int last = std::min(along, shape.centre + span + 1);
+    const int dy = shape.turn == 1 ? -1 : shape.turn == 2 ? 1 : 0;
+    const int stride = dy ? dy * fb.width : 1;
+    for (int at = first; at < last; at++) {
+        const auto lane = ls_back_swell_lane(shape, at);
+        const auto peer = shape.turn == other.shape.turn ?
+            ls_back_swell_lane(other.shape, at) : ls_back_lane_t{};
+        const int depth = std::min(lane.depth, max_depth);
+        const int shared = std::min(depth, peer.depth);
+        const int begin = paint ? 0 : shared;
+        int x, y;
+        ls_back_native(shape.turn, fb.width, fb.height, begin, at, &x, &y);
+        if (begin == depth) continue;
+        auto *pixel = fb.pixels + y * fb.width + x;
+        auto *saved = s_back_saved[at % LS_BACK_SWELL_SAVE];
+        for (int in = begin; in < depth; in++, y += dy) {
+            const uint16_t ink = self.ink[ls_back_swell_ink(lane, in)];
+            uint16_t value = ink;
+            if (paint) {
+                if (in >= shared || *pixel != other.ink[ls_back_swell_ink(peer, in)])
+                    saved[in] = *pixel;
+            } else {
+                value = *pixel == ink ? saved[in] : *pixel;
+            }
+            if (*pixel != value) {
+                *pixel = value;
+                if (y < low) low = y;
+                if (y + 1 > high) high = y + 1;
+            }
+            if (in + 1 < depth) pixel += stride;
+        }
+    }
+}
+
+static void touch_back_paint(unsigned cue, bool refresh = false)
+{
+    const unsigned shown = __atomic_load_n(&s_back_cue.shown, __ATOMIC_RELAXED);
+    if (shown == cue && !refresh) return;
+    ls_panel_fb_t fb;
+    if (!ls_panel_fb(&fb)) return;
+    const bool same = fb.pixels == s_back_cue.fb.pixels &&
+                      fb.width == s_back_cue.fb.width && fb.height == s_back_cue.fb.height;
+    const auto old = touch_back_swell(same ? shown : 0);
+    const auto next = touch_back_swell(cue);
+    int low = INT_MAX, high = 0;
+    /* Restore only the pixels leaving the swell. Overlap keeps its saved
+       background and receives at most one write before the row present. */
+    if (shown != cue) touch_back_pixels(fb, old, next, false, low, high);
+    touch_back_pixels(fb, next, old, true, low, high);
+    s_back_cue.fb = fb;
+    __atomic_store_n(&s_back_cue.shown, cue, __ATOMIC_RELAXED);
+    if (low < high) ls_panel_fb_present_rows(low, high);
+}
+
+static int tui_present_with_back()
+{
+    if (!s_cue_lock) return ls_tui_present();
+    xSemaphoreTake(s_cue_lock, portMAX_DELAY);
+    const int drawn = ls_tui_present();
+    touch_back_paint(__atomic_load_n(&s_back_input.cue, __ATOMIC_ACQUIRE), true);
+    xSemaphoreGive(s_cue_lock);
+    return drawn;
+}
 /* Given with each injected key or tap, and each touch edge, so the UI loop
    takes it now rather than at the end of its 40 ms sleep; not the task
    notification, which starts sessions. */
@@ -516,6 +665,10 @@ static void touch_task(void *)
     touch_line_start();
     TouchSample sample={};
     bool was=false;
+    ls_back_path_t back_path = {};
+    TouchSample back_start = {};
+    unsigned back_generation = 0;
+    bool back_discard = false;
     uint16_t last_x=0,last_y=0;
     int64_t last_ok=0;
     unsigned missed=0;                            /* failed reads in a row */
@@ -581,30 +734,89 @@ static void touch_task(void *)
         else sample.pressed=touch_hold(was,++missed,now-last_ok);
 #if LS_HAS_SLIDES
 #if defined(LS_SWIPE_TRIAL)
-        if (!slide_stroke_next(&sample, now))
+        const bool simulated = slide_stroke_next(&sample, now) || slide_fake_next(&sample);
+#else
+        const bool simulated = slide_fake_next(&sample);
 #endif
-        (void)slide_fake_next(&sample);
+        if (simulated) { ok=true; missed=0; }
 #endif
         sample.received=now;
         sample.probe=false;
         if(sample.pressed){last_x=sample.x;last_y=sample.y;}
         else {sample.x=last_x;sample.y=last_y;}
-        bool queued=false;
-        portENTER_CRITICAL(&s_touch_lock);
-        const bool moved = sample.pressed && was &&
-                           (sample.x != s_touch.x || sample.y != s_touch.y);
-        s_touch=sample;
-        if(sample.pressed!=was && s_edge_head-s_edge_tail<TOUCH_EDGES) {
-            s_edge[s_edge_head++%TOUCH_EDGES]=sample;
-            queued=true;
+        static ls_touch_path_t path;
+        if (was || sample.pressed) {
+            ls_touch_track(&path,!was,sample.x,sample.y,now);
+            if (!ok && missed && !sample.pressed && was) path.motion.cancelled=true;
+            sample.motion=path.motion;
         }
+        const bool dark = display_ctl_off() || display_ctl_dimmed();
+#if LS_HAS_SLIDES
+        const bool slide_owns = s_lead;
+#else
+        const bool slide_owns = false;
+#endif
+        const bool invalid = sample.motion.cancelled ||
+            (was && !sample.pressed && ls_touch_cancel_take()) ||
+            ls_tui_touch_fingers() > 1;
+        if (invalid) {
+            path.motion.cancelled = true;
+            sample.motion.cancelled = true;
+        }
+
+        bool queued = false;
+        portENTER_CRITICAL(&s_touch_lock);
+        const bool first = sample.pressed && !was;
+        if (first) {
+            back_start = sample;
+            back_generation = s_back_input.generation;
+            back_discard = false;
+        }
+        int x = sample.x, y = sample.y;
+        ls_back_upright(s_back_input.turn, s_back_input.w, s_back_input.h, &x, &y);
+        /* The top and bottom corners stay with the pull-down and tray. */
+        const bool eligible = s_back_input.enabled && !dark && !slide_owns &&
+            s_back_input.generation == back_generation &&
+            (!first || (y >= LS_BACK_EDGE && y < s_back_input.h - LS_BACK_EDGE));
+        const ls_back_result_t result = ls_back_path_sample(&back_path, first, sample.pressed,
+            eligible, invalid, x, y, now);
+        if (result == LS_BACK_ACCEPT) {
+            /* Presses waiting for a previous view must never hit its successor. */
+            s_last_back_px = (unsigned)back_path.x;
+            s_touch_events.recognize(now, back_generation);
+            queued = true;
+        } else if (result == LS_BACK_CANCEL) {
+            back_discard = true;
+        } else if (result == LS_BACK_GIVE) {
+            queued = s_touch_events.push(back_start);
+            if (!sample.pressed) queued = s_touch_events.push(sample) || queued;
+        } else if (result == LS_BACK_PASS && !back_discard && sample.pressed != was) {
+            queued = s_touch_events.push(sample);
+        }
+        const bool hidden = result == LS_BACK_HOLD || back_discard;
+        const bool moved = sample.pressed && !hidden && was &&
+                           (sample.x != s_touch.x || sample.y != s_touch.y);
+        s_touch = sample;
+        s_touch_reserved = hidden;
+        unsigned cue = 0;
+        if (s_touch_events.back.at || (result == LS_BACK_HOLD && back_path.forward))
+            cue = ls_back_cue(y, s_back_input.turn, back_path.drag,
+                              s_touch_events.back.at || back_path.far);
+        if (s_touch_events.back.at && result != LS_BACK_ACCEPT)
+            cue = __atomic_load_n(&s_back_input.cue, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_back_input.cue, cue, __ATOMIC_RELEASE);
         portEXIT_CRITICAL(&s_touch_lock);
+        if (!slide_owns && s_cue_lock && (cue || __atomic_load_n(&s_back_cue.shown, __ATOMIC_RELAXED)) &&
+            xSemaphoreTake(s_cue_lock, 0) == pdTRUE) {
+            touch_back_paint(__atomic_load_n(&s_back_input.cue, __ATOMIC_ACQUIRE));
+            xSemaphoreGive(s_cue_lock);
+        }
 #if LS_HAS_SLIDES
         const bool led=s_lead;
         if(led) slide_lead(sample);
-        if ((queued || (led ? !s_lead : moved)) && s_tui_wake) xSemaphoreGive(s_tui_wake);
+        if ((queued || (led ? !s_lead : moved || (first && hidden))) && s_tui_wake) xSemaphoreGive(s_tui_wake);
 #else
-        if ((queued || moved) && s_tui_wake) xSemaphoreGive(s_tui_wake);
+        if ((queued || moved || (first && hidden)) && s_tui_wake) xSemaphoreGive(s_tui_wake);
 #endif
         was=sample.pressed;
         touch_wait();
@@ -621,7 +833,7 @@ static bool touch_edge_pending()
     if (s_replay_at < s_replay_n) return true;
 #endif
     portENTER_CRITICAL(&s_touch_lock);
-    const bool any=s_edge_head!=s_edge_tail;
+    const bool any=s_touch_events.back.at || !s_touch_events.empty();
     portEXIT_CRITICAL(&s_touch_lock);
     return any;
 }
@@ -632,18 +844,20 @@ static bool tui_touch_source(int *x, int *y, bool *pressed)
     TouchSample sample;
     bool edge;
     portENTER_CRITICAL(&s_touch_lock);
-    edge = s_edge_head != s_edge_tail;
+    edge = !s_touch_events.empty();
 #if LS_HAS_SLIDES
     if (s_replay_at < s_replay_n) { sample = s_replay[s_replay_at++]; edge = true; }
     else
 #endif
-    if (edge) sample = s_edge[s_edge_tail++ % TOUCH_EDGES];
-    else sample = s_touch;
+    if (edge) { sample = s_touch_events.front(); s_touch_events.pop(); }
+    else { sample = s_touch; if (s_touch_reserved) sample.pressed = false; }
+    const bool edge_held = s_touch_reserved && s_touch.pressed;
     /* A probe from `touch probe`: taken here like a real tap, then answered
        when this frame ends; it changes nothing on the screen. */
     if (edge && sample.probe) {
         if (!s_probe_taken_from) s_probe_taken_from = sample.received;
         sample = s_touch;
+        if (s_touch_reserved) sample.pressed = false;
         edge = false;
     }
     portEXIT_CRITICAL(&s_touch_lock);
@@ -652,19 +866,85 @@ static bool tui_touch_source(int *x, int *y, bool *pressed)
                  (sample.x != previous.x || sample.y != previous.y)))
         ls_ui_perf_input(&s_perf, sample.received);
     previous = sample;
+    ls_tui_touch_motion(sample.motion);
     *x = sample.x; *y = sample.y;
     /* A finger on the glass is the auto-dim clock's input. On a dark or a
        dimmed screen it only lights it: the press is held back until the
        finger lifts, so a blind tap cannot change whatever was under it. */
     static bool s_wake_press;
     if (sample.pressed && (display_ctl_off() || display_ctl_dimmed())) s_wake_press = true;
-    if (sample.pressed) display_ctl_activity();
+    if (sample.pressed || edge_held) display_ctl_activity();
     if (s_wake_press) {
         if (!sample.pressed) s_wake_press = false;
         *pressed = false;
         return true;
     }
     *pressed = sample.pressed;
+    return true;
+}
+
+/* Publish UI ownership at the frame boundary. The sampler only reads this
+   snapshot, including its orientation, and never calls an app or the router. */
+static void touch_back_publish(bool running)
+{
+    const int screen = ls_tui_screen_current();
+    const ls_app_t *app = ls_app_current();
+    int w = 0, h = 0, turn = 0;
+#if LS_HAS_SLIDES
+    turn = ls_tui_turned(&w, &h);
+    const bool enabled = running && ls_tui_screen_direct_back();
+#else
+    ls_panel_fb_t fb;
+    turn = PICTURE_ROTATION == 1 ? 1 : PICTURE_ROTATION == 3 ? 2 : 0;
+    if (ls_panel_fb(&fb)) {
+        w = turn ? fb.height : fb.width;
+        h = turn ? fb.width : fb.height;
+    }
+    const bool enabled = running && ls_tui_screen_direct_back();
+#endif
+    portENTER_CRITICAL(&s_touch_lock);
+    if (!running) {
+        (void)s_touch_events.take_back();
+        __atomic_store_n(&s_back_input.cue, 0u, __ATOMIC_RELEASE);
+    }
+    if (app != s_back_input.app || screen != s_back_input.screen || turn != s_back_input.turn ||
+        w != s_back_input.w || h != s_back_input.h || enabled != s_back_input.enabled) {
+        s_back_input.generation++;
+        s_back_input.app = app;
+        s_back_input.screen = screen;
+        s_back_input.turn = turn;
+        s_back_input.w = w;
+        s_back_input.h = h;
+        s_back_input.enabled = enabled;
+    }
+    portEXIT_CRITICAL(&s_touch_lock);
+}
+
+#if LS_HAS_SLIDES
+static bool slide_key(ls_tk_t k);
+#endif
+static bool touch_back_take()
+{
+    portENTER_CRITICAL(&s_touch_lock);
+    const auto back = s_touch_events.take_back();
+    if (back.at) __atomic_store_n(&s_back_input.cue, 0u, __ATOMIC_RELEASE);
+    const bool valid = back.generation == s_back_input.generation;
+    portEXIT_CRITICAL(&s_touch_lock);
+    if (!back.at) return false;
+#if LS_HAS_SLIDES
+    s_replay_at = s_replay_n;
+#endif
+    ls_tui_touch_discard();
+    if (valid && ls_tui_screen_direct_back()) {
+        ls_ui_perf_input(&s_perf, back.at);
+        __atomic_store_n(&s_last_back_dispatch_us, (uint32_t)(esp_timer_get_time() - back.at), __ATOMIC_RELAXED);
+        display_ctl_activity();
+#if LS_HAS_SLIDES
+        if (!slide_key(LS_TK_ESC))
+#endif
+            ls_tui_router_key(LS_TK_ESC, 0);
+        touch_back_publish(true);
+    }
     return true;
 }
 
@@ -914,6 +1194,31 @@ static volatile bool      s_tui_png_req = false;
 static volatile int       s_tui_open_req = -1;
 static uint16_t *volatile s_tui_png_buf = nullptr;
 static volatile uint32_t s_tui_png_wh;      /* w << 16 | h that s_tui_png_buf is for; 0 when the copy was refused */
+
+static bool tui_png_snapshot()
+{
+    if (!s_tui_png_req) return false;
+    ls_panel_fb_t fb;
+    /* On term, borrow the exact-size snapshot for an on-demand paint. */
+    const bool off = ls_tui_pixels_off();
+    bool borrowed = false;
+    if (off && s_tui_png_buf) {
+        borrowed = ls_panel_ws_term_pixels(s_tui_png_buf,
+            (int)(s_tui_png_wh >> 16), (int)(s_tui_png_wh & 65535));
+        if (borrowed) { ls_tui_set_pixels_off(false); ls_tui_present(); }
+    }
+    if (s_tui_png_buf && ls_panel_fb(&fb) && fb.pixels &&
+        ((uint32_t)fb.width << 16 | (uint32_t)fb.height) == s_tui_png_wh) {
+        if (fb.pixels != s_tui_png_buf)
+            memcpy(s_tui_png_buf, fb.pixels, (size_t)fb.width * fb.height * sizeof(uint16_t));
+    } else s_tui_png_wh = 0;
+    if (off) {
+        ls_tui_set_pixels_off(true);
+        if (borrowed) ls_panel_ws_term_pixels(nullptr, 0, 0);
+    }
+    s_tui_png_req = false;
+    return true;
+}
 
 /* 'tui rec': the grid as a video. A PNG is 30 to 55 KB and the console
    moves about 11 KB a second, so pixels cannot be sent at 24 frames a
@@ -1568,9 +1873,11 @@ static uint32_t s_slide_n, s_slide_given;
 static bool slide_pop(TouchSample *out)
 {
     portENTER_CRITICAL(&s_touch_lock);
-    while (s_edge_head != s_edge_tail && s_edge[s_edge_tail % TOUCH_EDGES].probe) s_edge_tail++;
-    const bool edge = s_edge_head != s_edge_tail;
-    *out = edge ? s_edge[s_edge_tail++ % TOUCH_EDGES] : s_touch;
+    while (!s_touch_events.empty() && s_touch_events.front().probe) s_touch_events.pop();
+    const bool edge = !s_touch_events.empty();
+    *out = edge ? s_touch_events.front() : s_touch;
+    if (edge) s_touch_events.pop();
+    else if (s_touch_reserved) out->pressed = false;
     portEXIT_CRITICAL(&s_touch_lock);
     return edge;
 }
@@ -1613,11 +1920,12 @@ static bool slide_finger()
     if (!ls_slide_on() || s_replay_at < s_replay_n || display_ctl_off() || display_ctl_dimmed()) return false;
     TouchSample s;
     portENTER_CRITICAL(&s_touch_lock);
-    const bool press = s_edge_head != s_edge_tail && s_edge[s_edge_tail % TOUCH_EDGES].pressed &&
-                       !s_edge[s_edge_tail % TOUCH_EDGES].probe;
-    s = s_edge[s_edge_tail % TOUCH_EDGES];
+    const bool press = !s_touch_events.empty() && s_touch_events.front().pressed &&
+                       !s_touch_events.front().probe;
+    s = s_touch_events.front();
     portEXIT_CRITICAL(&s_touch_lock);
-    if (!press || !ls_slide_down(s.x, s.y, s.received)) return false;
+    if (!press) return false;
+    if (!ls_slide_down(s.x, s.y, s.received)) return false;
     (void)slide_pop(&s);
     ls_ui_perf_input(&s_perf, s.received);
     display_ctl_activity();
@@ -1627,9 +1935,12 @@ static bool slide_finger()
     s_lead_lifted = false;
     /* Lifted already, while this task was busy: nothing to follow. */
     portENTER_CRITICAL(&s_touch_lock);
-    s_lead = s_edge_head == s_edge_tail;
+    s_lead = s_touch_events.empty();
     portEXIT_CRITICAL(&s_touch_lock);
     for (;;) {
+        /* The slide owns the glass until lift. A snapshot can still copy
+           the last complete frame while the finger rests. */
+        (void)tui_png_snapshot();
         if (s_lead && ls_slide_more()) {          /* the rest of the sheet, while the finger pulls what there is */
             __atomic_add_fetch(&s_tui_beat, 1, __ATOMIC_RELAXED);
             (void)tv_service();
@@ -1643,7 +1954,7 @@ static bool slide_finger()
         if (s_lead) { (void)tv_service(); continue; }
         if (s_lead_lifted) {                      /* the sheet is home, or caught */
             portENTER_CRITICAL(&s_touch_lock);
-            if (s_edge_head != s_edge_tail && !s_edge[s_edge_tail % TOUCH_EDGES].pressed) s_edge_tail++;
+            if (!s_touch_events.empty() && !s_touch_events.front().pressed) s_touch_events.pop();
             portEXIT_CRITICAL(&s_touch_lock);
             break;
         }
@@ -1721,9 +2032,6 @@ static int slide_trial(int argc, char **argv)
         if (argv[2][0] == 'd') slide_stroke(w / 2, 4, w / 2, 4 + e * pc / 100, 300);
         else if (argv[2][0] == 'b') slide_stroke(6, h / 2, 6 + 200 * pc / 100, h / 2, 300);
         else slide_stroke(w * 9 / 10, h * 4 / 10, w * 9 / 10 - w * pc / 100, h * 4 / 10, 300);
-    } else if (!strcmp(argv[1], "let")) {
-        s_stroke.hold = false;
-        vTaskDelay(pdMS_TO_TICKS(400));
     } else return -1;
     return 0;
 }
@@ -1764,13 +2072,22 @@ static int slide_cmd(int argc, char **argv)
     } else if (argc == 4 && !strcmp(argv[1], "tap")) {
         const int x = atoi(argv[2]), y = atoi(argv[3]);
         slide_fake_drag(x, y, x, y, 6);
-    } else if ((argc == 6 || argc == 7) && !strcmp(argv[1], "drag")) {   /* a sixth word: the finger stays down until let */
-        s_fake.stay = argc == 7;
-        slide_fake_drag(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), 25);
+    } else if ((argc == 6 || argc == 7) && !strcmp(argv[1], "drag")) {
+        const int steps = argc == 7 ? atoi(argv[6]) : 0;
+        s_fake.stay = argc == 7 && steps == 0;
+        slide_fake_drag(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]),
+                        steps < 2 ? 25 : steps > 80 ? 80 : steps);
     } else if (argc == 2 && !strcmp(argv[1], "let")) {
         s_fake.stay = false;
+#if defined(LS_SWIPE_TRIAL)
+        s_stroke.hold = false;
+        vTaskDelay(pdMS_TO_TICKS(400));
+#else
+        /* Let the sampler consume the lift before the next drag replaces it. */
+        for (int i = 0; i < 40 && s_fake.left > 0; i++) vTaskDelay(pdMS_TO_TICKS(10));
+#endif
     } else if (argc != 1) {
-        printf("slide [reset | test SIDE [n] | open SIDE | tap X Y | drag X Y X2 Y2 [hold] | let]   SIDE: top bottom left right\n");
+        printf("slide [reset | test SIDE [n] | open SIDE | tap X Y | drag X Y X2 Y2 [hold|samples] | let]   SIDE: top bottom left right\n");
         return 1;
     }
     const struct { const char *name; const ls_slide_ring_t *r; } ROW[] = {
@@ -2139,6 +2456,8 @@ static uint32_t s_diag_keys;
 #if LS_DESK_BUILD
 static bool s_desk_default_done;
 #endif
+#include "bench_ui.inc"
+
 static bool tui_session(void)
 {
     const bool pelican = tui_pelican_panel();
@@ -2232,6 +2551,9 @@ static bool tui_session(void)
        edge of perceptible - it fires on every control in the interface, and
        a tick you notice becomes a tick you resent. */
     ls_tui_set_tap_cb([] { ls_haptic_play(LS_HAPTIC_TICK); });
+#if LS_HAS_SLIDES
+    ls_slide_sampler_back(true);
+#endif
 #ifdef TOUCH_RECOVER
     ls_tui_touch_set_source(tui_touch_source);   /* touch may come up later */
 #else
@@ -2362,8 +2684,10 @@ static bool tui_session(void)
                       "Built-in apps exceed the screen registry capacity");
         for (unsigned i = 0; i < sizeof(APPS) / sizeof(APPS[0]); i++) {
             if(cell_performance_active() && strcmp(APPS[i].id,"cell"))continue;
-            /* No USB host this boot: CELL WATCH has no receiver to open. */
+#if !CONFIG_LS_C6_SDR
+            /* A C6 survey can run even when the USB receiver is off. */
             if(LS_LR_EDITION && !strcmp(APPS[i].id,"cell"))continue;
+#endif
             const int rc = ls_app_register(&APPS[i]);
             if (rc < 0)
                 ESP_LOGE("tdp_ui", "could not register app %s: %s",
@@ -2594,6 +2918,7 @@ static bool tui_session(void)
     ls_splash_set_status(nullptr);
 
     ls_tui_invalidate();
+    touch_back_publish(true);
     const int64_t first_start = esp_timer_get_time();
     tui_draw_frame(sf);
     int full = ls_tui_present();
@@ -2684,10 +3009,6 @@ static bool tui_session(void)
         /* FREQS: a save's banner, a console tune. */
         ls_freqs_tick();
         input.mark("freqs");
-        /* MUSIC/CALLS: finish a close that had to wait, so the speaker is
-           not held after the screen that asked for it has gone. */
-        ls_music_service(esp_timer_get_time());
-        input.mark("music");
 
         /* Attachment selects landscape once, including a keyboard present at
            boot. Keep this state across session rebuilds so turning the board
@@ -2818,9 +3139,13 @@ static bool tui_session(void)
         input.mark("keys");
         ls_tui_touch_t tap;
         bool slid = false;
+        touch_back_publish(true);
         for (int i = 0; i < TOUCH_EDGES; i++) {
+            if (touch_back_take()) break;
             if (slide_finger()) { slid = true; break; }
-            if (ls_tui_touch_poll(&tap)) ls_tui_router_touch(tap.col, tap.row);
+            const bool tapped = ls_tui_touch_poll(&tap);
+            if (touch_back_take()) break;
+            if (tapped) ls_tui_router_touch(tap.col, tap.row);
 #if LS_HAS_SLIDES
             static uint32_t s_drags_seen;
             int x0, y0, x1, y1;
@@ -2835,6 +3160,7 @@ static bool tui_session(void)
         }
 
         input.mark("touch");
+        if (__atomic_load_n(&bench_state, __ATOMIC_ACQUIRE) == QUEUED_BENCH) bench_begin();
         if (s_tui_open_req >= 0) {
             ls_app_open(s_tui_open_req);
             s_tui_open_req = -1;
@@ -2854,29 +3180,7 @@ static bool tui_session(void)
             input.mark("shot");
         }
         /* The last presented frame is on the glass whole here. */
-        if (s_tui_png_req) {
-            ls_panel_fb_t fb;
-            /* On term, paint directly into the request's exact-size snapshot.
-               Only the UI task borrows it, so a resize cannot race the blitter. */
-            const bool off = ls_tui_pixels_off();
-            bool borrowed = false;
-            if (off && s_tui_png_buf) {
-                borrowed = ls_panel_ws_term_pixels(s_tui_png_buf,
-                    (int)(s_tui_png_wh >> 16), (int)(s_tui_png_wh & 65535));
-                if (borrowed) { ls_tui_set_pixels_off(false); ls_tui_present(); }
-            }
-            if (s_tui_png_buf && ls_panel_fb(&fb) && fb.pixels &&
-                ((uint32_t)fb.width << 16 | (uint32_t)fb.height) == s_tui_png_wh) {
-                if (fb.pixels != s_tui_png_buf)
-                    memcpy(s_tui_png_buf, fb.pixels, (size_t)fb.width * fb.height * sizeof(uint16_t));
-            } else s_tui_png_wh = 0;
-            if (off) {
-                ls_tui_set_pixels_off(true);
-                if (borrowed) ls_panel_ws_term_pixels(nullptr, 0, 0);
-            }
-            s_tui_png_req = false;
-            input.mark("png");
-        }
+        if (tui_png_snapshot()) input.mark("png");
         /* 'tui rec': the grid as it is on the glass, when the sender is free. */
         if (s_rec_on) {
             const int64_t now = esp_timer_get_time();
@@ -3044,9 +3348,15 @@ static bool tui_session(void)
         input.mark("status", ph_draw);
         s_ph_input_us = ph_avg(s_ph_input_us, ph_draw - ph_start);
         const uint32_t wf_before = ls_wf_full_draw_sequence();
-        ls_lap_poll();
-        ls_mod_poll();
-        ls_psram_poll();
+        static int64_t last_tray_services;
+        touch_back_publish(true);
+        const bool tray_first=ls_tui_tray_priority();
+        const auto poll_services=[]() {
+            ls_lap_poll();
+            ls_mod_poll();
+            ls_psram_poll();
+        };
+        if (!tray_first) poll_services();
         const int64_t ph_polled = esp_timer_get_time();
         tui_draw_frame(sf);
         if (!cell_performance_active() && !s_tui_stop && !tui_desk_on()) {
@@ -3060,12 +3370,16 @@ static bool tui_session(void)
                 continue;
             }
         }
+        const bool measured = __atomic_load_n(&bench_state, __ATOMIC_ACQUIRE) == RUNNING_BENCH && !ls_anim_pending();
         const int64_t ph_present = esp_timer_get_time();
         s_ph_draw_us = ph_avg(s_ph_draw_us, ph_present - ph_draw);
         /* A dark WATCH panel shows nothing: the frame is not sent to it. */
         bool frame_clean = false;
-        if (!ls_power_dark()) {
-            ls_tui_present();
+        ls_tui_tray_cost_t tray_cost = {};
+        const bool panel_on = !ls_power_dark();
+        if (panel_on) {
+            tui_present_with_back();
+            tray_cost = ls_tui_tray_cost();
             frame_clean = ls_tui_present_clean();
             if (tv_active && !display_ctl_off()) {
                 uint32_t serial = 0;
@@ -3079,6 +3393,7 @@ static bool tui_session(void)
         /* A remote terminal watching: the grid just presented, when its last
            frame has gone. Here rather than before the input, so a key's
            result goes out this frame and not after the next sleep. */
+        ls_lap_presented();
         const int64_t ph_capture = esp_timer_get_time();
         if (ph_draw - ph_start > s_diag_ph[0]) s_diag_ph[0] = ph_draw - ph_start;
         if (ph_polled - ph_draw > s_diag_ph[1]) s_diag_ph[1] = ph_polled - ph_draw;
@@ -3097,7 +3412,12 @@ static bool tui_session(void)
         ls_rterm_capture();
         /* 'tui cast': the frame just presented is whole in the framebuffer. */
         ls_cast_presented(frame_clean);
+        if (tray_first && ph_capture-last_tray_services>=40000) {
+            last_tray_services=ph_capture;
+            poll_services();
+        }
         const int64_t ph_sleep = esp_timer_get_time();
+        if (panel_on) tui_tray_frame(tray_cost, ph_sleep - ph_start, ph_present - ph_polled);
         s_ph_capture_us = ph_avg(s_ph_capture_us, ph_sleep - ph_capture);
         /* 'carto trace': a frame phase long enough to hold up a click's answer. */
         if (ph_draw - ph_start > 40000) ls_map_trace("slow input", (int32_t)((ph_draw - ph_start) / 1000), 0);
@@ -3116,6 +3436,7 @@ static bool tui_session(void)
             portEXIT_CRITICAL(&s_touch_lock);
         }
         tui_slow_frame(ph_start, ph_draw, ph_polled, ph_present, ph_sleep, ls_nvs_time_take_us(), input);
+        if (measured) bench_presented(ph_capture);
         tui_open_frame(ph_start, ph_draw, ph_polled, ph_present, ph_sleep);
         s_ph_present_us = ph_avg(s_ph_present_us, ph_sleep - ph_present);
         s_ph_core_frames[esp_cpu_get_core_id() ? 1 : 0]++;
@@ -3136,7 +3457,8 @@ static bool tui_session(void)
            the cadence the rest of the loop was written for, and the floor
            still hands lower-priority tasks at least 15 ms every frame. */
         int sleep_ms = 10;
-        if (ls_keyboard_active() || ls_numpad_active()) sleep_ms = 10;
+        if (tray_cost.frozen || ls_tui_tray_priority()) sleep_ms=portTICK_PERIOD_MS;
+        else if (ls_keyboard_active() || ls_numpad_active()) sleep_ms = 10;
         else if (ls_map_render_busy()) sleep_ms = 5;
         else {
             const int spent_ms = (int)((esp_timer_get_time() - ph_start) / 1000);
@@ -3210,6 +3532,8 @@ static bool tui_session(void)
 #if LS_HAS_SLIDES
     ls_slide_stop();
 #endif
+    touch_back_publish(false);
+    ls_lap_presented();
     ls_tui_end();
     display_ctl_reapply();
 
@@ -3318,7 +3642,13 @@ static void tui_task(void *arg)
 static int perf_cmd(int argc, char **argv)
 {
     const bool reset = argc == 2 && !strcmp(argv[1], "reset");
-    if (argc != 1 && !reset) { printf("usage: perf [reset]\n"); return 1; }
+    const bool tray = argc >= 2 && !strcmp(argv[1], "tray");
+    const unsigned mode = tray && argc == 3 ?
+        !strcmp(argv[2], "live") ? 3u : !strcmp(argv[2], "fast") ? 4u : 0u : 0u;
+    if (argc != 1 && !reset && !(tray && (argc == 2 || mode))) {
+        printf("usage: perf [reset|tray [live|fast]]\n");
+        return 1;
+    }
     if (__atomic_load_n(&s_perf_request, __ATOMIC_ACQUIRE)) {
         printf("perf_error=ui_busy\n");
         return 1;
@@ -3327,10 +3657,10 @@ static int perf_cmd(int argc, char **argv)
      * diagnostics. Nothing waits on or adds work to the panel ISR. */
     const int64_t start = esp_timer_get_time();
     const uint32_t before = ls_panel_refresh_count();
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    if (!tray) vTaskDelay(pdMS_TO_TICKS(1000));
     const uint32_t refreshes = ls_panel_refresh_count() - before;
     const int64_t elapsed = esp_timer_get_time() - start;
-    __atomic_store_n(&s_perf_request, reset ? 2u : 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_perf_request, mode ? mode : reset ? 2u : 1u, __ATOMIC_RELEASE);
     if (!s_tui_worker) tui_perf_service();
     else xTaskNotifyGive(s_tui_worker);
     /* A stalled UI must not wedge the console. A timed-out request is left
@@ -3342,6 +3672,20 @@ static int perf_cmd(int argc, char **argv)
             return 1;
         }
         vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (tray) {
+        auto &t = s_tray_snapshot;
+        const unsigned p95 = ls_ui_perf_percentile(&t.frame, 95);
+        printf("tray mode=%s n=%u window=%u p95_us=%u max_us=%u resume_max_us=%u\n",
+               s_tray_fast_snapshot ? "fast" : "live", (unsigned)t.count,
+               (unsigned)t.frame.count, p95 * 100, (unsigned)t.max_us, (unsigned)t.resume_max_us);
+        if (t.count) {
+            const auto &c = t.cost;
+            printf("tray worst screen=%d app_draw_us=%u tray_draw_us=%u copy_us=%u write_us=%u present_us=%u rows=%u frozen=%u\n",
+                   t.screen, (unsigned)t.app_us, (unsigned)c.tray_us, (unsigned)c.copy_us,
+                   (unsigned)c.write_us, (unsigned)c.present_us, (unsigned)c.rows, (unsigned)c.frozen);
+        }
+        return 0;
     }
     const uint16_t p50 = ls_ui_perf_percentile(&s_perf_snapshot.frame, 50);
     const uint16_t p95 = ls_ui_perf_percentile(&s_perf_snapshot.frame, 95);
@@ -3735,8 +4079,11 @@ static int sd_get(const char *path, int baud)
     return 0;
 }
 
+#include "ls_sd_receive.inc"
+
 static int sd_cmd(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "receive")) return sd_receive(argc, argv);
     if (argc >= 2 && !strcmp(argv[1], "nocard")) {
         printf("sd: restarting without the card; reset or power off to use it again\n");
         fflush(stdout);
@@ -4394,6 +4741,11 @@ static int tui_cmd(int argc, char **argv)
         ls_panel_fb_t fb;
         if (!ls_panel_fb(&fb)) { printf("tui: no framebuffer\n"); return 1; }
         const size_t bytes = (size_t)fb.width * fb.height * sizeof(uint16_t);
+        /* MAP can leave less than a frame free. Ask only closed modules
+           for the snapshot and the deflater's workspace, preserving radio history. */
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < bytes + (512u << 10) ||
+            heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < bytes)
+            (void)ls_mod_give_back(LS_PSRAM_OPEN, 1500);
         uint16_t *snap = (uint16_t *)ls_mem_plain(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM));
         if (!snap) { printf("tui: no PSRAM for a %u byte snapshot\n", (unsigned)bytes); return 1; }
         s_tui_png_wh = (uint32_t)fb.width << 16 | (uint32_t)fb.height;
@@ -4637,6 +4989,7 @@ static int lrwide_cmd(int argc, char **argv)
     LS_PRINTF(fmt_compact_ui_lrwide_setting_offset_khz, "lrwide: setting=%s offset=%+ld kHz (LO = channel - offset) | stream: %s",
            w.on ? "on" : "off", (long)w.offset_hz / 1000,
            !w.active ? "none" : w.chip ? "wide source1 1M, down-converted on the LR2021" :
+           w.rate_hz == 250000u ? "broadcast source0 250k iq8" :
            w.wide ? "wide source0 576k iq8" : "narrow source2 125k iq16");
     if (w.active)
         printf(" channel=%lu LO=%lu", (unsigned long)w.channel_hz, (unsigned long)w.lo_hz);
@@ -5764,6 +6117,9 @@ static int touch_cmd(int argc,char **argv)
     if (argc == 2 && !strcmp(argv[1], "reset")) {
         portENTER_CRITICAL(&s_touch_lock);
         touch_lat_reset(&s_tlat);
+        s_touch_events.dropped = s_touch_events.recognized = 0;
+        s_last_back_px = 0;
+        __atomic_store_n(&s_last_back_dispatch_us, 0u, __ATOMIC_RELAXED);
         s_probe_taken_from = 0;
         portEXIT_CRITICAL(&s_touch_lock);
     } else if (argc == 3 && !strcmp(argv[1], "probe")) {
@@ -5773,13 +6129,10 @@ static int touch_cmd(int argc,char **argv)
             const uint32_t before = s_probe_done;
             bool queued = false;
             portENTER_CRITICAL(&s_touch_lock);
-            if (s_edge_head - s_edge_tail < TOUCH_EDGES) {
-                TouchSample mark = s_touch;
-                mark.received = esp_timer_get_time();
-                mark.probe = true;
-                s_edge[s_edge_head++ % TOUCH_EDGES] = mark;
-                queued = true;
-            }
+            TouchSample mark = s_touch;
+            mark.received = esp_timer_get_time();
+            mark.probe = true;
+            queued = s_touch_events.push(mark);
             portEXIT_CRITICAL(&s_touch_lock);
             if (queued && s_tui_wake) xSemaphoreGive(s_tui_wake);
             const int64_t until = esp_timer_get_time() + 1000000;
@@ -5798,10 +6151,15 @@ static int touch_cmd(int argc,char **argv)
     touch_lat_t copy;
     portENTER_CRITICAL(&s_touch_lock);
     copy = s_tlat;
+    const uint32_t dropped = s_touch_events.dropped, backs = s_touch_events.recognized;
+    const unsigned back_px = s_last_back_px;
     portEXIT_CRITICAL(&s_touch_lock);
     char line[200];
     touch_lat_format(&copy, line, sizeof(line));
-    printf("%s prio=%u\n", line, s_touch_ok ? (unsigned)uxTaskPriorityGet((TaskHandle_t)&s_touch_tcb) : 0u);
+    printf("%s prio=%u edge_dropped=%lu back_recognized=%lu last_back_px=%u last_back_dispatch_us=%lu\n", line,
+           s_touch_ok ? (unsigned)uxTaskPriorityGet((TaskHandle_t)&s_touch_tcb) : 0u,
+           (unsigned long)dropped, (unsigned long)backs, back_px,
+           (unsigned long)__atomic_load_n(&s_last_back_dispatch_us, __ATOMIC_RELAXED));
     return 0;
 }
 static int display_cmd(int argc,char **argv)
@@ -5888,6 +6246,7 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     esp_err_t e = ls_panel_start();
     if (e != ESP_OK) return e;
     s_started = true;
+    s_cue_lock = xSemaphoreCreateMutexStatic(&s_cue_lock_mem);
     e=ls_touch_init();
     s_touch_ok=e==ESP_OK;
     /* Poll on a PSRAM stack, and let input processing copy one snapshot.

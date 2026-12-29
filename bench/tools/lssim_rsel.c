@@ -5,6 +5,7 @@
    LSSIM_LORA=lr2021 puts the other chip in the socket; a test sets the
    board outright. The choices live here too, in RAM, where settings.c would
    keep them. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -55,6 +56,13 @@ static void board_default(void)
         s_board.gps_unheard = true;     /* a socket with nothing in it, which an app may still start */
         s_board.lora_caps = 0; s_board.lora_lr20xx = false; s_board.lora_name = "none";
     }
+    bool hack = getenv("LSSIM_GAIN_HACKRF") != NULL;
+    if (hack) {
+        s_board.present[LS_RSEL_SDR_HACKRF] = true;
+        s_board.present[LS_RSEL_SDR_RTL] = false;
+    }
+    const char *owner = getenv("LSSIM_GAIN_OWNER");
+    if (owner) snprintf(s_board.sdr_owner[hack], sizeof(s_board.sdr_owner[0]), "%s",owner);
     s_board_set = true;
 }
 
@@ -72,12 +80,14 @@ void lssim_rsel_clear_choices(void)
     lssim_rsel_writes = 0;
 }
 
+bool lssim_rsel_m5;                               /* --corep4x: its build has no P25 receiver for the SX1262 */
 void ls_rsel_hw(ls_rsel_hw_t *out)
 {
     if (!s_board_set) board_default();
     /* LSSIM_RTL=pull: a dongle that is pulled out a second in. */
     if (getenv("LSSIM_RTL") && !strcmp(getenv("LSSIM_RTL"), "pull") && esp_timer_get_time() > 1000000) { s_board.present[LS_RSEL_SDR_RTL] = false; s_board.sdr_seen[0] = true; }
     *out = s_board;
+    out->sx_p25 = !lssim_rsel_m5 && !out->lora_lr20xx;
     if (s_board_fixed) return;
     ls_mixrf_status_t m;
     ls_mixrf_snapshot(&m);

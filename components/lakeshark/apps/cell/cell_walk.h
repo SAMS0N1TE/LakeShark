@@ -22,12 +22,13 @@ bool cell_gain_good(float ac_power, float rail);
  * HackRF this much (ls_hackrf_gain_from_setting doubles it). */
 int cell_gain_setting(int db);
 
-#define CELL_WALK_MAX 160
+#define CELL_WALK_MAX 400
 #define CELL_WALK_EXTRA 4               /* more looks while a cell is still unread */
 typedef struct {
     uint32_t hz;
     uint8_t gain;                       /* 0 until looked at */
     uint8_t quiet;                      /* visits in a row with no cell */
+    bool checked;                       /* usable capture this round */
     bool stuck;                         /* the last visit's extra looks did not read everything */
 } cell_stop_t;
 typedef struct {
@@ -36,6 +37,8 @@ typedef struct {
     int gain;                           /* of the last good capture anywhere */
     bool started, again, regained;
 } cell_walk_t;
+/* At a round boundary, consume coverage for planned rows. */
+uint32_t cell_walk_covered(cell_walk_t *w, uint32_t planned);
 void cell_walk_begin(cell_walk_t *w);
 /* Adds a channel once; false when full. */
 bool cell_walk_add(cell_walk_t *w, uint32_t hz);

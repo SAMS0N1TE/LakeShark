@@ -327,6 +327,9 @@ static void p25_lr_wide_session(p25_lr_wide_sink_t *k, p25_lr_feed_t *f, uint32_
     }
 }
 
+#if CONFIG_LS_TDP4_UNIVERSAL
+#include "p25_sx_run.inc"
+#endif
 static void p25_lr_iq_run(void)
 {
     /* The mesh task pauses itself only after it is told: a first answer of
@@ -362,6 +365,12 @@ static void p25_lr_iq_run(void)
             return;
         }
     }
+#if CONFIG_LS_TDP4_UNIVERSAL
+    if(ls_lora_fitted()==LS_LORA_CHIP_SX126X) {
+        p25_sx_run();
+        goto release_chip;
+    }
+#endif
     /* PSRAM, as the wide sink's queue below: 10.6 KB the DMA pool could not
        spare while P25 runs. The capture task copies each validated batch in
        from the driver's internal buffer; nothing here is a DMA target. */
@@ -387,6 +396,7 @@ static void p25_lr_iq_run(void)
     }
     atomic_init(&c->stop, false); atomic_init(&c->done, true); atomic_init(&c->full, false);
     P25.lora_wait = false;
+    if (rx_lr_bind) rx_lr_bind(RX_P25, true);
     P25.lora_rx = P25.lr_iq_active = true;
     p25_p2_enable(false);
     s_dsd_opts.play_unproven = 1;
@@ -521,7 +531,17 @@ static void p25_lr_iq_run(void)
             if (failures >= 5) failures = 0;
         } else failures = 0;
     }
+    if (configured && ls_lora_configure(&saved) != ESP_OK)
+        sys_log(4, "LR raw IQ: restoring LoRa configuration failed");
+done:
+    heap_caps_free(wide);
+    heap_caps_free(direct);
+    heap_caps_free(audio); heap_caps_free(iq); heap_caps_free(c);
+#if CONFIG_LS_TDP4_UNIVERSAL
+release_chip:
+#endif
     s_dsd_opts.play_unproven = 0;
+    if (rx_lr_bind) rx_lr_bind(RX_P25, false);
     P25.lora_rx = P25.lr_iq_active = P25.lr_fe_direct = false;
     P25.iq_bytes_sec = P25.audio_samples_sec = 0;
     P25.iq_level = p25_rx_power = 0;
@@ -530,12 +550,6 @@ static void p25_lr_iq_run(void)
     dsp_init(&s_dsp);
     dsp_set_mode(&s_dsp, s_demod_control.active);
     dsp_set_gain(&s_dsp, p25_demod_output_gain(s_demod_control.active, P25.demod_invert));
-    if (configured && ls_lora_configure(&saved) != ESP_OK)
-        sys_log(4, "LR raw IQ: restoring LoRa configuration failed");
-done:
-    heap_caps_free(wide);
-    heap_caps_free(direct);
-    heap_caps_free(audio); heap_caps_free(iq); heap_caps_free(c);
     ls_mesh_radio_hold_bg(false);
     if (s_app_active && atomic_load(&s_lr_iq_requested)) vTaskDelay(pdMS_TO_TICKS(1000));
 }

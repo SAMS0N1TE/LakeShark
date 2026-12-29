@@ -57,10 +57,10 @@ def hidden(sim, land):
     # as shipped: the tabs are on the drop-down, the buttons where they were
     plain = shot(sim, "home", *a)[0]
     assert "ALL APPS" in plain and "RADIOS" not in plain, plain
-    # an app: the sheet from below covers its rows, and shuts to the same picture
-    _, was, _ = shot(sim, "set", *a, "-x", "~4", opts=KEYS)
-    _, out, _ = shot(sim, "set", *a, "-x", "`b", opts=KEYS)
-    _, back, _ = shot(sim, "set", *a, "-x", "`b,`-", opts=KEYS)
+    # ADS-B has real overflow actions. Its sheet closes to the same picture.
+    _, was, _ = shot(sim, "adsb", *a, "-x", "~4", opts=KEYS)
+    _, out, _ = shot(sim, "adsb", *a, "-x", "`b", opts=KEYS)
+    _, back, _ = shot(sim, "adsb", *a, "-x", "`b,`-", opts=KEYS)
     assert out != was and back == was, "the sheet left something behind"
     # with no drop-down to hold them the tabs stay upright, and sideways the bar goes HOME
     if land:
@@ -159,7 +159,7 @@ def rests(sim, land):
     pixel short of its end leaves the finger with nobody."""
     a, late = ["-l"] if land else [], []
     for font in range(5):
-        for app, slide, opts in (("home", "`t", 0), ("home", "`t,`-", 0), ("home", "`r", 0), ("set", "`b", KEYS), ("set", "`l", 0)):
+        for app, slide, opts in (("home", "`t", 0), ("home", "`t,`-", 0), ("home", "`r", 0), ("adsb", "`b", KEYS), ("set", "`l", 0)):
             try:
                 shot(sim, app, *a, "-F", str(font), "-x", slide, opts=opts, limit=8)
             except subprocess.TimeoutExpired:

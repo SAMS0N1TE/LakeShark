@@ -167,6 +167,23 @@ void lap_dots(int x, int y, int w, int h, const uint8_t *dots)
 void lap_clear(uint8_t a) { (void)a; }
 void lap_put_str(int x, int y, const char *s, uint8_t a) { (void)x; (void)y; (void)s; (void)a; }
 
+/* The panel model measures the game canvas. The host has no camera cutout
+   or native text and key overlay painter. */
+bool lap_value_text(const char *path, char *out, size_t cap)
+{
+    (void)path;
+    (void)out;
+    (void)cap;
+    return false;
+}
+
+void lap_ui_face(int x, int y, int w, int h, int count, int index,
+                 const char *name, const char *value, uint8_t hue, bool active)
+{
+    (void)x; (void)y; (void)w; (void)h;
+    (void)count; (void)index; (void)name; (void)value; (void)hue; (void)active;
+}
+
 /* ---- the runs ------------------------------------------------------------- */
 
 typedef struct {

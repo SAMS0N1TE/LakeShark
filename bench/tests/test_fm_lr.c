@@ -71,17 +71,51 @@ LS_CASE(lr_gap_reset_matches_fresh_receiver)
 }
 LS_CASE(lr_range_and_modes)
 {
-    /* The LR2021's measured receive range, 84-2740 MHz. */
+    /* The receiver path needs a lock, not just an accepted tune command. */
     LS_CHECK(!fm_lr_supported(83999999,FM_MODE_LISTEN));
     LS_CHECK(fm_lr_supported(91000000,FM_MODE_LISTEN));
-    LS_CHECK(!fm_lr_supported(91000000,FM_MODE_WFM));
+    LS_CHECK(fm_lr_supported(91000000,FM_MODE_WFM));
+    LS_CHECK(!fm_lr_supported(87499999,FM_MODE_WFM));
+    LS_CHECK(fm_lr_supported(87500000,FM_MODE_WFM));
+    LS_CHECK(fm_lr_supported(108000000,FM_MODE_WFM));
+    LS_CHECK(!fm_lr_supported(108000001,FM_MODE_WFM));
     LS_CHECK(fm_lr_supported(152600000,FM_MODE_POCSAG));   /* pagers ride the I/Q too */
     LS_CHECK(fm_lr_supported(131550000,FM_MODE_ACARS));
     LS_CHECK(fm_lr_supported(127500000,FM_MODE_AM));
     LS_CHECK(!fm_lr_supported(162550000,FM_MODE_AIS));      /* AIS needs SDR-rate I/Q */
     LS_CHECK(!fm_lr_supported(2740000001u,FM_MODE_LISTEN));
-    LS_CHECK(fm_lr_supported(84000000,FM_MODE_LISTEN));
+    LS_CHECK(!fm_lr_supported(84000000,FM_MODE_LISTEN));
+    LS_CHECK(!fm_lr_supported(84600000,FM_MODE_AM));
+    LS_CHECK(!fm_lr_supported(84999999,FM_MODE_LISTEN));
+    LS_CHECK(fm_lr_supported(85000000,FM_MODE_LISTEN));
     LS_CHECK(fm_lr_supported(144000000,FM_MODE_LISTEN));
     LS_CHECK(fm_lr_supported(1200000000,FM_MODE_LISTEN));
     LS_CHECK(fm_lr_supported(2740000000u,FM_MODE_LISTEN));
+}
+
+LS_CASE(lr_speaker_endpoints_on_iq16)
+{
+    uint8_t data[1280];
+    float disc[84];
+    int16_t pcm[44];
+    const char *path = getenv("FM_LR_IQ16");
+    for (int am = 0; am < 2; am++) {
+        FILE *fp = path ? fopen(path, "rb") : NULL;
+        if (path && !fp) { LS_CHECK(fp != NULL); return; }
+        fm_lr_init(&lr, 25000);
+        fm_dsp_init(&fm);
+        for (int b = 0; b < 64; b++) {
+            if (fp) LS_EQ_INT(sizeof(data), fread(data, 1, sizeof(data), fp));
+            else for (int i = 0; i < 320; i++) pack(data + 4*i, noise(), noise());
+            const int sql = b % 2 ? 0 : 100;
+            if (am) {
+                LS_CHECK(fm_lr_demod_am(&lr, &fm, data, sizeof(data), pcm, 44) > 0);
+                LS_EQ_INT(sql == 0, fm_level_squelch(fm.iq_peak, sql));
+            } else {
+                int n = fm_lr_demod(&lr, &fm, data, sizeof(data), disc, 84);
+                LS_EQ_INT(sql == 0, fm_nfm_squelch(&fm, sql, n));
+            }
+        }
+        if (fp) fclose(fp);
+    }
 }

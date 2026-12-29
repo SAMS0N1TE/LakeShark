@@ -7,8 +7,45 @@
 
 #include "ls_tui_ui.h"
 #include "ls_slide.h"
+#include "ls_key_face.h"
 #ifdef ESP_PLATFORM
 #include "ls_haptic.h"
+#include "audio/speech.h"
+#include "esp_timer.h"
+#include "ls_gauge.h"
+#include "ls_gps.h"
+#include "ls_track_log.h"
+
+/* Cache reads only. Keep monitoring a track after leaving GPS or MAP. */
+static void field_alerts(void)
+{
+    static uint32_t last;
+    static speech_field_t state;
+    const int64_t us = esp_timer_get_time();
+    const uint32_t now = (uint32_t)(us / 1000);
+    if (now - last < 1000) return;
+    last = now;
+    const bool gps = speech_alert_enabled(SPEAK_GPS) && ls_gps_running();
+    ls_gps_state_t g;
+    if (gps) ls_gps_get(&g);
+    const int change = speech_fix_change(&state, gps, gps && g.alive && ls_gps_fix_current(&g, us));
+    if (change) speech_alert(SPEAK_GPS, SPEAK_NORMAL, change > 0 ? "GPS fix acquired." : "GPS fix lost.");
+    const bool rec = ls_track_rec_running();
+    if (rec != state.recording) {
+        state.recording = rec;
+        speech_alert(SPEAK_TRACK, SPEAK_NORMAL, rec ? "GPS track recording." :
+                     ls_track_rec_error() == ESP_OK ? "Track recording stopped." : "Track recording failed.");
+    }
+    ls_gauge_t b;
+    if (speech_alert_enabled(SPEAK_BATTERY) && ls_gauge_get(&b) && b.present) {
+        const int level = speech_battery_change(&state, b.charging || b.plugged, b.percent);
+        if (level) {
+            char text[48];
+            snprintf(text, sizeof(text), "Battery %s. %u percent.", level == 2 ? "critical" : "low", b.percent);
+            speech_alert(SPEAK_BATTERY, level == 2 ? SPEAK_URGENT : SPEAK_NORMAL, text);
+        }
+    }
+}
 #endif
 
 #define A(fg, bg) TUI_ATTR((fg), (bg))
@@ -122,6 +159,9 @@ void ls_seen_banner_poll(void);
 #pragma weak ls_seen_banner_poll
 void ls_notify_poll(int visible)
 {
+#ifdef ESP_PLATFORM
+    field_alerts();
+#endif
     if(ls_seen_banner_poll) ls_seen_banner_poll();
     s_frame++;
     if (s_ttl > 0) {
@@ -262,6 +302,7 @@ void ls_notify_draw(tui_surface *sf, tui_rect area)
 {
     s_rect = tui_rect_make(0, -1, 0, 0);
     s_close = tui_rect_make(0, -1, 0, 0);
+    area = ls_key_clear_camera(area);
     if (s_ttl <= 0 || area.w < 20 || area.h < 5) return;
 #if LS_TUI_HAS_COMPACT
     /* A desk window: a box in its lower right corner, clear of the menu bar

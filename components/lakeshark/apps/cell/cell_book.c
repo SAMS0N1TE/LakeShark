@@ -37,7 +37,7 @@ unsigned cell_book_levels(const cell_book_t *b,uint16_t id,cell_sample_t *out,un
     return n;
 }
 static uint16_t new_id(cell_book_t *b){if(!++b->next_id)b->next_id=1;return b->next_id;}
-bool cell_entry_sure(const cell_entry_t *e){return e->n_rb || e->named || e->looks>1;}
+bool cell_entry_sure(const cell_entry_t *e){return e->n_rb || e->named || e->looks>1 || (e->sources&CELL_BY_C6);}
 
 /* Metres between two fixes, good to a percent over a few miles. */
 static float metres(int32_t lat_a,int32_t lon_a,int32_t lat_b,int32_t lon_b)
@@ -68,7 +68,7 @@ static int find(const cell_book_t *b,const cell_place_t *at,const cell_heard_t *
     *before=-1;
     for(unsigned i=0;i<b->n;i++) {
         const cell_entry_t *e=&b->cell[i];
-        if(e->hz!=at->hz || e->pci!=h->pci)continue;
+        if(e->hz!=at->hz || e->pci!=h->pci || e->tdd!=h->tdd || ((e->sources^at->source)&CELL_BY_NR))continue;
         if(h->sib1 && e->named && e->eci==h->sib1->cell_id)return (int)i;
         if(!within(e,at,h->sib1 && e->named?NEAR_M:REACH_M)) {
             /* One PCI serves many masts; without a number a far one is another. */
@@ -124,10 +124,17 @@ static void merge(cell_book_t *b,const cell_place_t *at,int *index,unsigned done
     const int keep=index[done];
     for(unsigned i=0;i<b->n;i++) {
         const cell_entry_t *e=&b->cell[i];
-        if((int)i==keep || e->named || e->hz!=at->hz || e->pci!=b->cell[keep].pci || !within(e,at,REACH_M))continue;
+        if((int)i==keep || (e->sources&CELL_BY_NR) || e->named || e->hz!=at->hz ||
+           e->pci!=b->cell[keep].pci || e->tdd!=b->cell[keep].tdd || !within(e,at,REACH_M))continue;
         cell_entry_t *k=&b->cell[keep];
         for(unsigned s=0;s<b->samples;s++)if(b->sample[s].id==e->id)b->sample[s].id=k->id;
         k->looks=(uint16_t)(k->looks+e->looks>60000?60000:k->looks+e->looks);
+        k->sources|=e->sources;
+        if(at->identity_only && e->level10!=CELL_LEVEL_NONE)k->level10=e->level10;
+        if(e->best10>k->best10 || (e->fix && !k->fix)){
+            if(e->best10>k->best10)k->best10=e->best10;
+            if(e->fix){k->fix=true;k->lat6=e->lat6;k->lon6=e->lon6;}
+        }
         const unsigned last=--b->n;
         if(i!=last) {
             b->cell[i]=b->cell[last];
@@ -214,6 +221,10 @@ unsigned cell_book_look(cell_book_t *b,const cell_place_t *at,const cell_heard_t
         index[i]=at_index;
         if(e->looks<60000)e->looks++;
         e->sources|=at->source;
+        if(at->source&CELL_BY_NR){
+            e->nr_sfn=h->nr_sfn;e->nr_mib=h->nr_mib;e->nr_beam=h->nr_beam;
+            e->nr_scs=h->nr_scs;e->barred=h->nr_barred;
+        }
         if(at->unix_s){e->last=at->unix_s;if(!e->first)e->first=at->unix_s;}
         e->heard=at->uptime_s?at->uptime_s:1;
         /* A message seen once counts when it says what the last one said. */
@@ -225,23 +236,58 @@ unsigned cell_book_look(cell_book_t *b,const cell_place_t *at,const cell_heard_t
             if(best)e->best10=h->level10;
             if(at->fix && (best || !e->fix)){e->fix=true;e->lat6=at->lat6;e->lon6=at->lon6;}
         }
+        if((at->identity_only || (at->source&CELL_BY_C6)) && at->fix && !e->fix){e->fix=true;e->lat6=at->lat6;e->lon6=at->lon6;}
         if(h->sib1) {
             name_it(b,at_index,before==at_index?-1:before,at,h->sib1);
             merge(b,at,index,i);
         }
     }
-    if(n)compare(b,channel_at(b,at),at,heard,n,index);
+    if(n && !at->identity_only && !(at->source&CELL_BY_C6))compare(b,channel_at(b,at),at,heard,n,index);
     if(where)for(unsigned i=0;i<n;i++)where[i]=index[i];
     if(n)b->revision++;
     return added;
 }
 
-/* Operators by country and network code. Only a country listed here can have
- * an operator that is not; the rest go by their digits. */
+unsigned cell_book_country(const cell_book_t *b,bool heard)
+{
+    struct { unsigned mcc,n; } c[8]={{0,0}};
+    unsigned best=0;
+    for(unsigned i=0;i<b->n;i++) {
+        const cell_entry_t *e=&b->cell[i];
+        if(!e->named || !e->plmns || (heard && !e->heard) || e->plmn[0].mcc<200 || e->plmn[0].mcc>=800)continue;
+        unsigned k=0;
+        while(k<8 && c[k].n && c[k].mcc!=e->plmn[0].mcc)k++;
+        if(k==8)continue;
+        c[k].mcc=e->plmn[0].mcc;
+        if(++c[k].n>c[best].n)best=k;
+    }
+    return c[best].mcc;
+}
+
+/* Operators by country and network code, from the public lists of mobile
+ * network codes. Only the US and Argentina are listed whole, so only there
+ * can an operator be one that is not; the rest go by their digits. */
 typedef struct { uint16_t mcc, mnc; uint8_t name; } net_t;
-static const char NAMES[][12]={"AT&T","T-Mobile","Verizon","FirstNet","US Cellular","Sprint","Boost","C Spire",
-    "GCI","Cell One","Viaero","CBRS","Claro","Personal","Movistar"};
-enum { ATT, TMO, VZW, FNET, USC, SPR, BOOST, CSPIRE, GCI, CELL1, VIAERO, CBRS, CLARO, PERS, MOVI };
+static const char NAMES[][13]={"AT&T","T-Mobile","Verizon","FirstNet","US Cellular","Sprint","Boost","C Spire",
+    "GCI","Cell One","Viaero","CBRS","Claro","Personal","Movistar",
+    "Telus","Freedom","Videotron","Bell","ICE","TBaytel","Bell MTS","SaskTel","Rogers","Telcel","Red Comp.",
+    "Telekom","Vodafone","O2","A1","Magenta","3","Proximus","Orange","Base","TDC","Telenor","Telia","Elisa","DNA","Tele2",
+    "SFR","Free","Bouygues","TIM","Iliad","WindTre","DIGI","NOS","MEO","Odido","KPN","Plus","Play","Eir","ice.net",
+    "Vivo","Algar","Entel","WOM","Tigo","eTb","Bitel","Antel","VOX","Copaco","Viva","CNT",
+    "Telstra","Optus","One NZ","Spark","2degrees","Globe","SMART","DITO","Indosat","Smartfren","Telkomsel","XL",
+    "Maxis","CelcomDigi","U Mobile","AIS","TrueMove H","dtac","SingTel","M1","StarHub",
+    "docomo","Rakuten","SoftBank","au","SK Telecom","LG U+","KT","FarEasTone","Chunghwa","Taiwan Mob.",
+    "China Mobile","China Unicom","China Tel.","CSL","SmarTone","CMHK","PCCW"};
+enum { ATT, TMO, VZW, FNET, USC, SPR, BOOST, CSPIRE, GCI, CELL1, VIAERO, CBRS, CLARO, PERS, MOVI,
+    TELUS, FREEDOM, VIDEO, BELL, ICECA, TBAY, MTS, SASK, ROGERS, TELCEL, REDC,
+    TELEK, VODA, O2, A1, MAGENTA, THREE, PROX, ORANGE, BASE, TDC, TELEN, TELIA, ELISA, DNA, TELE2,
+    SFR, FREE, BOUY, TIM, ILIAD, WIND, DIGI, NOS, MEO, ODIDO, KPN, PLUS, PLAY, EIR, ICENO,
+    VIVO, ALGAR, ENTEL, WOM, TIGO, ETB, BITEL, ANTEL, VOX, COPACO, VIVA, CNT,
+    TELSTRA, OPTUS, ONENZ, SPARK, TWODEG, GLOBE, SMART, DITO, INDOSAT, SMARTFR, TELKOM, XL,
+    MAXIS, CELCOM, UMOB, AIS, TRUEH, DTAC, SINGTEL, M1, STARHUB,
+    DOCOMO, RAKUTEN, SOFTB, AU, SKT, LGU, KT, FET, CHT, TWM,
+    CMCC, CUCC, CTCC, CSL, SMARTONE, CMHK, PCCW, NAMED };
+_Static_assert(sizeof(NAMES)/sizeof(NAMES[0])==NAMED,"a name for every operator");
 static const net_t NETS[]={
     {310,410,ATT},{310,280,ATT},{310,30,ATT},{310,150,ATT},{310,170,ATT},{310,380,ATT},{310,560,ATT},{310,680,ATT},{311,180,ATT},
     {313,100,FNET},{313,110,FNET},{313,120,FNET},{313,130,FNET},{313,140,FNET},{312,670,FNET},{312,680,ATT},
@@ -253,6 +299,31 @@ static const net_t NETS[]={
     {311,580,USC},{311,581,USC},{311,582,USC},{311,583,USC},{311,584,USC},{311,585,USC},{311,586,USC},{311,587,USC},{311,588,USC},{311,589,USC},{311,220,USC},{310,66,USC},
     {313,340,BOOST},{311,230,CSPIRE},{310,430,GCI},{311,370,GCI},{310,320,CELL1},{311,40,CELL1},{310,450,VIAERO},{310,740,VIAERO},{315,10,CBRS},
     {722,310,CLARO},{722,320,CLARO},{722,330,CLARO},{722,34,PERS},{722,340,PERS},{722,341,PERS},{722,10,MOVI},{722,70,MOVI},
+    /* the rest of the Americas */
+    {302,220,TELUS},{302,490,FREEDOM},{302,500,VIDEO},{302,510,VIDEO},{302,610,BELL},{302,620,ICECA},{302,650,TBAY},{302,660,MTS},
+    {302,680,SASK},{302,780,SASK},{302,720,ROGERS},{302,721,ROGERS},
+    {334,20,TELCEL},{334,50,ATT},{334,90,ATT},{334,140,REDC},
+    {724,2,TIM},{724,3,TIM},{724,4,TIM},{724,5,CLARO},{724,6,VIVO},{724,10,VIVO},{724,11,VIVO},{724,32,ALGAR},{724,33,ALGAR},{724,34,ALGAR},
+    {730,1,ENTEL},{730,10,ENTEL},{730,2,MOVI},{730,3,CLARO},{730,9,WOM},
+    {732,101,CLARO},{732,103,TIGO},{732,111,TIGO},{732,123,MOVI},{732,187,ETB},{732,360,WOM},
+    {716,6,MOVI},{716,10,CLARO},{716,15,BITEL},{716,17,ENTEL},{748,1,ANTEL},{748,7,MOVI},{748,10,CLARO},
+    {744,1,VOX},{744,2,CLARO},{744,4,TIGO},{744,5,PERS},{744,6,COPACO},{736,1,VIVA},{736,2,ENTEL},{736,3,TIGO},
+    {740,0,MOVI},{740,1,CLARO},{740,2,CNT},
+    /* Europe */
+    {262,1,TELEK},{262,2,VODA},{262,3,O2},{232,1,A1},{232,3,MAGENTA},{232,5,THREE},{206,1,PROX},{206,10,ORANGE},{206,20,BASE},
+    {238,1,TDC},{238,2,TELEN},{238,6,THREE},{238,20,TELIA},{244,5,ELISA},{244,12,DNA},{244,91,TELIA},{248,1,TELIA},{248,2,ELISA},{248,3,TELE2},
+    {240,1,TELIA},{240,2,THREE},{240,7,TELE2},{242,1,TELEN},{242,2,TELIA},{242,14,ICENO},
+    {208,1,ORANGE},{208,10,SFR},{208,15,FREE},{208,20,BOUY},{214,1,VODA},{214,3,ORANGE},{214,7,MOVI},{214,22,DIGI},
+    {222,1,TIM},{222,10,VODA},{222,50,ILIAD},{222,88,WIND},{222,99,WIND},{268,1,VODA},{268,2,DIGI},{268,3,NOS},{268,6,MEO},
+    {204,2,ODIDO},{204,16,ODIDO},{204,20,ODIDO},{204,4,VODA},{204,8,KPN},{204,10,KPN},
+    {260,1,PLUS},{260,2,TMO},{260,3,ORANGE},{260,6,PLAY},{272,1,VODA},{272,3,EIR},{272,5,THREE},
+    /* Asia and the Pacific */
+    {505,1,TELSTRA},{505,2,OPTUS},{505,3,VODA},{530,1,ONENZ},{530,5,SPARK},{530,24,TWODEG},{515,2,GLOBE},{515,3,SMART},{515,66,DITO},
+    {510,1,INDOSAT},{510,9,SMARTFR},{510,10,TELKOM},{510,11,XL},{502,12,MAXIS},{502,13,CELCOM},{502,16,CELCOM},{502,19,CELCOM},{502,18,UMOB},
+    {520,3,AIS},{520,4,TRUEH},{520,5,DTAC},{525,1,SINGTEL},{525,3,M1},{525,5,STARHUB},
+    {440,10,DOCOMO},{440,11,RAKUTEN},{440,20,SOFTB},{440,21,SOFTB},{440,50,AU},{440,51,AU},{440,52,AU},{440,53,AU},
+    {450,5,SKT},{450,6,LGU},{450,4,KT},{450,8,KT},{466,1,FET},{466,5,FET},{466,12,FET},{466,92,CHT},{466,97,TWM},
+    {460,0,CMCC},{460,1,CUCC},{460,11,CTCC},{454,0,CSL},{454,3,THREE},{454,6,SMARTONE},{454,12,CMHK},{454,20,PCCW},
 };
 static bool in_us(unsigned mcc){return mcc>=310 && mcc<=316;}
 const char *cell_operator(const lte_plmn_t *p)
@@ -271,6 +342,7 @@ void cell_plmn_text(const lte_plmn_t *p,char *out,size_t n)
 }
 void cell_entry_name(const cell_entry_t *e,char *out,size_t n)
 {
+    if(!e->named && (e->sources&CELL_BY_C6)){snprintf(out,n,"%sUnnamed",e->sources&CELL_BY_NR?"NR ":"");return;}
     if(!e->named || !e->plmns){snprintf(out,n,"PCI %u",e->pci);return;}
     const char *known=cell_operator(&e->plmn[0]);
     if(known[0])snprintf(out,n,"%s",known);
@@ -312,6 +384,11 @@ size_t cell_entry_line(const cell_entry_t *e,char *out,size_t n)
         (unsigned)(e->named|e->tdd<<1|e->barred<<2),e->level10,e->best10,e->looks,(unsigned long)e->first,(unsigned long)e->last,
         (unsigned)(e->sources|e->fix<<7),(long)e->lat6,(long)e->lon6,e->why,was,e->was_tac,(unsigned long)e->was_eci,
         (unsigned long)e->twin_hz,e->twin_pci,e->over_db,(unsigned long)e->why_at,e->band);
+    if((e->sources&CELL_BY_NR) && len>0 && (size_t)len<n){
+        int extra=snprintf(out+len,n-len,",%lu,%u,%u,%u",(unsigned long)e->nr_mib,e->nr_sfn,e->nr_beam,e->nr_scs);
+        if(extra<=0)return 0;
+        len+=extra;
+    }
     return len>0 && (size_t)len<n?(size_t)len:0;
 }
 static bool parse_net(const char *s,lte_plmn_t *p)
@@ -328,14 +405,14 @@ static bool parse_net(const char *s,lte_plmn_t *p)
 /* Fields are read where they stand: this runs on the receivers' small stacks. */
 bool cell_entry_parse(const char *line,cell_entry_t *e)
 {
-    const char *field[26];unsigned n=0;
+    const char *field[30];unsigned n=0;
     memset(e,0,sizeof(*e));
-    for(const char *p=line;n<26;p++) {
+    for(const char *p=line;n<30;p++) {
         field[n++]=p;
         p+=strcspn(p,",\r\n");
         if(*p!=',')break;
     }
-    if(n!=26 || strncmp(field[0],"C1,",3))return false;
+    if((n!=26 && n!=30) || strncmp(field[0],"C1,",3))return false;
 #define U(i) ((uint32_t)strtoul(field[i],NULL,10))
 #define I(i) ((int32_t)strtol(field[i],NULL,10))
     e->hz=U(1);e->pci=(uint16_t)U(2);e->n_rb=(uint8_t)U(3);e->ports=(uint8_t)U(4);
@@ -349,15 +426,20 @@ bool cell_entry_parse(const char *line,cell_entry_t *e)
     e->sources=(uint8_t)(U(14)&127);e->fix=U(14)&128;e->lat6=I(15);e->lon6=I(16);
     e->why=(uint8_t)U(17);if(*field[18]!=',' && !parse_net(field[18],&e->was_net))return false;
     e->was_tac=(uint16_t)U(19);e->was_eci=U(20);e->twin_hz=U(21);e->twin_pci=(uint16_t)U(22);e->over_db=(int16_t)I(23);e->why_at=U(24);e->band=(uint8_t)U(25);
+    if(e->sources&CELL_BY_NR){
+        if(n!=30 || U(26)>0x7fffff || U(27)>1023 || U(28)>3 || (U(29)!=15 && U(29)!=30) || e->named)return false;
+        e->nr_mib=U(26);e->nr_sfn=U(27);e->nr_beam=U(28);e->nr_scs=U(29);
+    }
 #undef U
 #undef I
-    return e->hz>=400000000 && e->pci<504 && (!e->named || e->plmns);
+    return e->hz>=400000000 && e->pci<((e->sources&CELL_BY_NR)?1008:504) && (!e->named || e->plmns);
 }
 bool cell_book_restore(cell_book_t *b,const cell_entry_t *e)
 {
     for(unsigned i=0;i<b->n;i++) {
         const cell_entry_t *o=&b->cell[i];
-        if(o->hz==e->hz && o->pci==e->pci && o->named==e->named && o->eci==e->eci)return false;
+        if(!((o->sources^e->sources)&CELL_BY_NR) && o->hz==e->hz && o->pci==e->pci &&
+           o->tdd==e->tdd && o->named==e->named && o->eci==e->eci)return false;
     }
     if(b->n>=b->max)return false;
     b->cell[b->n]=*e;b->cell[b->n].id=new_id(b);b->cell[b->n++].heard=0;b->revision++;

@@ -103,7 +103,7 @@ static void abi(const char *api13, const char *api20, const char *now, const cha
         }
     }
     fclose(f);
-    CHECK(declared == 34);                                         /* every call in the header */
+    CHECK(declared == 35);                                         /* every call in the header */
     CHECK(ls_lap_resolve("lap_service_start") && ls_lap_resolve("lap_event_source") && ls_lap_resolve("lap_emit_dropped"));
 }
 
@@ -171,6 +171,15 @@ static void controls(void) {
     CHECK(lap_kit_seen.last.x == 5 && lap_kit_seen.last.y == 17 && lap_kit_seen.last.w == 20 && lap_kit_seen.last.h == 3);
     CHECK(!strcmp(lap_kit_seen.label[0], "RADIO") && lap_kit_seen.label_ptr[0] != words);   /* a copy */
     CHECK(lap_ui_key_hit(1, 14) == 0 && lap_ui_key_hit(19, 15) == 2 && lap_ui_key_hit(1, 2) == -1);
+    lap_ui_face(0, 0, 10, 4, 0, 0, words, NULL, LAP_CYAN, false);
+    lap_ui_face(0, 0, 10, 4, 1, 1, words, NULL, LAP_CYAN, false);
+    lap_ui_face(-1, 0, 10, 4, 1, 0, words, NULL, LAP_CYAN, false);
+    lap_ui_face(0, 0, 10, 4, 1, 0, (const char *)&checks, NULL, LAP_CYAN, false);
+    CHECK(!back[4*40+5].face);
+    lap_ui_face(0, 0, 10, 4, 1, 0, words, words, LAP_CYAN, true);
+    CHECK((back[4*40+5].face & (TUI_FACE|TUI_LIT)) == (TUI_FACE|TUI_LIT));
+    CHECK(back[5*40+7].ch == 'R' && back[6*40+7].ch == 'R');
+    CHECK(lap_ui_key_hit(1, 14) == 0 && lap_ui_key_hit(1, 2) == -1);
     lap_kit_seen.calls = 0;
     lap_ui_keys(0, 0, 10, 3, (const lap_btn_t *)&checks, 1, -1);       /* not the app's memory */
     lap_ui_keys(0, 0, 10, 3, keys, LAP_KEYS_MAX + 1, -1);              /* too many */

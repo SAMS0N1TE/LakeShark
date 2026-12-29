@@ -3,10 +3,13 @@
    strength on any radio, and a level. See ls_compass_live.h, ls_df.h,
    ls_df_sources.h, ls_df_hits.h, ls_df_view.h and ls_compass_art.h for the
    parts. */
+#include "../../ls_rf_panel.h"
+static const char gain_owner;
 #include "../../ls_deskui.h"
 #include "../../ls_skyview.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_key_face.h"
 #include "../../ls_braille.h"
 #include "ls_imu.h"
 #include "core/ls_trend.h"
@@ -394,7 +397,7 @@ __attribute__((noinline)) static void info_lines(tui_surface *sf, tui_rect a, in
 
 static tui_rect art_and_side(tui_rect body, tui_rect *side, int side_rows)
 {
-    if (body.w > body.h * 2) {
+    if (body.w > body.h * 2 && !(ls_tui_is_square() && (s_page==P_FIND || s_page==P_GOTO))) {
         tui_rect art = tui_rect_make(body.x, body.y, body.w * 11 / 20, body.h);
         *side = tui_rect_make(art.x + art.w + 1, body.y, body.w - art.w - 2, body.h);
         return art;
@@ -407,10 +410,21 @@ static tui_rect art_and_side(tui_rect body, tui_rect *side, int side_rows)
 /* Desk: the window's one toolbar row, where each page puts its keys; the
    page then keeps every row of its body. Height 0 everywhere else. */
 static tui_rect s_tool;
-static int page_bar_h(tui_rect body, int n) { return s_tool.h > 0 ? 0 : ls_btn_raised_height(body, n); }
+static int page_bar_h(tui_rect body, int n)
+{
+    if (s_tool.h > 0) return 0;
+    if (!ls_tui_compact() && !ls_tui_is_square()) return body.w<10*n ? 8 : 4;
+    return ls_btn_raised_height(body,n);
+}
 static void page_bar(tui_surface *sf, tui_rect r, const ls_btn_t *b, int n, int focus)
 {
-    ls_btn_bar_raised(sf, s_tool.h > 0 ? s_tool : r, b, n, focus);
+    if (!s_tool.h && !ls_tui_compact() && !ls_tui_is_square() && r.h>=4 && n>=2) {
+        ls_btn_bar_radio(sf, r, b, n, focus, LS_BTN_SLOT_SCREEN,
+                         LS_BTN_RADIO_RAISED, r.h/4, NULL);
+        return;
+    }
+    ls_btn_bar_radio(sf, s_tool.h > 0 ? s_tool : r, b, n, focus, LS_BTN_SLOT_SCREEN,
+                     LS_BTN_RADIO_RAISED, 0, NULL);
 }
 
 /* A level on the DIAL page, one row of characters: the bubble across by
@@ -1374,7 +1388,7 @@ __attribute__((noinline)) static void draw_find(tui_surface *sf, tui_rect body)
                                      { "SAVE", "NOTE", 's', false, !ls_df_log_count(&s_log) },
                                      { "CLEAR", "LOG", 'c', false, !ls_df_log_count(&s_log) },
                                      { "VIEW", VIEW_NAMES[s_view], 'v', false, false } };
-        bar_h = s_tool.h > 0 ? 0 : 3;
+        bar_h = s_tool.h > 0 ? 0 : 4;
         page_bar(sf, tui_rect_make(body.x, body.y, body.w, bar_h), buttons, 4, button_focus);
         tui_rect side;
         const tui_rect rest = tui_rect_make(body.x, body.y + bar_h, body.w, body.h - bar_h);
@@ -1533,8 +1547,8 @@ __attribute__((noinline)) static void draw_goto(tui_surface *sf, tui_rect body)
     if (!set && ls_tui_is_square()) {
         /* the one thing to do here, in thumb's reach */
         static const ls_btn_t pick = { "SET TARGET", NULL, 't', true, false, false };
-        ls_btn_bar_slot(sf, tui_rect_make(body.x + 10, body.y + body.h - 6, body.w - 20, 4), &pick, 1, -1, LS_BTN_SLOT_SCREEN);
-        ls_safe_line(sf, side, side.y + 1, "a note, a mesh node, home or a GPS fix", LS_ATTR_DIM);
+        ls_btn_bar_grid_slot(sf,tui_rect_make(body.x,body.y+body.h-6,body.w,4),&pick,1,-1,LS_BTN_SLOT_SCREEN,1,NULL);
+        ls_safe_line(sf, side, side.y + 1, "Note, mesh node, home or GPS fix", LS_ATTR_DIM);
         return;
     }
     if (!set) {
@@ -1667,7 +1681,15 @@ static void desk_fill(int menu, ls_dui_menu_t *m)
 static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_CYAN };
 #endif
 
-static void draw(tui_surface *sf, tui_rect a)
+static void draw_content(tui_surface *sf, tui_rect area);
+static void draw(tui_surface *sf, tui_rect area)
+{
+    tui_rect body=ls_rf_aux_begin(area,s_page==P_FIND ? LS_GAIN_FIND : -1,&gain_owner);
+    draw_content(sf,body);
+    ls_rf_aux_draw(sf,area);
+}
+
+static void draw_content(tui_surface *sf, tui_rect a)
 {
     s_radios_key = tui_rect_make(0, 0, 0, 0);
     s_gps_key = tui_rect_make(0, 0, 0, 0);
@@ -1715,12 +1737,12 @@ static void draw(tui_surface *sf, tui_rect a)
     for (int i = 0; i < P_COUNT; i++) tabs[i] = (ls_btn_t){ PAGE_NAMES[i], NULL, (char)('1' + i), s_page == i, false };
     tabs[P_COUNT] = ls_opt_button(compass_options());
     tabs[P_COUNT + 1] = (ls_btn_t){ "LOOKS", NULL, 'y', false, false };
-    /* The six tabs take the room five did, in two short rows if need be,
-       so LOOKS costs the dial none of its height. */
+    if (!ls_tui_compact()) a=ls_key_clear_camera(a);
     int bar_h = ls_btn_raised_height(a, P_COUNT + 1);
     /* A square gives the pages one row of keys; LOOKS is under OPTIONS. */
     const bool square = !ls_tui_compact() && a.w < 60 && a.h < 40 && bar_h > 4;
-    if (square) bar_h = 4;
+    if (square || ls_tui_is_square()) bar_h = 4;
+    else if (!ls_tui_compact()) bar_h = a.w<80 ? 8 : 4;
     tui_rect body = tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h - 1);
     s_tool = tui_rect_make(0, -1, 0, 0);
     const tui_rect whole = a;
@@ -1742,8 +1764,11 @@ static void draw(tui_surface *sf, tui_rect a)
     } else if (square) {
         tabs[P_COUNT].value = NULL;
         ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y, a.w, bar_h), tabs, P_COUNT + 1, -1, LS_BTN_SLOT_QUICK, 1, NULL);
-    } else
-    ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y, a.w, bar_h), tabs, P_COUNT + 2, -1, LS_BTN_SLOT_QUICK);
+    } else if (!ls_tui_compact()) {
+        ls_btn_bar_radio(sf, tui_rect_make(a.x,a.y,a.w,bar_h), tabs, P_COUNT+2, -1, LS_BTN_SLOT_QUICK,
+                         LS_BTN_RADIO_RAISED, bar_h/4, NULL);
+    } else ls_btn_bar_radio(sf, tui_rect_make(a.x, a.y, a.w, bar_h), tabs, P_COUNT + 2, -1, LS_BTN_SLOT_QUICK,
+                            LS_BTN_RADIO_RAISED, 0, NULL);
     find_requests();
     if (s_page == P_DIAL) draw_dial(sf, body);
     else if (s_page == P_FIND) draw_find(sf, body);
@@ -1999,17 +2024,17 @@ static void o_more_show(const ls_opt_t *o, char *out, size_t n)
     switch (o->arg) {
     case M_NORTH: snprintf(out, n, "%s", s_magnetic ? "magnetic" : "true"); break;
     case M_STYLE: snprintf(out, n, "%s", s_simple ? "simple" : "3D"); break;
-    case M_CAL: snprintf(out, n, "in LORA LABS"); break;
+    case M_CAL: snprintf(out, n, "LORA LABS"); break;
     case M_LOCK:
         if (isfinite(s_lock)) snprintf(out, n, "%03.0f %s", locked_heading(), ref());
         else snprintf(out, n, "none set");
         break;
     case M_TARGET: snprintf(out, n, "%s", ls_compass_target(NULL, NULL, NULL, 0) ? "following one" : "none set"); break;
     case M_BEARINGS: snprintf(out, n, "%d kept", s_bearing_count); break;
-    case M_DFCAL: LS_SNPUTS(t_scr_compass_flipper_df_beacon_915, out, n, "Flipper DF Beacon, 915"); break;
+    case M_DFCAL: snprintf(out, n, "915 MHz"); break;
     case M_DFCLEAR:
-        if (isfinite(s_df_offset)) snprintf(out, n, "%s: %+.1f deg", ls_dfs_name(s_dfs_source), -s_df_offset);
-        else snprintf(out, n, "none for %s", ls_dfs_name(s_dfs_source));
+        if (isfinite(s_df_offset)) snprintf(out, n, "%+.1f deg", -s_df_offset);
+        else snprintf(out, n, "none");
         break;
     default: break;
     }
@@ -2457,6 +2482,7 @@ static void show_page(int p)
 
 static bool key(ls_tk_t k, char ch)
 {
+    if (ls_rf_aux_key(&gain_owner,k,ch)) return true;
     if ((ch == 'x' || ch == 'X') && s_radios_key.w && ls_radios_open) { ls_radios_open(); return true; }
     if ((ch == 'p' || ch == 'P') && s_gps_key.w) { open_app("gps"); return true; }
 #if LS_TUI_HAS_COMPACT
@@ -2495,6 +2521,7 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+    if (ls_rf_aux_touch(&gain_owner,col,row)) return true;
     if (s_radios_key.w && tui_rect_contains(s_radios_key, col, row) && ls_radios_open) { ls_radios_open(); return true; }
     if (s_gps_key.w && tui_rect_contains(s_gps_key, col, row)) { open_app("gps"); return true; }
 #if LS_TUI_HAS_COMPACT

@@ -273,7 +273,7 @@ bool mk_card_build(mk_card *c, const mk_ref *r, uint32_t past, const mk_at *then
         mk_add(c, "ID", 0, "%06lX %s", (unsigned long)p->icao, adsb_state_source_label(p, us));
         if (p->pos_ts_us > 0) {
             mk_ago(a, sizeof a, (uint32_t)((us - p->pos_ts_us) / 1000000));
-            mk_add(c, "HEARD", 0, "%s", a);
+            mk_add(c, "FIX", 0, "%s %s", adsb_position_source(p), a);
         }
         if (p->msg_count) mk_add(c, "MESSAGES", 0, "%d", p->msg_count);
         c->curve = true;
@@ -387,7 +387,7 @@ bool mk_card_build(mk_card *c, const mk_ref *r, uint32_t past, const mk_at *then
         if (q->operator_valid) { mk_from(a, sizeof a, q->lat, q->lon, q->operator_lat, q->operator_lon); mk_add(c, "PILOT", TUI_MAGENTA | TUI_BRIGHT, "%s", a); }
         mk_add(c, "SIGNAL", 0, "%d dBm", q->rssi);
         mk_ago(a, sizeof a, (uint32_t)((us - q->location_us) / 1000000));
-        mk_add(c, "HEARD", 0, "%s", a);
+        mk_add(c, "FIX", 0, "%s %s", q->address_type == LS_RID_WIFI ? "Wi-Fi" : "BLE", a);
         c->curve = true;
         break;
     }

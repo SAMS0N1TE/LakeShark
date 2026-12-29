@@ -182,6 +182,14 @@ class WifiApps(unittest.TestCase):
         self.assertFalse(files)
 
     # ---- WIFI WATCH ----------------------------------------------------
+    def test_watch_requests_network_status_and_honors_denial(self):
+        text, _ = self.run_app('wifi_watch', '', frames=3)
+        self.assertIn('wifi_watch declared=0x07', text)
+        text, files = self.run_app('wifi_watch', '', frames=3, LAPSIM_CONSENT='deny')
+        self.assertIn('launch denied for wifi_watch', text)
+        self.assertNotIn('[app wifi_watch]', text)
+        self.assertFalse(files)
+
     def test_watch_raises_each_alert_and_logs_them(self):
         text, logs = self.run_app('wifi_watch', '1:key=2', watch_capture(), frames=260)
         self.assertRegex(text, r' ALERTS .*\n.* 2/7 ')           # the handheld's tab strip: name, then i/n
@@ -285,14 +293,15 @@ class WifiApps(unittest.TestCase):
             text, sent = self.run_watch(d, '0:mesh', self.flood_capture(), frames=1750, prefs=self.watch_prefs(mesh_to=2, gap_min=1, per_hour=30))
             deauth_sent = [m for dest, m in sent if ' DEAUTH' in m]
             self.assertEqual(len(deauth_sent), 2, sent)                # four alerts, two notices
-            self.assertRegex(deauth_sent[0], r'^WIFI WATCH DEAUTH 02:aa:00:00:00:01>bcast ch6 12:00$')
-            self.assertRegex(deauth_sent[1], r'^WIFI WATCH DEAUTH x3 02:aa:00:00:00:01>bcast ch6 12:00$')   # the newest stands for three
+            self.assertRegex(deauth_sent[0], r'^WIFI WATCH DEAUTH ch6 12:00$')
+            self.assertRegex(deauth_sent[1], r'^WIFI WATCH DEAUTH x3 ch6 12:00$')   # the newest stands for three
             self.assertTrue(all(dest == 'CH1 (open)' for dest, _ in sent), sent)
             self.assertTrue(all(len(m) <= 150 for _, m in sent))
             # the hourly cap: one notice an hour in all, whatever the kinds
             text, sent = self.run_watch(d, '0:mesh', watch_capture(), prefs=self.watch_prefs(mesh_to=1, gap_min=1, per_hour=1))
             self.assertEqual(len(sent), 1, sent)
             self.assertEqual(sent[0][0], 'CH0 public')
+            self.assertNotRegex(sent[0][1], r'TEST-|(?:[0-9a-fA-F]{2}:){3}')
 
     def test_watch_mesh_says_why_it_cannot_send(self):
         with tempfile.TemporaryDirectory(dir=BUILD) as d:
@@ -304,16 +313,18 @@ class WifiApps(unittest.TestCase):
 
     def test_watch_options_persist(self):
         with tempfile.TemporaryDirectory(dir=BUILD) as d:
-            # MORE > ALERT OPTIONS (o), LORA MESH, then SEND TO steps OFF -> CH0 PUBLIC
-            text, _ = self.run_watch(d, '0:mesh;200:key=o', watch_capture(), taps='~3,20:11,~3,20:11,~3')
+            # MORE > ALERT OPTIONS (o), LORA MESH > SEND TO > CH0 PUBLIC
+            lora = '~3,19:63,~3'
+            text, _ = self.run_watch(d, '0:mesh;200:key=o', watch_capture(), taps=lora + ',19:63,~3,31:63,~3')
             self.assertIn('WIFI WATCH > LORA MESH', text)
-            self.assertRegex(text, r'SEND TO .*CH0 PUBLIC')
+            self.assertRegex(text, r'\| +SEND TO +\|\|[^\n]*\n *\d+ \| +\|\|CH0 PUBLIC +\|')
             cfg = Path(d) / 'sdcard' / 'apps_data' / 'wifi_watch' / 'alerts.cfg'
             self.assertTrue(cfg.exists())
             self.assertEqual(cfg.read_bytes()[8], 1)                   # mesh_to: MESH_CH0
             # a new session reads it back, and sends there
-            text, sent = self.run_watch(d, '0:mesh;200:key=o', watch_capture(), taps='~3,20:11,~3')
-            self.assertRegex(text, r'SEND TO .*CH0 PUBLIC')
+            text, sent = self.run_watch(d, '0:mesh;200:key=o', watch_capture(), taps=lora)
+            self.assertIn('WIFI WATCH > LORA MESH', text)
+            self.assertRegex(text, r'\| +SEND TO +\|\|[^\n]*\n *\d+ \| +\|\|CH0 PUBLIC +\|')
             self.assertTrue(sent and all(dest == 'CH0 public' for dest, _ in sent), sent)
 
     def test_watch_test_alert_runs_each_output(self):
@@ -335,8 +346,11 @@ class WifiApps(unittest.TestCase):
             if i >= 60:
                 p.wifi(1_000_600 + i * 100_000, down(LAPTOP, i), ch=6, rssi=-48)
         with tempfile.TemporaryDirectory(dir=BUILD) as d:
-            # pick the strongest name, MORE > ALL OF IT IS MINE; then another device turns up
-            text, _ = self.run_watch(d, '40:key=k;90:key=m;95:dialogpick=1', p, frames=260)
+            # With network access the app starts on the connected network.
+            # Change it to the strongest name before accepting known devices.
+            current, _ = self.run_watch(d, '', p, frames=30)
+            self.assertIn('SIM WLAN', current)
+            text, _ = self.run_watch(d, '15:key=m;18:dialogpick=0;40:key=k;90:key=m;95:dialogpick=1', p, frames=260)
             self.assertRegex(text, r'TEST-LakeNet +\*1 NOT YOURS\*')
             self.assertRegex(text, r'!00:00:02 ')
             self.assertRegex(text, r'\| 00:00:10 ')
@@ -702,7 +716,7 @@ class WifiApps(unittest.TestCase):
         self.assertIn('ch -', text)
         self.assertNotIn('hopping 1 / 6 / 11', text)
         self.assertNotIn(self.BOARD_WHY, text)
-        self.assertRegex(text, r'\| RETRY \|')
+        self.assertRegex(text, r'\| +RETRY +\|')
         self.assertNotIn('PAUSE', text)
         text, _ = self.run_app('wifi_watch', '120:key=r', watch_capture(), frames=125, LAPSIM_CAPTURE_NO_TRANSPORT='1')
         self.assertIn('Not listening: the C6 needs its monitor firmware', self.grid_rows(text)[6])   # RETRY says how it went

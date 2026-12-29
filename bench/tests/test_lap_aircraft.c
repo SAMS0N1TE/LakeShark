@@ -1,6 +1,14 @@
 /* Public ABI exercised against real receiver state, trails and demo producer. */
 #include "ls_lap_api.h"
 #include "ls_lap_sys.h"
+#include "ls_lap_radio.h"
+#include "ls_rid.h"
+size_t ls_rid_snapshot(ls_rid_drone_t *r,size_t n,int64_t us) {
+    if (n<2) return 0;
+    r[0]=(ls_rid_drone_t){.serial=3,.position_valid=true,.location_us=us-4500000,.last_us=us,.lat=1,.lon=2};
+    r[1]=r[0];r[1].serial=4;r[1].address_type=LS_RID_WIFI;
+    return 2;
+}
 #include "adsb_state.h"
 #include "adsb_demo.h"
 #include <assert.h>
@@ -37,10 +45,33 @@ int main(void) {
     assert(lap_aircraft_track(a->icao,lat,lon,alt,48)==2&&lat[0]<lat[1]&&alt[0]==31400&&alt[1]==32000);
     assert(lap_aircraft_track(a->icao,NULL,lon,alt,48)==0&&lap_aircraft_track(0x999999,lat,lon,alt,48)==0);
     assert(lap_aircraft_track(a->icao,lat,lon,alt,0)==0);
+    lap_air_fix_t fixes[96];
+    assert(lap_air_picture(fixes,96)==LAP_IO_EACCES);
+    lap_app_t app={.flags=LAP_CAP_RADIO_RX};ls_lap_radio_begin(&app);
+    int nf=lap_air_picture(fixes,96);
+    assert(nf>=2 && fixes[nf-1].source==LAP_AIR_RID_WIFI && fixes[nf-2].source==LAP_AIR_RID_BLE);
+    assert(fixes[nf-1].age_ms==4500 && lap_air_picture(fixes,1)==1);
+    lap_aircraft_heard_t w;
+    assert(!lap_aircraft_heard(0x999999,&w)&&!lap_aircraft_heard(0,&w)&&!lap_aircraft_heard(a->icao,NULL));
+    assert(lap_aircraft_heard(c->icao,&w)&&w.size==60&&w.version==1&&w.place==LAP_AIR_NO_PLACE&&w.pos_age_ms==UINT32_MAX);
+    for(int k=0;k<LAP_AIR_LINKS;k++) assert(w.age_ms[k]==UINT32_MAX);
+    a->sources=1;a->source_seen_us[0]=119000000;a->pos_agreed=true;a->pos_radius_m=185;a->pos_refused=2;a->level10[0]=-723;a->level_kind[0]=1;
+    a->pos_ts_us=118500000;a->rate10=31;a->rate_us=119000000;
+    adsb_aircraft_t *t=adsb_state_heard_text(a->icao,"N12345","AB0123",ADSB_BY_ACARS,119500000);assert(t==a);
+    assert(lap_aircraft_heard(a->icao,&w)&&w.age_ms[LAP_AIR_1090]==1000&&w.age_ms[LAP_AIR_ACARS]==500&&w.age_ms[LAP_AIR_UAT]==UINT32_MAX);
+    assert(w.rate10==31&&w.place==LAP_AIR_AGREED&&w.accuracy_m==185&&w.refused==2&&w.texts==1&&w.pos_age_ms==1500);
+    assert(w.level_db10[0]==-723&&w.level_unit[0]==1&&!w.level_unit[1]&&!strcmp(w.tail,"N12345")&&!strcmp(w.flight,"AB0123"));
+    a->pos_from=ADSB_BY_VDL2;assert(lap_aircraft_heard(a->icao,&w)&&w.place==LAP_AIR_COARSE);a->pos_from=0;
+    adsb_state_set_replay(true);
+    assert(!lap_aircraft_heard(a->icao,&w) && !lap_aircraft(out,16));
+    lap_aircraft_demo(true);
+    assert(adsb_state_active_count()==3);
+    lap_aircraft_demo(false);
+    adsb_state_set_replay(false);
     a->heading_is_track=false;a->emitter_tc=0;assert(lap_aircraft(out,16)==3&&!out[1].has_track&&!out[1].category[0]);
     adsb_state_init();lap_aircraft_demo(true);assert(adsb_demo_count()==8&&lap_aircraft(out,16)==8);
     double first=out[0].lat;ms+=1000;adsb_demo_tick();assert(lap_aircraft(out,16)==8&&fabs(out[0].lat-first)>1e-7);
     lap_aircraft_demo(false);assert(adsb_demo_count()==0&&lap_aircraft(out,16)==0);
     ls_lap_api_callback(false);assert(lap_aircraft(out,16)==0);lap_aircraft_demo(true);assert(!adsb_demo_count());
-    ls_lap_api_cleanup();puts("test_lap_aircraft: 20 checks passed");return 0;
+    ls_lap_api_cleanup();puts("test_lap_aircraft: passed");return 0;
 }

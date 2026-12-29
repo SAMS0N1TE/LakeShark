@@ -17,18 +17,45 @@ static EXT_RAM_BSS_ATTR struct {
     double lat,lon; unsigned z,lo,hi,epoch;
     int64_t retry_after;
 } map_mail;
+static atomic_int zoom_hint;
+void ls_carto_zoom_hint(int dir) { atomic_store(&zoom_hint,dir); }
+
+/* Warm a single centre tile after publication, outside view_lock. The
+   decoder and the cell directory are still owned by the worker. */
+static void map_warm(const map_request *r,int dir)
+{
+    render_state *s=shown;
+    int z=(int)r->z+dir;
+    if(!dir || !s || !s->idle_arena.size || !s->decoded.data || z<0 || z>22 ||
+       z<(int)s->map.zmin || z>(int)s->map.zmax || s->tiles.pending) return;
+    uint32_t x=(uint32_t)((s->left+r->cols)*((int64_t)1<<z)>>(8+r->z));
+    uint32_t y=(uint32_t)((s->top+r->rows*2)*((int64_t)1<<z)>>(8+r->z));
+    if(x>=(1u<<z) || y>=(1u<<z)) return;
+    uint64_t off;uint32_t len;
+    if(cc_ctile_locate(&s->map,z,x,y,&off,&len)<=0) return;
+    if(s->map.cellset) {
+        cc_renderer_invalidate(&s->renderer);
+        s->arena.used=s->renderer.mark;
+    }
+    cc_str tile;
+    size_t mark=s->idle_arena.used;
+    int ok=cc_ctile_source_tile(&s->map,off,len,&s->idle_arena,&s->decoded,&tile);
+    s->idle_arena.used=mark;
+    ls_map_trace("warm z",z,ok);
+}
 static void map_invalidate_frame(void) { map_mail.frame_ready=false; } /* view_lock held */
 /* Pictures for MAP's CartoCore view: one dot per picture pixel, painted by
    cc_pixels_rgb565 into the back buffer and swapped under frame_take. The UI
    copies the front one out, so neither side writes what the other reads. */
 static EXT_RAM_BSS_ATTR struct {
     uint16_t *buf[2]; size_t cap[2]; unsigned front,serial,epoch,request; int w,h; double lat,lon; unsigned z; bool valid,cells,covered;
+    bool has_tiles;
     int degraded; /* tiles drawn from a coarser zoom, 1000: the whole picture */
     size_t count,back_count; ls_carto_label names[LS_CARTO_LABEL_MAX],back_names[LS_CARTO_LABEL_MAX];
 } pix;
 static EXT_RAM_BSS_ATTR cc_pixel_style pix_style; /* worker only */
 static EXT_RAM_BSS_ATTR cc_pixel_style requested_style; /* view_lock */
-static bool ui_cells,ui_covered;
+static bool ui_cells,ui_covered,ui_has_tiles;
 static int ui_degraded;
 static unsigned ui_frame_generation;
 static atomic_bool pix_style_set;
@@ -715,7 +742,7 @@ bool ls_carto_map_pixels(double lat,double lon,unsigned z,int pw,int ph,int tw,i
                 ls_map_trace("ui copy",(int32_t)pix.z,(int32_t)pix.serial);
                 ui_name_count=pix.count;memcpy(ui_names,pix.names,pix.count*sizeof(ui_names[0]));
             }
-            ui_cells=pix.cells;ui_covered=pix.covered;ui_degraded=pix.degraded;
+            ui_cells=pix.cells;ui_covered=pix.covered;ui_has_tiles=pix.has_tiles;ui_degraded=pix.degraded;
             ui_map_fresh=pix.request==request && pix.lat==lat && pix.lon==lon && pix.z==z;
             *flat=pix.lat;*flon=pix.lon;*fz=pix.z;
             ui_map_area=tui_rect_make(0,0,tw,th);ui_map_drawn=true;have=true;
@@ -740,12 +767,13 @@ bool ls_carto_map_lean(void) { return carto_lean && atomic_load(&map_status)==1;
 /* The newest picture is centred on a downloaded cell: bare ground in it is
    open country or open water, anywhere in the world. */
 bool ls_carto_map_picture_covered(void) { return ui_covered; }
+bool ls_carto_map_picture_has_tiles(void) { return ui_has_tiles; }
 unsigned ls_carto_map_frame_serial(void) { return ui_frame_generation; }
 int ls_carto_map_picture_degraded(void) { return ui_degraded; }
 void ls_carto_map_leave(void) {
     ui_rx=ui_ry=0;
     ui_map_drawn=ui_map_fresh=ui_warp_ok=false;ui_name_count=0;
-    ui_cells=ui_covered=false;ui_degraded=0;ui_frame_generation=0;
+    ui_cells=ui_covered=ui_has_tiles=false;ui_degraded=0;ui_frame_generation=0;
     atomic_store(&map_wanted,false);atomic_fetch_add(&map_epoch,1);
 }
 bool ls_carto_map_limits(unsigned *lo,unsigned *hi) {
@@ -831,7 +859,19 @@ static void map_service_locked(void) {
         ls_map_trace("prepared",(int32_t)r.z,proceed);
         if(!proceed) { xSemaphoreGive(view_lock);return; }
     } else xSemaphoreTake(view_lock,portMAX_DELAY);
-    if(epoch!=atomic_load(&map_epoch) || !atomic_load(&map_wanted) || r.cols<1 || r.rows<1 ||
+    if(r.pixels && r.serial==map_mail.request.serial && map_mail.frame_ready &&
+       map_mail.completed.serial==r.serial && epoch==atomic_load(&map_epoch) && atomic_load(&map_wanted)) {
+        static unsigned last_serial,last_epoch;
+        static int last_dir;
+        int dir=atomic_load(&zoom_hint);
+        xSemaphoreGive(view_lock);
+        if(dir && (last_serial!=r.serial || last_epoch!=epoch || last_dir!=dir)) {
+            last_serial=r.serial;last_epoch=epoch;last_dir=dir;
+            map_warm(&r,dir);
+        }
+        return;
+    }
+    if(r.serial!=map_mail.request.serial || epoch!=atomic_load(&map_epoch) || !atomic_load(&map_wanted) || r.cols<1 || r.rows<1 ||
        map_mail.fit_pending || (map_mail.frame_ready && map_mail.completed.serial==r.serial)) {
         xSemaphoreGive(view_lock);return;
     }
@@ -914,11 +954,21 @@ static void map_service_locked(void) {
         if(failed_serial!=r.serial) { failed_serial=r.serial;failed_times=0; }
         const bool again=failed_times>0;
         memset(&sd_cost,0,sizeof(sd_cost));
+        /* Opening a cell or resizing the planes may have taken several
+           input frames. Recheck before both expensive stages. */
+        xSemaphoreTake(view_lock,portMAX_DELAY);
+        bool current=map_current();
+        xSemaphoreGive(view_lock);
+        if(!current) return;
         ls_map_trace("render",(int32_t)r.z,(int32_t)r.serial);
         const int64_t raster_wall=carto_wall_us();
         ok=render_frame(shown,mode,r.crisp?CC_EDGES_CRISP:CC_EDGES_SMOOTH,shown->left,shown->top);
         map_label_count=0;
         if(r.pixels) {
+            xSemaphoreTake(view_lock,portMAX_DELAY);
+            current=map_current();
+            xSemaphoreGive(view_lock);
+            if(!current) { cc_renderer_invalidate(&shown->renderer);return; }
             ls_map_trace("rendered",(int32_t)r.z,ok);
             const int64_t paint_start=carto_wall_us();
             pix_raster_us=(uint32_t)(paint_start-raster_wall);
@@ -1081,11 +1131,23 @@ static bool pix_commit(render_state *s,const map_request *r) {
             (uint32_t)floor((1.0-asinh(tan(r->lat*3.14159265358979323846/180.0))/3.14159265358979323846)/2.0*256.0);
         for(unsigned i=0;i<4;i++) covered|=sd_map->set->slots[i].used && (sd_map->set->slots[i].id==id || sd_map->set->slots[i].id==id+CC_DETAIL_ID);
     }
+    /* Empty downloaded terrain is still covered. For single-file sources,
+       disambiguate a quiet scene from a gap in its directory on the worker. */
+    bool has_tiles=covered || renderer->scene.features || renderer->scene.terrain;
+    if(!has_tiles && !source_is_cells()) {
+        const unsigned zoom=s->z>s->map.zmax?s->map.zmax:s->z;
+        const unsigned shift=s->z-zoom;
+        const int64_t x=s->left+r->pw/2,y=s->top+r->ph/2;
+        uint64_t off;uint32_t len;
+        if(x>=0 && y>=0) has_tiles=cc_ctile_locate(&s->map,zoom,(uint32_t)(x>>(8+shift)),
+                                                  (uint32_t)(y>>(8+shift)),&off,&len)>0;
+    }
     if(!map_publish_begin()) { previous_style=(cc_pixel_style){0};return false; }
     previous_style=pix_style;
     while(!frame_take()) vTaskDelay(1);
     pix.epoch=render_epoch;pix.request=render_request;
     pix.front=back;pix.w=s->cols*2;pix.h=s->rows*4;pix.lat=r->lat;pix.lon=r->lon;pix.z=s->z;pix.cells=source_is_cells();pix.covered=covered;
+    pix.has_tiles=has_tiles;
     pix.degraded=s->coarse?1000:(int)s->renderer.scene.degraded;
     pix.count=pix.back_count;memcpy(pix.names,pix.back_names,pix.count*sizeof(pix.names[0]));
     pix.serial++;pix.valid=true;frame_give();xSemaphoreGive(view_lock);return true;

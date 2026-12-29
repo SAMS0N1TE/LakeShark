@@ -126,34 +126,17 @@ static inline float art_range(int rssi)
 }
 /* ---- the tab strip ------------------------------------------------------ */
 
-/* Three finger-sized keys, < name >, drawn by the app in the look of the
-   board's key bar. Not lap_ui_keys: the board keeps one record of the keys
-   a screen drew, and a second bar in the same frame makes the bottom bar's
-   keys look freshly changed (lit cyan) on every frame. The app hit-tests the
-   strip itself (col * 3 / w). */
+/* Use the common faces. The strip has its own hit test because the
+   final bar owns lap_ui_key_hit after the app draws its direct keys. */
+#include "lap_tabs.h"
 static inline void art_strip(int y, int w, int h, const char *label, const char *value, bool badge)
 {
-    const uint8_t fr = LAP_ATTR(LAP_CYAN | LAP_BRIGHT, LAP_BLACK), fill = LAP_ATTR(LAP_CYAN, LAP_BLACK);
-    const uint8_t face = LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_BLACK), val = LAP_ATTR(LAP_YELLOW | LAP_BRIGHT, LAP_BLACK);
     if (h < 3 || w < 12) return;
-    for (int i = 0; i < 3; i++) {
-        const int x0 = i * w / 3, x1 = (i + 1) * w / 3, bx = x0 + 1, bw = x1 - x0 - 2;
-        lap_box(bx, y, bw, h, NULL, fr);
-        lap_fill(bx + 1, y + 1, bw - 2, h - 2, LAP_SHADE_25, fill);
-        char t[40];
-        if (i != 1) {
-            snprintf(t, sizeof(t), " %s ", i ? ">" : "<");
-            lap_put_str(bx + (bw - 3) / 2, y + h / 2, t, face);
-            continue;
-        }
-        const int ly = y + (h - (value ? 2 : 1)) / 2;
-        int n = snprintf(t, sizeof(t), " %.*s ", bw - 4 > 0 ? bw - 4 : 0, label ? label : "");
-        lap_put_str(bx + (bw - n) / 2, ly, t, face);
-        if (value) {
-            n = snprintf(t, sizeof(t), " %.*s ", bw - 4 > 0 ? bw - 4 : 0, value);
-            lap_put_str(bx + (bw - n) / 2, ly + 1, t, val);
-        }
-        if (badge) lap_put_cell(bx + bw - 2, y + 1, '*', LAP_ATTR(LAP_RED | LAP_BRIGHT, LAP_BLACK));
-    }
+    const lap_btn_t keys[] = {
+        {"<", NULL, 0, false, false, false},
+        {label, value, 0, false, false, badge},
+        {">", NULL, 0, false, false, false}
+    };
+    lap_ui_keys(0, y, w, h, keys, 3, -1);
 }
 #endif

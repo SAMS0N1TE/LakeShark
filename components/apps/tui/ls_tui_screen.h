@@ -206,6 +206,11 @@ void ls_tui_over_key_set(bool (*fn)(ls_tk_t key));
 bool ls_tui_router_touch(int col, int row);
 /* A finished drag, start and end in grid pixels (ls_tui_touch_drags). */
 bool ls_tui_router_drag(int x0, int y0, int x1, int y1);
+bool ls_tui_screen_cell_back(void);
+bool ls_tui_screen_direct_back(void);
+#if !defined(ESP_PLATFORM)
+bool ls_tui_router_edge_back(int x0, int y0, int x1, int y1);
+#endif
 
 /* Pocket lock, inside any app: the app keeps running and drawing, but
    touch (taps, drags, a store app's own touch) does nothing. A tap shows an

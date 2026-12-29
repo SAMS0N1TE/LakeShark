@@ -7,7 +7,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include <math.h>
+#include "../../../app-sdk/include/lakeshark_fft_window.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -21,14 +21,12 @@ typedef struct {
     atomic_bool stop, done;
     uint32_t hz;
     esp_err_t error;
-    /* Owner only: this row's power sums. */
-    float acc[256];
-    uint32_t n;
-    int64_t row_t0;
+    lap_fft_window_t window;
 } session_t;
 
 typedef struct {
     float bins[256];
+    uint32_t frames;
     lr_spec_line line;
 } box_t;
 static EXT_RAM_BSS_ATTR box_t s_box;
@@ -44,19 +42,17 @@ static bool s_pow_ready;
 
 static void publish(session_t *s, uint32_t now_ms)
 {
-    if (atomic_flag_test_and_set_explicit(&s_mailbox, memory_order_acquire)) return;
-    for (unsigned k = 0; k < 256; k++) {
-        /* FFT order to low frequency first. */
-        const float p = s->acc[(k + 128) & 255] / ((float)s->n * CHIP_WF_SEGMENTS);
-        const float dbfs = 10.0f * log10f(p > 1e-3f ? p : 1e-3f) - CHIP_DB_FULL_SCALE;
-        const float v = (dbfs + 100.0f) / 100.0f;
-        s_box.bins[k] = v < 0 ? 0 : v > 1 ? 1 : v;
+    if (atomic_flag_test_and_set_explicit(&s_mailbox, memory_order_acquire)) {
+        lap_fft_sum(&s->window, NULL);
+        return;
     }
+    const uint32_t frames = lap_fft_sum(&s->window, s_box.bins);
+    s_box.frames = frames;
     s_box.line.center_hz = s->hz;
     s_box.line.captured_ms = now_ms;
-    s_box.line.sequence++;
+    if (!++s_box.line.sequence) ++s_box.line.sequence;
     atomic_flag_clear_explicit(&s_mailbox, memory_order_release);
-    atomic_store(&s_per_row, s->n);
+    atomic_store(&s_per_row, frames);
     atomic_fetch_add(&s_rows, 1);
 }
 
@@ -65,16 +61,10 @@ static bool sink(void *ctx, const uint8_t *db, uint32_t chip_us)
     (void)chip_us;
     session_t *s = ctx;
     if (atomic_load(&s->stop)) return false;
-    for (unsigned i = 0; i < 256; i++) s->acc[i] += s_pow[db[i]];
-    s->n++;
     atomic_fetch_add(&s_frames, 1);
     const int64_t now = esp_timer_get_time();
-    if (now - s->row_t0 >= LR_SPEC_PERIOD_MS * 1000) {
+    if (lap_fft_feed(&s->window, db, s_pow, now, LR_CHIP_WF_HOP_MS * 1000))
         publish(s, (uint32_t)(now / 1000));
-        memset(s->acc, 0, sizeof(s->acc));
-        s->n = 0;
-        s->row_t0 = now;
-    }
     return true;
 }
 
@@ -83,13 +73,16 @@ static void owner(void *arg)
     session_t *s = arg;
     /* The chip program needs the LoRa owner configured, as the I/Q stream does. */
     esp_err_t err = ESP_OK;
-    if (!ls_lora_cfg()) {
+    if (!ls_lora_present() || !ls_lora_cfg()) {
         ls_lora_cfg_t cfg;
         ls_lora_cfg_default(&cfg);
         err = ls_lora_configure(&cfg);
     }
     if (err == ESP_OK) {
-        s->row_t0 = esp_timer_get_time();
+        /* A quick reopen at the same centre must not replay a previous row. */
+        while (atomic_flag_test_and_set_explicit(&s_mailbox, memory_order_acquire)) vTaskDelay(1);
+        s_box.line.center_hz = 0;
+        atomic_flag_clear_explicit(&s_mailbox, memory_order_release);
         atomic_store(&s_center, s->hz);
         /* Two segments a frame: about 5 ms on the chip, ~20 frames a row. */
         const lr20xx_chip_spec_cfg_t cfg = {.hz = s->hz, .bw_hz = 62500, .nseg = CHIP_WF_SEGMENTS, .gain = 0};
@@ -128,6 +121,20 @@ void lr_chip_wf_stop(void)
     session_unlock();
 }
 
+bool lr_chip_wf_try_stop(void)
+{
+    if (atomic_exchange_explicit(&s_session_busy,true,memory_order_acquire)) return false;
+    if (session) atomic_store(&session->stop,true);
+    const bool done = !session || atomic_load_explicit(&session->done,memory_order_acquire);
+    if (done) {
+        heap_caps_free(session);
+        session=NULL;
+        atomic_store(&s_failed,false);
+    }
+    session_unlock();
+    return done;
+}
+
 esp_err_t lr_chip_wf_start(uint32_t hz)
 {
     session_lock();
@@ -135,9 +142,9 @@ esp_err_t lr_chip_wf_start(uint32_t hz)
     if (session && session->hz != hz) stop_locked();
     if (session) {
         err = atomic_load_explicit(&session->done, memory_order_acquire) ? session->error : ESP_OK;
-    } else if (ls_lora_chip() != LS_LORA_CHIP_LR20XX) {
+    } else if (ls_lora_fitted() != LS_LORA_CHIP_LR20XX) {
         err = ESP_ERR_NOT_SUPPORTED;
-    } else if (!ls_lora_packet_rx_hz_ok(ls_lora_caps(), hz)) {
+    } else if (!ls_lora_packet_rx_hz_ok(ls_lora_fitted_caps(), hz)) {
         err = ESP_ERR_INVALID_ARG;
     } else if (lr20xx_stream_source2_active() || ls_lora_fsk_active() || ls_lora_scanning()) {
         err = ESP_ERR_INVALID_STATE;
@@ -170,8 +177,11 @@ bool lr_chip_wf_read(float *bins, lr_spec_line *line, uint32_t now_ms)
         atomic_flag_test_and_set_explicit(&s_mailbox, memory_order_acquire)) return false;
     const bool ok = s_box.line.sequence && s_box.line.center_hz == atomic_load(&s_center) &&
                     (uint32_t)(now_ms - s_box.line.captured_ms) <= 500;
+    const uint32_t frames = s_box.frames;
     if (ok) { memcpy(bins, s_box.bins, sizeof(s_box.bins)); *line = s_box.line; }
     atomic_flag_clear_explicit(&s_mailbox, memory_order_release);
+    /* The radio owner can start the next capture while the UI converts. */
+    if (ok) lap_fft_levels(bins, frames, CHIP_WF_SEGMENTS, CHIP_DB_FULL_SCALE);
     return ok;
 }
 

@@ -67,8 +67,16 @@ del base["LSSIM_SUBGHZ_ARRIVAL"]
 # radio fixture and move the simulator clock independently of key presses.
 tx_view = "+5," + "@down," * 6
 air = tx_view + "@right,@esc,"
-assert re.search(r"TX view .*TRACE", grid("tx-view-trace", "-x", tx_view.rstrip(",")))
-assert re.search(r"TX view .*AIR", grid("tx-view-air", "-x", tx_view + "@right"))
+def tx_face(output):
+    lines = output.splitlines()
+    row = next(i for i, line in enumerate(lines) if "TX VIEW" in line.upper() and "|" in line)
+    x = lines[row].upper().index("TX VIEW")
+    left, right = lines[row].rindex("|", 0, x), lines[row].index("|", x)
+    return lines[row + 1][left + 1:right].strip().upper()
+
+
+assert tx_face(grid("tx-view-trace", "-x", tx_view.rstrip(","))) == "TRACE"
+assert tx_face(grid("tx-view-air", "-x", tx_view + "@right")) == "AIR"
 for land in ([], ["-l"]):
     for kind, repeats, facts in (("packet", 1, ("SYNC 4B", "D391D391", "04 00 01", "D071 OK", "2400 bd")),
                                  ("raw", 2, ("100 pulses", "Shortest 300 us", "longest 9300 us", "76.80 ms"))):

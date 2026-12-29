@@ -3,9 +3,12 @@
    clarifier, the blanker, and how fast the AGC settles. */
 #include "ls_test.h"
 #include "hf_demod.h"
+#include "fm_hf.h"
+#include "fm_dsp.h"
 
 #include <math.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #define PI2 6.283185307179586
@@ -302,4 +305,50 @@ LS_CASE(passbands_sit_where_the_mode_says)
     LS_EQ_INT(-250, lo); LS_EQ_INT(250, hi);
     hf_demod_passband(HF_DEMOD_AM, 8000, &lo, &hi);
     LS_EQ_INT(-4000, lo); LS_EQ_INT(4000, hi);
+}
+
+LS_CASE(hf_speaker_tracks_channel_power_at_four_input_levels)
+{
+    const char *path = getenv("FM_NOISE_IQ");
+    if (path) {
+        FILE *fp = fopen(path, "rb");
+        if (!fp) { LS_CHECK(fp != NULL); return; }
+        LS_EQ_INT(HF_IN_RATE, fread(iq8, 1, HF_IN_RATE, fp));
+        fclose(fp);
+        for (int m = 0; m < HF_DEMOD_COUNT; m++) {
+            hf_demod_init(&dsp);
+            hf_demod_cfg_t c = cfg_for((hf_demod_mode_t)m, 2400, HF_AGC_SLOW);
+            hf_demod_set(&dsp, &c);
+            LS_CHECK(hf_demod_u8(&dsp, iq8, HF_IN_RATE, pcm, HF_OUT_RATE) > 0);
+            const float level = 0.1f * fm_hf_meter(hf_demod_level_dbfs(&dsp));
+            LS_CHECK(isfinite(level) && fm_level_squelch(level, 0) && !fm_level_squelch(level, 100));
+        }
+    }
+    const double gain[] = {0.12, 0.025, 0.25, 0.6};
+    for (int m = 0; m < HF_DEMOD_COUNT; m++) {
+        for (int g = 0; g < 4; g++) {
+            const sig_t carrier = { .f1 = m == HF_DEMOD_LSB ? 19000 : m == HF_DEMOD_USB ? 21000 : 20000,
+                                    .a1 = gain[g] };
+            hf_demod_cfg_t c = cfg_for((hf_demod_mode_t)m, 2400, HF_AGC_SLOW);
+            for (int u8 = 0; u8 <= 1; u8++) {
+                hf_demod_init(&dsp);
+                hf_demod_set(&dsp, &c);
+                ls_rng_t rng; ls_rng_seed(&rng, 39);
+                for (int signal = 0; signal <= 1; signal++) {
+                    make(&carrier, 0, HF_IN_RATE / 4);
+                    for (unsigned i = 0; i < HF_IN_RATE / 2; i++) {
+                        const float n = (float)ls_rng_u32(&rng) / 2147483648.0f - 1;
+                        iq[i] = (signal ? iq[i] : 0) + 0.004f * n;
+                        iq8[i] = (uint8_t)lround(127.5 + iq[i] * 127);
+                    }
+                    if (u8) hf_demod_u8(&dsp, iq8, HF_IN_RATE / 2, pcm, HF_OUT_RATE);
+                    else hf_demod_cf32(&dsp, iq, HF_IN_RATE / 4, pcm, HF_OUT_RATE);
+                    float level = 0.1f * fm_hf_meter(hf_demod_level_dbfs(&dsp));
+                    LS_CHECK(fm_level_squelch(level, 0));
+                    LS_EQ_INT(signal, fm_level_squelch(level, 70));
+                    LS_CHECK(!fm_level_squelch(level, 100));
+                }
+            }
+        }
+    }
 }

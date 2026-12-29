@@ -3,6 +3,7 @@
 #include "../../components/apps/tui/ls_lap.c"
 #include "ls_anim.h"
 #include "ls_value.h"
+#include "lap_host_radio_stubs.h"
 #include <assert.h>
 #include <direct.h>
 #include <stdlib.h>
@@ -236,6 +237,7 @@ static void home_draw(tui_surface *sf, tui_rect area) {
 static const ls_tui_screen_t home_screen = {.name = "HOME", .draw = home_draw};
 static const ls_app_doc_t home_doc = {.purpose = "test"};
 static void step(void) {
+    ls_lap_presented();
     io_service();
     if (!lap_state.work_error[0] && lap_state.elf.psegment) {
         /* Model the relocated callback text with the host's test callback addresses. */
@@ -409,6 +411,9 @@ int main(int argc, char **argv) {
     open_app();
     step();
     ls_tui_screen_show(0);
+    io_service();
+    assert(outstanding && atomic_load(&operation) == IO_CLOSE_FRAME);
+    ls_lap_presented();
     io_service();
     assert(!outstanding && atomic_load(&operation) == IO_CLEANED && ls_lap_maintenance_begin(NULL));
     ls_lap_poll();

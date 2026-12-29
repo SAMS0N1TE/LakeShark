@@ -14,6 +14,10 @@ extern "C" {
  * its level, its MIB and, from a capture wide enough, its SIB1. */
 typedef struct {
     int pci, cfo_hz, frame_start;
+    uint32_t nr_mib;
+    uint16_t nr_sfn;
+    uint8_t nr_beam, nr_scs;
+    bool nr_barred;
     bool tdd;
     float sinr_db, level_dbfs;          /* level: one reference element in the capture as received */
     bool mib_read, mib_sure;            /* sure: two messages agree, or a SIB1 followed */
@@ -45,6 +49,21 @@ typedef struct { lte_sib1_memory_t cell[CELL_LOOK_MEMORIES]; uint32_t used[CELL_
 bool cell_look(const uint8_t *iq, size_t samples, uint32_t rate, uint32_t hz, unsigned duplex,
                int cfo_centre, int cfo_span, void *workspace, cell_look_memory_t *memory,
                const cell_look_io_t *io, cell_look_t *out);
+
+#define CELL_RTL_NAME_RATE 2400000u
+#define CELL_RTL_NAME_MS 88u
+typedef struct { unsigned complete_grids, valid_grants; } cell_rtl_name_diag_t;
+typedef struct {
+    /* The timestamp refers to the first returned pair. A subsequent read
+     * may overwrite these samples. Only continuous windows are accepted. */
+    const uint8_t *(*read)(void *arg, uint32_t hz, int64_t *stamp);
+    lte_sync_yield_fn stop;
+    void (*progress)(void *arg, unsigned slice, unsigned total, unsigned rv_pass);
+    void *arg;
+    cell_rtl_name_diag_t *diag;            /* optional counts, with no identities */
+} cell_rtl_name_io_t;
+bool cell_look_rtl_name(const cell_rtl_name_io_t *io, uint32_t hz, int pci, int cfo, bool tdd,
+                        void *workspace, cell_look_t *out);
 #ifdef __cplusplus
 }
 #endif

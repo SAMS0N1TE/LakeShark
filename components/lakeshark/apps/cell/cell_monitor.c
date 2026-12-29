@@ -1,4 +1,5 @@
 #include "cell_monitor.h"
+#include "cell_c6.h"
 #include "../../core/ls_mem_plain.h"
 #include "cell_report.h"
 #include "cell_look.h"
@@ -23,18 +24,23 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include "ls_textpack.h"
 
 static portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
-static TaskHandle_t worker;
+static _Atomic(TaskHandle_t) worker;
+static atomic_flag starting = ATOMIC_FLAG_INIT;
 static StaticTask_t worker_tcb;
 static bool endpoint_subscribed;
 static cell_status_t state;   /* floor is read only with a spectrum, which sets it */
 static int command;
-static bool manual;
+static bool manual, pause_allowed;
 static bool stopped;
+static bool app_job;
+static atomic_bool iq_closing;
 static uint32_t channel;    /* CELL_LTE_CHANNEL's */
-static bool lte_job(int job){return job==CELL_LTE || job==CELL_LTE_ALL || job==CELL_LTE_DRIVE || job==CELL_LTE_CHANNEL;}
+static bool walk_job(int job){return job==CELL_LTE_ALL || job==CELL_LTE_COMMON;}
+static bool lte_job(int job){return job==CELL_C6 || job==CELL_C6_NR || job==CELL_LTE || walk_job(job) || job==CELL_LTE_DRIVE || job==CELL_LTE_CHANNEL;}
 static uint32_t receiver_epoch, job_epoch;
 EXT_RAM_BSS_ATTR static cell_baseline_t baseline, disk;
 EXT_RAM_BSS_ATTR static int8_t measured[CELL_MAX_BINS];
@@ -69,7 +75,7 @@ static unsigned looked_n;
 static volatile bool ppm_stale;
 static int64_t scan_t0;
 #define LTE_CANDIDATES 48
-#define LTE_PLAN_POINTS 32
+#define LTE_PLAN_POINTS 96
 
 /* A lost receiver invalidates live evidence even while the worker is blocked
  * in USB I/O. Do not touch worker-owned baseline/streak storage here. */
@@ -80,6 +86,7 @@ static void invalidate_locked(void)
 }
 static void ppm_publish_locked(void)
 {
+    if(state.c6){state.ppm_known=state.ppm_applied=false;state.ppm_value=0;return;}
     cell_ppm_est_t e;
     state.ppm_known=cell_ppm_estimate(state.lr?&lr_ppm:&ppm_acc,&e);
     state.ppm=state.ppm_known?e.ppm:0;state.ppm_spread=state.ppm_known?e.spread:0;
@@ -95,14 +102,14 @@ static void receiver_event(const ls_radio_endpoint_event_t *event,void *arg)
         receiver_epoch++;state.receiver_missing=true;state.needs_relearn=true;
         state.baseline=false;state.baseline_saved=false;invalidate_locked();
         ppm_stale=true;
-        if(!state.lr) {                 /* a search on the LR2021 goes on, and so does what it says */
+        if(!state.lr && !state.c6) {   /* another receiver goes on listening */
             state.ppm_known=state.ppm_applied=false;state.ppm=state.ppm_spread=0;
             state.ppm_cells=0;state.ppm_value=0;
             LS_SNPUTS(t_cell_monitor_receiver_removed_comparison_invalidated, state.message, sizeof(state.message), "Receiver removed; comparison invalidated");
         }
     } else if(state.receiver_missing) {
         state.receiver_missing=false;
-        if(!state.lr)LS_SNPUTS(t_cell_monitor_receiver_restored_learn_after, state.message, sizeof(state.message), "Receiver restored; LEARN after antenna changes");
+        if(!state.lr && !state.c6)LS_SNPUTS(t_cell_monitor_receiver_restored_learn_after, state.message, sizeof(state.message), "Receiver restored; LEARN after antenna changes");
     }
     portEXIT_CRITICAL(&lock);
 }
@@ -143,11 +150,38 @@ bool cell_monitor_set_gain(int tenths)
     portENTER_CRITICAL(&lock);gain_tenths=tenths;portEXIT_CRITICAL(&lock);
     return true;
 }
+/* The handheld tray edits a calibrated preset only between passes. */
+int ls_cell_gain_steps(int *steps, int *setting)
+{
+    portENTER_CRITICAL(&lock);
+    bool busy = state.busy;
+    *setting = gain_tenths;
+    portEXIT_CRITICAL(&lock);
+    if (busy) return 0;
+    for (int i=0; i<CELL_GAINS; i++) steps[i]=cell_gains[i];
+    return CELL_GAINS;
+}
+void ls_cell_gain_set(int v)
+{
+    if (!v) v=CELL_GAIN;
+    if (!cell_gain_valid(v)) return;
+    portENTER_CRITICAL(&lock);
+    if (!state.busy) gain_tenths=v;
+    portEXIT_CRITICAL(&lock);
+}
 static bool cancel(void *arg)
 {
     (void)arg;
-    portENTER_CRITICAL(&lock); bool stop=stopped || (!state.lr && receiver_epoch!=job_epoch); portEXIT_CRITICAL(&lock);
+    portENTER_CRITICAL(&lock); bool stop=stopped || (!state.lr && !state.c6 && receiver_epoch!=job_epoch); portEXIT_CRITICAL(&lock);
     return stop;
+}
+
+/* The stop notification interrupts a retry or an idle period between passes. */
+static void pause_search(unsigned ms)
+{
+    const int64_t until=esp_timer_get_time()+1000LL*ms;
+    for(int64_t left=until-esp_timer_get_time();left>0 && !cancel(NULL);left=until-esp_timer_get_time())
+        ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS((left+999)/1000)+1);
 }
 static bool position(int *lat,int *lon)
 {
@@ -364,7 +398,16 @@ static void store_cell(const cell_lte_t *c)
 static void scan_progress(unsigned phase,unsigned tune,unsigned tunes,uint32_t hz)
 {
     portENTER_CRITICAL(&lock);
-    state.phase=phase;state.tune=tune;state.tunes=tunes;
+    if(phase==CELL_PH_NAME_WEAK){
+        const int margin=-(int)tune;
+        if(!state.name_weak || margin>state.name_margin10)state.name_margin10=margin;
+        state.name_weak++;
+        portEXIT_CRITICAL(&lock);
+        return;
+    }
+    state.phase=phase;
+    if(phase==CELL_PH_NAMES){state.name_at=tune;state.name_total=tunes;}
+    else {state.tune=tune;state.tunes=tunes;}
     if(hz)state.frequency=hz;
     state.scan_ms=(uint32_t)((esp_timer_get_time()-scan_t0)/1000);state.elapsed_ms=state.scan_ms;
     portEXIT_CRITICAL(&lock);
@@ -374,13 +417,13 @@ static void occupancy_progress(uint32_t tune,uint32_t tunes,void *arg)
     const ls_sweep_plan_t *p=arg;
     scan_progress(CELL_PH_OCCUPANCY,tune,tunes,(uint32_t)ls_sweep_tune_center(p,tune-1));
 }
-/* Which raster points of a pass in `measured` sit on a carrier wide enough to
+/* Which raster points of a pass sit on a carrier wide enough to
  * be LTE, and the pass for the screen. */
-static void occupancy_read(unsigned band,unsigned bins,uint32_t bin_hz,cell_plateau_t *pl,unsigned *np,uint32_t *cand,unsigned *nc)
+static void occupancy_read(unsigned band,const int8_t *pass,unsigned bins,uint32_t bin_hz,cell_plateau_t *pl,unsigned *np,uint32_t *cand,unsigned *nc)
 {
     const uint32_t low=cell_bands[band].low,high=cell_bands[band].high;
     int floor_db;int8_t spectrum[96];uint8_t mark[96];
-    *np=cell_columns(measured,bins,low,bin_hz,spectrum,mark,96,pl,CELL_PLATEAU_MAX,&floor_db);
+    *np=cell_columns(pass,bins,low,bin_hz,spectrum,mark,96,pl,CELL_PLATEAU_MAX,&floor_db);
     *nc=cell_candidates(pl,*np,low+700000,high-700000,cand,LTE_CANDIDATES);
     portENTER_CRITICAL(&lock);
     state.spectrum_count=96;memcpy(state.spectrum,spectrum,sizeof(spectrum));
@@ -401,16 +444,18 @@ static ls_radio_err_t lr_occupancy(unsigned band,cell_plateau_t *pl,unsigned *np
     const uint32_t bin=(high-low)/CELL_BIN<=CELL_MAX_BINS?CELL_BIN:CELL_RASTER_HZ;
     const unsigned points=(high-low)/CELL_RASTER_HZ+1,bins=(high-low)/bin;
     float *dbm=ls_mem_plain(heap_caps_malloc(points*sizeof(*dbm),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-    if(!dbm)return LS_RADIO_ERR_NO_MEMORY;
+    /* A band up to 194 MHz wide has more of them than a survey pass. */
+    int8_t *pass=bins<=CELL_MAX_BINS?measured:heap_caps_malloc(bins,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!dbm || !pass){free(dbm);if(pass!=measured)free(pass);return LS_RADIO_ERR_NO_MEMORY;}
     lr_band=band;
     scan_progress(CELL_PH_OCCUPANCY,0,points,low);
     message(LS_TEXT(t_cell_monitor_lte_measuring_which_carriers, "LTE: measuring which carriers are on air"));
     const ls_radio_err_t result=cell_lr_levels(low,high,dbm,points,lr_progress);
     if(result==LS_RADIO_OK) {
-        cell_bins_from_levels(dbm,points,low,high,measured,bins,bin);
-        occupancy_read(band,bins,bin,pl,np,cand,nc);
+        cell_bins_from_levels(dbm,points,low,high,pass,bins,bin);
+        occupancy_read(band,pass,bins,bin,pl,np,cand,nc);
     }
-    free(dbm);
+    free(dbm);if(pass!=measured)free(pass);
     return cancel(NULL)?LS_RADIO_ERR_STOPPED:result;
 }
 /* The cheap pass: 1.92 MS/s energy sweep over the band, then which raster
@@ -427,7 +472,7 @@ static ls_radio_err_t lte_occupancy(unsigned band,cell_plateau_t *pl,unsigned *n
     ls_sweep_rails_t rails;
     for(int retry=0;retry<10 && result==LS_RADIO_ERR_BUSY && !cancel(NULL);retry++) {
         result=ls_sweep_run_rails(&op,job_gain,8,false,measured,occupancy_progress,cancel,&op,LS_RADIO_ENDPOINT_RTL_USB,&rails);
-        if(result==LS_RADIO_ERR_BUSY)vTaskDelay(pdMS_TO_TICKS(300));
+        if(result==LS_RADIO_ERR_BUSY)pause_search(300);
     }
     if(cancel(NULL))return LS_RADIO_ERR_STOPPED;
     if(result!=LS_RADIO_OK)return result;
@@ -435,7 +480,7 @@ static ls_radio_err_t lte_occupancy(unsigned band,cell_plateau_t *pl,unsigned *n
     /* Clipping makes images that look like carriers; the search still tries
      * them, since only a cell that synchronises is reported, but says so. */
     clipped(band,&rails);
-    occupancy_read(band,op.n_bins,CELL_BIN,pl,np,cand,nc);
+    occupancy_read(band,measured,op.n_bins,CELL_BIN,pl,np,cand,nc);
     return LS_RADIO_OK;
 }
 /* One continuous capture at the tuner's centre, rejecting any that dropped
@@ -446,7 +491,7 @@ static bool lte_capture(ls_radio_session_t *session,uint8_t *iq,size_t bytes,ls_
     size_t discard=0,n=0,total=0;int64_t start=esp_timer_get_time();uint64_t before=0;
     if(e==LS_RADIO_OK) {
         while(discard<65536 && !cancel(NULL)) {
-            e=ls_radio_iq_read(session,iq,4096,100,&n);
+            e=ls_radio_iq_read_cancel(session,iq,4096,100,&n,cancel,NULL);
             if(e!=LS_RADIO_OK)break;
             discard+=n;
         }
@@ -454,10 +499,11 @@ static bool lte_capture(ls_radio_session_t *session,uint8_t *iq,size_t bytes,ls_
         while(e==LS_RADIO_OK && total<bytes && !cancel(NULL)) {
             size_t need=bytes-total;if(need>16384)need=16384;
             n=0;
-            e=ls_radio_iq_read(session,iq+total,need,100,&n);total+=n;
+            e=ls_radio_iq_read_cancel(session,iq+total,need,100,&n,cancel,NULL);total+=n;
             if(esp_timer_get_time()-start>1000000){e=LS_RADIO_ERR_TIMEOUT;break;}
         }
     }
+    if(cancel(NULL))e=LS_RADIO_ERR_STOPPED;
     bool usable=e==LS_RADIO_OK && total==bytes && rtlsdr_stream_dropped()==before &&
         esp_timer_get_time()-start<(int64_t)bytes*25/48;   /* twice the sample time */
     ls_radio_iq_stop(session);
@@ -553,7 +599,7 @@ static void ppm_zero(void)
     ls_radio_err_t error=LS_RADIO_ERR_BUSY;
     for(int retry=0;retry<10 && error==LS_RADIO_ERR_BUSY && !cancel(NULL);retry++) {
         error=ls_radio_acquire("cell-ppm",&req,&session);
-        if(error==LS_RADIO_ERR_BUSY)vTaskDelay(pdMS_TO_TICKS(300));
+        if(error==LS_RADIO_ERR_BUSY)pause_search(300);
     }
     if(error==LS_RADIO_OK) {
         error=applied_ppm?ls_radio_iq_set_ppm(session,0):LS_RADIO_OK;
@@ -573,7 +619,8 @@ static bool looked_at(uint32_t hz)
     return false;
 }
 /* only: that channel over and over; 0 what the band holds, once. */
-static ls_radio_err_t scan_error;       /* why the last lte_scan ended early, or OK */
+#include "cell_rtl_names.inc"
+
 static bool lte_scan(unsigned band,uint32_t only)
 {
     static EXT_RAM_BSS_ATTR cell_look_t look;
@@ -621,7 +668,7 @@ static bool lte_scan(unsigned band,uint32_t only)
         for(int retry=0;retry<10 && !cancel(NULL);retry++) {
             error=ls_radio_acquire("cell-lte",&req,&session);
             if(error!=LS_RADIO_ERR_BUSY)break;
-            vTaskDelay(pdMS_TO_TICKS(300));
+            pause_search(300);
         }
     }
     if(error!=LS_RADIO_OK)goto done;
@@ -651,7 +698,7 @@ static bool lte_scan(unsigned band,uint32_t only)
         else usable=lte_capture(session,iq,iq_bytes,&error);
         if(cancel(NULL))break;
         mark_hz(band,hz,2);
-        if(usable && !again && looked_n<256)looked[looked_n++]=hz;
+        if(error!=LS_RADIO_OK)usable=false;
         if(!usable) {
             portENTER_CRITICAL(&lock);state.lte_discarded=++discarded_count;portEXIT_CRITICAL(&lock);
             if(error!=LS_RADIO_OK)break;
@@ -662,13 +709,18 @@ static bool lte_scan(unsigned band,uint32_t only)
         int centre,span;ppm_window(hz,gated && !only && i>=on_air,&centre,&span);
         int64_t yielded=esp_timer_get_time();
         const cell_look_io_t io={.yield=lte_yield,.arg=&yielded,.step=look_step,.ms=look_ms};
-        bool looked=cell_look(iq,iq_bytes/2,1920000,hz,cell_duplex(hz),centre,span,ws,NULL,&io,&look);
+        bool decoded=cell_look(iq,iq_bytes/2,1920000,hz,cell_duplex(hz),centre,span,ws,NULL,&io,&look);
         if(!again)LS_PRINTF(fmt_cell_monitor_cell_look, "CELL_LOOK hz=%lu cells=%d find_ms=%lu mib_ms=%lu span=%d\n",
             (unsigned long)hz,look.count,(unsigned long)look.find_ms,(unsigned long)look.mib_ms,span);
         if(cancel(NULL))break;
-        if(looked && look.count) {
+        if(!decoded){error=LS_RADIO_ERR_IO;break;}
+        if(!again && looked_n<256)looked[looked_n++]=hz;
+        if(look.count) {
             if(isnan(gain_db)){gain_db=0;for(int c=0;c<look.count;c++)look.cell[c].level_dbfs=-200;}
             cell_store_look(hz,job_lr?CELL_BY_LR:CELL_BY_RTL,gain_db,&look);
+#if CONFIG_IDF_TARGET_ESP32P4
+            if(rtl_collect && !again)rtl_names_offer(hz,&look);
+#endif
             lte_found(band,hz,&look,session,job_lr?gain_db:0.f,again);
         }
         if(only)cell_store_save(false);
@@ -687,7 +739,6 @@ done:
     if(cancel(NULL))message(LS_TEXT(t_cell_monitor_lte_search_stopped_cells, "LTE search stopped; cells found so far are kept"));
     else if(error!=LS_RADIO_OK){char text[80];snprintf(text,sizeof(text),"LTE receiver: %s",ls_radio_err_name(error));message(text);
         portENTER_CRITICAL(&lock);state.failed=true;portEXIT_CRITICAL(&lock);}
-    scan_error=error;
     bool complete=!cancel(NULL) && error==LS_RADIO_OK &&
         (!tunes || cell_coverage_complete(tunes,attempted,usable_count,discarded_count));
     {
@@ -720,16 +771,39 @@ static void search_end(uint32_t refused,unsigned good)
     state.searched=good>0;state.failed=refused && !good;
     portEXIT_CRITICAL(&lock);
 }
+#if CONFIG_LS_C6_SDR
+static void c6_found(uint32_t hz,const cell_look_t *look)
+{
+    // Only confirmed sync reaches this callback. Keep uncalibrated levels
+    // out of the LR2021 power history and the dongle's PPM estimator.
+    if(look->count==1 && look->cell[0].sib1_read){
+        cell_store_name(hz,CELL_BY_C6,look);
+        cell_store_save(false);
+    } else cell_store_look(hz,CELL_BY_C6 | (look->cell[0].nr_scs?CELL_BY_NR:0),0,look);
+    for(int i=0;i<look->count;i++){
+        const cell_seen_t *p=&look->cell[i];
+        if(p->sib1_read){portENTER_CRITICAL(&lock);state.lte_named++;portEXIT_CRITICAL(&lock);}
+        cell_lte_t row={.hz=hz,.pci=p->pci,.rsrp10=CELL_NO_POWER,
+            .mib=p->mib_sure?CELL_MIB_OK:CELL_MIB_FAILED,
+            .n_rb=p->mib_sure?p->mib.n_rb:0,.ports=p->mib_sure?p->mib.antenna_ports:0};
+        store_cell(&row);
+    }
+}
+#endif
+
 static void task(void *arg)
 {
     (void)arg;
     cell_store_load();                  /* what the card remembers is there before the first search */
+    cell_store_region_refresh();
+    cell_report_init();
     for(;;) {
         ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
         cell_status_t initial;cell_monitor_get(&initial);
-        if(!initial.busy){cell_store_load();continue;}   /* the page opened: what other apps left on the card */
+        if(!initial.busy){cell_store_load();cell_store_region_refresh();continue;}
         unsigned band=initial.band; int job=command;bool complete_lte=false;
         job_gain=initial.gain;job_lr=initial.lr;
+        if(initial.stopped)goto idle;
         if(initial.needs_relearn) {memset(&baseline,0,sizeof(baseline));baseline_saved=false;}
         located=position(&tile_lat,&tile_lon);external=ls_board_hw_antenna_is_external();
         portENTER_CRITICAL(&lock);
@@ -745,31 +819,64 @@ static void task(void *arg)
                 goto finished;
             }
             cell_store_load();
+            cell_store_region_refresh();
             complete_lte=true;scan_t0=esp_timer_get_time();looked_n=0;
+#if CONFIG_IDF_TARGET_ESP32P4
+            rtl_collect=!job_lr && (job==CELL_LTE || job==CELL_LTE_ALL || job==CELL_LTE_COMMON);
+            rtl_target_count=0;
+#endif
+#if CONFIG_LS_C6_SDR
+            if((job==CELL_C6 || job==CELL_C6_NR)){
+                int64_t yielded=esp_timer_get_time();
+                cell_c6_io_t io={.pause_allowed=pause_allowed,.stop=lte_yield,.arg=&yielded,
+                    .progress=scan_progress,.found=c6_found};
+                const char *result=cell_c6_scan(job==CELL_C6_NR?UINT32_MAX:channel,&io);
+                message(result);
+                complete_lte=!strcmp(result,"C6 search done");
+                portENTER_CRITICAL(&lock);
+                state.failed=!complete_lte && !stopped;state.searched=complete_lte;state.phase=CELL_PH_IDLE;
+                portEXIT_CRITICAL(&lock);
+                cell_store_save(true);
+                goto finished;
+            }
+#endif
             /* The band asked for first, then the others in turn. One the
              * receiver refused gets a second go at the end, when others did
              * work, and is named when that fails too. */
-            const unsigned rows=job==CELL_LTE_ALL?cell_band_count:1;
+            uint8_t list[32]={(uint8_t)band};
+            unsigned rows=1,from=0;
+            if(walk_job(job)) {
+                rows=cell_region_walk(cell_region(),job==CELL_LTE_COMMON?CELL_REACH_RTL:job_lr?CELL_REACH_LR:CELL_REACH_RTL,list);
+                /* The band shown, or the wider one that covers it, comes first. */
+                for(unsigned i=rows;i--;)
+                    if(cell_bands[list[i]].low<=cell_bands[band].low && cell_bands[list[i]].high>=cell_bands[band].high)from=i;
+                portENTER_CRITICAL(&lock);state.band_plan=cell_rows_mask(list,rows);portEXIT_CRITICAL(&lock);
+            }
             uint32_t refused=0;unsigned good=0;
             for(unsigned go=0;go<2 && !cancel(NULL);go++) {
                 if(go && (!refused || !good))break;
                 for(unsigned i=0;i<rows && !cancel(NULL);i++) {
-                    const unsigned row=job==CELL_LTE_ALL?(band+i)%cell_band_count:band;
+                    const unsigned row=list[(from+i)%rows];
                     if(go && !(refused>>row&1))continue;
                     portENTER_CRITICAL(&lock);state.band=row;state.spectrum_count=0;portEXIT_CRITICAL(&lock);
                     const bool whole=lte_scan(row,job==CELL_LTE_CHANNEL?channel:0);
                     if(cancel(NULL)){complete_lte=false;break;}
                     if(job!=CELL_LTE_CHANNEL){
-                        band_result(row,scan_error==LS_RADIO_OK);
-                        if(scan_error==LS_RADIO_OK)cell_store_searched(row,job_lr?CELL_BY_LR:CELL_BY_RTL);
+                        band_result(row,whole);
+                        if(whole)cell_store_searched(row,job_lr?CELL_BY_LR:CELL_BY_RTL);
                     }
-                    if(scan_error!=LS_RADIO_OK)refused|=1u<<row;
-                    else {refused&=~(1u<<row);good++;complete_lte&=whole;}
+                    if(!whole)refused|=1u<<row;
+                    else {refused&=~(1u<<row);good++;}
+#if CONFIG_IDF_TARGET_ESP32P4
+                    rtl_names_read();
+                    rtl_target_count=0;
+#endif
                     cell_store_save(false);
                 }
             }
             if(refused)complete_lte=false;
             search_end(refused,good);
+            if(cancel(NULL))message(LS_TEXT(t_cell_monitor_lte_search_stopped_cells, "LTE search stopped; cells found so far are kept"));
             cell_store_save(job!=CELL_LTE_DRIVE || cancel(NULL));
             goto finished;
         }
@@ -813,7 +920,7 @@ static void task(void *arg)
                 last_imu_sample=esp_timer_get_time();
                 cell_motion_step(&motion,sample.ax,sample.ay,sample.az,sample.gx,sample.gy,sample.gz);
             }
-            vTaskDelay(pdMS_TO_TICKS(250));
+            pause_search(250);
         }
         while(!cancel(NULL)) {
             context_ok=true;context_reason="Site changed";quiet=true;last_motion=0;check_context();
@@ -823,11 +930,11 @@ static void task(void *arg)
             ls_sweep_rails_t rails;
             ls_radio_err_t result=ls_sweep_run_rails(&plan,job_gain,8,false,measured,progress,cancel,NULL,LS_RADIO_ENDPOINT_RTL_USB,&rails);
             if(result==LS_RADIO_ERR_BUSY && passes==0 && esp_timer_get_time()-started<1000000) {
-                message(LS_TEXT(t_cell_monitor_waiting_for_receiver_to, "Waiting for receiver to park"));vTaskDelay(pdMS_TO_TICKS(300));
+                message(LS_TEXT(t_cell_monitor_waiting_for_receiver_to, "Waiting for receiver to park"));pause_search(300);
                 /* Bounded retry; a different owner may legitimately hold it. */
                 for(int retry=0;retry<10 && result==LS_RADIO_ERR_BUSY && !cancel(NULL);retry++) {
                     result=ls_sweep_run_rails(&plan,job_gain,8,false,measured,progress,cancel,NULL,LS_RADIO_ENDPOINT_RTL_USB,&rails);
-                    if(result==LS_RADIO_ERR_BUSY) vTaskDelay(pdMS_TO_TICKS(300));
+                    if(result==LS_RADIO_ERR_BUSY) pause_search(300);
                 }
             }
             check_context();
@@ -876,39 +983,45 @@ static void task(void *arg)
             if(!context_ok) {message(context_reason);break;}
             if(overload)overload_message();
             else message(!quiet?"Motion detected: comparison suppressed":!valid_base?"No baseline: LEARN captures three passes":changed?"Persistent RF change; identity unknown":"No persistent rise above threshold");
-            for(int i=0;i<20 && !cancel(NULL);i++) vTaskDelay(pdMS_TO_TICKS(100));
+            pause_search(2000);
         }
 finished:
         if(cancel(NULL))invalidate();
         portENTER_CRITICAL(&lock);
         state.baseline=(manual || located) && !state.needs_relearn && cell_baseline_valid(&baseline,band,job_gain,tile_lat,tile_lon,located,external);
         state.baseline_saved=state.baseline && baseline_saved;
-        state.busy=false;state.learning=false;
+        state.learning=false;
         portEXIT_CRITICAL(&lock);
         cell_status_t report;cell_monitor_get(&report);
-        if(report.receiver_missing && !report.lr)cell_report_observe(&report);
+        if(report.receiver_missing && !report.lr && !report.c6)cell_report_observe(&report);
         else if(cancel(NULL))cell_report_activity(&report,'S');
         else if(lte_job(job))cell_report_activity(&report,complete_lte?'C':'F');
+idle:
+        portENTER_CRITICAL(&lock);state.busy=false;state.learning=false;portEXIT_CRITICAL(&lock);
     }
 }
 void cell_monitor_init(void)
 {
     if(worker) {xTaskNotifyGive(worker);return;}
+    if(atomic_flag_test_and_set(&starting))return;
+    if(worker) {xTaskNotifyGive(worker);goto done;}
     if(!endpoint_subscribed) {
         endpoint_subscribed=ls_radio_endpoint_subscribe(receiver_event,NULL)>=0;
-        if(!endpoint_subscribed) {message(LS_TEXT(t_cell_monitor_receiver_subscription_failed, "Receiver subscription failed"));return;}
+        if(!endpoint_subscribed) {message(LS_TEXT(t_cell_monitor_receiver_subscription_failed, "Receiver subscription failed"));goto done;}
     }
     message(LS_TEXT(t_cell_monitor_select_band_then_learn, "Select band, then LEARN or START"));
     /* Permanent worker: PSRAM stack avoids exhausting the UI's internal heap.
        ESP-IDF task stack sizes are bytes, including the static creation API. */
     StackType_t *stack=heap_caps_malloc(8192,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!stack) {message(LS_TEXT(t_cell_monitor_worker_allocation_failed, "Worker allocation failed"));return;}
+    if(!stack) {message(LS_TEXT(t_cell_monitor_worker_allocation_failed, "Worker allocation failed"));goto done;}
     worker=xTaskCreateStaticPinnedToCore(task,"cell_watch",8192,NULL,2,
                                           stack,&worker_tcb,tskNO_AFFINITY);
     if(!worker) {
         heap_caps_free(stack);
         message(LS_TEXT(t_cell_monitor_worker_allocation_failed, "Worker allocation failed"));
     }
+done:
+    atomic_flag_clear(&starting);
 }
 /* The registry may be busy, with the dongle waking or another app reading:
  * what it said last holds then, and only the first answer is waited for. */
@@ -928,41 +1041,86 @@ int cell_monitor_receiver(void)
     if(lr && ls_rsel_saved(LS_RSEL_CELL)==LS_RSEL_LORA)return CELL_RX_LR;
     return rtl_here()?CELL_RX_RTL:lr?CELL_RX_LR:CELL_RX_NONE;
 }
-unsigned cell_monitor_bands(void){return cell_monitor_receiver()==CELL_RX_LR?cell_band_total:cell_band_count;}
-static bool request(int job,unsigned band,bool manual_site,uint32_t hz)
+unsigned cell_monitor_reach(void){return cell_monitor_receiver()==CELL_RX_LR?CELL_REACH_LR:CELL_REACH_RTL;}
+static bool request_from(int job,unsigned band,bool manual_site,uint32_t hz,bool consent,bool app)
 {
-    const bool lr=(job==CELL_LTE || job==CELL_LTE_ALL || job==CELL_LTE_CHANNEL) && cell_monitor_receiver()==CELL_RX_LR;
-    if(!worker || band>=(lr?cell_band_total:cell_band_count) || job<CELL_WATCH || job>CELL_LTE_CHANNEL) return false;
+#if !CONFIG_LS_C6_SDR
+    if((job==CELL_C6 || job==CELL_C6_NR))return false;
+#endif
+    const bool lr=(job==CELL_LTE || walk_job(job) || job==CELL_LTE_CHANNEL) && cell_monitor_receiver()==CELL_RX_LR;
+    const bool c6=job==CELL_C6 || job==CELL_C6_NR;
+    if(!worker || band>=cell_band_total || (!c6 && !(cell_row_reach(band)&(lr?CELL_REACH_LR:CELL_REACH_RTL))) || job<CELL_WATCH || job>CELL_LTE_COMMON) return false;
     portENTER_CRITICAL(&lock);
     if(state.busy) {portEXIT_CRITICAL(&lock);return false;}
     bool missing=state.receiver_missing,relearn=state.needs_relearn;
     if(job==CELL_PPM_ZERO)state.busy=true;   /* a short chore: the screen keeps what it shows */
     else {
-        const uint32_t done=state.band_done,missed=state.band_missed,at=state.search_at;
+        const uint32_t done=state.band_done,missed=state.band_missed,plan_=state.band_plan,at=state.search_at;
         memset(&state,0,sizeof(state));state.busy=true;state.learning=job==CELL_LEARN;state.band=band;
-        if(job!=CELL_LTE_ALL){state.band_done=done;state.band_missed=missed;}
+        if(!walk_job(job)){state.band_done=done;state.band_missed=missed;state.band_plan=plan_;}
         state.search_at=lte_job(job)?(uint32_t)(esp_timer_get_time()/1000000):at;
         state.floor=CELL_MISSING;
-        state.lr=lr;state.lte=lte_job(job);state.walk=job==CELL_LTE_ALL;ppm_publish_locked();
+        state.lr=lr;state.c6=(job==CELL_C6 || job==CELL_C6_NR);state.lte=lte_job(job);state.walk=walk_job(job);ppm_publish_locked();
         if(state.lte)cell_n=0;
         state.receiver_missing=missing;state.needs_relearn=relearn;
         state.manual_site=manual_site;
     }
     job_epoch=receiver_epoch;
-    stopped=false;command=job;manual=manual_site;channel=hz;
+    pause_allowed=consent;app_job=app;stopped=false;command=job;manual=manual_site;channel=hz;
     portEXIT_CRITICAL(&lock);
     xTaskNotifyGive(worker);return true;
 }
+static bool request(int job,unsigned band,bool manual_site,uint32_t hz)
+{
+    return request_from(job,band,manual_site,hz,false,false);
+}
 bool cell_monitor_request(int job,unsigned band,bool manual_site){return job!=CELL_LTE_CHANNEL && request(job,band,manual_site,0);}
-bool cell_monitor_request_channel(uint32_t hz)
+bool cell_monitor_c6_foreground(bool nr,uint32_t hz)
+{
+    if(hz && (nr || !cell_c6_lte_hz(hz)))return false;
+    return request_from(nr?CELL_C6_NR:CELL_C6,0,false,hz,true,false);
+}
+static bool request_channel(uint32_t hz,bool app)
 {
     int band=cell_band_for_hz(hz);
-    return band>=0 && cell_hz_to_earfcn((unsigned)band,hz,NULL) && request(CELL_LTE_CHANNEL,(unsigned)band,false,hz);
+#if CONFIG_LS_C6_SDR
+    if(cell_c6_lte_hz(hz))return request_from(CELL_C6,band<0?0:(unsigned)band,false,hz,false,app);
+#endif
+    return band>=0 && cell_hz_to_earfcn((unsigned)band,hz,NULL) && request_from(CELL_LTE_CHANNEL,(unsigned)band,false,hz,false,app);
 }
-void cell_monitor_stop(void)
+bool cell_monitor_request_channel(uint32_t hz){return request_channel(hz,false);}
+bool cell_monitor_request_app(int job,unsigned band,uint32_t hz)
 {
-    portENTER_CRITICAL(&lock);stopped=true;portEXIT_CRITICAL(&lock);
+    return hz ? request_channel(hz,true) : request_from(job,band,false,0,false,true);
 }
+static void stop_job(bool app)
+{
+    portENTER_CRITICAL(&lock);
+    const bool stop=!app || app_job;
+    const bool wake=stop && state.busy && !stopped;
+    if(stop)stopped=true;
+    portEXIT_CRITICAL(&lock);
+    if(wake && worker)xTaskNotifyGive(worker);
+}
+void cell_monitor_stop(void){stop_job(false);}
+void cell_monitor_stop_app(void){stop_job(true);}
+bool cell_monitor_receiver_closing(void)
+{
+    portENTER_CRITICAL(&lock);const bool closing=state.busy && stopped;portEXIT_CRITICAL(&lock);
+    return closing || atomic_load(&iq_closing);
+}
+const void *cell_monitor_gain_owner(void)
+{
+    /* The shared RF tray keeps the identity after the screen closes. */
+    static const char owner;
+    return &owner;
+}
+bool cell_monitor_busy(void)
+{
+    portENTER_CRITICAL(&lock);const bool busy=state.busy;portEXIT_CRITICAL(&lock);
+    return busy;
+}
+void cell_monitor_iq_closing(bool closing) {atomic_store(&iq_closing,closing);}
 void cell_monitor_wait_stopped(void)
 {
     cell_monitor_stop();

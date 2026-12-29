@@ -42,7 +42,9 @@ print("PASS rows with a fix keep their distance")
 g = grid("sort", "-x", "+o,~2,@enter,~3")
 for name in ("AS LISTED", "FREQUENCY", "NAME", "NEAREST"):
     assert name in g, (name, g)
-assert "needs a GPS fix" in g, g
+assert "No GPS fix" not in g, g
+g = grid("sort-nofix", "-e", "-x", "+o,~2,@enter,~3")
+assert re.search(r"\|\s*NEAREST\s*\|[^\n]*\n[^\n]*\|\s*No GPS fix\s*\|", g), g
 def listed(g):
     """(MHz, name) of the rows on the glass, from the top."""
     got = [re.match(r"[^A-Z]*[A-Z]{3}[ :]+(\d+\.\d+)[ :](.*?)(?:  |::)", l) for l in rows(g).splitlines()]

@@ -89,6 +89,7 @@ typedef struct {
     float *floor;               /* the noise under them, one for 32 bins */
     lap_cw_station_t st[LAP_CW_MAX];
     int most;                   /* yours to set: hold no more stations than this, 0 is all of them */
+    bool later;                 /* yours to set: speeds are tried in lap_cw_guess, not in lap_cw_work */
     /* the rest is its own */
     int8_t *past;
     uint8_t *shift, *ban;       /* ban: quarter seconds a place is left alone */
@@ -98,7 +99,10 @@ typedef struct {
     int nfill, ids, turn, frames;
     int32_t ruled_ms, calmer_ms;
     int refused;
+    int32_t guess;              /* steps left for trying speeds */
+    int owed;                   /* speeds that wait for lap_cw_guess */
     struct lap_cw_reader *r;
+    float *turns;
     void *bench;
     float *re, *im, *power, *window, *tc, *ts;
     lap_fft_t *fft;
@@ -109,9 +113,22 @@ lap_cw_t *lap_cw_open(uint32_t rate);
 void lap_cw_close(lap_cw_t *c);
 void lap_cw_feed(lap_cw_t *c, const int16_t *iq, int n);
 /* Search, then a share of the reading for each station. Call it after every feed. On the
-   board at 250 kHz: 62 million instructions a second for an empty band, 26 more for each
-   station it reads. */
+   board at 250 kHz: 39 million instructions a second for an empty band, 60 with four
+   stations, 100 with eight. A band full of voice or data takes up to 150 while it finds
+   out that none of it is Morse. */
 void lap_cw_work(lap_cw_t *c);
+/* Finding the speed of a new station is the one part that can wait. With `later` set
+   lap_cw_work leaves it, and this does a small piece (at most 128 steps) and says whether
+   there was one. Call it when the queue of the radio is empty, as long as there is time:
+       cw->later = true;
+       do read_all(); while (time_left() && lap_cw_guess(cw));
+   With time enough the letters are the same as without. */
+bool lap_cw_guess(lap_cw_t *c);
+/* What stands far above the noise and is in no st[], or in one that is still NEW, so that a
+   page can say what it does not read. One for 5 kHz, in no order. Returns how many. */
+enum { LAP_CW_WAITS, LAP_CW_REFUSED, LAP_CW_EDGE };   /* not looked at yet, told off a moment ago, too near the end of the band */
+typedef struct { float hz, level; uint8_t why; } lap_cw_place_t;
+int lap_cw_unread(const lap_cw_t *c, lap_cw_place_t *out, int max);
 /* The band was retuned: every station goes, the numbers go on. */
 void lap_cw_forget(lap_cw_t *c);
 /* k letters back, NULL when that one is not kept. */

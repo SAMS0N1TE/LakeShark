@@ -101,7 +101,8 @@ static void pump(void)
     const int st = lap_rx_state(s.h);
     if (st < 0) { lap_rx_why(s.status, sizeof(s.status), st, s.on); close_rx(); return; }
     if (st != LAP_RX_RUNNING) return;
-    if (lap_rx_spectrum(s.h, s.db, BINS, &s.seq) != BINS) return;   /* no new line yet */
+    /* Consume one ready spectrum snapshot per frame. */
+    if (lap_rx_spectrum(s.h, s.db, BINS, &s.seq) != BINS) return;
     lap_rx_status_t rs;
     uint32_t span = 2000000;
     if (lap_rx_status(s.h, &rs) == 0) span = rs.rate_hz;
@@ -221,9 +222,10 @@ static void enter(void)
     open_rx();
 }
 
-static void leave(void) { close_rx(); }
+/* The host releases this receiver after the next screen has drawn.
+   A retune inside the app still uses close_rx() before opening another. */
 
 LAP_APP(.id = "@ID@", .name = "@NAME@", .sub = "@SUB@", .version = "0.1",
         .author = "@AUTHOR@", .color = LAP_GREEN, .flags = LAP_CAP_RADIO_RX,
         .icon_art = { "    /\\    ", "   /  \\   ", "__/    \\__", "~.~.~.~.~.", ".~.~.~.~.~", "@ART@" },
-        .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);
+        .enter = enter, .draw = draw, .key = key, .touch = touch);

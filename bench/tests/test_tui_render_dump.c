@@ -2,6 +2,7 @@
 
 #include "ls_test.h"
 #include "ls_tui.h"
+#include "../fixtures/gain.h"
 #include "ls_tui_inset.h"
 #include "ls_tui_screen.h"
 #include "ls_tui_chrome.h"
@@ -10,6 +11,7 @@
 #include "ls_mesh.h"
 bool ls_mesh_peer_at(int index, ls_mesh_peer_t *out) { (void)index; (void)out; return false; }
 bool ls_radios_who(const char *owner, const char **app) { (void)owner; (void)app; return false; }   /* SETTINGS > RADIO */
+bool ls_radios_stop(const char *owner, const char **app) { (void)owner; (void)app; return false; }  /* DRONES */
 bool ls_scr_files_show_path(const char *path, void (*done)(void)) { (void)path; (void)done; return true; }   /* LOCKER */
 #include "ls_theme.h"
 #include "p25_state.h"
@@ -82,6 +84,13 @@ void rec_disarm(void) { s_rec_armed = false; }
 void rec_disarm_only(void) { s_rec_armed = false; }
 
 p25_state_t P25;
+#include "apps/fm/fm_state.h"
+fm_state_t FM;
+void lakeshark_fm_set_gain_live(int v) { FM.gain_tenths = v; }
+int lakeshark_fm_squelch_get(void) { return FM.squelch_tenths; }
+void ls_rf_adjust(char id, int dir) { (void)id; (void)dir; }
+void lakeshark_fm_set_gain(int v) { FM.gain_tenths = v; }
+void lakeshark_p25_set_gain(int v) { P25.rtl_gain_tenths = v; }
 scan_state_t SCAN;
 uint32_t s_tune_freq_hz;
 
@@ -1051,6 +1060,8 @@ LS_CASE(p25_home_switch_diffs_match_full_repaint_in_both_postures)
             LS_CHECK(diff > 0 && diff < cols * rows);
             memcpy(g_ref, g_fb, sizeof(g_fb));
             ls_tui_invalidate();
+            /* The P25 pull bars are submitted anew on every draw. */
+            ls_tui_router_draw(ls_tui_surface());
             LS_EQ_INT(ls_tui_present(), cols * rows);
             LS_CHECK(memcmp(g_fb, g_ref, sizeof(g_fb)) == 0);
         }
@@ -1239,6 +1250,8 @@ LS_CASE(switch_frames_keep_the_entire_status_band_painted)
                 /* A diff must render every pixel just as a fresh full raster. */
                 memcpy(g_ref, g_fb, sizeof(g_fb));
                 ls_tui_invalidate();
+                /* The P25 pull bars are submitted anew on every draw. */
+                if (dest == 1 && !ls_anim_active()) ls_tui_router_draw(sf);
                 ls_tui_present();
                 LS_CHECK(memcmp(g_ref, g_fb, sizeof(g_fb)) == 0);
                 if (dest == 1 && (f == 0 || f == 12))

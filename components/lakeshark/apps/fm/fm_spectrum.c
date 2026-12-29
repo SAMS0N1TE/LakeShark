@@ -46,7 +46,7 @@ static float cic_db(float f, int r, float fs)
 static bool zoom_frame(const uint8_t *iq, int len, unsigned zoom, int32_t offset_hz,
                        uint32_t rate, float *out)
 {
-    const int r = (int)zoom / 2;           /* CIC decimation; 1 at 2x */
+    const int r = zoom == 1 ? 1 : (int)zoom / 2;           /* CIC decimation; 1 at 2x */
     const int need = SPEC_FFT_N * r;
     if (len / 2 < need) return false;
     if (!s_zctx.ready) spectrum_context_init(&s_zctx);
@@ -58,10 +58,18 @@ static bool zoom_frame(const uint8_t *iq, int len, unsigned zoom, int32_t offset
     double i1r = 0, i1i = 0, i2r = 0, i2i = 0, i3r = 0, i3i = 0;
     double c1r = 0, c1i = 0, c2r = 0, c2i = 0, c3r = 0, c3i = 0;
     const double gain = 1.0 / ((double)r * r * r);
+    /* Remove receiver bias before the FFT, including before mixing for
+       zoom. The demodulator still gets the original carrier samples. */
+    int sum_i=0, sum_q=0;
+    for (int n=0; n<need; ++n) {
+        sum_i+=iq[2*n];
+        sum_q+=iq[2*n+1];
+    }
+    const float dc_i=(float)sum_i/need, dc_q=(float)sum_q/need;
     int k = 0;
     for (int n = 0; n < need; ++n) {
-        const float xr = ((float)iq[2 * n] - 127.5f) * (1.0f / 127.5f);
-        const float xi = ((float)iq[2 * n + 1] - 127.5f) * (1.0f / 127.5f);
+        const float xr = ((float)iq[2 * n] - dc_i) * (1.0f / 127.5f);
+        const float xi = ((float)iq[2 * n + 1] - dc_q) * (1.0f / 127.5f);
         const float yr = xr * pr - xi * pi, yi = xr * pi + xi * pr;
         const float npr = pr * cr - pi * sr, npi = pr * sr + pi * cr;
         pr = npr; pi = npi;
@@ -82,6 +90,7 @@ static bool zoom_frame(const uint8_t *iq, int len, unsigned zoom, int32_t offset
         ++k;
     }
     spectrum_context_accum(&s_zctx);
+    if (zoom == 1) return spectrum_context_read_db(&s_zctx,out,FM_SPECTRUM_BINS);
     if (!spectrum_context_read_db(&s_zctx, s_zdb, SPEC_FFT_N)) return false;
     /* The middle half; each bin with the CIC's droop at its offset put back. */
     const float fs_out = (float)rate / (float)r, bin_hz = fs_out / SPEC_FFT_N;
@@ -126,10 +135,7 @@ void fm_spectrum_feed(const uint8_t *iq, int len, uint32_t center_hz,
         center_hz = (uint32_t)((int64_t)center_hz + off);
         span_hz /= zoom;
     } else {
-        spectrum_reset();
-        spectrum_accum(iq, len);
-        if (!spectrum_read_db(s_work, FM_SPECTRUM_BINS)) return;
-        spectrum_reset();
+        if (!zoom_frame(iq,len,1,0,span_hz,s_work)) return;
     }
     for (int i = 0; i < FM_SPECTRUM_BINS; ++i) {
         float v = (s_work[i] - FM_SPECTRUM_FLOOR_DB) /

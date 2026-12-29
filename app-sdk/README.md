@@ -1,7 +1,7 @@
 # LakeShark apps
 
 <!-- generated-api:start -->
-Current default target: **API 2.21**. Exported SDK calls: **531**.
+Current default target: **API 2.24**. Exported SDK calls: **549**.
 See the [generated API registry](docs/api.json) and [simulator coverage](docs/SIMULATOR.md).
 <!-- generated-api:end -->
 
@@ -13,12 +13,13 @@ that names what is new on the air, and [sky](templates/sky/main.c), the stars an
 Before you write something yourself, look at [what the libraries do](docs/LIBRARIES.md): Morse, pagers,
 Bluetooth lists, charts, bearings, JSON, a web server, each with its memory and the API it needs.
 
-[A short program for every call of API 2.15 to 2.21](docs/CALLS.md), each one built and run by a test.
+[A short program for every call of API 2.15 to 2.22](docs/CALLS.md), each one built and run by a test.
 
 [App, module or firmware](docs/MODULES.md): where code belongs, and checking a module without a firmware build.
 
 [C calls in an app](docs/C_CALLS.md): what the board has, what the app brings along, and what to write instead of the rest.
 
+API 2.22 aircraft: [which receivers hear one, and how far to trust its position](docs/AIRCRAFT.md) (`lap_aircraft_heard`).
 API 2.21 how far another board is: [two LR2021 boards time a signal there and back](docs/DISTANCE.md) (`lap_range_*`).
 API 2.19 menus and pictures: [the app's menus in the desktop window's own bar](docs/MENUS.md) (`lap_menu_bar`; `apps/dissect`), and [JPEG in and out by the chip's codec](docs/JPEG.md) (`lap_jpeg_*`).
 
@@ -490,6 +491,8 @@ look changes.
 | Colours | `LAP_UI_TEXT`, `_DIM`, `_FAINT`, `_FRAME`, `_LIVE`, `_VALUE`, `_WARN`, `_ALARM` | the meanings the board's screens give their colours |
 | Notices | `lap_notify`, `lap_alert` (API 2.0) | the board's banners |
 
+On a handheld, `lap_options_open` and `lap_picker_open` put the list over the lower half of the app or less. The app keeps drawing behind it. Keep reading the current frame in your draw handler and use the picker callbacks for selection. Drag the list title down to close, or use CLOSE or Esc. Desk forms keep their existing layout. The firmware handles placement and input for existing binaries without an SDK rebuild.
+
 A screen in a few calls:
 
 ```c
@@ -763,6 +766,25 @@ with no radio, with words that run off an edge; the tests; the store's form. A
 row names its file and line, and `--fix` (a button in Studio) does what can be
 done for you: ask for a lower API, take the store's screenshots. Not covered: how
 fast it draws on the board and real radio signals.
+
+## Back and receiver cleanup
+
+Return `false` for `LAP_KEY_BACK` on each tab so the host can leave the app.
+Return `true` when Back closes an app-owned menu, editor, or detail page.
+Host-owned options and keyboards handle Back before the app sees it.
+
+Keep `leave()` short because it runs on the screen task. Apps can omit it
+when they only need the host to close a receiver or stop a cell search.
+For an app that closes without a background service, the host hands radio
+cleanup to its worker after drawing the next screen. A service that stays
+open can keep its receiver. Use the close APIs when changing receivers
+inside a running app.
+
+Use ready data in `draw()`. Poll each pending operation once and keep the
+result to draw while it is pending. Use the receiver's DSP worker for
+sustained IQ processing, or split work into bounded units and check the
+frame budget between units. Keep the completed picture available while a
+new one is being built.
 
 ## The stack
 

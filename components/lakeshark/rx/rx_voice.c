@@ -50,7 +50,7 @@ static void squelch(rx_voice_t *v, const ls_rx_block_t *b)
     fm_dsp_t *dsp = ls_rx_front_dsp(v->h);
     const int sq = v->out ? v->out->squelch_tenths : 0;
     const uint16_t tone = v->out ? v->out->tone_required : 0;
-    int gate = sq <= 0 ? 1 : sq >= 100 ? 0 : dsp ? fm_nfm_squelch(dsp, sq, (int)b->n) : 1;
+    int gate = dsp ? fm_nfm_squelch(dsp, sq, (int)b->n) : sq < 100;
     gate = fm_tone_receive(&v->tone, b->data, (int)b->n, gate, tone);
     v->gate = gate;
     if (!v->out) return;

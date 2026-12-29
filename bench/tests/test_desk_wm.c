@@ -15,6 +15,8 @@
 #include "desk/ls_desk.h"
 #include "desk/ls_desk_priv.h"
 #include "desk/ls_desk_host.h"
+#include "ls_wireless.h"
+#include "../../main/ble_hid.h"
 #include "esp_timer.h"
 
 #include <string.h>
@@ -1038,4 +1040,77 @@ LS_CASE(size_presets_app_minimum_and_desktop_resolution)
     LS_CHECK(!ls_desk_res_get(&c, &r));
     LS_CHECK(!ls_desk_grid_hold(&c, &r));
     frame(160, 45);
+}
+
+/* Bluetooth switched off in RADIOS stays off under the desk. The tray and the
+   keyboard window say so, and one key there switches it on and looks. */
+static bool s_ble_boot = true, s_ble_search;
+static int s_ble_starts, s_hid_scans;
+bool settings_get_ble_at_boot(void) { return s_ble_boot; }
+void settings_set_ble_at_boot(bool on) { s_ble_boot = on; }
+void hid_keyboard_observe(bool on) { s_ble_search = on; }
+uint32_t hid_scan_start(unsigned seconds) { (void)seconds; s_hid_scans++; return 1; }
+static bool s_stale_key;
+size_t hid_list_desktop_devices(hid_device_t *out, size_t n)
+{
+    if (!s_stale_key || !n) return 0;
+    out[0] = (hid_device_t){.id = 1, .saved = true, .keyboard = true, .state = HID_DISCONNECTED};
+    return 1;
+}
+bool ls_wireless_request(ls_wireless_op_t op, const char *a, const char *b)
+{ (void)a; (void)b; s_ble_starts += op == LS_WIRELESS_BT_START; return true; }
+
+static bool shown(const char *want)
+{
+    char line[161];
+    for (int y = 0; y < g_sf.h; y++) {
+        for (int x = 0; x < 160; x++) {
+            const int cp = g_back[y * g_sf.w + x].ch;
+            line[x] = cp >= 32 && cp < 127 ? (char)cp : '?';
+        }
+        line[160] = 0;
+        if (strstr(line, want)) return true;
+    }
+    return false;
+}
+
+LS_CASE(bluetooth_off_is_kept_and_said_with_the_switch_beside_it)
+{
+    setup();
+    ls_desk_close_all();
+    s_ble_boot = true;
+    frame(160, 45);
+    LS_CHECK(s_ble_search);
+    s_ble_boot = false;
+    s_stale_key = true;
+    frame(160, 45);
+    LS_CHECK(!s_ble_search);
+    /* LINK's own search is not taken away by the desk's next frame. */
+    s_ble_search = true;
+    frame(160, 45);
+    LS_CHECK(s_ble_search);
+    s_ble_search = false;
+    s_hid_scans = s_ble_starts = 0;
+    dk_keyboard_open(true);
+    frame(160, 45);
+    LS_CHECK(!s_ble_search);
+    LS_EQ_INT(0, s_hid_scans);
+    LS_CHECK(shown("Bluetooth is off: no keyboard connects"));
+    LS_CHECK(shown("TURN BLUETOOTH ON [B]"));
+    dk_win_t *w = dk_win_shell(DK_SHELL_KEYBOARD);
+    LS_CHECK(w != NULL);
+    if (!w) return;
+    tui_rect c;
+    dk_win_rects(w, NULL, &c);
+    dk_keyboard_tap(c, c.x + c.w / 2, c.y + c.h - 3);
+    frame(160, 45);
+    LS_CHECK(s_ble_boot);
+    LS_CHECK(s_ble_search);
+    LS_EQ_INT(1, s_hid_scans);
+    LS_EQ_INT(1, s_ble_starts);
+    LS_CHECK(!shown("Bluetooth is off"));
+    frame(160, 45);
+    LS_EQ_INT(1, s_ble_starts);
+    s_stale_key = false;
+    ls_desk_close_all();
 }

@@ -35,6 +35,14 @@ typedef struct { lte_sync_result_t r; int frame_start; } lte_sync_cell_t;
 typedef struct { int count; lte_sync_cell_t cell[LTE_SYNC_MAX_CELLS]; } lte_sync_set_t;
 bool lte_sync_find_cells(const uint8_t *iq,size_t samples,void *workspace,lte_sync_set_t *out,
                          lte_sync_yield_fn yield,void *arg,int fo_centre,int fo_span);
+/* What one short look holds, from 280 samples (0.15 ms) up: each cell whose
+ * two sync symbols are both in it, seen once. That is a sighting and no proof;
+ * lte_looks.h asks for the same cell in more than one look. frame_start is
+ * where its 10 ms frame began, mostly before the look, so below 0. The search
+ * may reach +-80 kHz, for a crystal nobody has corrected. */
+typedef struct { int pci, half, frame_start, cfo_hz; float pss_score, sss_score; bool tdd; float sss_dbfs; } lte_sync_seen_t;
+int lte_sync_look(const uint8_t *iq,size_t samples,void *workspace,lte_sync_seen_t *out,int max,
+                  lte_sync_yield_fn yield,void *arg,unsigned duplex,int fo_centre,int fo_span);
 /* Where the primary sync symbol comes every 5 ms, from the whole capture at
  * once: the half frames are added up, so a cell too weak to show in any one of
  * them still stands out. pos is that symbol's first sample modulo 9600, nid2

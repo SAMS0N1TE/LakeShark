@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 FW = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(FW / 'components/apps/modules'))
@@ -82,6 +83,20 @@ def parts(asm):
 
 
 class Exports(unittest.TestCase):
+    def test_peer_config_precedes_the_first_compile(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'sdkconfig').write_text('CONFIG_LS_APP_MODULES=y\n')
+            header = Path(d, 'ls_modules', 'ls_mod_config.h')
+            flags = {'components/apps/': ('gcc', [], d)}
+            for selected in ('wardrive,party', 'wardrive'):
+                argv = ['build_modules', '--project', str(FW), '--build', d, '--only', selected]
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(bm, 'ref_flags', return_value=flags), \
+                        mock.patch.object(bm, 'deps_fresh', side_effect=StopIteration):
+                    with self.assertRaises(StopIteration):
+                        bm.main()
+                self.assertTrue(header.is_file())
+                self.assertEqual(re.findall(r'LS_MOD_HAS_(\w+)', header.read_text()), selected.upper().split(','))
+
     def names(self):
         """Every function the app API and the tests' own sources name: far more than a build exports."""
         n = set((FW / 'app-sdk/exports.txt').read_text().split())

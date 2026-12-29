@@ -19,7 +19,7 @@
 typedef enum {
     AIR_BEACON, AIR_WIFI, AIR_BT, AIR_BLE_ADV, AIR_OVEN, AIR_ZIGBEE,
     AIR_LORA_FIXED, AIR_LORAWAN_UP, AIR_LORAWAN_DOWN, AIR_METER, AIR_GRID,
-    AIR_ELRS24, AIR_ELRS900, AIR_CRSF, AIR_OFDM
+    AIR_ELRS24, AIR_ELRS900, AIR_CRSF, AIR_TELEM, AIR_OFDM
 } air_kind_t;
 
 typedef struct {
@@ -149,6 +149,15 @@ static void air_next(air_tx_t *e)
         e->mhz = 902.5f + .26f * (float)air_hop(e, e->n, 97);
         e->n++;
         break;
+    case AIR_TELEM: {           /* a telemetry radio: two sides take turns of the same length, another of 50 channels each time; `rate` of its turns in 10 s, `load` of one used */
+        const int64_t round = 10000000 / e->rate;
+        e->from += round;
+        e->to = e->from + (int64_t)((float)round / 2 * e->load * air_in(r, .5f, 1));
+        e->mhz = 915.25f + .25f * (float)air_hop(e, e->n, 50);
+        e->dbm = e->level + air_in(r, -5, 5);
+        e->n++;
+        break;
+    }
     case AIR_OFDM: {            /* a video link: frames of 5 ms, on the air for `load` of each */
         e->from += 5000;
         e->to = e->from + (int64_t)(5000 * e->load);
@@ -176,6 +185,17 @@ static air_tx_t *air_add_lora(air_t *a, air_kind_t kind, float mhz, float dbm, f
 }
 static void air_begin(air_t *a, unsigned long long seed) { a->n = 0; ls_rng_seed(&a->rng, seed * 7919 + 17); }
 
+/* What an OFDM sender puts beside its own width, dB under its middle: the most
+   802.11 allows (20 dB at 11 MHz from the centre of an 18 MHz signal, 28 at 20,
+   40 at 30), less `air_clean`, by how much a real one keeps under that. */
+static float air_clean = 8;
+static float air_skirt(float off, float bw)
+{
+    const float d = off / bw * 18;
+    if (d >= 45) return 200;
+    return air_clean + (d < 11 ? (d - 9) * 10 : d < 20 ? 20 + (d - 11) * 8 / 9 : d < 30 ? 28 + (d - 20) * 1.2f : 40);
+}
+
 /* The level at instant t through a filter `rbw` wide (MHz) at `mhz`. The part
    of a wide signal that the filter lets through, plus the floor. */
 static float air_level(air_t *a, int64_t t, float mhz, float rbw)
@@ -187,7 +207,10 @@ static float air_level(air_t *a, int64_t t, float mhz, float rbw)
         if (t < e->from || t < e->from0) continue;
         const float at = e->kind == AIR_OVEN ? e->mhz + e->load * (float)(t - e->from) / (float)(e->to - e->from) : e->mhz;
         const float lo = fmaxf(mhz - rbw / 2, at - e->bw / 2), hi = fminf(mhz + rbw / 2, at + e->bw / 2);
-        if (hi <= lo) continue;
+        if (hi <= lo) {
+            if (e->bw >= 5) mw += pow(10, (e->dbm + 10 * log10f(rbw / e->bw) - air_skirt(fabsf(mhz - at), e->bw) + air_in(&a->rng, -2, 2)) / 10);
+            continue;
+        }
         /* A short look at a signal wider than the filter reads a few dB up or down. */
         mw += pow(10, (e->dbm + 10 * log10f((hi - lo) / e->bw) + (e->bw > rbw ? air_in(&a->rng, -2, 2) : 0)) / 10);
     }

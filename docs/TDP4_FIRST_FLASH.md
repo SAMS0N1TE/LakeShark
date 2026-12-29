@@ -153,6 +153,18 @@ esptool.py -c esp32c6 -p YOUR_ADAPTER_PORT -b 460800 write_flash \
 
 4. Flash LakeShark back onto the P4 over P4U and power-cycle. A good link logs `ESP-Hosted co-processor link: up (0)`.
 
+## First signal
+
+Open HOME > SYSTEM > RADIOS and check the LORA row. If it says LR2021 parked, the board found the chip and mesh is off. You can leave mesh off. The SDR status on HOME refers to an external receiver.
+
+Return to HOME and open SIGNALS > FALLS. Tap RADIO to select the LR2021, then BAND to pick a range where you expect a signal. New rows show the power the receiver saw on each sweep. A short transmission can fall between sweeps.
+
+If RADIOS says No chip detected, check which radio module your board has. If you use an external SDR, plug it in and select it under RADIO in FALLS.
+
+## First app
+
+With a microSD card in the board, open HOME > SYSTEM > STORE. If STORE is offline, tap WI-FI IN LINK, join a network, then return to SYSTEM and open STORE again. Pick an app, tap GET and wait for OPEN. Tap OPEN to run it.
+
 ## Controls
 
 HOME opens the app list. Touch controls and the detachable keyboard provide navigation. The display rotates automatically; F11 rotates it from the keyboard. SET opens on Volume, Brightness, Mute, Screen lock and Rotate lock. Its DISPLAY, SOUND and DEVICE menus hold the theme, Daylight mode, font, sounds, voice, keyboard and update settings.

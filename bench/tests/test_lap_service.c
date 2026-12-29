@@ -8,6 +8,7 @@
 #include "../../components/apps/tui/ls_lap.c"
 #include "ls_anim.h"
 #include "ls_value.h"
+#include "lap_host_radio_stubs.h"
 #include <assert.h>
 #include <direct.h>
 #include <stdlib.h>
@@ -157,6 +158,7 @@ static void selected_io_step(void) {
     }
 }
 static void step(void) {
+    ls_lap_presented();
     for(unsigned i=0;i<LS_LAP_CONTEXTS;i++) if(ls_lap_instance_at(i)) { bind_slot(i); selected_io_step(); }
     ls_lap_poll();
 }

@@ -289,9 +289,6 @@ static int r82xx_write(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
         priv->regs[reg - REG_SHADOW_START] == val[0])
         return 0;
 
-    /* Store the shadow registers */
-    shadow_store(priv, reg, val, len);
-
     do
     {
         if (len > priv->cfg->max_i2c_msg_len - 1)
@@ -315,6 +312,8 @@ static int r82xx_write(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
             return -1;
         }
 
+        /* A failed transfer must not suppress the next write. */
+        shadow_store(priv, reg, val + pos, size);
         reg += size;
         len -= size;
         pos += size;
@@ -988,18 +987,6 @@ static int r82xx_set_tv_standard(struct r82xx_priv *priv,
     return 0;
 }
 
-static int r82xx_read_gain(struct r82xx_priv *priv)
-{
-    uint8_t data[4];
-    int rc;
-
-    rc = r82xx_read(priv, 0x00, data, sizeof(data));
-    if (rc < 0)
-        return rc;
-
-    return ((data[3] & 0x0f) << 1) + ((data[3] & 0xf0) >> 4);
-}
-
 /* measured with a Racal 6103E GSM test set at 928 MHz with -60 dBm
  * input power, for raw results see:
  * http://steve-m.de/projects/rtl-sdr/gain_measurement/r820t/
@@ -1015,6 +1002,20 @@ static const int r82xx_lna_gain_steps[] = {
 
 static const int r82xx_mixer_gain_steps[] = {
     0, 5, 10, 10, 19, 9, 10, 25, 17, 10, 8, 16, 13, 6, 3, -8};
+
+/* Status byte 3 is an AGC observation. Even in manual mode it can
+   return pairs such as fb that the step ladder never programs. Compare
+   it to the acknowledged LNA and mixer writes for diagnostics only. */
+int r82xx_manual_gain(struct r82xx_priv *priv)
+{
+    const int lna = r82xx_read_cache_reg(priv, 0x05);
+    const int mixer = r82xx_read_cache_reg(priv, 0x07);
+    uint8_t data[4];
+    if (!(lna & 16) || (mixer & 16) ||
+        r82xx_read(priv, 0, data, sizeof(data)) < 0) return -1;
+    const int code = ((mixer & 15) << 4) | (lna & 15);
+    return data[3] == code ? code : -1;
+}
 
 int r82xx_set_gain(struct r82xx_priv *priv, int set_manual_gain, int gain)
 {

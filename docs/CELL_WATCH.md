@@ -61,8 +61,13 @@ Supported presets are the windows of B5 (869-894 MHz, also GSM850), B8
 (925-960, also E-GSM900), B12, B13, B14, B17, B20 EU, B26, B71 and B28 (APT
 700) as two windows, B28 lo (758-783) and B28 hi (778-803). These are
 frequency windows, not assertions about which radio technology is present.
-B2, B4, B25 and B66 are in the band table (for EARFCN labels) but above the
-RTL-SDR tuner, so the picker does not offer them.
+The bands above the RTL-SDR tuner (B1, B2, B3, B4, B7, B25, B30, B34, B38 to
+B42, B48, B66, B70) are in the table too. A search takes those of the region
+set in OPTIONS that the receiver reaches (cell_region_walk, cell_row_reach);
+the survey offers only the RTL-SDR's windows. Saved baselines, visits, LoRa
+reports and apps name a window by its row, so rows never move and a new one goes
+to the end: bench/tests/test_cell_region.c holds the whole table. Not in it:
+B11, B21, B31, B32, B43, B85 and B106.
 
 Each window is a downlink only in the region its band belongs to. B20 EU
 (791-821 MHz) is Europe's 800 band. In the Americas 791-803 MHz is B28
@@ -198,13 +203,53 @@ What changed in the analysis:
 - HIGH RATE sets its own gain for each channel: up while the samples are
   quiet, down as soon as any of them reach the rail.
 
-The search is `celliq auto <Hz|list|all|band <row>>` on the console in HIGH
-RATE. The RTL-SDR sees the middle 1.4 MHz of a cell only. SIB1 is spread over
-the whole channel, so the RTL-SDR path stops at the MIB and says so.
+The HIGH RATE console search is `celliq auto <Hz|list|all|band <row>>`.
+On the P4, CELL WATCH uses the middle of each carrier for RTL-SDR discovery.
+When the search finishes, it tries SIB1 on the strongest cells with a confirmed
+MIB. It can read narrow cells in one capture. For wider cells it retunes across
+the downlink at 2.4 MS/s and uses the same subframe and redundancy version from
+repeated broadcasts. Each slice has its own timing and phase estimate. A name
+requires both the SI-RNTI control CRC and the SIB1 transport CRC. Grant changes,
+weak signals and gaps can prevent a read. The follow-up has a ten-second budget.
+
+With the US region active, an LTE channel wholly inside the FirstNet broadband
+block can show AT&T as **likely by frequency**. The hint follows the nationwide
+Band 14 licence and does not supply a PLMN. Apps reading the cell book receive
+the PLMNs from successful SIB1 reads. [FCC 24-114, paragraphs 13-14](https://docs.fcc.gov/public/attachments/FCC-24-114A1.pdf#page=7)
 
 WARDRIVE runs the RTL-SDR search as one of the SDR's jobs (`CELL_LTE_DRIVE`,
 one band a time) under the same receiver lease, and reads the book for its
 finds, whichever receiver made them.
+
+## High bands with the T-Display-P4 C6
+
+On boards with the matching [C6 receiver firmware](../c6_firmware/sdr/README.md),
+open OPTIONS and choose C6 HIGH BANDS. For a short check, choose an LTE
+preset. The full LTE search tries those centres first, then checks the
+500 kHz grid before the remaining 100 kHz centres. A full pass takes many
+short captures and can take a long time. STOP keeps the observations so far.
+
+The LR2021 can finish its low-band search first. Both searches update the
+same list, and the C6 needs no USB receiver. The C6 search covers the part
+of the [LTE downlink raster](https://www.etsi.org/deliver/etsi_ts/136100_136199/136101/15.10.00_60/ts_136101v151000p.pdf#page=43)
+at 1950 to 1995, 2010 to 2025, 2110 to 2200, 2300 to 2400 and 2496 to
+2690 MHz (upper edges excluded). The antenna and front end limit what the
+board will actually hear.
+
+Two agreeing sync observations establish a candidate. Two consistent
+broadcasts give a frame number and timing for subframe 5 of an even frame.
+Only a decoded SIB1 supplies a network identity. The displayed operator
+comes from the advertised PLMN and the local name table. Unnamed means
+there is no decoded identity for that entry. A gap, a weak signal or a
+late trigger can cost a broadcast.
+
+5G NR / SS BLOCKS searches selected FR1 synchronisation rasters at 15
+and 30 kHz spacing. A result requires PSS and SSS plus a PBCH with a
+valid CRC. The details show the MIB and the beam index. The block carries
+no operator name, so the list says 5G NR UNNAMED. The search decodes
+public broadcast channels only. See the [raster](https://www.etsi.org/deliver/etsi_ts/138100_138199/138104/15.21.00_60/ts_138104v152100p.pdf#page=46),
+[SS block mapping](https://www.etsi.org/deliver/etsi_ts/138200_138299/138211/17.10.00_60/ts_138211v171000p.pdf#page=110)
+and [broadcast channel coding](https://www.etsi.org/deliver/etsi_ts/138200_138299/138212/16.14.00_60/ts_138212v161400p.pdf#page=19).
 
 ## LTE physical-cell search on the P4
 

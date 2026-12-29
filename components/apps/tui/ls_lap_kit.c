@@ -9,6 +9,7 @@
  * pointer is the app's code and enter the loader's guard; ls_lap_kit_end
  * cuts them all off before the app's code can go away. */
 #include "ls_lap_kit.h"
+#include "ls_key_face.h"
 #include "../../../app-sdk/include/lakeshark_ui.h"
 #include "ls_lap_api.h"
 #include "ls_lap_system.h"
@@ -49,8 +50,8 @@
 #define VFO_SLOTS 4
 
 typedef struct {
-    char label[TEXT], unit[28];
-    char names[OPT_NAMES][14];
+    char label[LS_PICKER_TEXT], unit[28];
+    char names[OPT_NAMES][16];
     const char *name_ptr[OPT_NAMES];
     double (*get)(int);
     void (*set)(int, double);
@@ -189,6 +190,35 @@ static int ask(const char *title, const char *text) {
     ls_picker_select(0);
     return id;
 }
+#if defined(ESP_PLATFORM) && CONFIG_LS_TDP4_UNIVERSAL
+/* Keep consent inside the firmware. A generic picker or a previous
+   confirmation cannot authorize a different destination. */
+int ls_lap_dmr_prompt(const char *text,const char *target) {
+    if(!WIDGET_AVAILABLE(ls_picker_note)) return LAP_RX_EACCES;
+    int id=dialog_begin(2);
+    if(id<0) return id;
+    p4_dialog.max=2;
+    ls_picker_open("DMR / BENCH ONLY",dialog_picked);
+    ls_picker_note(text);
+    ls_picker_add("CANCEL",NULL);
+    ls_picker_add("SEND ONCE",target);
+    ls_picker_select(0);
+    return id;
+}
+int ls_lap_nfm_consent(uint32_t hz,int tone,int dialog) {
+    if(dialog<=0) {
+        char prompt[96];
+        snprintf(prompt,sizeof prompt,"%s %u.%05u CT %02d?",dialog<0?"Send once":"Arm auto TX until OFF",(unsigned)(hz/1000000),(unsigned)(hz%1000000/10),tone);
+        return ask("STARLIGHT",prompt);
+    }
+    if(dialog!=p4_dialog.id || p4_dialog.kind!=2) return LAP_RX_EACCES;
+    if(!p4_dialog.status && ls_picker_is(dialog_picked)) return 0;
+    int rc=p4_dialog.status==1 && p4_dialog.value==1 ? 1 : LAP_RX_EACCES;
+    dialog_close();
+    ls_lap_dialog_forget();
+    return rc;
+}
+#endif
 int lap_choose(const char *const *list, int count) {
     char rows[LS_PICKER_MAX][LS_PICKER_TEXT];
     if (!ls_lap_api_inside() || count < 1 || count > LS_PICKER_MAX ||
@@ -276,6 +306,7 @@ int lap_ui_keys_rows(int n) {
 #if LS_HAS_SLIDES
     if (ls_tui_is_square()) return 4;            /* one thumb-high row; the rest are on the sheet */
 #endif
+    if (n==5 && a.w<=52 && a.h>=48) n=6;  /* allow for the bottom corners */
     return ls_btn_raised_height_shown(a, n > LAP_KEYS_MAX ? LAP_KEYS_MAX : n);
 }
 /* A desk window: the keys go on the toolbar row above the app, wherever the
@@ -313,6 +344,20 @@ int ls_lap_kit_desk_key(int col, int row) {
     const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
     return i >= 0 && i < p4_k.desk_n ? (unsigned char)p4_k.desk_btn[i].key : 0;
 }
+void lap_ui_face(int x, int y, int w, int h, int count, int index, const char *name, const char *value, uint8_t hue, bool active) {
+    tui_surface *sf;
+    tui_rect area;
+    char title[TEXT], now[TEXT];
+    if (!canvas(&sf, &area)) return;
+    const tui_rect row = box(area, x, y, w, h);
+    if (row.w != w || row.h != h || w < 3 || h < 3 ||
+        count < 1 || count > LAP_KEYS_MAX || index < 0 || index >= count ||
+        !text(title, sizeof(title), name) || !text(now, sizeof(now), value)) return;
+    const tui_rect key = ls_key_slot(row, count, index);
+    ls_key_paint(sf, key, title, now, (hue & 15) ? hue & 15 : TUI_WHITE, active,
+                 count==1 ? "widget" : "app", ls_key_split(w,count,index));
+}
+
 void lap_ui_keys(int x, int y, int w, int h, const lap_btn_t *keys, int n, int focus) {
     tui_surface *sf;
     tui_rect a, bar;
@@ -333,10 +378,8 @@ void lap_ui_keys(int x, int y, int w, int h, const lap_btn_t *keys, int n, int f
         return;
     }
 #endif
-    if (focus == LAP_KEYS_FILL)
-        ls_btn_bar_grid_slot(sf, r, p4_k.btn, n, -1, LS_BTN_SLOT_SCREEN, 1, NULL);
-    else
-        ls_btn_bar_raised_slot(sf, r, p4_k.btn, n, focus >= 0 && focus < n ? focus : -1, LS_BTN_SLOT_SCREEN);
+    /* Use all the rows reserved by lap_ui_keys_rows, including on a tall panel. */
+    ls_btn_bar_app_slot(sf, r, p4_k.btn, n, focus >= 0 && focus < n ? focus : -1, LS_BTN_SLOT_SCREEN);
 }
 int lap_ui_key_hit(int col, int row) {
     if (!ls_lap_api_inside()) return -1;
@@ -574,13 +617,14 @@ int lap_ui_chip(int x, int y, const char *s, bool on, uint8_t hue) {
     if (!canvas(&sf, &a) || !text(t, sizeof(t), s) || y < 0 || y >= a.h) return x;
     return ls_radio_chip(sf, a, a.x + x, a.y + y, t, on, hue & 15) - a.x;
 }
-static int chips(ls_radio_chip_t *out, char (*words)[12], const lap_chip_t *in, int n) {
+enum { CHIP_TEXT = 16 };
+static int chips(ls_radio_chip_t *out, char (*words)[CHIP_TEXT], const lap_chip_t *in, int n) {
     if (n <= 0 || !in) return 0;
     if (n > 6) n = 6;
     if (!ls_lap_api_readable(in, sizeof(*in) * (size_t)n)) return 0;
     for (int i = 0; i < n; i++) {
         const lap_chip_t c = in[i];
-        text(words[i], 12, c.text);
+        text(words[i], CHIP_TEXT, c.text);
         out[i] = (ls_radio_chip_t){words[i], c.on, (uint8_t)(c.hue & 15)};
     }
     return n;
@@ -590,7 +634,7 @@ void lap_ui_rail(int x, int y, int w, const lap_chip_t *left, int left_n, const 
     tui_rect a;
     if (!canvas(&sf, &a) || y < 0 || y >= a.h) return;
     ls_radio_chip_t l[6], r[6];
-    char lw[6][12], rw[6][12];
+    char lw[6][CHIP_TEXT], rw[6][CHIP_TEXT];
     const int ln = chips(l, lw, left, left_n), rn = chips(r, rw, right, right_n);
     const tui_rect row = box(a, x, y, w, 1);
     if (!empty(row)) ls_radio_glass_rail(sf, row, row.x, row.y, row.w, l, ln, r, rn);

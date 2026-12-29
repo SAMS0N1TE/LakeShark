@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Drone Watch receive-only settings v1",
-  "description": "All fields required; hopper_hits must also be >= hopper_channels (enforced by firmware). min_dbm is the magnitude of a negative dBm gate. Runtime preferences use settings schema v8. Copy defaults.json to /sdcard/drone-watch/settings.json before boot.",
+  "description": "All fields in \"required\" are required; hopper_hits must also be >= hopper_channels (enforced by firmware). min_dbm is the magnitude of a negative dBm gate. Runtime preferences use settings schema v8. Copy defaults.json to /sdcard/drone-watch/settings.json before boot.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -15,9 +15,6 @@
     "hopper_channels",
     "hopper_hits",
     "cadence_percent",
-    "wide_mhz",
-    "wide_hits",
-    "wifi_tolerance_us",
     "video_percent",
     "fpv_mhz"
   ],
@@ -71,16 +68,19 @@
       "maximum": 40
     },
     "wide_mhz": {
+      "description": "Not read any more. Older files may keep it.",
       "type": "integer",
       "minimum": 10,
       "maximum": 40
     },
     "wide_hits": {
+      "description": "Not read any more. Older files may keep it.",
       "type": "integer",
       "minimum": 3,
       "maximum": 16
     },
     "wifi_tolerance_us": {
+      "description": "Not read any more. Older files may keep it.",
       "type": "integer",
       "minimum": 1000,
       "maximum": 20000

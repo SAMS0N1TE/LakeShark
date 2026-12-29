@@ -1,0 +1,84 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * The SDK worker renders only the requested message, without a speaker tap.
+ * Only named presets persist on the card. A new send needs a separate tap. */
+static struct {
+    int handle,dialog,length,pos;
+    uint32_t requested;
+    bool selected;
+    char text[81];
+} say;
+
+#include "speech_filter.h"
+static bool auto_request(int i);
+static void say_prepare(const char *text);
+static void say_pick(int choice);
+#include "messages.h"
+
+static void say_prepare(const char *text) {
+    stop_preview();
+    slot=-1;drawn=played=0;
+    lap_wave_init(&clip_wave,clip_marks,625,LAP_AUDIO_RATE);
+    say.selected=true;
+    say.length=say.pos=0;
+    char clean[81]={0};
+    if(!speech_clean(clean,text)) {
+        say.handle=0;say.text[0]=0;note("Check message");return;
+    }
+    strcpy(say.text,clean);
+    say.requested=lap_millis();
+    say.handle=LAP_IO_EBUSY;
+    note("Preparing speech");
+}
+static void say_pick(int choice) {
+    if(choice==0) {
+        stop_preview();
+        say.selected=false;
+        note("TX microphone");
+    } else if(choice==1) {
+        message_input(EDIT_TEXT,say.text);
+    } else if(choice==2) say_prepare("Radio check. One, two, three.");
+    else if(choice==3 && say.length>0) say.selected=true;
+}
+static void say_poll(void) {
+    if(say.dialog>0) {
+        char text[81]={0};
+        int choice=0;
+        int result=lap_dialog_poll(say.dialog,text,sizeof text,&choice);
+        if(!result) return;
+        say.dialog=0;
+        if(result==1) accept_input(text,choice);
+    }
+    if(say.handle==LAP_IO_EBUSY) {
+        say.handle=lap_voice_prepare(say.text);
+        if(say.handle==LAP_IO_EBUSY && lap_millis()-say.requested<15000) return;
+        if(say.handle<=0) {say.handle=0;note("TTS busy or unavailable");return;}
+    }
+    if(say.handle>0 && !say.length) {
+        int n=lap_voice_read(say.handle,0,NULL,0);
+        if(n==LAP_IO_EBUSY || !n) return;
+        if(n<0) {
+            say.handle=0;
+            note("TTS failed / try shorter text");
+        } else {
+            say.length=n;
+            if(say.selected) note("TTS ready / tap SEND");
+        }
+    }
+}
+/* Let remote squelch and tone detection settle before the first word.
+   Trailing silence covers both the mailbox and the hardware queue. */
+static int say_lead(void) { return digital?4096:(link_mode==DUPLEX?standby_code:code)?12800:4096; }
+static int say_samples(int16_t *out,int max) {
+    int offset=say.pos-say_lead(),n;
+    if(offset<0 || offset>=say.length) {
+        int left=offset<0?-offset:say.length+5120-offset;
+        if(left<=0) return 0;
+        n=left<max?left:max;
+        memset(out,0,n*sizeof *out);
+    } else {
+        n=lap_voice_read(say.handle,offset,out,max);
+        if(n<=0) return n?n:LAP_IO_ECLOSED;
+    }
+    say.pos+=n;
+    return n;
+}

@@ -330,7 +330,7 @@ static void compose(int i, const ls_slide_pic_t *pic, int q, int p, int *y0, int
 {
     uint16_t *fb = B.fb[i];
     *y0 = *y1 = 0;
-    if (p == q) return;
+    if (p == q && !(pic->tray && pic->hem && (pic->travel || p == pic->extent))) return;
     if (pic->swell) {                            /* a corner of the glass: by hand, app and all */
         int x, w, h;
         ls_slide_swell_box(pic, &x, y0, &w, &h);
@@ -385,7 +385,7 @@ void ls_big_begin(const ls_slide_pic_t *p, tui_rect win, bool ahead)
 {
     B.on = true;
     B.old = false;
-    B.flip = ls_big_mode.flip;
+    B.flip = ls_big_mode.flip && !p->fixed_under;
     B.win = win;
     B.fb[1] = p->glass;
     B.fb[0] = ls_panel_fb_spare();
@@ -404,7 +404,7 @@ void ls_big_drew(void) { B.old = true; }
 void ls_big_place(ls_slide_pic_t *p, int pos)
 {
     pos = ls_big_even(p, pos);
-    if (pos == p->pos) return;
+    if (pos == p->pos && !(p->tray && p->hem && (p->travel || pos == p->extent))) return;
     if (B.on && B.old && !p->push) ls_big_end(p);
     if (!B.on) ls_big_begin(p, tui_rect_make(0, 0, 0, 0), false);
     ls_big_copy_wait();

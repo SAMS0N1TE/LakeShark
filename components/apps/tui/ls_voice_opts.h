@@ -16,6 +16,7 @@ extern const ls_opt_ctx_t ls_voice_ctx_adsb;
 extern const ls_opt_ctx_t ls_voice_ctx_mesh;
 /* Settings > Voice: the voice rows, and each app's callouts a level down. */
 extern const ls_opt_ctx_t ls_voice_ctx_all;
+void ls_voice_settings(void);
 
 #ifdef __cplusplus
 }

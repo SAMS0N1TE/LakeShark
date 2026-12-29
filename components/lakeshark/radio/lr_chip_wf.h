@@ -9,14 +9,17 @@ extern "C" {
 #endif
 /* The LR waterfall computed by the radio itself (lr20xx_chip_spectrum): the
  * LR2021 captures, runs the FFT and converts to dB on its own CPU, and this
- * session only averages its frames into 100 ms rows. The ESP32-P4 does no
+ * session only averages its frames into overlapping 100 ms rows. The ESP32-P4 does no
  * FFT and reads 256 bytes a frame instead of the I/Q, so no capture task
  * polls the FIFO. Rows span LR_CHIP_WF_SPAN_HZ around the tune.
  * Same ownership rules as lr_wf_session: the UI holds the radio until stop
  * returns; start is nonblocking and restarts on a new frequency. */
+#define LR_CHIP_WF_HOP_MS (LR_SPEC_PERIOD_MS / 2)
 #define LR_CHIP_WF_SPAN_HZ 250000u
 esp_err_t lr_chip_wf_start(uint32_t hz);
 void lr_chip_wf_stop(void);
+/* Request stop and reap only when the worker has finished. */
+bool lr_chip_wf_try_stop(void);
 /* Bins 0..1 over -100..0 dBFS, low frequency first; false until a fresh row. */
 bool lr_chip_wf_read(float *bins, lr_spec_line *line, uint32_t now_ms);
 /* The session ended on its own (the chip refused the program, or a reset):

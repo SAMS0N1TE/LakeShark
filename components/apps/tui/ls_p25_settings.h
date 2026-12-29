@@ -19,6 +19,10 @@ static bool ps_lr_receiver(void)
        These display paths must never query live LoRa status (capture owns SPI). */
     return P25.lora_rx || ls_rsel_effective(LS_RSEL_P25) == LS_RSEL_LORA;
 }
+static bool ps_sx_receiver(void)
+{
+    return P25.lora_rx && !P25.lr_iq_active;
+}
 static int ps_volume(void)
 {
     ls_val_t v;
@@ -91,7 +95,8 @@ static void ps_value(int i, char *out, size_t n)
         snprintf(out, n, "%s", (ps_lr_receiver() || lakeshark_p25_agc_enabled()) ? "ON" : "OFF");
         break;
     case 3:
-        if (ps_lr_receiver()) snprintf(out, n, "AUTO (fixed IQ path)");
+        if (ps_sx_receiver()) snprintf(out,n,"SX1262 / fixed");
+        else if (ps_lr_receiver()) snprintf(out, n, "AUTO (fixed IQ path)");
         else snprintf(out, n, "%.1f", lakeshark_p25_gain_tenths() / 10.0);
         break;
     case 4:
@@ -128,10 +133,10 @@ static void ps_value(int i, char *out, size_t n)
         snprintf(out, n, "%d", scan_engine_get_hang_ms());
         break;
     case 15:
-        snprintf(out,n,"%s",p25_p2_enabled()?"ON / MANUAL VOICE":"OFF");
+        snprintf(out,n,"%s",ps_sx_receiver()?"N/A (C4FM)":p25_p2_enabled()?"ON / MANUAL VOICE":"OFF");
         break;
     case 17:
-        snprintf(out, n, "%s", p25_get_phase2_follow() ? "ON" : "OFF");
+        snprintf(out, n, "%s", ps_sx_receiver()?"N/A (C4FM)":p25_get_phase2_follow() ? "ON" : "OFF");
         break;
     case LS_P25_SETTING_LINGER: snprintf(out, n, "%u", p25_get_follow_linger_ms()); break;
     case LS_P25_SETTING_LAST_GRANT: {
@@ -159,7 +164,7 @@ static void ps_value(int i, char *out, size_t n)
         snprintf(out, n, "%s", P25.roster_follow_off && P25.roster_applies ? "OFF HERE" : "ON");
         break;
     case LS_P25_SETTING_FORGET_LIST: snprintf(out, n, LS_KEYS("ENTER clears it", "clears it")); break;
-    case 18: if (P25.hold_tg) snprintf(out, n, "TG %u / HELD", P25.hold_tg); else snprintf(out, n, "OFF"); break;
+    case 18: if (P25.hold_tg) snprintf(out, n, "TG %u", P25.hold_tg); else snprintf(out, n, "OFF"); break;
     case 19: snprintf(out, n, "TG %u", P25.grant_on_traffic ? P25.grant_talkgroup : (unsigned)P25.dsd_tg); break;
     case 20: case 22: case 23: snprintf(out, n, LS_KEYS("ENTER talkgroup number", "talkgroup number")); break;
     case 21: snprintf(out, n, "%s", P25.list_mode == 1 ? "ALLOW ONLY" : P25.list_mode == 2 ? "FOLLOW NONE" : "ALL"); break;
@@ -372,6 +377,7 @@ static void ps_change(int direction, bool edit)
         break;
     case 25: case 26: if (edit) ps_list(ps_selected == 26); return;
     case 17:
+        if (ps_sx_receiver()) { snprintf(ps_status,sizeof ps_status,"SX1262 / Phase I C4FM only");return; }
         p25_set_phase2_follow(edit ? !p25_get_phase2_follow() : direction > 0);
         snprintf(ps_status, sizeof(ps_status), "%s",
                  p25_get_phase2_follow()
@@ -379,6 +385,7 @@ static void ps_change(int direction, bool edit)
                      : "TDMA grants observed only");
         return;
     case 15:
+        if (ps_sx_receiver()) { snprintf(ps_status,sizeof ps_status,"SX1262 / Phase I C4FM only");return; }
         scan_engine_stop();
         p25_p2_enable(edit?!p25_p2_enabled():direction>0);
         snprintf(ps_status,sizeof(ps_status),"%s",p25_p2_enabled()?"EXP: manual voice; IDs from control or p2 config":"Phase I restored");

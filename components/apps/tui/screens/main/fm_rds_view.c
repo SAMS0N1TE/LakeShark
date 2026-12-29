@@ -10,6 +10,7 @@
    a mark per update for what arrived. Everything moves only when the
    decoder publishes: no signal, nothing changes. */
 #include "fm_rds_view.h"
+#include "../../ls_rf_panel.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -287,14 +288,16 @@ void fm_rds_draw(tui_surface *sf, tui_rect a)
     const uint8_t dim = LS_ATTR_DIM;
     char buf[96];
 
-    ls_panel_box(sf, a, "WFM / STATION", TUI_MAGENTA);
+    snprintf(buf, sizeof(buf), "WFM / %u.%03u MHz", (unsigned)(FM.freq_hz / 1000000),
+             (unsigned)(FM.freq_hz / 1000 % 1000));
+    ls_panel_box(sf, a, a.w >= 39 ? buf : "WFM", TUI_MAGENTA);
     if (a.w < 24 || a.h < 6) return;
     const int x0 = a.x + 2, iw = a.w - 4, last = a.y + a.h - 2;
     int y = a.y + 1;
 
     /* The pilot lamp on the frame: doubled rings when the decoder holds the
        19 kHz pilot, one dim ring when it does not. */
-    const char *lamp = s_st.stereo ? " ((o)) STEREO " : s_st.pilot ? " ( o ) MONO " : " ( . ) MONO ";
+    const char *lamp = s_st.stereo ? " ((o)) STEREO " : s_st.pilot ? " PILOT / MONO " : " ( . ) MONO ";
     tui_put_str(sf, a, a.x + a.w - 2 - (int)strlen(lamp), a.y, lamp,
                 s_st.stereo ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : dim);
 
@@ -316,7 +319,7 @@ void fm_rds_draw(tui_surface *sf, tui_rect a)
     const uint8_t ps_at = have_ps ? ls_fresh_attr(ls_fresh(&s_ps_fresh, (uint32_t)(r->ps[0] | r->ps[3] << 8 | r->ps[7] << 16), 1200),
                                                    TUI_WHITE | TUI_BRIGHT, TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)
                                   : dim;
-    if (cw >= PS_CELLS && a.h >= 14) {
+    if (cw >= PS_CELLS && a.h >= (split ? 14 : 19)) {
         draw_ps(sf, a, x0 + (cw - PS_CELLS) / 2, y + 1, have_ps ? r->ps : "--------", ps_at,
                 TUI_ATTR(TUI_YELLOW, TUI_BLACK) == ps_at ? 0 : LS_ATTR_FAINT);
         y += PS_ROWS + 2;
@@ -324,10 +327,10 @@ void fm_rds_draw(tui_surface *sf, tui_rect a)
         tui_put_str(sf, a, x0, y++, have_ps ? r->ps : "--------", ps_at);
     }
 
-    if (y <= last) { draw_who(sf, a, x0, y, right, rbds); y += 2; }
+    if (y < last) { draw_who(sf, a, x0, y, right, rbds); y += 2; }
 
     /* TEXT. */
-    if (y <= last) {
+    if (y < last - 1) {
         tui_put_str(sf, a, x0, y, "~", TUI_ATTR(TUI_CYAN, TUI_BLACK));
         if (r->rt[0]) y = draw_rt(sf, a, x0 + 2, y, cw - 2, split ? 4 : 3, r->rt) + 1;
         else {
@@ -351,15 +354,22 @@ void fm_rds_draw(tui_surface *sf, tui_rect a)
         draw_river(sf, a, rx, ry, rw, rh + 1);
         ry += rh + 2;
     }
-    if (ry + 1 <= last) {
-        const int mw = rw > 34 ? rw - 14 : rw;
+    if (ry + 1 < last) {
+        /* The station list puts these labels at the camera's height on
+           the sideways TFT. Shorten only the bars on those rows. */
+        int room = rw;
+        tui_rect hole;
+        if (ls_tui_cutout(&hole) && ry < hole.y + hole.h && ry + 1 >= hole.y &&
+            hole.x > rx && hole.x < rx + rw)
+            room = hole.x - rx;
+        const int mw = room > 34 ? room - 14 : room;
         draw_channel(sf, a, rx - 2, ry, mw + 2, "L", s_st.lvl_l);
         draw_channel(sf, a, rx - 2, ry + 1, mw + 2, "R", s_st.lvl_r);
-        if (rw > 34) {
+        if (room > 34) {
             snprintf(buf, sizeof(buf), "PILOT %2d%%", (int)(s_st.pilot_level * 100.0f + 0.5f));
             tui_put_str(sf, a, rx + mw + 2, ry, buf, s_st.pilot ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : dim);
             tui_put_str(sf, a, rx + mw + 2, ry + 1,
-                        fm_bcast_opt(FM_BC_MONO) ? "MONO SET" : s_st.stereo ? "SEPARATED" : "SUM ONLY", dim);
+                        FM.lr_iq_active ? "LR MONO" : fm_bcast_opt(FM_BC_MONO) ? "MONO SET" : s_st.stereo ? "SEPARATED" : "SUM ONLY", dim);
         }
         ry += 3;
     }
@@ -399,8 +409,8 @@ static void o_set_gain(const ls_opt_t *o, double db)
 static void o_show_gain(const ls_opt_t *o, char *out, size_t n)
 {
     (void)o;
-    if (FM.gain_tenths <= 0) snprintf(out, n, "AUTO");
-    else snprintf(out, n, "%d.%d dB", FM.gain_tenths / 10, FM.gain_tenths % 10);
+    ls_gain_text(LS_RSEL_FM,out,n);
+    if (n && out[0]>='0' && out[0]<='9') strncat(out," dB",n-strlen(out)-1);
 }
 static void o_freqs_save(const ls_opt_t *o)
 {
@@ -409,10 +419,14 @@ static void o_freqs_save(const ls_opt_t *o)
     ls_freqs_offer(FM.freq_hz, "WFM", NULL, "fm", said, sizeof(said));
 }
 static void o_freqs_show(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%.1f WFM", FM.freq_hz / 1e6); }
+static const char *const TIME_NAMES[] = { "75 us", "50 us" };
+static int o_time(const ls_opt_t *o) { (void)o; return fm_wfm_us() == 50; }
 static const char *const STEREO_NAMES[] = { "AUTO", "MONO" };
 static const char *const PTY_NAMES[] = { "RBDS (AMERICAS)", "RDS (EUROPE)" };
 static const ls_opt_t ROWS[] = {
-    { .label = "STEREO", .kind = LS_OPT_CYCLE, .arg = FM_BC_MONO, .names = STEREO_NAMES, .n = 2,
+    { .label = "DE-EMPHASIS", .kind = LS_OPT_CYCLE, .arg = FM_BC_DE50, .names = TIME_NAMES, .n = 2,
+      .get = o_time, .set = o_set_bit },
+    { .label = "STEREO", .kind = LS_OPT_CYCLE, .radios = LS_OPT_SDR, .arg = FM_BC_MONO, .names = STEREO_NAMES, .n = 2,
       .get = o_bit, .set = o_set_bit },
     { .label = "RDS", .kind = LS_OPT_TOGGLE, .arg = FM_BC_RDS_OFF, .get = o_not_bit, .set = o_set_not_bit },
     { .label = "PROGRAMME TYPES", .kind = LS_OPT_CYCLE, .arg = FM_BC_PTY_EU, .names = PTY_NAMES, .n = 2,
@@ -426,6 +440,8 @@ static const ls_opt_t ROWS[] = {
     LS_RFFE_MENUS,
     { .label = "SAVE TO FREQS", .kind = LS_OPT_ACTION, .act = o_freqs_save, .show = o_freqs_show },
 };
-const ls_opt_ctx_t fm_wfm_options = {
+static const ls_opt_ctx_t fm_wfm_options = {
     .name = "WFM", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(ROWS)
 };
+
+const ls_opt_ctx_t *fm_wfm_settings(void) { return &fm_wfm_options; }

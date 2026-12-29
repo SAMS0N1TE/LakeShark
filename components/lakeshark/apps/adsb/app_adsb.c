@@ -6,8 +6,11 @@
 #include "adsb_app.h"
 #include "adsb_demo.h"   /**/
 #include "adsb_source.h"
+#include "air_tape.h"
 #include "uat_stream.h"
 #include "uat_weather.h"
+#include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 #include "iq_app_control.h"
 #include "radio_endpoint.h"
@@ -119,7 +122,8 @@ static TaskHandle_t  s_age_task;
 
 /* Its stack is in PSRAM: internal memory is all DMA-capable on the P4, and
    ADS-B streaming leaves little of it for the SPI and SD transfers that need
-   it. Nothing here writes flash. The task stops itself and the stopping side
+   it. Nothing here writes flash; the air log it writes goes to the card, which
+   is what the stack is sized for. The task stops itself and the stopping side
    deletes it; deleting itself WithCaps would have IDF start a helper task in
    internal memory to do it. */
 static void age_task(void *arg)
@@ -131,7 +135,12 @@ static void age_task(void *arg)
            are not immediately aged out by the very next call. */
         adsb_demo_tick();
         adsb_periodic_age(esp_timer_get_time());
+        float lat = 0, lon = 0;
+        const bool here = settings_get_home(&lat, &lon);
+        adsb_state_set_here(here, lat, lon);
+        air_tape_tick(esp_timer_get_time(), false);
     }
+    air_tape_tick(esp_timer_get_time(), true);
     s_age_running = false;
     vTaskSuspend(NULL);
 }
@@ -146,6 +155,7 @@ static void age_reap(void)
 
 static uint32_t s_cfg_freq = 1090000000UL;
 static int      s_cfg_gain = 496;
+static atomic_int s_lr_gain_step;
 /* The mini map's FOLLOW mode, -1 until one is chosen. Kept with the gain so
    the screen reads RAM: NVS is read once, at registration. */
 static int      s_cfg_follow = -1;
@@ -153,6 +163,11 @@ static int      s_cfg_follow = -1;
 int adsb_requested_gain(void)
 {
     return __atomic_load_n(&s_cfg_gain, __ATOMIC_RELAXED);
+}
+
+int adsb_lr_applied_gain(void)
+{
+    return atomic_load_explicit(&s_lr_gain_step, memory_order_relaxed);
 }
 
 int adsb_map_follow(void)
@@ -191,11 +206,51 @@ static bool adsb_iq_present(void)
     return ls_radio_endpoint_available(&IQ_REQUIREMENTS);
 }
 
+static EXT_RAM_BSS_ATTR char s_replay_path[128];
+static bool s_replay_want;
+bool adsb_replay_wanted(void) { return __atomic_load_n(&s_replay_want, __ATOMIC_ACQUIRE); }
+void adsb_replay_stop(void) { __atomic_store_n(&s_replay_want, false, __ATOMIC_RELEASE); }
+bool adsb_replay_start(const char *path)
+{
+    /* One log at a time: the path belongs to the receive task until it is done. */
+    if (!path || !s_rx_running || adsb_replay_wanted() || adsb_state_replay()) return false;
+    if (snprintf(s_replay_path, sizeof(s_replay_path), "%s", path) >= (int)sizeof(s_replay_path)) return false;
+    __atomic_store_n(&s_replay_want, true, __ATOMIC_RELEASE);
+    return true;
+}
+
+/* The log in place of the radio, on the receive task. The last picture stays
+   until the user goes back; then the table is emptied before anything takes it
+   for live again. */
+static void adsb_replay_run(void)
+{
+    static EXT_RAM_BSS_ATTR air_frame_t f;
+    adsb_state_set_replay(true);
+    adsb_decode_init();
+    s_source = ADSB_SRC_REPLAY;
+    if (air_replay_open(s_replay_path, esp_timer_get_time())) {
+        s_status = "replay";
+        while (s_rx_should_run && adsb_replay_wanted()) {
+            int r = 0;
+            for (int i = 0; i < 32 && (r = air_replay_next(esp_timer_get_time(), &f)) > 0; i++) (void)air_replay_decode(&f);
+            if (r < 0) s_status = "replay ended";
+            vTaskDelay(pdMS_TO_TICKS(r < 0 ? 50 : 5));
+        }
+    } else ESP_LOGW(TAG, "no frames in %s", s_replay_path);
+    air_replay_close();
+    adsb_replay_stop();
+    adsb_decode_init();
+    s_source = ADSB_SRC_NONE;
+    s_status = "waiting for IQ data";
+    adsb_state_set_replay(false);
+}
+
 /* Where frames should come from now: the RADIO picker's choice, falling
    back as the picker's button does. RAM reads only - this runs on the
    receive task. */
 static adsb_source_t adsb_choose(void)
 {
+    if (adsb_replay_wanted()) return ADSB_SRC_REPLAY;
     if (ls_rsel_saved(LS_RSEL_ADSB) == LS_RSEL_ADSB_DUAL &&
         (ls_lora_caps() & LS_LORA_CAP_MODES_RX)) {
         ls_radio_requirements_t uat = IQ_REQUIREMENTS;
@@ -336,6 +391,7 @@ static void adsb_lora_run(adsb_source_t chosen)
         vTaskDelay(pdMS_TO_TICKS(1000));
         return;
     }
+    atomic_store_explicit(&s_lr_gain_step, step, memory_order_relaxed);
     adsb_decode_reset_stream();
     s_source = chosen;
     s_status = ls_rsel_saved(LS_RSEL_ADSB) == LS_RSEL_ADSB_DUAL ?
@@ -374,8 +430,10 @@ static void adsb_lora_run(adsb_source_t chosen)
         (void)ls_iq_control_take(&s_radio_control, &control);
         const int want = adsb_lr_gain_step(adsb_requested_gain());
         if (want != step) {
-            if (LORA_OPS.set_gain(want) == ESP_OK) step = want;
-            else ESP_LOGW(TAG, "gain step %d refused", want);
+            if (LORA_OPS.set_gain(want) == ESP_OK) {
+                step = want;
+                atomic_store_explicit(&s_lr_gain_step, step, memory_order_relaxed);
+            } else ESP_LOGW(TAG, "gain step %d refused", want);
         }
 
         const int n = adsb_modes_pump(&LORA_OPS, &stats, 9);
@@ -410,6 +468,7 @@ static void adsb_lora_run(adsb_source_t chosen)
         }
     }
 
+    atomic_store_explicit(&s_lr_gain_step, 0, memory_order_relaxed);
     (void)LORA_OPS.end();
     ls_mesh_radio_hold_bg(false);
 #if CONFIG_LS_LRB
@@ -426,6 +485,7 @@ static void adsb_rx_close(void)
         s_session = NULL;
     }
     if (s_dual_chip) {
+        atomic_store_explicit(&s_lr_gain_step, 0, memory_order_relaxed);
         (void)LORA_OPS.end();
         ls_mesh_radio_hold_bg(false);
         s_dual_chip = false;
@@ -465,6 +525,10 @@ static void adsb_rx_task(void *arg)
                receiver and the LoRa socket's chip can do Mode S. With
                neither, the IQ open below keeps retrying, as it always has. */
             adsb_source_t chosen = adsb_choose();
+            if (chosen == ADSB_SRC_REPLAY) {
+                adsb_replay_run();
+                continue;
+            }
             if (chosen == ADSB_SRC_LORA || chosen == ADSB_SRC_LRDUAL) {
                 adsb_lora_run(chosen);
                 continue;
@@ -484,6 +548,7 @@ static void adsb_rx_task(void *arg)
                     continue;
                 }
                 s_dual_chip = true;
+                atomic_store_explicit(&s_lr_gain_step, dual_gain, memory_order_relaxed);
                 dual_errors = 0;
                 memset(&dual_stats, 0, sizeof(dual_stats));
                 adsb_chip_diag_mark_start();
@@ -517,7 +582,10 @@ static void adsb_rx_task(void *arg)
                 continue;
             }
             int want = adsb_lr_gain_step(adsb_requested_gain());
-            if (want != dual_gain && LORA_OPS.set_gain(want) == ESP_OK) dual_gain = want;
+            if (want != dual_gain && LORA_OPS.set_gain(want) == ESP_OK) {
+                dual_gain = want;
+                atomic_store_explicit(&s_lr_gain_step, dual_gain, memory_order_relaxed);
+            }
             if (adsb_modes_pump(&LORA_OPS, &dual_stats, 9) < 0) dual_errors++;
             else dual_errors = 0;
             if (dual_errors >= 20) {
@@ -656,7 +724,10 @@ static void adsb_on_enter(void)
 
     s_rx_should_run = true;
     s_rx_running = true;
-    if (!ls_radio_decode_worker_start(adsb_rx_task, "adsb_rx", 5, 1)) {
+    /* The SX board decodes the 2 MS/s USB stream in software. Keep it
+       off the display core. The onboard Mode S FIFO keeps its usual core. */
+    const int core = ls_lora_chip() == LS_LORA_CHIP_SX126X ? 0 : 1;
+    if (!ls_radio_decode_worker_start(adsb_rx_task, "adsb_rx", 5, core)) {
         s_rx_should_run = false;
         s_rx_running = false;
         s_status = "decoder busy: re-enter";
@@ -667,7 +738,7 @@ static void adsb_on_enter(void)
     age_reap();
     s_age_should_run = true;
     s_age_running = true;
-    if (xTaskCreatePinnedToCoreWithCaps(age_task, "adsb_age", 3072, NULL, 1,
+    if (xTaskCreatePinnedToCoreWithCaps(age_task, "adsb_age", 5632, NULL, 1,
                                         &s_age_task, 1, MALLOC_CAP_SPIRAM) != pdPASS) {
         s_age_task = NULL;
         s_age_should_run = false;
@@ -683,6 +754,7 @@ static bool adsb_on_stop(void)
 {
     s_rx_should_run = false;
     s_console_uat = false;
+    adsb_replay_stop();
     s_age_should_run   = false;
 
     int waited;
@@ -698,6 +770,7 @@ static bool adsb_on_stop(void)
         return false;
     } else {
         age_reap();
+        air_tape_free();
         if (s_session) {
             ls_radio_release(s_session);
             s_session = NULL;
@@ -778,6 +851,7 @@ const app_t *adsb_app_desc(void) { return &ADSB_APP; }
 int adsb_app_register(void)
 {
     adsb_decode_init();
+    adsb_decode_tap(air_tape_put);
     int idx = app_register(&ADSB_APP);
     s_app_index = idx;
 

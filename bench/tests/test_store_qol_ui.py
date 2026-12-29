@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import sys
 
 exe = str(Path(sys.argv[1]).resolve())
@@ -14,8 +15,10 @@ base = {k: v for k, v in os.environ.items() if not k.startswith("LSSIM_")}
 
 
 def grid(name, *args, **env):
-    return subprocess.check_output([exe, "store", "-d", "-f", "8", *args, "-o", str(out / (name + ".bmp"))],
-                                   env={**base, **env}, text=True, cwd=bench)
+    # The simulated card is relative to cwd. A cached catalog changes offline navigation.
+    with tempfile.TemporaryDirectory() as card:
+        return subprocess.check_output([exe, "store", "-d", "-f", "8", *args, "-o", str(out.resolve() / (name + ".bmp"))],
+                                       env={**base, **env}, text=True, cwd=card)
 
 
 def key_cell(g, label):

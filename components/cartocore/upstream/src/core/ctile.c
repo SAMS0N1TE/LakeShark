@@ -775,14 +775,30 @@ int cc_ctile_scene_cached(const cc_ctile *f,unsigned z,int64_t left,int64_t top,
     cc_scene *part=cc_arena_alloc(a,sizeof(*part),_Alignof(cc_scene));
     if(!part) return 0;
     if(f->source && cache) warm(f,z,x0,y0,x1,y1,a,cache);
+    /* A dense tile early in the scan can leave too little room for even
+       the ancestors of a later tile. Before giving up the whole scene,
+       retry once with the largest retained tile at a lower source zoom. */
+    const size_t start=a->used;
+    size_t largest=0;
+    int64_t heavy_x=-1,heavy_y=-1;
+    int retry=0;
+tiles:
     for(int64_t x=x0;x<=x1;x++) for(int64_t y=y0;y<=y1;y++) {
         size_t at=a->used,fails=a->fails; memset(part,0,sizeof(*part));
-        int ok=cc_ctile_tile_window(f,z,(uint32_t)x,(uint32_t)y,x*256-left,y*256-top,cols*2,rows*4,a,cache,part);
-        if(!ok && a->fails!=fails) {
+        const int reduce=retry && x==heavy_x && y==heavy_y;
+        int ok=!reduce && cc_ctile_tile_window(f,z,(uint32_t)x,(uint32_t)y,x*256-left,y*256-top,cols*2,rows*4,a,cache,part);
+        if(reduce || (!ok && a->fails!=fails)) {
             a->used=at;
             int64_t r[4]={x*256-left,y*256-top,x*256-left+256,y*256-top+256};
+            fails=a->fails;
             ok=cc_scene_coarser(f,z,z,(uint32_t)x,(uint32_t)y,left,top,cols,rows,r,a,cache,part);
             s->degraded+=(size_t)ok;
+            if(!ok && !retry && largest && a->fails!=fails) {
+                retry=1; a->used=start; memset(s,0,sizeof(*s));
+                goto tiles;
+            }
+        } else if(!retry && ok && (part->features || part->terrain) && a->used-at>largest) {
+            largest=a->used-at; heavy_x=x; heavy_y=y;
         }
         if(!ok) { a->used=mark; memset(s,0,sizeof(*s)); return 0; }
         /* Nothing of it in view (a margin tile): its decoded bytes go too. */

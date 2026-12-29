@@ -65,10 +65,31 @@ static struct {
 
 /* LS_P25_DUMP=<prefix>: the demodulator's output (int16, 48 kHz) and the
    transmitted symbols, for looking at the eye by hand. Off by default. */
-static FILE *s_dump;
+#include "../../components/lakeshark/apps/p25/p25_sx_frontend.h"
+static FILE *s_dump, *sx_capture;
+static int16_t sx_sim[48000];
+static int sx_n;
+static p25_sx_frontend_t sx_frontend;
 
 void dsd_yield(void)
 {
+    if (sx_capture || sx_n) {
+        int16_t raw[240], audio[4];
+        int n;
+        if(sx_capture)n=(int)fread(raw,sizeof(*raw),240,sx_capture);
+        else {
+            n=sx_n-(int)rx.offset;
+            if(n>240)n=240;
+            memcpy(raw,sx_sim+rx.offset,n*sizeof(*raw));
+        }
+        if (!n) { exitflag=dsd_abort=1; return; }
+        for(int k=0;k<n;k++) {
+            int count=p25_sx_demod(&sx_frontend,raw[k],audio);
+            for(int j=0;j<count;j++)dsd_ring_push(&rx.ring,audio[j]);
+        }
+        rx.offset+=n;
+        return;
+    }
     if (rx.dib) {
         if (rx.offset >= rx.dib_n) { exitflag = 1; dsd_abort = 1; return; }
         for (int k = 0; k < 100 && rx.offset < rx.dib_n; k++, rx.offset++) {
@@ -101,6 +122,7 @@ void dsd_yield(void)
 static double now_s(void)
 {
     int queued = (rx.ring.write_idx - rx.ring.read_idx + DSD_SAMPLE_RING_SIZE) % DSD_SAMPLE_RING_SIZE;
+    if (sx_capture || sx_n) return (double)rx.offset / LAP_P25_SX_RATE - queued / 48000.0;
     if (rx.dib) return (double)rx.offset / 4800.0 - queued / 48000.0;
     return (double)rx.offset / 480000.0 - queued / 48000.0;
 }
@@ -268,6 +290,56 @@ static double exact_fraction(void)
     for (int f = 0; f < s_n_decoded && f < CALL_FRAMES; f++)
         exact += !memcmp(s_decoded[f], s_voice[f], P25_CALL_IMBE_BYTES);
     return (double)exact / CALL_FRAMES;
+}
+
+LS_CASE(sx_receiver)
+{
+    LS_CHECK(p25_sx_level(-130)==0 && p25_sx_level(-80)==0.5f && p25_sx_level(-25)==1);
+    p25_sx_frontend_t f={0};
+    int total=0;
+    for(int k=0;k<LAP_P25_SX_RATE;k++) {
+        int16_t out[4];
+        int n=p25_sx_demod(&f,-16500,out);
+        LS_CHECK(n==3 || n==4);
+        total+=n;
+    }
+    LS_EQ_INT(total,48000);
+    make_voice();
+    for(int encrypted=0;encrypted<2;encrypted++) {
+        p25_call_t call=clear_call();
+        if(encrypted)call.algid=0x84;
+        int n=p25_call_symbols(&call,s_voice,CALL_FRAMES,s_sym,40000);
+        LS_CHECK(n>0);
+        sx_n=(n+960)*LAP_P25_SX_RATE/4800;
+        LS_CHECK(sx_n<48000);
+        for(int k=0;k<sx_n;k++) {
+            int i=k*4800/LAP_P25_SX_RATE-480;
+            int z=i<0 || i>=n?0:s_sym[i];
+            /* Four half-dB quantized levels with edge compression. */
+            sx_sim[k]=-16500+300*z-14*z*z;
+        }
+        sx_frontend=(p25_sx_frontend_t){0};
+        result_t r;
+        receive(NULL,0,&r);
+        sx_n=0;
+        printf("SX fixture enc %d TG %d LDU %d decoded %d played %d\n",
+            encrypted,r.tg,r.ldu1+r.ldu2,r.decoded,r.played);
+        LS_EQ_INT(r.tg,call.talkgroup);
+        LS_CHECK(r.ldu1+r.ldu2>=10);
+        if(encrypted)LS_EQ_INT(r.played,0);
+        else LS_CHECK(r.played>=90);
+    }
+    const char *name=getenv("LS_P25_SX_RAW");
+    if (!name) return;
+    sx_capture=fopen(name,"rb");
+    sx_frontend=(p25_sx_frontend_t){0};
+    LS_CHECK(sx_capture!=NULL);
+    result_t result;
+    receive(NULL,0,&result);
+    fclose(sx_capture);sx_capture=NULL;
+    printf("SX capture HDU %d LDU %d+%d TDU %d TG %d decoded %d played %d fixes %d\n",
+        result.hdu,result.ldu1,result.ldu2,result.tdu,result.tg,result.decoded,result.played,result.imbe_bit_fixes);
+    LS_CHECK(result.played>0);
 }
 
 LS_CASE(a_clean_call_is_heard_whole)

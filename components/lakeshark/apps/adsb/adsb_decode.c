@@ -118,13 +118,15 @@ static double cpr_fmod_pos(double a, double b)
 
 #define CPR_LOCAL_MAX_AGE_US 60000000LL
 #define CPR_LOCAL_MAX_NM     60.0
+#define CPR_GROUND_MAX_NM    30.0    /* a ground zone is 90 miles high */
 
 
-static bool cpr_decode_local(double ref_lat, double ref_lon,
+/* `turn` is 360 in the air; on the ground the zones are a quarter as large. */
+static bool cpr_decode_local(double turn, double ref_lat, double ref_lon,
                              int raw_lat, int raw_lon, bool odd,
                              double *out_lat, double *out_lon)
 {
-    const double dlat = odd ? (360.0 / 59.0) : (360.0 / 60.0);
+    const double dlat = turn / (odd ? 59.0 : 60.0);
     const double clat = raw_lat / 131072.0;
     const double clon = raw_lon / 131072.0;
 
@@ -137,7 +139,7 @@ static bool cpr_decode_local(double ref_lat, double ref_lon,
     int ni = odd ? nl - 1 : nl;
     if (ni < 1) ni = 1;
 
-    const double dlon = 360.0 / ni;
+    const double dlon = turn / ni;
     const double m = floor(ref_lon / dlon) +
                      floor(0.5 + cpr_fmod_pos(ref_lon, dlon) / dlon - clon);
     double lon = dlon * (m + clon);
@@ -152,14 +154,15 @@ static bool cpr_decode_local(double ref_lat, double ref_lon,
                cos(lat * rad) * cos(ref_lat * rad) *
                sin(dx / 2.0) * sin(dx / 2.0);
     if (h > 1.0) h = 1.0;
-    if (2.0 * 3440.065 * asin(sqrt(h)) > CPR_LOCAL_MAX_NM) return false;
+    if (2.0 * 3440.065 * asin(sqrt(h)) > (turn < 360.0 ? CPR_GROUND_MAX_NM : CPR_LOCAL_MAX_NM)) return false;
 
     *out_lat = lat;
     *out_lon = lon;
     return true;
 }
 
-static bool cpr_decode(adsb_aircraft_t *a)
+/* Where an even and an odd report say it is, without knowing anything else. */
+static bool cpr_decode(const adsb_aircraft_t *a, double *out_lat, double *out_lon)
 {
     if (!a->cpr_even.valid || !a->cpr_odd.valid) return false;
     int64_t dt = a->cpr_even.ts_us - a->cpr_odd.ts_us;
@@ -198,17 +201,67 @@ static bool cpr_decode(adsb_aircraft_t *a)
     if (!(lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0))
         return false;
 
-    const int64_t now = esp_timer_get_time();
-    a->lat = (float)lat;
-    a->lon = (float)lon;
-    a->pos_valid = true;
-    a->pos_ts_us = now;
-    perf_mark_position(now);
+    *out_lat = lat;
+    *out_lon = lon;
     return true;
+}
+
+/* One report in the air. The aircraft's own last place reads it first: motion
+   between an even and an odd report can make a valid pair read as another zone.
+   The pair is read too. If it keeps saying something else, the last place was
+   the wrong one. */
+static bool air_position(adsb_aircraft_t *a, const struct mode_s_msg *mm, int64_t now)
+{
+    double lat = 0, lon = 0, plat = 0, plon = 0;
+    const bool pair = cpr_decode(a, &plat, &plon);
+    const int64_t since = a->cpr_even.ts_us < a->cpr_odd.ts_us ? a->cpr_even.ts_us : a->cpr_odd.ts_us;
+    if (a->pos_valid && now >= a->pos_ts_us && now - a->pos_ts_us < CPR_LOCAL_MAX_AGE_US &&
+        cpr_decode_local(360.0, a->lat, a->lon, mm->raw_latitude, mm->raw_longitude, mm->fflag != 0, &lat, &lon)) {
+        if (!pair || adsb_state_nm(lat, lon, plat, plon) < 0.5) {
+            if (adsb_state_offer_position(a, lat, lon, now, now, false)) return true;
+        } else if (!(a->cand_us && since > a->cand_us && now - a->cand_us < 30000000 &&
+                     adsb_state_nm(a->cand_lat, a->cand_lon, plat, plon) < 5)) {
+            /* They read one report and differ. The pair's place waits. */
+            if (adsb_state_offer_position(a, lat, lon, now, now, false)) {
+                a->pos_agreed = false;
+                if (!a->cand_us || since > a->cand_us) { a->cand_lat = (float)plat; a->cand_lon = (float)plon; a->cand_us = now; }
+                return true;
+            }
+        }
+    }
+    return pair && adsb_state_offer_position(a, plat, plon, now, since, a->cpr_even.repaired || a->cpr_odd.repaired);
+}
+
+/* One on the ground: the code repeats every 90 miles, so it needs a place to
+   start from, its own last one or the receiver's. */
+static bool ground_position(adsb_aircraft_t *a, const struct mode_s_msg *mm, int64_t now)
+{
+    double lat, lon, hlat, hlon;
+    const bool own = a->pos_valid && now >= a->pos_ts_us && now - a->pos_ts_us < 10 * CPR_LOCAL_MAX_AGE_US;
+    if (own) { hlat = a->lat; hlon = a->lon; }
+    else if (!adsb_state_here(&hlat, &hlon)) return false;
+    return cpr_decode_local(90.0, hlat, hlon, mm->raw_latitude, mm->raw_longitude, mm->fflag != 0, &lat, &lon) &&
+           adsb_state_offer_position(a, lat, lon, now, now, !own || mm->errorbit >= 0);
+}
+
+/* The circle the type code promises, metres; 0 for "not said". */
+static int type_radius(int tc)
+{
+    static const uint16_t AIR[10] = { 8, 25, 185, 370, 926, 1852, 3704, 14816, 37040, 0 };
+    static const uint16_t GROUND[4] = { 8, 25, 185, 0 };
+    if (tc >= 9 && tc <= 18) return AIR[tc - 9];
+    if (tc >= 5 && tc <= 8) return GROUND[tc - 5];
+    return tc == 20 ? 8 : tc == 21 ? 25 : 0;
+}
+
+static void say(audio_evt_kind_t kind, uint32_t icao, const char *callsign, bool shaky)
+{
+    if (!adsb_state_replay()) audio_events_publish(kind, icao, callsign, shaky);
 }
 
 static void emit_contact_event(evt_kind_t kind, const adsb_aircraft_t *a, bool shaky)
 {
+    if (adsb_state_replay()) return;
     evt_contact_t c = {
         .icao        = a->icao,
         .altitude    = a->altitude,
@@ -230,14 +283,14 @@ static void emit_contact_event(evt_kind_t kind, const adsb_aircraft_t *a, bool s
 static void on_lost(adsb_aircraft_t *a)
 {
     if (a->announced) {
-        audio_events_publish(AUDIO_EVT_LOST_CONTACT, a->icao, a->callsign, false);
+        say(AUDIO_EVT_LOST_CONTACT, a->icao, a->callsign, false);
     }
     emit_contact_event(EVT_CONTACT_LOST, a, false);
 }
 
 static void on_late_announce(adsb_aircraft_t *a)
 {
-    audio_events_publish(AUDIO_EVT_NEW_CONTACT, a->icao, a->callsign, true);
+    say(AUDIO_EVT_NEW_CONTACT, a->icao, a->callsign, true);
     emit_contact_event(EVT_CONTACT_CONFIRMED, a, true);
 }
 
@@ -245,7 +298,33 @@ static void on_late_announce(adsb_aircraft_t *a)
 static void on_msg(mode_s_t *self, struct mode_s_msg *mm)
 {
     (void)self;
+    if (mm->signal) {
+        /* Full scale is a mean magnitude of 127.5 a side, 360 steps each. */
+        mm->level10 = (int)lround(200.0 * log10(mm->signal / (4.0 * 127.5 * 360.0)));
+        mm->have_level = 2;
+    }
     adsb_decode_on_message(mm);
+}
+
+static void (*s_tap)(air_frame_t *, int64_t);
+void adsb_decode_tap(void (*tap)(air_frame_t *, int64_t)) { __atomic_store_n(&s_tap, tap, __ATOMIC_RELEASE); }
+static void tap(air_frame_t *f)
+{
+    void (*to)(air_frame_t *, int64_t) = __atomic_load_n(&s_tap, __ATOMIC_ACQUIRE);
+    if (to && !adsb_state_replay()) to(f, esp_timer_get_time());
+}
+static void tap_modes(const struct mode_s_msg *mm)
+{
+    air_frame_t f = { .band = LAP_AIR_BAND_1090, .n = (uint8_t)(mm->msgbits / 8),
+                      .level10 = mm->have_level ? (int16_t)mm->level10 : LAP_AIR_LEVEL_NONE,
+                      .flags = (uint8_t)((mm->have_level == 2 ? LAP_AIR_F_DBFS : 0) | (mm->errorbit >= 0 ? LAP_AIR_F_REPAIRED : 0)) };
+    if (f.n > MODE_S_LONG_MSG_BYTES) return;
+    memcpy(f.data, mm->msg, f.n);
+    /* As received: a repaired bit is put back, so a replay repairs it again and
+       trusts the frame no more than the first time. */
+    if (mm->errorbit >= 0 && mm->errorbit < f.n * 8) f.data[mm->errorbit / 8] ^= (uint8_t)(0x80 >> mm->errorbit % 8);
+    else if (mm->errorbit >= 0) return;
+    tap(&f);
 }
 
 void adsb_decode_on_message(struct mode_s_msg *mm)
@@ -261,6 +340,7 @@ void adsb_decode_on_message(struct mode_s_msg *mm)
     }
     perf_count_msg_good();
     perf_mark_good_msg(esp_timer_get_time());
+    tap_modes(mm);
 
     /* A DF18 whose layout is not decoded, or whose address is not an ICAO
        one, is a good frame but not an aircraft in the ICAO-keyed table: a
@@ -281,6 +361,8 @@ void adsb_decode_on_message(struct mode_s_msg *mm)
     a->source_seen_us[0] = now;
     a->msg_count++;
     a->good_msg_count++;
+    adsb_state_count(a, now);
+    adsb_state_level(a, 0, mm->have_level, mm->level10);
 
     if (mm->msgtype == 11) {
         a->mt_df11++;
@@ -296,8 +378,13 @@ void adsb_decode_on_message(struct mode_s_msg *mm)
             a->emitter_tc = (uint8_t)mm->metype;
             a->emitter_ca = (uint8_t)mm->mesub;
         }
-        else if (mm->metype >= 9 && mm->metype <= 18)  a->mt_df17_pos++;
-        else if (mm->metype >= 19 && mm->metype <= 22) a->mt_df17_vel++;
+        else if (mm->metype >= 5 && mm->metype <= 22 && mm->metype != 19) a->mt_df17_pos++;
+        else if (mm->metype == 19) a->mt_df17_vel++;
+        else if (mm->metype == 31 && mm->adsb_version >= 0) {
+            a->mt_other++;
+            a->version = (uint8_t)mm->adsb_version;
+            a->nacp = (uint8_t)mm->nacp;
+        }
         else                                            a->mt_other++;
         if (mm->emergency_ok) {
             adsb_state_set_emergency(a, mm->emergency_state);
@@ -368,7 +455,9 @@ void adsb_decode_on_message(struct mode_s_msg *mm)
         }
     }
 
-    if (mm->altitude_is_valid) {
+    /* Satellite height is hundreds of feet off the pressure altitude every
+       other aircraft gives: taken only from one that gives no other. */
+    if (mm->altitude_is_valid && (!mm->gnss_height || !a->altitude_valid || now - a->altitude_ts_us > 60000000)) {
         int v = mm->altitude;
         if (v >= -1000 && v <= 60000) {
             int prev = a->altitude;
@@ -457,58 +546,54 @@ void adsb_decode_on_message(struct mode_s_msg *mm)
                 (perf_get_crc_err() * GATE_CRC_SHAKY_DENOM) >
                 (total_local       * GATE_CRC_SHAKY_NUMER);
             a->announced = true;
-            audio_events_publish(AUDIO_EVT_NEW_CONTACT, icao, a->callsign, shaky);
+            say(AUDIO_EVT_NEW_CONTACT, icao, a->callsign, shaky);
             emit_contact_event(EVT_CONTACT_CONFIRMED, a, shaky);
         } else if (wall_age > GATE_WINDOW_US) {
             a->announced = true;
-            audio_events_publish(AUDIO_EVT_NEW_CONTACT, icao, a->callsign, true);
+            say(AUDIO_EVT_NEW_CONTACT, icao, a->callsign, true);
         }
     } else if (mm->flight[0]) {
 
         plane_category_t new_cat = plane_classify(a->icao, a->callsign);
         if (prev_cat == PLANE_UNKNOWN && new_cat != PLANE_UNKNOWN)
-            audio_events_publish(AUDIO_EVT_NEW_CONTACT, icao, a->callsign, false);
+            say(AUDIO_EVT_NEW_CONTACT, icao, a->callsign, false);
     }
 
     
-    if (mm->me_ok && mm->metype >= 9 && mm->metype <= 18) {
-        int64_t ts = esp_timer_get_time();
-        if (mm->fflag == 0)
-            a->cpr_even = (adsb_cpr_frame_t){ mm->raw_latitude, mm->raw_longitude, ts, true };
-        else
-            a->cpr_odd  = (adsb_cpr_frame_t){ mm->raw_latitude, mm->raw_longitude, ts, true };
-        /* Track from this aircraft's own recent fix first. Motion between
-           even/odd reports can make a mathematically valid pair alias to
-           another CPR cell. A pair acquires/reacquires when local fails. */
-        bool was_valid = a->pos_valid;
-        bool got = false;
-        if (was_valid && ts >= a->pos_ts_us &&
-            ts - a->pos_ts_us < CPR_LOCAL_MAX_AGE_US) {
-            double llat, llon;
-            if (cpr_decode_local(a->lat, a->lon,
-                                 mm->raw_latitude, mm->raw_longitude,
-                                 mm->fflag != 0, &llat, &llon)) {
-                a->lat = (float)llat;
-                a->lon = (float)llon;
-                a->pos_ts_us = ts;
-                perf_mark_position(ts);
-                got = true;
-            }
+    if (mm->me_ok && mm->metype >= 5 && mm->metype <= 22 && mm->metype != 19) {
+        const int64_t ts = esp_timer_get_time();
+        const bool was_valid = a->pos_valid;
+        bool got;
+        if (mm->on_ground) {
+            got = ground_position(a, mm, ts);
+            a->on_ground = true;
+            a->ground_ts_us = ts;
+            /* Its next report in the air is no pair with one from before. */
+            a->cpr_even.valid = a->cpr_odd.valid = false;
+        } else {
+            const adsb_cpr_frame_t one = { mm->raw_latitude, mm->raw_longitude, ts, true, mm->errorbit >= 0 };
+            if (mm->fflag == 0) a->cpr_even = one;
+            else a->cpr_odd = one;
+            a->on_ground = false;
+            got = air_position(a, mm, ts);
         }
-        if (!got) got = cpr_decode(a);
-        if (got) adsb_state_push_position(a);
+        if (got) {
+            a->pos_radius_m = type_radius(mm->metype);
+            perf_mark_position(ts);
+            adsb_state_push_position(a);
+        }
         if (got && !was_valid) {
             if (a->announced) {
-                audio_events_publish(AUDIO_EVT_POSITION, icao, a->callsign, false);
+                say(AUDIO_EVT_POSITION, icao, a->callsign, false);
                 emit_contact_event(EVT_CONTACT_POSITION, a, false);
             }
         }
     }
 
     if (mm->me_ok) {
-        if (mm->metype >= 9  && mm->metype <= 18 && mm->altitude_is_valid)
+        if (mm->metype != 19 && mm->altitude_is_valid)
             emit_contact_event(EVT_CONTACT_ALTITUDE, a, false);
-        else if (mm->metype >= 19 && mm->metype <= 22 && mm->velocity_is_valid)
+        else if (mm->metype == 19 && mm->velocity_is_valid)
             emit_contact_event(EVT_CONTACT_VELOCITY, a, false);
     }
 
@@ -518,6 +603,11 @@ void adsb_decode_on_message(struct mode_s_msg *mm)
 void adsb_decode_on_uat(const uat_fix_t *fix)
 {
     int64_t now = esp_timer_get_time();
+    if (fix && fix->raw_n) {
+        air_frame_t f = { .band = LAP_AIR_BAND_978, .n = fix->raw_n, .level10 = LAP_AIR_LEVEL_NONE };
+        memcpy(f.data, fix->raw, fix->raw_n);
+        tap(&f);
+    }
     adsb_aircraft_t *a = adsb_state_update_uat(fix, now);
     if (!a) return;
     perf_count_msg_good();
@@ -525,7 +615,7 @@ void adsb_decode_on_uat(const uat_fix_t *fix)
     if (a->msg_count == 1) emit_contact_event(EVT_CONTACT_NEW, a, false);
     if (!a->announced && a->good_msg_count >= GATE_MIN_MSGS) {
         a->announced = true;
-        audio_events_publish(AUDIO_EVT_NEW_CONTACT, a->icao, a->callsign, false);
+        say(AUDIO_EVT_NEW_CONTACT, a->icao, a->callsign, false);
         emit_contact_event(EVT_CONTACT_CONFIRMED, a, false);
     }
     if (fix->position) perf_mark_position(now);
@@ -579,8 +669,7 @@ void adsb_on_sample(uint8_t *iq, int len)
 
 static int s_last_rssi = ADSB_RSSI_NONE;
 
-adsb_frame_result_t adsb_on_frame(const uint8_t *msg, int nbytes,
-                                  int rssi_tenths_dbm)
+adsb_frame_result_t adsb_on_bytes(const uint8_t *msg, int nbytes, int level10, int have_level)
 {
     uint8_t buf[MODE_S_LONG_MSG_BYTES] = { 0 };
     struct mode_s_msg mm;
@@ -593,14 +682,21 @@ adsb_frame_result_t adsb_on_frame(const uint8_t *msg, int nbytes,
     if (mode_s_msg_len_by_type(buf[0] >> 3) / 8 > nbytes)
         return ADSB_FRAME_BAD_CHIPS;
 
-    if (rssi_tenths_dbm != ADSB_RSSI_NONE)
-        s_last_rssi = rssi_tenths_dbm;
+    if (have_level == 1) s_last_rssi = level10;
 
     mode_s_decode(&s_state, &mm, buf);
+    mm.level10 = level10;
+    mm.have_level = have_level;
 
     /* Count rejected CRCs at receiver level before any aircraft lookup. */
     adsb_decode_on_message(&mm);
     return mm.crcok ? ADSB_FRAME_OK : ADSB_FRAME_BAD_CRC;
+}
+
+adsb_frame_result_t adsb_on_frame(const uint8_t *msg, int nbytes,
+                                  int rssi_tenths_dbm)
+{
+    return adsb_on_bytes(msg, nbytes, rssi_tenths_dbm, rssi_tenths_dbm != ADSB_RSSI_NONE);
 }
 
 adsb_frame_result_t adsb_on_chips(const uint8_t *chips, int nbytes,
@@ -665,6 +761,7 @@ void adsb_periodic_age(int64_t now_us)
 
 LS_COLD void adsb_inject_fake_aircraft(void)
 {
+    if (adsb_state_replay()) return;
     static int s_test_seq = 0;
 
     uint32_t icao = 0x0000A0u + (uint32_t)(s_test_seq & 0x0F);
@@ -705,7 +802,7 @@ LS_COLD void adsb_inject_fake_aircraft(void)
         emit_contact_event(EVT_CONTACT_CONFIRMED, a, false);
         a->announced = true;
         a->first_seen_us = now;
-        audio_events_publish(AUDIO_EVT_NEW_CONTACT, icao, a->callsign, false);
+        say(AUDIO_EVT_NEW_CONTACT, icao, a->callsign, false);
     }
     emit_contact_event(EVT_CONTACT_POSITION, a, false);
     emit_contact_event(EVT_CONTACT_ALTITUDE, a, false);

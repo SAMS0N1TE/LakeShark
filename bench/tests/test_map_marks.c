@@ -169,3 +169,74 @@ LS_CASE(selection_move_rename_delete_persist) {
     ls_marks_clear();LS_CHECK(ls_marks_save());ls_marks_reload();LS_EQ_INT(ls_marks_count(),0);
     fresh();
 }
+
+#include "mapkit/mk.h"
+#include "ls_map_scale.h"
+#include "../../app-sdk/include/lap_map_pinch.h"
+LS_CASE(pinch_keeps_the_starting_span_and_obeys_zoom_limits)
+{
+    lap_map_pinch_t v;
+    LS_CHECK(lap_map_pinch(10,20,110,20,0,12,8,16,&v));
+    LS_NEAR(v.x,60,.01); LS_NEAR(v.span,100,.01);
+    LS_CHECK(lap_map_pinch(40,30,290,30,v.span,12,8,16,&v));
+    LS_EQ_INT(v.zoom,13); LS_NEAR(v.scale,1.25,.001);
+    LS_CHECK(lap_map_pinch(10,20,410,20,100,15,8,16,&v));
+    LS_EQ_INT(v.zoom,16); LS_NEAR(v.scale,1,.001);
+    LS_CHECK(lap_map_pinch(10,20,30,20,100,8,8,16,&v));
+    LS_EQ_INT(v.zoom,8); LS_NEAR(v.scale,1,.001);
+    LS_CHECK(!lap_map_pinch(10,20,10,20,100,12,8,16,&v));
+}
+
+#include "../../app-sdk/include/lap_fence.h"
+static uint32_t time_s;
+static mk_log book;
+mk_log *mk_book=&book;
+uint32_t mk_now(void) { return time_s; }
+bool mk_hold(void) { return true; }
+void mk_drop(void) {}
+bool mk_crossing(char *,size_t);
+
+LS_CASE(fence_is_closed_saved_and_checks_only_reported_transitions)
+{
+    fresh(); ls_fence_begin();
+    ls_sketch_add_point(1,179);ls_sketch_add_point(1,-179);
+    LS_EQ_INT(ls_sketch_finish(),-3);
+    ls_sketch_add_point(2,-179);ls_sketch_add_point(2,179);
+    LS_EQ_INT(ls_sketch_finish(),0);
+    LS_CHECK(ls_marks_save());ls_marks_reload();
+    const ls_sketch_t *f=ls_sketch_at(0);
+    LS_CHECK(f && f->fence && f->n==5);
+    LS_CHECK(lap_fence_valid(f->lat,f->lon,f->n));
+    char out[80];
+    int kinds[]={MK_ME,MK_AIR,MK_NODE,MK_SHIP};
+    for(int i=0;i<4;i++) {
+        time_s+=10;
+        mk_log_put(&book,kinds[i],0,1,"FIX",time_s,1.5,0,0,0);
+        LS_CHECK(!mk_crossing(out,sizeof out));
+        time_s+=10;
+        mk_log_put(&book,kinds[i],0,1,"FIX",time_s,1.5,-179.5,0,0);
+        LS_EQ_INT(mk_crossing(out,sizeof out),i!=3);
+        if(i!=3) LS_CHECK(strstr(out,"entered FENCE 1"));
+        time_s+=10; LS_CHECK(!mk_crossing(out,sizeof out));
+        mk_log_put(&book,kinds[i],0,1,"FIX",time_s,1.5,177,0,0);
+        time_s++;
+        LS_EQ_INT(mk_crossing(out,sizeof out),i!=3);
+        if(i!=3) LS_CHECK(strstr(out,"left FENCE 1"));
+    }
+    LS_CHECK(ls_sketch_delete(0));
+    time_s+=10; LS_CHECK(!mk_crossing(out,sizeof out));fresh();
+}
+
+LS_CASE(srm_tail_always_exceeds_fifo)
+{
+    LS_CHECK(!map_scale_safe(480,3,16));
+    LS_CHECK(!map_scale_safe(70,32,16));
+    unsigned good=0;
+    for(int w=1;w<=1280;w++) for(int q=1;q<256;q++) {
+        if(!map_scale_safe(w,64,q)) continue;
+        int tail=(w*q/16)%64;
+        LS_CHECK((tail?tail:64)*q*16>1536);
+        good++;
+    }
+    LS_CHECK(good>200000);
+}

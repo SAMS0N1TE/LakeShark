@@ -494,6 +494,7 @@ LS_CASE(a_ready_rule_says_what_it_has_to_hear)
     needs("ROUTINE A\nWHEN time at 22:00\nDO beep\n", "");
     needs("ROUTINE A\nWHEN page contains \"FIRE\"\nDO beep\n", "Needs FM on a pager channel");
     needs("ROUTINE A\nWHEN aircraft within 3mi\nDO beep\n", "Needs GPS and ADS-B open");
+    needs("ROUTINE A\nWHEN aircraft within 3mi of lake\nDO beep\n", "Needs ADS-B open");
     needs("ROUTINE A\nWHEN gps exit home\nIF not ble near \"Keys\"\nDO beep\n", "Needs Bluetooth and GPS");
     needs("ROUTINE A\nWHEN detect tracker drone for 10m moving\nDO beep\n", "Needs Bluetooth, Wi-Fi and GPS");
 }

@@ -10,6 +10,7 @@ hosted_osi_funcs_t g_hosted_osi_funcs;
 static unsigned gpio_calls, board_calls;
 static int reset_level = 1;
 static bool released;
+static bool rejoining;
 static esp_err_t board_result;
 
 esp_err_t ls_board_hw_c6_enable(bool on)
@@ -25,6 +26,7 @@ esp_err_t ls_board_hw_c6_release(void)
     return board_result;
 }
 int ls_board_hw_c6_state(void) { return reset_level; }
+bool ls_board_hw_c6_rejoining(void) { return rejoining; }
 
 static int gpio2(void *port, uint32_t pin)
 {
@@ -74,6 +76,12 @@ LS_CASE(hosted_reset_uses_expander_and_preserves_other_gpio_operations)
     LS_EQ_INT(ops->_h_write_gpio(&reset_level, 54, 0), 37);
     LS_EQ_INT(gpio_calls, 6);
     LS_EQ_INT(board_calls, 4);
+
+    rejoining = true;
+    LS_EQ_INT(ops->_h_write_gpio(NULL, 54, 0), ESP_OK);
+    LS_EQ_INT(reset_level, 1);
+    LS_EQ_INT(board_calls, 4);
+    rejoining = false;
 
     board_result = ESP_ERR_INVALID_STATE;
     LS_EQ_INT(ops->_h_write_gpio(NULL, 54, 0), board_result);

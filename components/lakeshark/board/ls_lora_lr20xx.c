@@ -2115,8 +2115,20 @@ static esp_err_t check_mode(unsigned want)
     return ESP_OK;
 }
 
+typedef struct {
+    unsigned mode, offset;
+    bool last_kept;
+    uint32_t inspected, mismatch, reject, faults, command_us, poll_us, polls;
+} air_stats_t;
+static air_stats_t air_rx;
+static unsigned air_request;
+static esp_err_t air_start_locked(void);
+static esp_err_t air_restore_locked(bool rx);
+static unsigned air_filter_locked(unsigned n);
+
 static esp_err_t arm_rx(void)
 {
+    air_rx.offset=0;
     ms.q_n = ms.q_pos = 0;
     ms.leftover = 0;
     ms.stale = 0;
@@ -2391,6 +2403,7 @@ static esp_err_t discard_rx_fifo(void)
 
 static esp_err_t restart_rx_empty(void)
 {
+    air_rx.offset=0;
     esp_err_t err = step_ok(lr20xx_set_standby(true), "SetStandby");
     if (err == ESP_OK) err = step_ok(lr20xx_clear_rx_fifo(), "ClearRxFifo");
     if (err == ESP_OK) err = lr20xx_set_rx(0xFFFFFFu);
@@ -2427,9 +2440,16 @@ static esp_err_t drain_fifo(bool rxdone)
 
     const unsigned qmax = (unsigned)sizeof(ms.q) / ms.frame;
     unsigned n = whole > qmax ? qmax : whole;
-    err = lr20xx_read_rx_fifo(ms.q, (size_t)n * ms.frame);
-    if (err != ESP_OK) return err;
-    ms.q_n = (uint8_t)n;
+    const bool filtering = !ms.generic && air_rx.mode && !air_rx.faults;
+    unsigned kept=n;
+    if (filtering) {
+        kept=air_filter_locked(n);
+        if (kept>n) return ESP_FAIL;
+    } else {
+        err = lr20xx_read_rx_fifo(ms.q, (size_t)n * ms.frame);
+        if (err != ESP_OK) return err;
+    }
+    ms.q_n = (uint8_t)kept;
     ms.q_pos = 0;
     ms.leftover = (uint16_t)(level - n * ms.frame);
     ms.stale = 0;
@@ -2438,7 +2458,7 @@ static esp_err_t drain_fifo(bool rxdone)
        aligned to a frame. */
     lr20xx_ook_pkt_status_t ps;
     ms.q_rssi = NAN;
-    if (lr20xx_get_ook_packet_status(&ps) == ESP_OK) ms.q_rssi = ps.rssi_high_dbm;
+    if ((!filtering || air_rx.last_kept) && lr20xx_get_ook_packet_status(&ps) == ESP_OK) ms.q_rssi = ps.rssi_high_dbm;
 
     if (level >= 256) {
         ms.stats.overflows++;
@@ -4331,7 +4351,24 @@ typedef struct { uint32_t freq_hz; int gain_step; } modes_args_t;
 static esp_err_t modes_start(const void *arg)
 {
     const modes_args_t *a = arg;
-    return lr20xx_modes_begin(a->freq_hz, a->gain_step);
+    air_rx=(air_stats_t){0};
+    if (air_request && s_bound && s_info.lr2021 && s_info.fw_major==1 && s_info.fw_minor==24 &&
+        lr.cfg_valid && a->freq_hz==1090000000u && a->gain_step>=0 && a->gain_step<=LR20XX_MODES_GAIN_MAX) {
+        if (air_start_locked()==ESP_OK) air_rx.mode=air_request;
+        else {
+            air_rx.faults++;
+            s_recovered=false;
+            esp_err_t reset=recover_locked("chip air fallback");
+            if (reset!=ESP_OK) return reset;
+        }
+    }
+    esp_err_t err=lr20xx_modes_begin(a->freq_hz,a->gain_step);
+    if (err!=ESP_OK && air_rx.mode) {
+        s_recovered=false;
+        (void)recover_locked("chip air setup failed");
+        air_rx.mode=0;
+    }
+    return err;
 }
 
 static esp_err_t lr_modes_begin(uint32_t freq_hz, int gain_step)
@@ -4343,12 +4380,23 @@ static esp_err_t lr_modes_begin(uint32_t freq_hz, int gain_step)
 static bool lr_modes_active(void) { return lr20xx_modes_active() && !lr20xx_ook_rx_active(); }
 
 static int lr_modes_poll(uint8_t *buf, size_t size, float *rssi_dbm)
-{ return lr_modes_active() ? lr20xx_modes_poll(buf, size, rssi_dbm) : -1; }
+{
+    if (!lr_modes_active()) return -1;
+    int64_t start=esp_timer_get_time();
+    int n=lr20xx_modes_poll(buf,size,rssi_dbm);
+    air_rx.poll_us+=(uint32_t)(esp_timer_get_time()-start);
+    air_rx.polls++;
+    return n;
+}
 static esp_err_t lr_modes_set_gain(int gain_step) { return lr20xx_modes_set_gain(gain_step); }
 
 static esp_err_t lr_modes_end(void)
 {
-    return lr_modes_active() ? session_end() : ESP_OK;
+    if (!lr_modes_active()) return ESP_OK;
+    if (!air_rx.mode) return session_end();
+    esp_err_t end=lr20xx_modes_end();
+    esp_err_t restored=air_restore_locked(lr.restore_rx);
+    return end==ESP_OK ? restored : end;
 }
 
 static esp_err_t ook_start(const void *arg)
@@ -4832,18 +4880,62 @@ static void IRAM_ATTR iq_wake(void *arg)
     if (woken) esp_timer_isr_dispatch_need_yield();
 }
 
+#include "../radio/rx_gain.h"
+#pragma weak rx_lr_choice
+static atomic_int iq_owner = -1;
+static rx_meter_t lr_meter;
+rx_meter_t *rx_lr_meter(void) { return &lr_meter; }
+
+/* The receiver binds after acquiring its lease and unbinds after the last
+   drain. Unrelated streams keep the console default. */
+void rx_lr_bind(int app, bool active)
+{
+    if (active) {
+        /* A caller about to start a waterfall consumer may still be
+           refused by the session lock. Leave the current reader alone. */
+        int vacant = -1;
+        if (!atomic_compare_exchange_strong(&iq_owner,&vacant,app)) return;
+        lr_meter.stamp = 0;
+        lr_meter.applied = 0;
+        lr_meter.read_step = 0;
+    } else {
+        atomic_compare_exchange_strong(&iq_owner, &app, -1);
+    }
+}
+
 /* Gain on the raw I/Q stream. The chip AGC matches the top step on weak
    signals but costs about 20 dB of SNR on strong ones (measured), so by
    default the host picks a fixed step: start at 13 with boost 7, the best
    weak-signal setting, drop one step when samples near clipping, and climb
    back after a quiet spell. LS_IQ_GAIN_CHIP keeps the chip AGC; 1..13 pins
-   a step. One setting for every I/Q consumer. */
+   a step. Apps with a lease can override the default. */
 static int s_iq_gain_mode = LS_IQ_GAIN_AUTO;
 /* The mode for the next I/Q session, for callers that measure a level and
    need it to hold (lrb gw test pins it while A reads radio B). Returns the
    mode it replaced. */
 int lr20xx_iq_gain_mode_swap(int mode) { const int was = s_iq_gain_mode; s_iq_gain_mode = mode; return was; }
 static ls_iqagc_t s_iqagc;
+
+static int iq_mode(void)
+{
+    int app = iq_owner;
+    if (app < 0 || !rx_lr_choice) return s_iq_gain_mode;
+    int step = rx_lr_choice(app);
+    return step ? step : LS_IQ_GAIN_AUTO;
+}
+
+static void iq_report(void)
+{
+    /* Read once per change under the stream lock. A missing or invalid
+       reply leaves the last successful command visible as unverified. */
+    uint32_t reg = 0;
+    int step = 0;
+    if (iq_owner >= 0 && lr20xx_read_reg32(0xF30154u,&reg) == ESP_OK)
+        step = (reg >> 20) & 15;
+    lr_meter.read_step = step > 0 && step <= 13 ? step : 0;
+    lr_meter.applied = lr_meter.read_step ? lr_meter.read_step : s_iqagc.gain;
+    lr_meter.automatic = s_iqagc.mode == LS_IQ_GAIN_AUTO;
+}
 
 static int LORA_HOT iqagc_peak(const uint8_t *d, size_t n, int peak)
 {
@@ -4895,8 +4987,21 @@ static esp_err_t iqagc_begin_locked(uint32_t hz, int mode)
 /* After a drain: one step at most, down fast, up slowly. */
 static void LORA_HOT iqagc_after_drain(int64_t now)
 {
+    if (iq_owner >= 0) {
+        const int mode = iq_mode();
+        if (mode != s_iqagc.mode) {
+            if (mode > 0) {
+                iqagc_set_locked(mode);
+                if (s_iqagc.gain != mode) return;
+            }
+            s_iqagc.mode = mode;
+            s_iqagc.peak = 0;
+            s_iqagc.since_us = s_iqagc.last_change_us = now;
+            iq_report();
+        }
+    }
     const int want = ls_iqagc_decide(&s_iqagc, now);
-    if (want) iqagc_set_locked(want);
+    if (want) { iqagc_set_locked(want); iq_report(); }
 }
 
 /* The legacy sink keeps its IQ16 API and <=1 KiB blocks. General sinks
@@ -5046,6 +5151,9 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
                 }
                 else if (s_iqagc.mode == LS_IQ_GAIN_AUTO)
                     s_iqagc.peak = iqagc_peak8(samples, n, s_iqagc.peak);
+                const bool word = out->format == LR20XX_IQ16;
+                rx_meter_block(&lr_meter, samples + word, n - word, word ? 2 : 1,
+                               0, word ? 64 : 128, (uint32_t)drained);
                 if (checked) {
                     size_t off = 0;
                     while (off < n && err == ESP_OK && !out->stopped_by_sink) {
@@ -5396,13 +5504,13 @@ static esp_err_t stream_start(const lr20xx_iq_config_t *config, unsigned duratio
     /* Probes pin their own gain unless they ask for the host's (14). */
     memset(&s_iqagc, 0, sizeof(s_iqagc));
     if (err == ESP_OK && !config && !s_probe.active)
-        err = step_ok(iqagc_begin_locked(lr.cfg.freq_hz, s_iq_gain_mode), "IQ gain");
+        err = step_ok(iqagc_begin_locked(lr.cfg.freq_hz, iq_mode()), "IQ gain");
     else if (err == ESP_OK && !config && s_probe.active && s_probe.gain == 14)
         err = step_ok(iqagc_begin_locked(s_probe.hz, LS_IQ_GAIN_AUTO), "IQ gain");
     /* A raw route on the host gain: input and step as source 2 would set them
        at this LO, written over the route's own just above. */
     else if (err == ESP_OK && config && config->host_gain)
-        err = step_ok(iqagc_begin_locked(config->frequency_hz, s_iq_gain_mode), "IQ gain");
+        err = step_ok(iqagc_begin_locked(config->frequency_hz, iq_mode()), "IQ gain");
     if (err == ESP_OK) err = step_ok(lr20xx_write(0x0290, out->route_bytes, 11), "IQ stream configuration");
     /* CalibFE and SRAM capture must not run during this locked session.
        Recovery resets the FIFO mapping and reinitializes calibration. */
@@ -5420,6 +5528,7 @@ static esp_err_t stream_start(const lr20xx_iq_config_t *config, unsigned duratio
     const uint8_t gain = config && !config->host_gain ? config->gain :
         !config && s_probe.active && s_probe.gain != 14 ? s_probe.gain : (uint8_t)s_iqagc.gain;
     if (err == ESP_OK) err = step_ok(lr20xx_set_agc_gain(gain), "IQ post-RX gain");
+    if (err == ESP_OK) iq_report();
     if (err == ESP_OK && capacity == 1024) err = iq_fifo_verify();
     /* RX startup can already fill the tiny FIFO while the ROM is returning
        SetRx/GetStatus. Define the stream after discarding that startup data. */
@@ -6112,6 +6221,7 @@ LR_CMD lrbleiq_command(int argc, char **argv)
 #endif /* LR_BENCH_CMDS */
 #include "lr2021_tx_upload.inc"
 #include "lr2021_coproc.inc"
+#include "lr2021_air.inc"
 #ifdef ESP_PLATFORM
 #include "lr2021_survey.inc"
 #if CONFIG_LS_LR_LAB_CMDS
@@ -6623,6 +6733,7 @@ int lr20xx_clock_command(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "lrfifo-check")) return checked_fifo_probe_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrmem")) return memory_probe_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrproof")) return pram_proof_command(argc);
+    if (argc > 1 && !strcmp(argv[1], "lrair")) return air_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrchip")) return cop_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrscan")) return lrscan_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrchipddc")) return lrddc_command(argc, argv);
@@ -6664,6 +6775,10 @@ static void lr_stop(void)
     s_recovered = false;
     s_recover_gap_us = RECOVER_GAP_MIN_US;
 }
+
+#if LS_BOARD_DEVIATION
+#include "lr2021_deviation_packet.inc"
+#endif
 
 const ls_lora_ops_t ls_lora_lr20xx_ops = {
     .kind = LS_LORA_CHIP_LR20XX,
@@ -6746,6 +6861,7 @@ esp_err_t lr20xx_chip_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20
 }
 void lr20xx_scan_wide(bool on) { (void)on; }
 bool lr20xx_scan_is_wide(void) { return false; }
+uint32_t lr20xx_scan_wide_passes(void) { return 0; }
 uint32_t lr20xx_scan_wide_gap_ms(void) { return 0; }
 void lr20xx_chip_stats(lr20xx_chip_stats_t *out) { if (out) memset(out, 0, sizeof(*out)); }
 bool lr20xx_chip_health(lr20xx_health_t *out) { (void)out; return false; }

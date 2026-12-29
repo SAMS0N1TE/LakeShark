@@ -86,6 +86,31 @@ static int index_of_top_row(void)
 
 /* ----------------------------------------------------------------- cases -- */
 
+LS_CASE(landscape_picker_centres_an_odd_last_choice_and_moves_its_hit_box)
+{
+    static tui_cell back[118 * 15], front[118 * 15];
+    tui_surface sf;
+    for (int w = 115; w <= 118; w += 3) {
+        tui_surface_setup(&sf, back, front, w, 15);
+        tui_frame_begin(&sf);
+        ls_picker_open("BANDS", on_done);
+        for (int i = 0; i < 5; i++) ls_picker_add("BAND", "700 MHz");
+        ls_picker_draw(&sf, tui_rect_make(0, 0, w, 15));
+        const tui_cell *row = back + 8*w;
+        int l = 1, r = w-2;
+        while (l < r && row[l].ch != '|') ++l;
+        while (r > l && row[r].ch != '|') --r;
+        LS_CHECK(l > 20 && r-l > 50);
+        LS_EQ_INT(l+r, w-1);
+        LS_CHECK(row[l+2].ch == 'B' && row[l+2].face == TUI_PAPER_LIGHT);
+        s_chosen = -1;
+        ls_picker_touch(5, 8);
+        LS_EQ_INT(s_chosen, -1);
+        ls_picker_touch(w/2+5, 8);
+        LS_EQ_INT(s_chosen, 4);
+    }
+}
+
 LS_CASE(the_page_button_moves_a_whole_window_not_a_fixed_four)
 {
     /* The regression. Nineteen entries, eight rows visible: one press of
@@ -268,4 +293,243 @@ LS_CASE(context_preview_preserves_taps_and_resets_on_open)
         ls_picker_draw(&sf,tui_rect_make(0,0,w,h));
         LS_EQ_INT(preview_calls,1);
     }
+}
+
+/* Use the same rectangle as the router, including the missing column
+   around the M5. Read the actual faces, never a copy of the slot math. */
+static tui_cell tray_back[120*70], tray_front[120*70];
+static int tray_width, tray_height;
+
+static void panel(void)
+{
+    tui_surface sf;
+    tui_surface_setup(&sf, tray_back, tray_front, tray_width, tray_height);
+    tui_frame_begin(&sf);
+    ls_picker_panel(&sf,tui_rect_make(0,(tray_height+1)/2,tray_width,tray_height/2));
+}
+
+static int faces(tui_rect *keys)
+{
+    int n=0;
+    const int mask=TUI_FACE|TUI_LEFT|TUI_TEXT;
+    for (int y=ls_picker_body_top();y<tray_height;y++) for (int x=0;x<tray_width;x++) {
+        const tui_cell *a=tray_back+y*tray_width+x;
+        if ((a->face&mask)!=(TUI_FACE|TUI_LEFT|TUI_TOP)) continue;
+        int w=1,h=1;
+        while (x+w<tray_width && !(a[w-1].face&TUI_RIGHT)) ++w;
+        while (y+h<tray_height && (a[(h-1)*tray_width].face&TUI_TEXT)!=TUI_BOTTOM) ++h;
+        if (n<32) keys[n]=tui_rect_make(x,y,w,h);
+        ++n;
+    }
+    return n;
+}
+
+static void tap_face(tui_rect key)
+{
+    LS_CHECK(ls_picker_touch(key.x+key.w/2,key.y+key.h/2));
+}
+
+static void face_text(tui_rect key, char *out)
+{
+    for (int y=key.y;y<key.y+key.h;y++) {
+        char *start=out;
+        for (int x=key.x;x<key.x+key.w;x++) {
+            const tui_cell cell=tray_back[y*tray_width+x];
+            if ((cell.face&TUI_TEXT)==TUI_TEXT) *out++=(char)cell.ch;
+        }
+        if (out!=start) *out++='\n';
+    }
+    *out=0;
+}
+
+LS_CASE(gps_intervals_keep_their_units_on_square_and_tall_panels)
+{
+    static const struct {
+        const char *distance, *time, *distance_value, *time_value, *distance_caption;
+    } cases[] = {
+        {"A point every", "A point every", "32.8 feet", "30 seconds", "DIST STEP\n32.8 ft\n"},
+        {"A point every, feet", "A point every, seconds", "32.8", "30", "DIST STEP\n32.8 ft\n"},
+        {"A point every, metres", "A point every, seconds", "10", "30", "DIST STEP\n10 m\n"},
+    };
+    for (unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        tray_width=i?52:47;
+        tray_height=i?70:27;
+        ls_picker_open("GPS OPTIONS",on_done);
+        ls_picker_options(0,true);
+        ls_picker_add(cases[i].distance,cases[i].distance_value);
+        ls_picker_add(cases[i].time,cases[i].time_value);
+        ls_picker_stepper(0,name_step);
+        ls_picker_stepper(1,name_step);
+        tui_rect keys[32]={0};
+        panel();
+        LS_EQ_INT(faces(keys),2);
+        char text[120];
+        /* The steppers paint their own glyphs on the same two lines. */
+        for (int k=0;k<2;k++) {
+            tui_rect caption=keys[k];
+            caption.x+=5;
+            caption.w-=10;
+            face_text(caption,text);
+            LS_EQ_STR(text,k ? "TIME STEP\n30 s\n" : cases[i].distance_caption);
+        }
+        ls_picker_close();
+    }
+}
+
+LS_CASE(narrow_options_keep_whole_captions_and_distinguish_catch)
+{
+    static const struct { const char *name, *value, *caption; } options[] = {
+        {"WATCH THE AIR", "off", "WATCH AIR\noff\n"},
+        {"CATCH bursts", "RTL spots, LoRa decodes", "CATCH\nrtl / lora\n"},
+        {"Catch", ">", "CATCH OPTS\n"},
+        {"RELOAD THE CARD", "after editing files", "RELOAD SD\nfile edits\n"},
+        {"CLEAR", "meters not pinned or named", "CLEAR\nunmarked\n"},
+        {"Control survey", "tap to start", "SURVEY\nstart\n"},
+    };
+    const int count=sizeof(options)/sizeof(*options);
+    tray_width=47;
+    tray_height=27;
+    ls_picker_open("OPTIONS",on_done);
+    ls_picker_options(0,true);
+    for (int i=0;i<count;i++) ls_picker_add(options[i].name,options[i].value);
+    ls_picker_option(2,true,false,false);
+    tui_rect keys[32]={0};
+    panel();
+    LS_EQ_INT(faces(keys),count);
+    for (int i=0;i<count;i++) {
+        char text[120];
+        face_text(keys[i],text);
+        LS_EQ_STR(text,options[i].caption);
+    }
+    ls_picker_close();
+}
+
+LS_CASE(opening_a_tray_keeps_the_picture_above_it)
+{
+    tui_surface sf;
+    tui_surface_setup(&sf,tray_back,tray_front,47,27);
+    tui_frame_begin(&sf);
+    tui_fill(&sf,tui_rect_make(0,0,47,27),'A',TUI_ATTR(TUI_CYAN,TUI_BLACK));
+    ls_picker_open("OPTIONS",on_done);
+    ls_picker_options(0,true);
+    LS_CHECK(ls_picker_add("BAND","ON"));
+    ls_picker_panel(&sf,tui_rect_make(0,14,47,13));
+    const int top=ls_picker_tray_top();
+    LS_CHECK(top>=13);
+    for (int i=0;i<47*top;i++) {
+        LS_EQ_INT(tray_back[i].ch,'A');
+        LS_EQ_INT(tray_back[i].attr,TUI_ATTR(TUI_CYAN,TUI_BLACK));
+    }
+    ls_picker_close();
+}
+
+LS_CASE(every_tray_index_is_reachable_by_finger_on_every_grid)
+{
+    static const int grids[][2]={{47,27},{52,70},{118,31},{52,67},{115,30},{31,17}};
+    for (unsigned g=0;g<sizeof(grids)/sizeof(*grids);g++) {
+        tray_width=grids[g][0]; tray_height=grids[g][1];
+        for (int n=1;n<=LS_PICKER_MAX;n++) {
+            ls_picker_open("OPTIONS",on_done);
+            ls_picker_options(0,true);
+            ls_picker_keep_open();
+            for (int i=0;i<n;i++) {
+                char name[20]; snprintf(name,sizeof(name),"BAND %d",i);
+                LS_CHECK(ls_picker_add(name,"ON"));
+            }
+            bool seen[LS_PICKER_MAX]={0};
+            tui_rect keys[32];
+            int reached=0;
+            for (int page=0;page<n && reached<n;page++) {
+                panel();
+                const int count=faces(keys);
+                LS_CHECK(count>0 && count<=32);
+                for (int j=0;j<count && j<32;j++) {
+                    LS_CHECK(keys[j].y>=tray_height/2);
+                    s_chosen=-1;
+                    tap_face(keys[j]);
+                    LS_CHECK(s_chosen>=0 && s_chosen<n);
+                    if (s_chosen>=0 && s_chosen<n) {
+                        LS_CHECK(!seen[s_chosen]);
+                        if (!seen[s_chosen]) reached++;
+                        seen[s_chosen]=true;
+                    }
+                }
+                if (reached<n) ls_picker_swipe(-10,0);
+            }
+            for (int i=0;i<n;i++) LS_CHECK_MSG(seen[i],"grid %u of %d missing %d",g,n,i);
+            ls_picker_touch(2,2);
+            LS_CHECK(!ls_picker_active());
+        }
+    }
+}
+
+LS_CASE(partial_page_keeps_the_same_columns)
+{
+    tray_width=47; tray_height=27;
+    ls_picker_open("SYMBOL",on_done);
+    for (int i=0;i<9;i++) {
+        char glyph[2]={(char)('!'+i),0};
+        LS_CHECK(ls_picker_add(glyph,""));
+    }
+    tui_rect keys[32];
+    panel(); LS_EQ_INT(faces(keys),8);
+    const tui_rect first=keys[0];
+    ls_picker_swipe(-10,0);
+    panel(); LS_EQ_INT(faces(keys),1);
+    LS_EQ_INT(keys[0].x,first.x);
+    LS_EQ_INT(keys[0].y,first.y);
+    LS_EQ_INT(keys[0].w,first.w);
+    LS_EQ_INT(keys[0].h,first.h);
+    tap_face(keys[0]); LS_EQ_INT(s_chosen,8);
+}
+
+LS_CASE(grouped_rows_keep_the_selected_value_and_the_back_cell)
+{
+    tray_width=47; tray_height=27;
+    ls_picker_open("WHERE",on_done);
+    for (int i=0;i<39;i++) {
+        char label[24]; snprintf(label,sizeof(label),"B%d",i);
+        ls_picker_add(label,"700 MHz");
+        ls_picker_group(i<13?"LOW":i<26?"MID":"HIGH");
+    }
+    ls_picker_select(38);
+    tui_rect keys[32];
+    panel(); LS_EQ_INT(faces(keys),3);
+    const int first_x=keys[0].x, first_y=keys[0].y;
+    tap_face(keys[2]);
+    panel();
+    const int count=faces(keys);
+    LS_EQ_INT(count,7);
+    LS_EQ_INT(keys[0].x,first_x);
+    LS_EQ_INT(keys[0].y,first_y);
+    LS_CHECK(tray_back[keys[6].y*47+keys[6].x].face&TUI_LIT);
+    ls_picker_swipe(10,0);
+    panel(); LS_EQ_INT(faces(keys),8);
+    LS_EQ_INT(keys[0].x,first_x);
+    LS_EQ_INT(keys[0].y,first_y);
+    tap_face(keys[0]);
+    panel(); LS_EQ_INT(faces(keys),3);
+    ls_picker_close();
+}
+
+LS_CASE(tray_swipes_page_and_the_header_closes)
+{
+    tray_width=47; tray_height=27;
+    ls_picker_open("OPTIONS",on_done);
+    ls_picker_options(0,true);
+    ls_picker_keep_open();
+    for (int i=0;i<21;i++) LS_CHECK(ls_picker_add("BAND","ON"));
+    tui_rect keys[32];
+    panel(); LS_EQ_INT(faces(keys),8);
+    ls_picker_swipe(-10,0);
+    panel(); LS_EQ_INT(faces(keys),8);
+    tap_face(keys[0]); LS_EQ_INT(s_chosen,8);
+    ls_picker_swipe(-10,0);
+    panel(); LS_EQ_INT(faces(keys),5);
+    tap_face(keys[4]); LS_EQ_INT(s_chosen,20);
+    ls_picker_swipe(10,0);
+    panel(); LS_EQ_INT(faces(keys),8);
+    tap_face(keys[0]); LS_EQ_INT(s_chosen,8);
+    ls_picker_touch(23,ls_picker_tray_top()+1);
+    LS_CHECK(!ls_picker_active());
 }

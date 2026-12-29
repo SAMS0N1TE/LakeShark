@@ -114,8 +114,9 @@ void lakeshark_backend_start(void)
     esp_log_level_set("P25DBG",  ESP_LOG_ERROR);
 
     if (!cell_performance_active()) {
-        speech_voice_set((speech_voice_t)settings_speech_voice_get());
+        speech_voice_restore();
         speech_volume_set(settings_speech_volume_get());
+        speech_clear_set(settings_speech_clear_get());
     }
 
     ESP_LOGW(TAG, "heap before USB host: internal=%u DMA=%u largest-DMA=%u (bytes)",
@@ -176,9 +177,7 @@ void lakeshark_boot_sound(void)
     /* The same fallback as snd_boot_start: no engine, no greeting. */
     if (mode == 2 && !speech_available()) mode = 1;
     if (mode == 1) {
-        snd_boot();
-        static const int16_t sil[1600] = {0};
-        audio_write_cue(sil, 1600);
+        snd_boot_with_tail();
     } else if (mode == 2) {
         speech_say("WELCOME.");
     } else {
@@ -780,8 +779,8 @@ void lakeshark_p25_set_gain(int tenths)
     if (tenths < 0)   tenths = 0;
     if (tenths > ls_rsel_gain_max(LS_RSEL_P25)) tenths = ls_rsel_gain_max(LS_RSEL_P25);
     p25_request_gain(tenths);
-    const app_t *a = app_current();
-    if (a) settings_set_gain(a, tenths);
+    const app_t key = {.name="P25"};
+    settings_set_gain(&key, tenths);
 }
 
 void lakeshark_p25_gain_step(void)

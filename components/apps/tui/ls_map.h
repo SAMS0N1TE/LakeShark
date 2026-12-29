@@ -19,7 +19,7 @@ bool ls_map_begin(int px_w, int px_h);
 void ls_map_worker_start(void);
 void ls_map_worker_step(void);
 bool ls_map_worker_active(void);
-enum { LS_MAP_PICTURE, LS_MAP_FIELD, LS_MAP_WARP, LS_MAP_CELLS, LS_MAP_OUTLINE, LS_MAP_BUFFERS };
+enum { LS_MAP_PICTURE, LS_MAP_FIELD, LS_MAP_WARP, LS_MAP_CELLS, LS_MAP_OUTLINE, LS_MAP_MIX, LS_MAP_BUFFERS };
 void *ls_map_buffer(unsigned slot, size_t bytes);
 void ls_map_buffer_release(unsigned slot);
 void ls_map_buffer_return(void *old);
@@ -47,10 +47,12 @@ void ls_map_preview_leave(void);
 /* The preview for an app: at a zoom of its own (0: as it is), with place names
    or not, its canvas open for lines (ls_map_ink.h). 0 nothing here and *why
    says so, 1 still coming, 2 all there. */
-int ls_map_preview_app(tui_surface *sf, tui_rect area, double lat, double lon, int zoom, bool names, const char **why);
+int ls_map_preview_app(tui_surface *sf, tui_rect area, double lat, double lon, int zoom, unsigned flags, const char **why);
 /* The full map's aircraft layer over the preview: symbols, trails and
    callsigns, with ADS-B's own selection. Returns how many were plotted. */
 typedef struct { int x, y; uint32_t icao; } ls_map_plot_t;
+/* Which aircraft that picture shows, by their place in the table; NULL: all. */
+extern bool (*ls_map_preview_shows)(int slot, int64_t now_us);
 int ls_map_preview_air(tui_surface *sf, tui_rect area, ls_map_plot_t *plots, int max);
 /* The aircraft layer draws a position while it is this young, carried along
    the track for up to the second. Here so a caller framing aircraft frames

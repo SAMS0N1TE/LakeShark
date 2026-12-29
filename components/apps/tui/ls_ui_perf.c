@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static void push(ls_ui_perf_ring_t *r, uint64_t us)
+void ls_ui_perf_sample(ls_ui_perf_ring_t *r, uint64_t us)
 {
     r->value[r->next] = us >= 6553500 ? UINT16_MAX : (uint16_t)((us + 50) / 100);
     r->next = (r->next + 1) % LS_UI_PERF_N;
@@ -27,7 +27,7 @@ void ls_ui_perf_frame(ls_ui_perf_t *p, uint64_t start_us, uint64_t end_us)
 {
     if (end_us < start_us) return;
     uint64_t duration = end_us - start_us;
-    push(&p->frame, duration);
+    ls_ui_perf_sample(&p->frame, duration);
     if (duration > 50000) p->late_frames++;
     if (end_us - p->last_frame_us >= 5000000)
         p->fps_count = p->fps_next = 0;
@@ -37,7 +37,7 @@ void ls_ui_perf_frame(ls_ui_perf_t *p, uint64_t start_us, uint64_t end_us)
     p->last_frame_us = end_us;
     for (unsigned i = 0; i < p->pending_count; i++) {
         unsigned at = (p->pending_next + LS_UI_PERF_N - p->pending_count + i) % LS_UI_PERF_N;
-        if (p->pending_us[at] <= end_us) push(&p->input, end_us - p->pending_us[at]);
+        if (p->pending_us[at] <= end_us) ls_ui_perf_sample(&p->input, end_us - p->pending_us[at]);
     }
     p->pending_count = p->pending_next = 0;
 }

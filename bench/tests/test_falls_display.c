@@ -77,7 +77,7 @@ static void readout(int width, bool landscape, ls_wf_owner_t owner, bool marker)
     if (!marker && owner != LS_WF_OWNER_LORA) ls_wf_key(LS_TK_CHAR, 'm');
     tui_frame_begin(&sf);
     ls_wf_draw(&sf, area);
-    int row = area.y + area.h - (landscape ? (fitted ? 0 : 3) : 4) - 1;     /* the keys, then the readout over them */
+    int row = area.y + area.h - (landscape && fitted ? 0 : 4) - 1;     /* the keys, then the readout over them */
     char line[141];
     for (int x = 0; x < 140; x++) line[x] = back[row * 140 + x].ch;
     line[140] = 0;
@@ -105,4 +105,53 @@ LS_CASE(readout_units_and_meter_do_not_overwrite_marker_or_stats)
             readout(widths[i], l, LS_WF_OWNER_LORA, false);
             fitted = false;
         }
+}
+
+LS_CASE(falls_face_uses_the_same_touch_targets_with_a_keyboard_fitted)
+{
+    tui_surface sf;
+    tui_surface_setup(&sf, back, front, 140, 75);
+    const ls_wf_cfg_t saved = *ls_wf_cfg();
+    ls_wf_cfg_t initial = saved;
+    initial.paused = false;
+    initial.avg = 1;
+    initial.decim = 1;
+    initial.peak_hold = false;
+    initial.grain = LS_WF_GRAIN_PIXEL;
+    const tui_rect upright = tui_rect_make(3, 2, 52, 65);
+    const tui_rect sideways = tui_rect_make(3, 2, 118, 28);
+    for (int posture = 0; posture < 3; posture++) {
+        wide = posture != 0;
+        fitted = posture == 2;
+        ls_wf_cfg_set(&initial);
+        const tui_rect area = wide ? sideways : upright;
+        const tui_rect plot = ls_wf_draw_falls(&sf, area, NULL);
+        /* The readout uses the one row between the plot and the keys. */
+        LS_EQ_INT(area.h - (wide ? 4 : 8) - 1, plot.h);
+
+        /* HOLD and AVG sit in different rows upright and one row sideways. */
+        const int columns = wide ? 12 : 6;
+        const int avg_col = wide ? 10 : 4;
+        const int row = area.y + area.h - (wide ? 4 : 8);
+        LS_CHECK(ls_wf_touch(area.x + area.w * 3 / (2 * columns), row + 1));
+        LS_CHECK(ls_wf_cfg()->paused);
+        LS_CHECK(ls_wf_touch(area.x + area.w * (2 * avg_col + 1) / (2 * columns),
+                             area.y + area.h - 2));
+        LS_EQ_INT(2, ls_wf_cfg()->avg);
+        LS_CHECK(ls_wf_touch(area.x + area.w * 3 / (2 * columns), row + 1));
+        LS_CHECK(!ls_wf_cfg()->paused);
+        if (wide) {
+            LS_CHECK(ls_wf_key(LS_TK_CHAR, 'b'));
+            const tui_rect full = ls_wf_draw_falls(&sf, area, NULL);
+            LS_EQ_INT(area.h, full.h);
+            LS_CHECK(ls_wf_touch(full.x + full.w / 2, full.y + 1));
+            LS_EQ_INT(plot.h, ls_wf_draw_falls(&sf, area, NULL).h);
+        }
+    }
+    fitted = false;
+    wide = false;
+    LS_EQ_INT(52, ls_wf_draw_falls(&sf, tui_rect_make(3, 2, 40, 65), NULL).h);
+    wide = true;
+    LS_EQ_INT(19, ls_wf_draw_falls(&sf, tui_rect_make(3, 2, 78, 28), NULL).h);
+    ls_wf_cfg_set(&saved);
 }

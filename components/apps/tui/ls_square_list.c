@@ -1,4 +1,6 @@
 #include "ls_square_list.h"
+#include "ls_key_face.h"
+#include "ls_slide.h"
 #include "ls_braille.h"
 #include "ls_geo.h"
 #include "ls_text.h"
@@ -26,8 +28,17 @@ static int key_need(const ls_sq_key_t *k)
     return (a > b ? a : b) + 3;
 }
 
+static bool square_grid(tui_rect r, const ls_sq_key_t *k, int n)
+{
+    if (n<1 || r.x || r.h<4 || r.w<40 || !ls_tui_is_square()) return false;
+    for (int i=0; i<n; ++i)
+        if (key_need(&k[i])-2 > ls_key_slot(r,n,i).w) return false;
+    return true;
+}
+
 tui_rect ls_sq_key_rect(tui_rect r, const ls_sq_key_t *k, int n, int at)
 {
+    if (at>=0 && at<n && square_grid(r,k,n)) return ls_key_slot(r,n,at);
     int need = 0, x = r.x;
     for (int i = 0; i < n; ++i) need += key_need(&k[i]);
     const int spare = r.w + 1 > need ? r.w + 1 - need : 0;
@@ -39,28 +50,32 @@ tui_rect ls_sq_key_rect(tui_rect r, const ls_sq_key_t *k, int n, int at)
     return tui_rect_make(0, -1, 0, 0);
 }
 
-static void line(tui_surface *sf, tui_rect r, int y, const char *text, uint8_t ink)
-{
-    const int n = (int)strlen(text), in = r.w - 2;
-    char t[32];
-    snprintf(t, sizeof(t), "%.*s", in < 31 ? in : 31, text);
-    tui_put_str(sf, r, r.x + (r.w - (n < in ? n : in)) / 2, y, t, ink);
-}
-
 void ls_sq_key(tui_surface *sf, tui_rect r, const char *name, const char *now, uint8_t hue, bool on)
 {
     if (r.w < 4 || r.h < 3) return;
-    const uint8_t ink = TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK);
-    tui_fill(sf, r, ' ', LS_ATTR_DIM);
-    ls_rframe(sf, r, r, on ? '=' : '-', ink);
-    const bool two = now && now[0] && r.h >= 4;
-    const int y = r.y + (r.h - (two ? 2 : 1)) / 2;
-    line(sf, r, y, ls_tr(name), TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-    if (two) line(sf, r, y + 1, ls_tr(now), ink);
+    const char *label = ls_tr(name);
+#if LS_HAS_SLIDES
+    ls_btn_note_visible(label);
+    /* The full-width receiver picker and the deck's RADIO key open the same picker. */
+    if (!strcmp(name, "PICK RADIO")) ls_btn_note_visible(ls_tr("RADIO"));
+#endif
+    ls_key_face(sf,r,label,now && *now ? ls_tr(now) : NULL,hue|TUI_BRIGHT,on,
+                !strcmp(name,"TUNE") ? "edge" : "page");
 }
 
 void ls_sq_keys_draw(tui_surface *sf, tui_rect r, const ls_sq_key_t *k, int n)
 {
+    if (square_grid(r,k,n)) {
+        for (int i=0; i<n; i++) {
+            const char *label=ls_tr(k[i].label);
+#if LS_HAS_SLIDES
+            ls_btn_note_visible(label);
+#endif
+            ls_key_paint(sf,ls_key_slot(r,n,i),label,k[i].now ? ls_tr(k[i].now) : NULL,
+                         k[i].hue,k[i].on,"card",ls_key_split(r.w,n,i));
+        }
+        return;
+    }
     for (int i = 0; i < n; ++i) ls_sq_key(sf, ls_sq_key_rect(r, k, n, i), k[i].label, k[i].now, k[i].hue, k[i].on);
 }
 

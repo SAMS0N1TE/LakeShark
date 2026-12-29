@@ -1818,13 +1818,13 @@ static void square_lab(tui_surface *sf, tui_rect a)
     s_sq_list = tui_rect_make(0, 0, 0, 0);
     square_btn_t b[3] = { { "BAND", band_now(), TUI_YELLOW, 13, 'b', false },
                           { s.recording ? "SAVING" : "SAVE", s.recording ? rec_face() : "to card", TUI_RED, 10, s.ready ? 'e' : 0, s.recording },
-                          { s.direct || s.requested ? "STOP" : "LISTEN", s.direct ? "mesh is paused" : s.requested ? "waiting for it" : "pauses the mesh", TUI_GREEN, 20, 'd', s.direct } };
+                          { s.direct || s.requested ? "STOP" : "LISTEN", s.direct ? "mesh is paused" : s.requested ? "waiting for it" : "pauses mesh", TUI_GREEN, 20, 'd', s.direct } };
     if (bearing) {
         b[0] = (square_btn_t){ "CALIBRATE", s.calibrated ? "done" : "needed", s.calibrated ? TUI_CYAN : TUI_YELLOW, 13, 'k', false };
         b[1] = (square_btn_t){ "MARK", "journal", TUI_MAGENTA, 11, 'j', false };
     }
     if (none) b[bearing ? 2 : 0] = (square_btn_t){ "RADIOS", "what is plugged in", TUI_YELLOW, 20, 'N', true };
-    square_bar(sf, tui_rect_make(a.x, r.y + r.h, a.w, SQUARE_KEY_H), b, none && !bearing ? 1 : 3, &s_sq_bar);
+    square_grid(sf, tui_rect_make(a.x, r.y + r.h, a.w, SQUARE_KEY_H), b, none && !bearing ? 1 : 3, &s_sq_bar);
     if (s_sq_packet && n && !pages) { sq_packet_page(sf, r, hue); return; }
     if (n) r.h = 7;
     ls_panel_box(sf, r, NULL, hue);
@@ -1961,6 +1961,12 @@ static void draw(tui_surface *sf, tui_rect a)
                 ls_fresh_attr(fresh,TUI_WHITE|TUI_BRIGHT,(s.direct || s.busy ? TUI_YELLOW : TUI_GREEN)|TUI_BRIGHT,TUI_BLACK));
     int plot_h = panel.h - 9;
     if (plot_h > 18) plot_h = 18;
+    const int expand_y = a.y + a.h - 6;
+    if (s.mode == LS_LAB_BEARING && !ls_tui_is_square()) {
+        /* Leave the plot caption and calibration status above EXPAND COMPASS. */
+        const int max_plot_h = expand_y - (panel.y + 4) - 3;
+        if (plot_h > max_plot_h) plot_h = max_plot_h;
+    }
     const bool pkt_lab = s.mode == LS_LAB_PACKETS || s.mode == LS_LAB_GFSK;
     /* the log and the bytes get the room; until there are any, the channel's level does */
     if (pkt_lab && s_plog_n && plot_h > 8) plot_h = 8;
@@ -2015,7 +2021,7 @@ static void draw(tui_surface *sf, tui_rect a)
     ls_safe_line(sf, a, a.y + a.h - 2, s.status, LS_ATTR_DIM);
     hint_line(sf, a, s.calibrating && s.compass_status[0] ? s.compass_status : s_feedback[0] ? s_feedback : tally(), LS_ATTR_DIM);
     if (s.mode == LS_LAB_BEARING) {
-        s_expand_hit=tui_rect_make(a.x+3,a.y+a.h-6,a.w-6,4);
+        s_expand_hit=tui_rect_make(a.x+3,expand_y,a.w-6,4);
         ls_btn_t expand={"EXPAND","COMPASS",'v',false,false};
         if (ls_tui_is_square()) {   /* beside the rose, clear of its words */
             s_expand_hit = tui_rect_make(panel.x + panel.w - 11, panel.y + 4, 10, 3);

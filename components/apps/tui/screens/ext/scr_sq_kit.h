@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../ls_tui_ui.h"
+#include "../../ls_key_face.h"
 #include "../../ls_i18n.h"
 #include "../../ls_wireless.h"
 #include "../../ls_geo.h"
@@ -20,27 +21,36 @@
 /* Miles until metric is chosen here; any other screen keeps its own rule. */
 #define sq_miles()   (ls_tui_is_square() ? ls_sq_miles() : ls_units_imperial())
 
-/* A key: its word in the middle and its state (or NULL) under it, or set into
-   the lower line when it is three rows. `on` doubles the lines. */
+/* A lone action may keep its second command index. It still spans the row. */
+static inline tui_rect sq_footer_key(tui_surface *sf, tui_rect area, int index, int count,
+                                     const char *label, const char *value, uint8_t hue, bool on)
+{
+    tui_rect row = tui_rect_make(area.x, area.y + area.h - 4, area.w, 4);
+    int col = count == 1 ? 0 : index;
+    tui_rect key = ls_key_slot(row, count, col);
+    ls_key_paint(sf, key, ls_tr(label), value, hue, on, "page", ls_key_split(row.w, count, col));
+    return key;
+}
+
+/* Custom page controls use the same painter as the bottom bar. */
 __attribute__((unused, cold)) static void sq_key(tui_surface *sf, tui_rect clip, tui_rect r, const char *label,
                                            const char *value, uint8_t hue, bool on)
 {
+    r = tui_rect_intersect(clip, r);
     if (r.w < 4 || r.h < 3) return;
-    tui_fill(sf, tui_rect_intersect(clip, r), ' ', SQ_INK(TUI_WHITE));
-    ls_rframe(sf, clip, r, on ? '=' : '-', SQ_BRIGHT(hue));
-    label = ls_tr(label);
-    const int in = r.w - 2;
-    char t[48];
-    snprintf(t, sizeof(t), "%.*s", in < 47 ? in : 47, label);
-    tui_put_str(sf, clip, r.x + (r.w - (int)strlen(t)) / 2, r.y + (r.h - (value && value[0] && r.h > 3 ? 2 : 1)) / 2, t, SQ_BRIGHT(TUI_WHITE));
-    if (!value || !value[0]) return;
-    if (r.h > 3) {
-        snprintf(t, sizeof(t), "%.*s", in < 47 ? in : 47, value);
-        tui_put_str(sf, clip, r.x + (r.w - (int)strlen(t)) / 2, r.y + r.h / 2, t, SQ_BRIGHT(hue));
-        return;
-    }
-    snprintf(t, sizeof(t), " %.*s ", in - 2 < 45 ? in - 2 : 45, value);
-    tui_put_str(sf, clip, r.x + (r.w - (int)strlen(t)) / 2, r.y + r.h - 1, t, SQ_BRIGHT(TUI_YELLOW));
+    const char *word = ls_tr(label);
+    if (!hue) hue = TUI_WHITE;
+    const bool edge = r.x + r.w >= sf->w - 1 && r.x > sf->w/2;
+    ls_key_face(sf, r, word, value, hue, on, edge ? "edge" : "page");
+}
+
+/* Keep the tap rectangle and the exact pixel insets on the same grid. */
+static inline void sq_slot(tui_surface *sf, tui_rect row, int count, int index, tui_rect *hit,
+                           const char *name, const char *value, uint8_t hue, bool on)
+{
+    *hit = ls_key_slot(row, count, index);
+    ls_key_paint(sf, *hit, ls_tr(name), value, hue ? hue : TUI_WHITE, on, "page",
+                 ls_key_split(row.w, count, index));
 }
 
 /* One dot of a graph: two across and four down to a cell of `g`, added to the
@@ -124,12 +134,11 @@ __attribute__((unused, cold)) static sq_grid_t sq_pins(tui_surface *sf, tui_rect
         const bool on = p[i].g == sel;
         char t[8];
         if (keys) {
-            const tui_rect k = tui_rect_make(c.x, c.y, c.w - (g.cols < 7), c.h);
-            ls_rframe(sf, r, k, on ? '=' : '-', on ? SQ_BRIGHT(hue) : SQ_INK(p[i].hue));
+            const tui_rect row = tui_rect_make(r.x,c.y,r.w,c.h);
+            tui_rect hit;
             if (p[i].g < 0) snprintf(t, sizeof(t), "none");
             else snprintf(t, sizeof(t), hex ? "0x%02X" : "%d", (unsigned)p[i].g & 0xFF);
-            tui_put_str(sf, r, k.x + (k.w - (int)strlen(t)) / 2, k.y + 1, t, SQ_BRIGHT(on ? TUI_WHITE : p[i].hue));
-            if (p[i].g >= 0) tui_put_str(sf, r, k.x + (k.w - (int)strlen(p[i].mark)) / 2, k.y + 2, p[i].mark, SQ_BRIGHT(p[i].hue));
+            sq_slot(sf,row,g.cols,i%g.cols,&hit,t,p[i].g<0 ? NULL : p[i].mark,on ? hue : p[i].hue,on);
             continue;
         }
         if (p[i].g < 0) snprintf(t, sizeof(t), on ? "[--]" : " -- ");
@@ -143,27 +152,30 @@ __attribute__((unused, cold)) static sq_grid_t sq_pins(tui_surface *sf, tui_rect
 __attribute__((unused, cold)) static int sq_pins_hit(const sq_grid_t *g, int x, int y)
 {
     if (!g->cw || !tui_rect_contains(g->r, x, y)) return -1;
-    const int c = (x - g->r.x) / g->cw, i = (y - g->r.y) / g->ch * g->cols + c;
+    int c = (x - g->r.x) / g->cw;
+    if (g->cols < 8) {
+        for (c=0; c<g->cols; ++c)
+            if (tui_rect_contains(ls_key_slot(g->r,g->cols,c),x,y)) break;
+    }
+    const int i = (y - g->r.y) / g->ch * g->cols + c;
     return c < g->cols && i < g->n ? i : -1;
 }
 
-/* The pages of an app as keys in lines, three rows for a thumb, the open one
-   doubled; `note` sits at the right of them. */
+enum { SQ_TAB_ROWS = 4 };
+
+/* Keep the status on the selected tab so the whole strip shares the
+   same grid as the keys at the bottom of the page. */
 __attribute__((unused, cold)) static void sq_tabs(tui_surface *sf, tui_rect a, const char *const *name, int n, int on,
                                             const char *note, tui_rect *hit)
 {
-    int sum = 0, nw = note && note[0] ? (int)strlen(note) + 2 : 0;
-    for (int i = 0; i < n; i++) sum += (int)strlen(ls_tr(name[i])) + 2;
-    int pad = (a.w - 2 - sum - nw) / (2 * n), x = a.x + (sum <= a.w - 2);
-    pad = pad < 0 ? 0 : pad > 2 ? 2 : pad;
+    a.h = SQ_TAB_ROWS;
     for (int i = 0; i < n; i++) {
+        const tui_rect r = hit[i] = ls_key_slot(a, n, i);
         const char *t = ls_tr(name[i]);
-        const tui_rect r = hit[i] = tui_rect_make(x, a.y, (int)strlen(t) + 2 + 2 * pad, 3);
-        ls_rframe(sf, a, r, i == on ? '=' : '-', i == on ? SQ_BRIGHT(TUI_GREEN) : SQ_INK(TUI_CYAN));
-        tui_put_str(sf, a, x + 1 + pad, a.y + 1, t, i == on ? SQ_BRIGHT(TUI_WHITE) : SQ_INK(TUI_CYAN));
-        x += r.w;
+        if (strlen(t) >= (size_t)r.w) t = name[i];
+        ls_key_paint(sf, r, t, i == on ? note : NULL, i == on ? TUI_GREEN : TUI_CYAN,
+                     i == on, "page", ls_key_split(a.w, n, i));
     }
-    if (nw && x + nw <= a.x + a.w) tui_put_str(sf, a, a.x + a.w - nw + 1, a.y + 1, note, SQ_INK(TUI_WHITE));
 }
 __attribute__((unused, cold)) static int sq_tab_hit(const tui_rect *hit, int n, int x, int y)
 {

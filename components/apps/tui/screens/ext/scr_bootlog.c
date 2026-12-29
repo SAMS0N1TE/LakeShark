@@ -318,11 +318,9 @@ static void draw_square(tui_surface *sf, tui_rect a)
     const int keys = a.y + a.h - 4;
     if (S.n_err + S.n_warn) snprintf(t, sizeof(t), "%d bad, %d warnings", S.n_err, S.n_warn);
     else snprintf(t, sizeof(t), S.n ? "nothing went wrong" : "nothing to read");
-    s_sq_key[0] = tui_rect_make(a.x + 1, keys, S.n ? 25 : a.w - 2, 4);
-    s_sq_key[1] = !S.n ? (tui_rect){0} : tui_rect_make(a.x + 27, keys, a.w - 28, 4);
-    sq_key(sf, a, s_sq_key[0], S.n ? "NEXT PROBLEM" : "THIS BOOT", S.n ? t : "what it has said so far", S.n_err ? TUI_RED : S.n_warn ? TUI_YELLOW : TUI_GREEN, false);
-    sq_key(sf, a, s_sq_key[1], "SAVE", S.tab ? "on the card" : !S.msg[0] ? "to the card" : (S.msg_attr & 7) == TUI_RED ? "no card" : "saved", TUI_CYAN, false);
-    S.body = tui_rect_make(a.x + 1, a.y + 3, a.w - 3, keys - a.y - 4);
+    s_sq_key[0] = sq_footer_key(sf, a, 0, S.n ? 2 : 1, S.n ? "NEXT PROBLEM" : "THIS BOOT", S.n ? t : "what it has said so far", S.n_err ? TUI_RED : S.n_warn ? TUI_YELLOW : TUI_GREEN, false);
+    s_sq_key[1] = !S.n ? (tui_rect){0} : sq_footer_key(sf, a, 1, 2, "SAVE", S.tab ? "on the card" : !S.msg[0] ? "to the card" : (S.msg_attr & 7) == TUI_RED ? "no card" : "saved", TUI_CYAN, false);
+    S.body = tui_rect_make(a.x + 1, a.y + SQ_TAB_ROWS, a.w - 3, keys - a.y - SQ_TAB_ROWS - 1);
     sq_first_problem();
     int open = 0;
     if (S.hit >= 0 && S.hit < S.n) {

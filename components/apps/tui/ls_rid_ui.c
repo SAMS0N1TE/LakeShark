@@ -1,9 +1,11 @@
 #include "ls_rid_ui.h"
 #include "ls_i18n.h"
 #include "ls_rid.h"
+#include "ls_rid_wifi.h"
 #include "ls_wireless.h"
 #pragma weak ls_wireless_rid_request
 #pragma weak ls_wireless_rid_status
+#include "ls_rid_lent.h"
 #include "ls_options.h"
 #include "ls_field.h"
 #include "ls_bearing.h"
@@ -40,15 +42,17 @@ static float me_e, me_n, turn;          /* here in the trails' metres; turn: deg
 static ls_brg_live_t live;
 static bool compass;                    /* the heading is good enough to turn the pictures with */
 static int order[LS_RID_MAX], count, pick, sort, alert, rows=1;
+enum { BY_BT=1, BY_WIFI=2 };
+static uint8_t heard_by[LS_RID_MAX];
 static bool plan_shown;                 /* a square face has room for one of the two pictures */
-static tui_rect sky_area;
+static tui_rect sky_area, ear_area;
 static uint32_t selected_serial, notice_generation;
 static bool detail, rx_requested;
 static ls_rid_rx_t receiver(void) {
     return ls_wireless_rid_status?ls_wireless_rid_status():LS_RID_RX_UNAVAILABLE;
 }
 static const char *receiver_name(void) {
-    static const char *const names[]={"OFF","UNAVAILABLE","STARTING","START FAILED","PAUSED / CONNECTING","LISTENING"};
+    static const char *const names[]={"OFF","UNAVAILABLE","STARTING","START FAILED","PAUSED / CONNECTING","LISTENING","NOT LISTENING"};
     return ls_tr(names[receiver()]);
 }
 static void receive_start(const ls_opt_t *o) {
@@ -58,9 +62,10 @@ static void receive_stop(const ls_opt_t *o) {
     (void)o; if(ls_wireless_rid_request) ls_wireless_rid_request(false); rx_requested=false;
 }
 static tui_rect list_area;
-static int get(const ls_opt_t *o) { return o->arg==0?sort:alert; }
+static int get(const ls_opt_t *o) { return o->arg==0?sort:o->arg==3?ls_rid_wifi_wanted():alert; }
 static void set(const ls_opt_t *o,int v) {
     if(o->arg==0) sort=v;
+    else if(o->arg==3) ls_rid_wifi_want(v);
     else { alert=v; notice_generation=ls_rid_generation(); }
 }
 static void clear(const ls_opt_t *o) { (void)o; ls_rid_clear(); detail=false; pick=0; }
@@ -68,6 +73,7 @@ static const char *const SORT[]={"DISTANCE","RSSI","AGE"};
 static const ls_opt_t OPTIONS[]={
     {.label="SORT",.kind=LS_OPT_CYCLE,.arg=0,.names=SORT,.n=3,.get=get,.set=set},
     {.label="NEW DRONE ALERT",.kind=LS_OPT_TOGGLE,.arg=2,.get=get,.set=set},
+    {.label="WI-FI REMOTE ID",.kind=LS_OPT_TOGGLE,.arg=3,.get=get,.set=set},
     {.label="CLEAR TABLE",.kind=LS_OPT_ACTION,.act=clear},
     {.label="START BLE RX",.kind=LS_OPT_ACTION,.act=receive_start},
     {.label="RELEASE BLE RX",.kind=LS_OPT_ACTION,.act=receive_stop},
@@ -132,8 +138,23 @@ static void look(const ls_rid_drone_t *d,sky_t *k,const ls_field_sample_t *fix,i
     for(int i=0;i<t->n;i++) p[i]=(lap_sky_point_t){t->p[i].t,t->p[i].e-me_e,t->p[i].n-me_n};
     k->way=lap_sky_pass(p,t->n,now/1e6,5,&k->pass);
 }
+/* One drone may send over both radios, with an address on each. The same number is one drone: it keeps the older entry's
+ * letter and trail and takes what was heard last. */
+static void join(void) {
+    for(int i=0;i<count;i++) heard_by[i]=view[i].address_type==LS_RID_WIFI?BY_WIFI:BY_BT;
+    for(int i=0;i<count;i++) for(int j=i+1;j<count;j++) {
+        if(heard_by[i]&heard_by[j] || !view[i].uas_id[0] || view[i].id_type!=view[j].id_type || strcmp(view[i].uas_id,view[j].uas_id)) continue;
+        const uint32_t serial=view[i].serial<view[j].serial?view[i].serial:view[j].serial;
+        const int64_t last=view[i].last_us>view[j].last_us?view[i].last_us:view[j].last_us;
+        if(view[j].location_us>view[i].location_us) view[i]=view[j];
+        view[i].serial=serial; view[i].last_us=last; heard_by[i]=BY_BT|BY_WIFI;
+        view[j]=view[--count]; heard_by[j]=heard_by[count]; j--;
+    }
+}
+static const char *radio_of(int i) { return heard_by[i]==BY_WIFI?"Wi-Fi":heard_by[i]==BY_BT?"Bluetooth":"both radios"; }
 static void refresh(int64_t now) {
     count=(int)ls_rid_snapshot(view,LS_RID_MAX,now);
+    join();
     ls_field_sample_t fix; ls_field_sample_snapshot(&fix);
     ls_brg_live(&live);
     placed=fix.gps_valid; compass=placed && LS_BRG_HEAD_USABLE(live.head.state) && isfinite(live.head.deg);
@@ -340,9 +361,11 @@ static const char *status_name(unsigned status) {
     static const char *const names[]={"UNDECLARED","ON GROUND","AIRBORNE","EMERGENCY","RID FAILURE"};
     return status<5?names[status]:"RESERVED";
 }
+/* The square has room for all 22 rows but only 23 columns per half. */
+static bool detail_columns(tui_rect a) { return ls_tui_is_wide() && a.w >= 88; }
 static void detail_line(tui_surface *sf,tui_rect a,int r,const char *s,uint8_t ink) {
     s=ls_tr(s);
-    if(ls_tui_is_wide()) {
+    if(detail_columns(a)) {
         int half=a.w/2;
         if(r>=13) {a.x+=half;a.w-=half;r-=11;} else a.w=half;
     }
@@ -354,9 +377,9 @@ static void show_detail(tui_surface *sf,tui_rect a,int64_t now) {
     uint8_t flight_ink=flight?WHITE:LS_ATTR_DIM, system_ink=system?WHITE:LS_ATTR_DIM;
     const char *history=flight?"":" / STALE";
     ls_panel_box(sf,a,LS_TEXT(t_ls_rid_ui_drone_detail_unverified, "DRONE DETAIL / UNVERIFIED"),TUI_CYAN);
-    if(ls_tui_is_wide()) ls_panel_box(sf,tui_rect_make(a.x+a.w/2,a.y,a.w-a.w/2,a.h),"OPERATOR / SYSTEM",TUI_CYAN);
+    if(detail_columns(a)) ls_panel_box(sf,tui_rect_make(a.x+a.w/2,a.y,a.w-a.w/2,a.h),"OPERATOR / SYSTEM",TUI_CYAN);
     detail_line(sf,a,2,d->uas_id[0]?d->uas_id:"Awaiting Basic ID",WHITE);
-    LS_SNPRINTF(t_ls_rid_ui_02x_02x_02x_02x, s,sizeof(s),"%02X:%02X:%02X:%02X:%02X:%02X / %d dBm",d->mac[5],d->mac[4],d->mac[3],d->mac[2],d->mac[1],d->mac[0],d->rssi); detail_line(sf,a,4,s,CYAN);
+    LS_SNPRINTF(t_ls_rid_ui_02x_02x_02x_02x, s,sizeof(s),"%02X:%02X:%02X:%02X:%02X:%02X / %s %d dBm",d->mac[5],d->mac[4],d->mac[3],d->mac[2],d->mac[1],d->mac[0],d->address_type==LS_RID_WIFI?"Wi-Fi":"Bluetooth",d->rssi); detail_line(sf,a,4,s,CYAN);
     LS_SNPRINTF(t_ls_rid_ui_seen_0fs_ago_s, s,sizeof(s),"Seen %.0fs ago / %s%s",(now-d->last_us)/1e6,(d->messages&2)?(flight?status_name(d->status):"FLIGHT STALE"):"FLIGHT --",now-d->last_us>=60000000LL?" / EXPIRED":""); detail_line(sf,a,5,s,WHITE);
     snprintf(s,sizeof(s),"UA %s %.5f, %.5f%s",d->position_valid?"GPS":"--",d->lat,d->lon,history); detail_line(sf,a,7,s,flight_ink);
     measure(x,sizeof(x),d->geo_m); measure(y,sizeof(y),d->baro_m);
@@ -415,7 +438,7 @@ static void list(tui_surface *sf,tui_rect a,int64_t now) {
         char v[16]; speed_text(v,sizeof(v),d->speed_mps);
         if(old) snprintf(s,sizeof(s),"%.0f s ago",(now-d->last_us)/1e6);
         else snprintf(s,sizeof(s),"%s up  %s  %s",x,v,placed || k->way<LAP_SKY_COMING?WAY[k->way]:"");
-        if(isfinite(k->m) && a.w>=46) { char q[12]; snprintf(q,sizeof(q),"%d dBm",d->rssi); put_right(sf,a,y+1,q,LS_ATTR_DIM); }
+        if(a.w>=46) { char q[32]; snprintf(q,sizeof(q),isfinite(k->m)?"%s  %d dBm":"%s",ls_tr(radio_of(i)),d->rssi); put_right(sf,a,y+1,q,LS_ATTR_DIM); }
         put(sf,a,a.x+4,y+1,s,old?LS_ATTR_DIM:k->way==LAP_SKY_COMING && placed?INK(TUI_YELLOW|TUI_BRIGHT):INK(TUI_WHITE));
         if(ls_rid_fresh(d,1,now) && d->status==3) put_right(sf,a,y+1,"EMERGENCY",INK(TUI_RED|TUI_BRIGHT));
     }
@@ -436,19 +459,52 @@ static void plan_box(tui_surface *sf,tui_rect r,int i) {
     if((int)strlen(up)+18<r.w) put(sf,r,r.x+r.w-3-(int)strlen(up),r.y,up,INK(TUI_GREEN));
     plan(sf,inside(r),i);
 }
+bool ls_rid_lent_page(void) { return !detail && !count && receiver()==LS_RID_RX_LENT; }
+/* Three touch keys: how many and in what order, and the two radios that hear them. */
+static void ears(tui_surface *sf,tui_rect a) {
+    static const char *const BY[][2]={{"NEAREST FIRST","NEAREST"},{"LOUDEST FIRST","LOUDEST"},{"NEWEST FIRST","NEWEST"}};
+    const ls_rid_rx_t bt=receiver(); int channel; const ls_rid_wifi_t wifi=ls_rid_wifi_state(&channel);
+    char n[24],w[24]; snprintf(n,sizeof(n),ls_tr("%d HEARD"),count);
+    snprintf(w,sizeof(w),ls_tr(wifi==LS_RID_WIFI_ON || wifi==LS_RID_WIFI_HOME?"CHANNEL %d":wifi==LS_RID_WIFI_OLD_C6?"C6 TOO OLD":
+        wifi==LS_RID_WIFI_BUSY?"IN USE":wifi==LS_RID_WIFI_NONE?"NO RADIO":"OFF"),channel);
+    const uint8_t good=INK(TUI_GREEN|TUI_BRIGHT),half_=INK(TUI_YELLOW|TUI_BRIGHT);
+    const char *const text[3][2]={{n,ls_tr(BY[sort][a.w/3-3<13])},{"BLUETOOTH",receiver_name()},{"WI-FI",w}};
+    const uint8_t ink[3]={count?CYAN:LS_ATTR_DIM,bt==LS_RID_RX_LISTENING?good:bt<=LS_RID_RX_UNAVAILABLE?LS_ATTR_DIM:half_,
+        wifi==LS_RID_WIFI_ON?good:wifi==LS_RID_WIFI_OFF || wifi==LS_RID_WIFI_NONE?LS_ATTR_DIM:half_};
+    ear_area=a;
+    for(int i=0;i<3;i++) {
+        const tui_rect c=tui_rect_make(a.x+1+i*a.w/3,a.y,a.w/3-1,2);
+        for(int r=0;r<2;r++) {
+            const tui_rect row=tui_rect_make(c.x,c.y+r,c.w,1);
+            const uint8_t face=TUI_ATTR(TUI_BLACK,(i ? i==1 ? TUI_CYAN : TUI_GREEN : TUI_YELLOW) | TUI_BRIGHT);
+            tui_fill(sf,row,' ',r ? ink[i] : face);
+            put(sf,c,c.x+1,c.y+r,text[i][r],r ? ink[i] : face);
+        }
+    }
+}
 static void draw_body(tui_surface *sf,tui_rect a,int64_t now) {
+    ear_area=tui_rect_make(0,0,0,0);
     if(detail) { show_detail(sf,a,now); return; }
     char s[96];
     sky_area=tui_rect_make(0,0,0,0);
-    snprintf(s,sizeof(s),ls_tr("%d HEARD  Bluetooth %s"),count,receiver_name());
-    put(sf,a,a.x+1,a.y,s,count?CYAN:LS_ATTR_DIM);
-    static const char *const BY[]={"NEAREST FIRST","LOUDEST FIRST","NEWEST FIRST"};
-    if(a.w>=50 && count) put_right(sf,a,a.y,ls_tr(BY[sort]),LS_ATTR_DIM);
-    a.y++; a.h--;
+    ears(sf,tui_rect_make(a.x,a.y,a.w,2));
+    a.y+=2; a.h-=2;
     if(!count) {
-        const bool on=receiver()==LS_RID_RX_LISTENING;
+        int channel; const ls_rid_wifi_t wifi=ls_rid_wifi_state(&channel);
+        const bool on=receiver()==LS_RID_RX_LISTENING || wifi==LS_RID_WIFI_ON || wifi==LS_RID_WIFI_HOME;
         static int64_t since; if(!on || !since) since=now;
         list_area=a;
+        if(receiver()==LS_RID_RX_LENT) {
+            a.h=LS_RID_LENT_ROWS-1; list_area=tui_rect_make(0,0,0,0);    /* nothing to tap */
+            ls_panel_box(sf,a,"REMOTE ID",TUI_YELLOW);
+            const tui_rect in=inside(a);
+            char t[28]; const int sec=ls_rid_lent_text(s,sizeof(s));
+            snprintf(t,sizeof(t),"for %d:%02d",sec/60,sec%60);
+            put(sf,in,in.x+1,in.y,receiver_name(),INK(TUI_YELLOW|TUI_BRIGHT)); put_right(sf,in,in.y,t,WHITE);
+            put(sf,in,in.x+1,in.y+1,s,WHITE);
+            put(sf,in,in.x+1,in.y+3,ls_tr("Listens again when it is done."),LS_ATTR_DIM);
+            return;
+        }
         ls_panel_box(sf,a,"REMOTE ID",TUI_CYAN);
         if(!on) {
             line(sf,a,3,receiver_name(),WHITE);
@@ -460,7 +516,10 @@ static void draw_body(tui_surface *sf,tui_rect a,int64_t now) {
         const tui_rect in=inside(a); const int sec=(int)((now-since)/1000000);
         snprintf(s,sizeof(s),ls_tr("Nothing heard for %d:%02d"),sec/60,sec%60);
         put(sf,in,in.x+1,in.y,s,WHITE);
-        put(sf,in,in.x+1,in.y+1,ls_tr("Hears drones that say who they are."),LS_ATTR_DIM);
+        if(wifi==LS_RID_WIFI_HOME && channel!=6) snprintf(s,sizeof(s),ls_tr("Wi-Fi stays on %d, your network's. Drones call on 6."),channel);
+        else snprintf(s,sizeof(s),"%s",ls_tr(wifi==LS_RID_WIFI_ON?"The board joins no network while it hears Wi-Fi.":
+            wifi==LS_RID_WIFI_OLD_C6?"Wi-Fi needs new C6 firmware: SYSTEM > UPDATE > C6.":"Hears drones that say who they are."));
+        ls_safe_line(sf,tui_rect_make(in.x+1,in.y,in.w-1,in.h),in.y+1,s,LS_ATTR_DIM);
         compass_text(s,sizeof(s)); put_right(sf,in,in.y+2,s,compass?INK(TUI_GREEN):INK(TUI_YELLOW|TUI_BRIGHT));
         if(in.h>8) horizon(sf,tui_rect_make(in.x,in.y+3,in.w,in.h-3));
         return;
@@ -505,6 +564,8 @@ bool ls_rid_key(ls_tk_t k,char ch) {
         ls_tui_screen_show(0);return true;
     }
     if(ch=='r' || ch=='R') {receive_start(NULL);return true;}
+    if(ch=='s' || ch=='S') {sort=(sort+1)%3;return true;}
+    if(ch=='n' || ch=='N') {ls_rid_wifi_want(!ls_rid_wifi_wanted());return true;}
     if(k==LS_TK_ENTER || ch=='d' || ch=='D') {open_detail();return true;}
     if(!detail && (k==LS_TK_UP || k==LS_TK_DOWN || ch=='[' || ch==']') && count) {
         pick=(pick+count+(k==LS_TK_UP || ch=='['?-1:1))%count; selected_serial=view[order[pick]].serial;return true;
@@ -513,6 +574,11 @@ bool ls_rid_key(ls_tk_t k,char ch) {
 }
 bool ls_rid_touch_body(int x,int y) {
     if(detail) return false;
+    if(tui_rect_contains(ear_area,x,y)) {
+        const int k=(x-ear_area.x)*3/ear_area.w;
+        if(k==2) ls_rid_wifi_want(!ls_rid_wifi_wanted()); else if(k==1) receive_start(NULL); else sort=(sort+1)%3;
+        return true;
+    }
     if(tui_rect_contains(sky_area,x,y)) { plan_shown=!plan_shown; return true; }
     if(x<list_area.x || x>=list_area.x+list_area.w || y<list_area.y || y>=list_area.y+list_area.h) return false;
     /* Empty and not listening: the box says "Tap here to receive". */
@@ -534,4 +600,4 @@ bool ls_rid_notice(ls_notice_t *out) {
     return true;
 }
 /* The DRONES screen (ls_drone_ui.c) carries Remote ID as one of its pages. */
-void ls_rid_leave(void) {detail=false; if(rx_requested) receive_stop(NULL);}
+void ls_rid_leave(void) {detail=false; ls_rid_wifi_want(false); if(rx_requested) receive_stop(NULL);}

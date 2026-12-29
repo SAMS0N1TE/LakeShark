@@ -335,7 +335,8 @@ def main(argv=None):
     build = db.parent
     home = re.search(r'^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$', (build / 'CMakeCache.txt').read_text(errors='replace'), re.M)
     old, new = slash(home[1]) if home else '', slash(tree)
-    mods = json.loads((here / 'modules.json').read_text(encoding='utf-8'))['modules']
+    cfg = B.sdkconfig(build)
+    mods = B.load_modules(here / 'modules.json', cfg)
     if a.ids:
         want = set(a.ids.split(','))
         if want - {m['id'] for m in mods}:
@@ -344,8 +345,8 @@ def main(argv=None):
     wrong = 0
 
     for m in mods:
-        found = list(B.lint_module(tree, m['id'], m['srcs']))
-        for s in m['srcs']:
+        found = list(B.lint_module(tree, m['id'], B.module_sources(m)))
+        for s in B.module_sources(m):
             text = (tree / s).read_text(encoding='utf-8', errors='replace')
             found += ram_lint.lint_ram(tree / s, s, m['id'], text.splitlines(), tree)
         for f in found:
@@ -370,7 +371,7 @@ def main(argv=None):
 
     def more(f):
         return next((v for k, v in added.items() if f.startswith(k)), [])
-    srcs = [(m['id'], s) for m in mods for s in m['srcs']]
+    srcs = [(m['id'], s) for m in mods for s in B.module_sources(m)]
     headers = subprocess.run(['git', '-C', str(tree), 'ls-files', 'components', 'app-sdk/lib'], capture_output=True,
                              text=True, check=True).stdout.split()
     apps = 'components/apps/'
@@ -390,7 +391,7 @@ def main(argv=None):
         k = next((k for k in flags if s.startswith(k)), apps)
         jobs.append(('%s: %s' % (mid, s), [*flags[k], *more(s), *extra, new + '/' + s], where[k]))
     if a.since:
-        in_module = {s for m in json.loads((here / 'modules.json').read_text(encoding='utf-8'))['modules'] for s in m['srcs']}
+        in_module = {s for m in B.load_modules(here / 'modules.json', cfg) for s in m['srcs']}
         entry = {moved(e['file'], old, new).lower(): e for e in json.loads(db.read_text(errors='replace'))}
         def since(kind):
             return subprocess.run(['git', '-C', str(tree), 'diff', '--name-only', '--no-renames', '--diff-filter=' + kind, a.since, '--', 'components',
@@ -413,8 +414,7 @@ def main(argv=None):
                     jobs.append(('firmware, new: ' + f, [*flags[k], *more(f), '-w', '-fsyntax-only', new + '/' + f], where[k]))
     # What the image keeps against what only the modules have. The text gives the
     # suspects, the board's compiler decides (an #if, a local of the same name).
-    all_mods = json.loads((here / 'modules.json').read_text(encoding='utf-8'))['modules']
-    cfg = B.sdkconfig(build)
+    all_mods = B.load_modules(here / 'modules.json', cfg)
     entry = {moved(e['file'], old, new).lower(): e for e in json.loads(db.read_text(errors='replace'))}
     # A library source (app-sdk/lib) that the image lists by name stays in it as well.
     # The map's layers are modules without an entry in modules.json (build_modules.py).
@@ -426,12 +426,13 @@ def main(argv=None):
     of = {i: [s for s in srcs if s in in_mod] for i, srcs in of.items()}
     db_dirs = {f.rsplit('/', 1)[0] for f in entry}
     try:
-        was_mod = {s for m in json.loads((Path(old) / 'components/apps/modules/modules.json').read_text(encoding='utf-8'))['modules']
-                   for s in m['srcs']}
+        was_mod = {s for m in B.load_modules(Path(old) / 'components/apps/modules/modules.json', cfg) for s in m['srcs']}
     except OSError:
         was_mod = set()
     texts = {}
-    for f in subprocess.run(['git', '-C', str(tree), 'ls-files', '*.c', '*.cpp'], capture_output=True, text=True, check=True).stdout.split():
+    tracked = subprocess.run(['git', '-C', str(tree), 'ls-files', '*.c', '*.cpp'], capture_output=True, text=True, check=True).stdout.split()
+    manifest_sources = {s for m in all_mods for s in B.module_sources(m) if s.endswith(('.c', '.cpp'))}
+    for f in sorted(set(tracked) | manifest_sources):
         full = (new + '/' + f).lower()
         if f not in in_mod and full not in entry:
             # Not in that build: new since, a module's then, or left out by this board.

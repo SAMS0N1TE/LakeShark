@@ -296,12 +296,14 @@ enum {
     A_HOMEBASE,             /* the Home Base window (ls_desk_home.c) */
     /* additive (shell): a size preset for a window; arg is id * 4 + DK_SIZE_* (3: maximized) */
     A_WIN_PRESET,
-    A_KEYBOARD, A_PHONE,
+    A_KEYBOARD, A_BT_ON, A_PHONE,
 };
 
 bool dk_touch_layout(void);
 void dk_keyboard_open(bool scan);
 void dk_keyboard_poll(bool active);
+bool dk_bt_off(void);          /* switched off in RADIOS: no keyboard connects */
+void dk_bt_on(void);           /* the switch, and look for keyboards */
 void dk_keyboard_draw(tui_surface *sf, tui_rect client, tui_rect clip);
 bool dk_keyboard_tap(tui_rect client, int col, int row);
 bool dk_keyboard_swipe(tui_rect client, int col, int row);

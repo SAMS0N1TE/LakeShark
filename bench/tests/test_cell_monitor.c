@@ -26,7 +26,7 @@ static int baseline_reads;
  * correction in force leaves. */
 static bool plateau_mode,cells_mode;
 static int fake_ppm,fake_applied,fake_gain=1,window_calls,first_span,last_span,set_ppm_calls,spans[16],span_n;
-static uint32_t tuned_hz,tuned_log[300];
+static uint32_t tuned_hz,tuned_log[600];
 static unsigned tuned_count;
 /* rail_bytes: I/Q bytes on a rail in the tune at 881.5 MHz, of the 8192 each
  * tune folds in; clip_from: the sweep (1-based) it starts at. sweep_gain is
@@ -66,7 +66,12 @@ static void run_job(int job,bool local)
     if(!setjmp(end_job))task(NULL);
 }
 uint32_t ulTaskNotifyTake(BaseType_t clear,TickType_t wait)
-{(void)clear;(void)wait;if(notifications++)longjmp(end_job,1);return 1;}
+{
+    (void)clear;
+    if(wait!=portMAX_DELAY) { vTaskDelay(wait); return 0; }
+    if(notifications++)longjmp(end_job,1);
+    return 1;
+}
 void vTaskDelay(TickType_t ticks){clock_us+=(int64_t)ticks*1000;if(stop_on_delay)stopped=true;}
 int64_t esp_timer_get_time(void){return clock_us;}
 void ls_gps_get(ls_gps_state_t *g)
@@ -76,6 +81,7 @@ bool ls_board_hw_antenna_is_external(void){return false;}
 bool ls_sdcard_mounted(void){return sd_ready;}
 FILE *cell_test_fopen(const char *path,const char *mode)
 {if(!strcmp(mode,"rb") && strstr(path,".bin"))baseline_reads++;return NULL;}
+void cell_report_init(void){}
 void cell_report_observe(const cell_status_t *s){observed=*s;observations++;}
 void cell_report_activity(const cell_status_t *s,char kind){(void)s;activity_kind=kind;}
 ls_radio_err_t ls_sweep_run_rails(const ls_sweep_plan_t *p,int gain,uint32_t dwell,bool fast,int8_t *out,
@@ -108,9 +114,9 @@ ls_radio_err_t ls_sweep_run_rails(const ls_sweep_plan_t *p,int gain,uint32_t dwe
 ls_radio_err_t ls_radio_acquire(const char *owner,const ls_radio_requirements_t *r,ls_radio_session_t **s)
 {(void)owner;rtl_uses++;if(strcmp(r->preferred_endpoint_id,LS_RADIO_ENDPOINT_RTL_USB))abort();*s=(void*)1;return LS_RADIO_OK;}
 ls_radio_err_t ls_radio_iq_configure(ls_radio_session_t *s,const ls_radio_iq_config_t *c,ls_radio_iq_config_t *a)
-{(void)s;*a=*c;configured_gain=c->gain_tenths_db;tuned_hz=(uint32_t)c->center_hz;if(tuned_count<300)tuned_log[tuned_count++]=tuned_hz;return LS_RADIO_OK;}
+{(void)s;*a=*c;configured_gain=c->gain_tenths_db;tuned_hz=(uint32_t)c->center_hz;if(tuned_count<600)tuned_log[tuned_count++]=tuned_hz;return LS_RADIO_OK;}
 ls_radio_err_t ls_radio_iq_retune(ls_radio_session_t *s,uint64_t hz,bool fast,uint64_t *actual)
-{(void)s;(void)fast;tuned_hz=(uint32_t)hz;*actual=hz;if(tuned_count<300)tuned_log[tuned_count++]=tuned_hz;return LS_RADIO_OK;}
+{(void)s;(void)fast;tuned_hz=(uint32_t)hz;*actual=hz;if(tuned_count<600)tuned_log[tuned_count++]=tuned_hz;return LS_RADIO_OK;}
 ls_radio_err_t ls_radio_iq_set_ppm(ls_radio_session_t *s,int ppm){(void)s;fake_applied=ppm;set_ppm_calls++;return LS_RADIO_OK;}
 ls_radio_err_t ls_radio_iq_start(ls_radio_session_t *s){(void)s;return LS_RADIO_OK;}
 ls_radio_err_t ls_radio_iq_stop(ls_radio_session_t *s){(void)s;return LS_RADIO_OK;}
@@ -140,7 +146,7 @@ ls_radio_err_t cell_lr_levels(uint32_t low,uint32_t high,float *dbm,unsigned n,c
 ls_radio_err_t cell_lr_capture(uint32_t hz,uint8_t *iq,size_t samples,float *gain_db,bool *whole)
 {
     (void)iq;if(!lr_open || samples!=CELL_LR_SAMPLES)abort();
-    tuned_hz=hz;if(tuned_count<300)tuned_log[tuned_count++]=hz;
+    tuned_hz=hz;if(tuned_count<600)tuned_log[tuned_count++]=hz;
     *gain_db=lr_no_level?NAN:60.f;*whole=lr_gaps--<=0;
     if(++lr_captures==lr_unplug_at) {
         ls_radio_endpoint_event_t event={.kind=LS_RADIO_ENDPOINT_DETACHED,.capabilities=LS_RADIO_RX_IQ_U8};
@@ -163,7 +169,7 @@ bool DECODER(cell_look)(const uint8_t *iq,size_t n,uint32_t rate,uint32_t hz,uns
 {
     (void)iq;(void)ws;
     memset(out,0,sizeof(*out));
-    if(n!=153600 || rate!=1920000 || hz!=tuned_hz || duplex!=1 || memory)abort();
+    if(n!=153600 || rate!=1920000 || hz!=tuned_hz || duplex!=cell_duplex(hz) || memory)abort();
     io->step(CELL_STEP_FIND);
     if(!cells_mode)return true;
     window_calls++;if(window_calls==1)first_span=span;
@@ -189,6 +195,8 @@ unsigned cell_store_look(uint32_t hz,uint8_t source,float gain,const cell_look_t
 unsigned store_searched;
 void cell_store_searched(unsigned row,uint8_t source){(void)row;(void)source;store_searched++;}
 void cell_store_load(void){store_loads++;}
+static int region_calls;
+void cell_store_region_refresh(void){region_calls++;}
 bool cell_store_save(bool now){store_saves+=now;return true;}
 LS_CASE(gps_auto_without_fix_preserves_local_evidence)
 {
@@ -225,7 +233,8 @@ LS_CASE(unrelated_receiver_events_preserve_baseline_and_job)
 }
 LS_CASE(all_discarded_lte_is_failed_coverage)
 {
-    reset_job();full_scan=true;slow_mode=1;run_job(CELL_LTE,false);
+    store_searched=0;reset_job();full_scan=true;slow_mode=1;run_job(CELL_LTE,false);
+    LS_CHECK(!store_searched && !state.band_done && state.band_missed);
     LS_CHECK(state.lte_attempted>0 && state.lte_discarded==state.lte_attempted && !state.lte_usable);
     LS_CHECK(activity_kind=='F' && strstr(state.message,"no usable"));
     reset_job();full_scan=true;run_job(CELL_LTE,false);
@@ -258,15 +267,19 @@ LS_CASE(gated_search_sweeps_first_and_tunes_only_occupied_carriers)
     reset_job();run_job(CELL_LTE,false);
     LS_EQ_INT(sweeps,1);LS_EQ_INT(state.plateaus,0);LS_EQ_INT(state.lte_attempted,usuals);LS_CHECK(activity_kind=='C');
 }
+/* The rows a walk takes, and as a mask. */
+static uint8_t walk_row[32];
+static unsigned walk_rows(unsigned reach){return cell_region_walk(cell_region(),reach,walk_row);}
+static uint32_t walk_mask(unsigned reach){const unsigned n=walk_rows(reach);return cell_rows_mask(walk_row,n);}
 LS_CASE(a_walk_takes_every_band_from_the_one_shown_and_keeps_what_it_finds)
 {
     reset_job();plateau_mode=cells_mode=true;stored=store_saves=store_loads=0;state.band=1;
     command=CELL_LTE_ALL;manual=false;state.busy=true;notifications=0;
     if(!setjmp(end_job))task(NULL);
-    LS_EQ_INT(sweeps,(int)cell_band_count);LS_CHECK(activity_kind=='C');
+    LS_EQ_INT(sweeps,(int)walk_rows(CELL_REACH_RTL));LS_CHECK(activity_kind=='C');
     LS_EQ_INT(cell_n,3);LS_CHECK(stored>=3);LS_EQ_INT((int)stored_gain,29);
     LS_EQ_INT(store_loads,2);      /* as the worker starts, and at the search */LS_EQ_INT(store_saves,1);
-    LS_EQ_INT(state.band,0);
+    LS_EQ_INT(state.band,walk_row[walk_rows(CELL_REACH_RTL)-1]);     /* B8, the one shown, came first */
 }
 LS_CASE(cells_give_the_dongle_clock_and_narrow_the_search)
 {
@@ -428,9 +441,9 @@ static void lr_job(int job,unsigned band)
 }
 LS_CASE(the_radio_picked_for_cells_is_the_one_a_search_runs_on)
 {
-    reset_job();LS_EQ_INT(cell_monitor_receiver(),CELL_RX_RTL);LS_EQ_UINT(cell_monitor_bands(),cell_band_count);
+    reset_job();LS_EQ_INT(cell_monitor_receiver(),CELL_RX_RTL);LS_EQ_UINT(cell_monitor_reach(),CELL_REACH_RTL);
     lr_fitted=true;LS_EQ_INT(cell_monitor_receiver(),CELL_RX_RTL);
-    cell_choice=LS_RSEL_LORA;LS_EQ_INT(cell_monitor_receiver(),CELL_RX_LR);LS_EQ_UINT(cell_monitor_bands(),cell_band_total);
+    cell_choice=LS_RSEL_LORA;LS_EQ_INT(cell_monitor_receiver(),CELL_RX_LR);LS_EQ_UINT(cell_monitor_reach(),CELL_REACH_LR);
     cell_choice=LS_RSEL_SDR_RTL;LS_EQ_INT(cell_monitor_receiver(),CELL_RX_RTL);
     rtl_plugged=false;LS_EQ_INT(cell_monitor_receiver(),CELL_RX_LR);
     /* An SX1262 board that once had the other chip chosen. */
@@ -464,27 +477,27 @@ LS_CASE(pulling_the_dongle_out_does_not_stop_a_search_on_the_lr2021)
 LS_CASE(the_lr2021_reaches_the_bands_above_the_dongle)
 {
     reset_job();lr_fitted=true;cell_choice=LS_RSEL_LORA;worker=(TaskHandle_t)1;
-    for(unsigned band=cell_band_count;band<cell_band_total;band++){lr_job(CELL_LTE,band);LS_CHECK(lr_captures>0 && tuned_hz>1900000000);lr_captures=0;state.busy=false;}
+    for(unsigned band=11;band<cell_band_total;band++)if(cell_row_reach(band)==(CELL_REACH_LR|CELL_REACH_HACKRF)){lr_job(CELL_LTE,band);LS_CHECK(lr_captures>0 && tuned_hz>1800000000);lr_captures=0;state.busy=false;}
     LS_CHECK(!request(CELL_LTE,cell_band_total,false,0));
-    LS_CHECK(!request(CELL_WATCH,cell_band_count,false,0));
-    cell_choice=LS_RSEL_SDR_RTL;LS_CHECK(!request(CELL_LTE,cell_band_count,false,0));
+    LS_CHECK(!request(CELL_WATCH,11,false,0));LS_CHECK(!request(CELL_LTE,22,false,0));     /* B2 for a survey, B48 */
+    cell_choice=LS_RSEL_SDR_RTL;LS_CHECK(!request(CELL_LTE,11,false,0));
 }
 LS_CASE(a_band_the_chip_refused_is_tried_again_and_named_when_it_stays_out)
 {
     reset_job();lr_fitted=true;cell_choice=LS_RSEL_LORA;cells_mode=true;
-    lr_refuse_hz=cell_bands[0].low;lr_refuse_n=1;       /* the first, with the others after it */
+    walk_rows(CELL_REACH_LR);lr_refuse_hz=cell_bands[walk_row[0]].low;lr_refuse_n=1;       /* the first, with the others after it */
     lr_job(CELL_LTE_ALL,0);
-    LS_EQ_INT(lr_levels,(int)cell_band_count+1);LS_EQ_INT(cell_n,3);
-    LS_CHECK(state.searched && !state.band_missed && state.band_done==(1u<<cell_band_count)-1 && !state.failed && activity_kind=='C');
+    LS_EQ_INT(lr_levels,(int)walk_rows(CELL_REACH_LR)+1);LS_EQ_INT(cell_n,3);
+    LS_CHECK(state.searched && !state.band_missed && state.band_done==walk_mask(CELL_REACH_LR) && state.band_plan==state.band_done && !state.failed && activity_kind=='C');
     reset_job();lr_fitted=true;cell_choice=LS_RSEL_LORA;cells_mode=true;
     lr_refuse_hz=cell_bands[1].low;lr_refuse_n=99;
     lr_job(CELL_LTE_ALL,0);
     LS_CHECK(state.searched && !state.failed && activity_kind=='F');
-    LS_EQ_UINT(state.band_missed,2);LS_EQ_UINT(state.band_done,((1u<<cell_band_count)-1)&~2u);
+    LS_EQ_UINT(state.band_missed,2);LS_EQ_UINT(state.band_done,walk_mask(CELL_REACH_LR)&~2u);
     /* No band at all is a receiver that failed, asked once. */
     reset_job();lr_fitted=true;cell_choice=LS_RSEL_LORA;lr_error=LS_RADIO_ERR_BUSY;
     lr_job(CELL_LTE_ALL,0);
-    LS_CHECK(!state.searched && state.failed);LS_EQ_INT(lr_opens,(int)cell_band_count);
+    LS_CHECK(!state.searched && state.failed);LS_EQ_INT(lr_opens,(int)walk_rows(CELL_REACH_LR));
 }
 LS_CASE(the_survey_and_a_drive_stay_on_the_dongle)
 {
@@ -503,8 +516,9 @@ LS_CASE(a_level_that_was_not_measured_is_not_made_up_and_a_lost_chip_is_said)
     lr_job(CELL_LTE,0);
     LS_CHECK(state.failed && state.lr && strstr(state.message,"LTE receiver:"));LS_EQ_INT(rtl_uses,0);
     /* Windows the chip dropped samples in are counted, not decoded. */
-    reset_job();lr_fitted=true;rtl_plugged=false;lr_gaps=2;
+    store_searched=0;reset_job();lr_fitted=true;rtl_plugged=false;lr_gaps=2;
     lr_job(CELL_LTE,0);
+    LS_CHECK(!store_searched && !state.band_done && state.band_missed);
     LS_EQ_INT(state.lte_discarded,2);LS_CHECK(strstr(state.message,"partial"));
 }
 LS_CASE(without_the_decoder_no_receiver_is_taken_and_it_is_said)

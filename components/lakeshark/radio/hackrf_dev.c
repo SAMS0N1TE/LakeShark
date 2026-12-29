@@ -83,6 +83,7 @@ typedef struct {
     ls_radio_gain_mode_t asked_mode;
     int asked_tenths;
     bool gain_set;
+    int auto_db10, quiet_blocks;
     ls_hackrf_cic_t cic;
     uint8_t *raw;
 } hackrf_dev_t;
@@ -102,6 +103,9 @@ typedef struct {
     int lna_db, vga_db;
     bool amp;
 } hackrf_stats_t;
+#include "rx_gain.h"
+static rx_meter_t hack_meter;
+rx_meter_t *rx_hack_meter(void) { return &hack_meter; }
 static hackrf_stats_t s_stats;
 /* 'hackrf dump' asks for the next read's samples either side of the
    decimator; the read copies them into buffers the command holds for the
@@ -142,9 +146,7 @@ static void note_block(const int8_t *raw, size_t raw_bytes, const uint8_t *out,
     s_stats.raw_dc_q = pairs ? (int32_t)(sqq * 1000 / (int64_t)pairs) : 0;
     s_stats.out_ms = out_bytes ? (uint32_t)(osq / (int64_t)out_bytes) : 0;
 }
-/* What AUTO gets: the radio has no AGC, so a middle setting - LNA 24 dB,
-   VGA 24 dB, amp off - that hears a VHF whip without overloading on the
-   broadcast band. */
+/* Starting point for host AGC, in tenths of a dB. */
 #define HACKRF_AUTO_GAIN_TENTHS 480
 
 typedef struct {
@@ -274,6 +276,13 @@ static ls_radio_err_t set_bandwidth(hackrf_dev_t *dev, uint32_t bandwidth_hz)
     return error;
 }
 
+#include "hackrf_gain.h"
+static int hackrf_gains(void *ctx, int *settings, int max)
+{
+    const hackrf_dev_t *dev = ctx;
+    return ls_hackrf_steps(dev->amp_mode,dev->lna_fix,dev->vga_fix,settings,max);
+}
+
 LS_COLD static ls_radio_err_t hackrf_iq_set_gain(void *ctx,
                                          ls_radio_gain_mode_t mode,
                                          int tenths_db,
@@ -289,35 +298,13 @@ LS_COLD static ls_radio_err_t hackrf_iq_set_gain(void *ctx,
     tenths_db = mode == LS_RADIO_GAIN_AUTO ? HACKRF_AUTO_GAIN_TENTHS
                                            : ls_hackrf_gain_from_setting(tenths_db);
 
-    /* The front end may pin the amp either way and fix a stage; the gain
-       asked for is then spread over what is left free. All on "by gain",
-       this is the split it always was. */
-    bool amp = dev->amp_mode == 2 || (dev->amp_mode == 0 && tenths_db > 1020);
-    int remaining = tenths_db - (amp ? 110 : 0);
-    if (remaining < 0) remaining = 0;
-    /* About half to the LNA (8 dB steps, at most 40) and the rest to the
-       VGA (2 dB steps, at most 62). Filling the LNA first left 40 dB as
-       LNA 40 + VGA 0, which starves the baseband and reads as a dead radio. */
-    int lna = (remaining / 2 / 80) * 80;
-    if (lna > 400) lna = 400;
-    int vga = ((remaining - lna) / 20) * 20;
-    if (vga > 620) {
-        vga = 620;
-        lna = ((remaining - vga) / 80) * 80;
-        if (lna > 400) lna = 400;
+    if (mode == LS_RADIO_GAIN_AUTO) {
+        if (!dev->gain_set || dev->asked_mode != mode) dev->auto_db10 = HACKRF_AUTO_GAIN_TENTHS;
+        tenths_db = dev->auto_db10;
     }
-    if (dev->lna_fix >= 0 && dev->vga_fix >= 0) {
-        lna = dev->lna_fix * 10; vga = dev->vga_fix * 10;
-    } else if (dev->lna_fix >= 0) {
-        lna = dev->lna_fix * 10;
-        vga = remaining > lna ? ((remaining - lna) / 20) * 20 : 0;
-        if (vga > 620) vga = 620;
-    } else if (dev->vga_fix >= 0) {
-        vga = dev->vga_fix * 10;
-        lna = remaining > vga ? ((remaining - vga) / 80) * 80 : 0;
-        if (lna > 400) lna = 400;
-    }
-
+    int lna, vga;
+    bool amp;
+    ls_hackrf_split(dev->amp_mode, dev->lna_fix, dev->vga_fix, tenths_db, &lna, &vga, &amp);
     ls_radio_err_t error = control_gain(dev, HACKRF_REQ_SET_LNA_GAIN,
                                         (uint16_t)(lna / 10));
     if (error != LS_RADIO_OK) return error;
@@ -335,6 +322,11 @@ LS_COLD static ls_radio_err_t hackrf_iq_set_gain(void *ctx,
     s_stats.lna_db = lna / 10;
     s_stats.vga_db = vga / 10;
     s_stats.amp = amp;
+    hack_meter.lna = s_stats.lna_db;
+    hack_meter.vga = s_stats.vga_db;
+    hack_meter.amp = amp;
+    hack_meter.applied = dev->gain_tenths_db;
+    hack_meter.automatic = mode == LS_RADIO_GAIN_AUTO;
     *actual_tenths_db = dev->gain_tenths_db;
     return LS_RADIO_OK;
 }
@@ -445,6 +437,19 @@ static ls_radio_err_t hackrf_iq_read(void *ctx, void *dst, size_t bytes,
             if (timeout_ms == 0 || ++waited_ms >= timeout_ms)
                 return LS_RADIO_ERR_TIMEOUT;
             continue;
+        }
+        int stamp = hack_meter.stamp;
+        rx_meter_block(&hack_meter, decimating ? dev->raw : (uint8_t *)dst,
+                       count, 1, 0, 128, (uint32_t)t0);
+        if (dev->asked_mode == LS_RADIO_GAIN_AUTO && stamp != hack_meter.stamp) {
+            int old = dev->auto_db10;
+            int next = ls_hackrf_auto_step(old, hack_meter.peak, &dev->quiet_blocks);
+            if (next != old) {
+                dev->auto_db10 = next;
+                int actual;
+                if (hackrf_iq_set_gain(dev, LS_RADIO_GAIN_AUTO, 0, &actual) != LS_RADIO_OK)
+                    dev->auto_db10 = old;
+            }
         }
         if (esp_libusb_stream_dropped() != dev->dropped_at_start) {
             /* The app fell behind and the ring filled: what it holds now is
@@ -654,6 +659,7 @@ static const ls_radio_driver_ops_t s_hackrf_ops = {
     .cancel_read = hackrf_cancel_read,
     .recover = hackrf_recover,
     .iq_get_health = hackrf_iq_get_health,
+    .fe_gains = hackrf_gains,
     .fe_ctl = hackrf_fe_ctl,
     .standby = hackrf_standby_op,
     .in_standby = hackrf_in_standby,

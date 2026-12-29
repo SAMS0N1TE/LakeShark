@@ -108,7 +108,7 @@ bool ls_lap_name_equal(const char *a, const char *b) {
 bool ls_lap_fields_valid(const lap_app_t *m, char *why, size_t cap) {
     if (!m || m->magic != LAP_MAGIC)
         return fail(why, cap, "bad LAP magic");
-    /* API 2.2 firmware runs every 1.x app (1.0-1.3), and 2.0 to 2.2 apps. */
+    /* Check the declared version before interpreting capability bits. */
     if (!((m->api_major == 1 && m->api_minor <= LS_LAP_API1_MINOR) ||
           (m->api_major == 2 && m->api_minor <= LS_LAP_API2_MINOR)))
         return fail(why, cap, "unsupported app API");

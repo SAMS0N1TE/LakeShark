@@ -17,6 +17,7 @@ static esp_err_t switch_error, stop_error, gps_error;
 static ls_mesh_socket_t socket_state;
 static ls_wireless_snapshot_t wireless;
 static bool wide;
+static int grid_cols, grid_rows;
 static unsigned pauses;
 static unsigned switches, saved;
 static bool remembered;
@@ -48,6 +49,8 @@ void ls_mixrf_snapshot(ls_mixrf_status_t *out) { *out = mix; }
 bool ls_nfc_suite_busy(void) { return false; }
 bool ls_tui_is_square(void) { return false; }
 bool ls_lora_present(void) { return true; }
+ls_lora_chip_t ls_lora_fitted(void) { return LS_LORA_CHIP_SX126X; }
+const char *ls_lora_fitted_name(void) { return "SX126x"; }
 int ls_app_count(void) { return 0; }
 const ls_app_t *ls_app_at(int i) { return NULL; }
 void ls_app_open(int i) { }
@@ -87,11 +90,25 @@ void ls_btn_bar_grid_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, in
 int ls_btn_hit_slot(int col, int row, int slot) { (void)col; (void)row; (void)slot; return -1; }
 bool ls_btn_rect_slot(int slot, int i, int *x, int *y, int *w, int *h)
 { *x = rendered_button.x; *y = rendered_button.y; *w = rendered_button.w; *h = rendered_button.h; return true; }
-bool settings_get_ble_at_boot(void) { return false; }
+static bool ble_boot;
+bool settings_get_ble_at_boot(void) { return ble_boot; }
 bool settings_get_wifi_at_boot(void) { return false; }
-void settings_set_ble_at_boot(bool on) { }
+void settings_set_ble_at_boot(bool on) { ble_boot = on; }
 void settings_set_wifi_at_boot(bool on) { }
 bool ls_tui_is_wide(void) { return wide; }
+void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch)
+{
+    if (cols) *cols = grid_cols;
+    if (rows) *rows = grid_rows;
+    if (cw) *cw = 10;
+    if (ch) *ch = 17;
+}
+static void setup_surface(tui_surface *sf, tui_cell *back, tui_cell *front, int cols, int rows)
+{
+    grid_cols = cols;
+    grid_rows = rows;
+    tui_surface_setup(sf, back, front, cols, rows);
+}
 char ls_motion_pip(bool on) { return '*'; }
 void ls_panel_box(tui_surface *sf, tui_rect r, const char *title, uint8_t hue) { }
 void ls_safe_line(tui_surface *sf, tui_rect area, int row, const char *s, uint8_t attr) { (void)sf; (void)area; (void)row; (void)s; (void)attr; }
@@ -264,7 +281,7 @@ LS_CASE(large_font_pages_follow_keys_and_touch_maps_real_rows)
     wireless.wifi_available = wireless.bt_available = true;
     for (int view = 0; view < 2; view++) {
         wide = view != 0;
-        tui_surface_setup(&sf, back, front, wide ? 79 : 34, wide ? 20 : 34);
+        setup_surface(&sf, back, front, wide ? 79 : 34, wide ? 20 : 34);
         for (int i = 0; i < N_ROWS; i++) {
             s_sel = i; draw(&sf, tui_surface_rect(&sf));
             bool seen = false;
@@ -294,7 +311,7 @@ LS_CASE(fitted_radios_lead_and_only_the_key_acts)
     memset(&rtl, 0, sizeof(rtl)); memset(&hackrf, 0, sizeof(hackrf));
     hackrf.present = true;
     wide = false; s_error = NULL; s_sel = 1;
-    tui_surface_setup(&sf, back, front, 56, 58);
+    setup_surface(&sf, back, front, 56, 58);
     draw(&sf, tui_surface_rect(&sf));
     LS_EQ_INT(s_order[0], 1);                    /* HackRF; no RTL-SDR here */
     LS_CHECK(place_of(0) >= s_fitted);
@@ -335,6 +352,14 @@ LS_CASE(c6_live_state_is_separate_from_boot_preference)
     LS_CHECK(!strcmp(link_action(), "OPEN LINK"));
     wireless.bt_running = wireless.bt_ready = wireless.wifi_running = wireless.wifi_connected = false;
     LS_EQ_INT(ble_read(), RS_OFF); LS_EQ_INT(wifi_read(), RS_OFF);
+    /* Off says what it costs, and the row's own key switches it on. */
+    int ble = 0;
+    while (ble < N_ROWS && ROWS[ble].read != ble_read) ble++;
+    LS_CHECK(ble < N_ROWS);
+    LS_CHECK(strstr(row_what(ble), "no keyboard connects") != NULL);
+    LS_CHECK(!strcmp(ROWS[ble].action_text(), "TURN ON"));
+    ble_boot = false; toggle(ble); LS_CHECK(ble_boot);
+    ble_boot = false;
     wireless.bt_failed = true; LS_EQ_INT(ble_read(), RS_FAILED);
     LS_CHECK(!strcmp(ble_state(), "failed"));
     memset(&wireless, 0, sizeof(wireless));

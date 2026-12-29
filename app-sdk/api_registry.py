@@ -138,6 +138,12 @@ def policy(n):
     if n.startswith('lap_mixrf_'):
         cap = None if n == 'lap_mixrf_stop' else 'LAP_CAP_RADIO_RX'
         status, reason = 'limited', 'The shared app layer with the firmware\'s ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md.'
+    if n.startswith('lap_c6_'):
+        cap = ('LAP_CAP_RADIO_TX' if n in ('lap_c6_tx','lap_c6_result') else
+               None if n == 'lap_c6_stop' else 'LAP_CAP_RADIO_RX')
+        status, reason = 'limited', ('LAPSIM_C6=fixture supplies one synthetic tone per read and polls a finite burst plan '
+                                     'through pending and complete. No RF, packet, envelope, listen or hardware timing. '
+                                     'Without the fixture the simulator reports no device.')
     # API 2.21: how far another board is.
     if n.startswith('lap_range_'):
         cap = 'LAP_CAP_RADIO_TX' if n == 'lap_range_start' else None
@@ -145,6 +151,13 @@ def policy(n):
     if n == 'lap_wifi_on':
         cap = None
         status, reason = 'limited', 'On unless LAPSIM_SCRIPT wifioff=1 says otherwise. No radio.'
+    # API 2.22: how an aircraft is heard.
+    if n == 'lap_air_picture':
+        cap = 'LAP_CAP_RADIO_RX'
+        status, reason = 'faked', 'Simulator aircraft and Remote ID fixtures only.'
+    if n == 'lap_aircraft_heard':
+        cap = None
+        status, reason = 'faked', 'The board\'s own table and rules over the made-up aircraft of lap_aircraft_demo or a script. No reception. See AIRCRAFT.md.'
     # API 2.18: what the board hears around it.
     if n.startswith('lap_hear'):
         cap = 'LAP_CAP_RADIO_RX' if n != 'lap_hear_stop' else None
@@ -187,6 +200,19 @@ def policy(n):
     if n.startswith('lap_value_'):
         status, reason = 'limited', 'Shared value lookup over the host registry; device-only producers may be absent.'
     if n == 'lap_action': cap = 'action-dependent (RX/TX/service policy)'
+    if n in ('lap_nfm_arm', 'lap_nfm_auto', 'lap_nfm_write'):
+        cap = 'LAP_CAP_RADIO_TX and LAP_CAP_MIC'
+        status, reason = 'limited', 'Returns LAP_RX_EUNSUPPORTED in the simulator. NFM transmission and foreground consent require T-Display P4 radio firmware.'
+    if n == 'lap_p25':
+        cap = 'LAP_CAP_RADIO_RX, with LAP_CAP_RADIO_TX for TX'
+        status, reason = 'limited', 'Returns LAP_IO_ENOTSUP in the simulator. The P25 module runs on T-Display P4 firmware.'
+    if n == 'lap_mic_open_voice':
+        status, reason = 'limited', 'Synthetic microphone with shared ownership and PCM queues. Voice gain and limiting run on the board.'
+    if n == 'lap_voice_play':
+        cap = 'LAP_CAP_RADIO_RX on the board'
+        status, reason = 'limited', 'PCM feeds the simulator mixer. The board uses its live speaker ring and equalization.'
+    if n in ('lap_voice_prepare', 'lap_voice_read'):
+        status, reason = 'limited', 'Returns LAP_IO_ENOTSUP in the simulator. Prepared speech uses the T-Display P4 speech renderer.'
     return cap, {'status': status, 'reason': reason}
 
 
@@ -265,7 +291,8 @@ def generate(sdk, entries):
               '`pick=INDEX`, `pickcancel`; picker rows 0..3 are cancel/up/use-folder/next-page and data begins at 4. '
               'Use `sdcard/shared/` for public file fixtures; `caps=none` injects card removal. '
               'See [system service contracts](SYSTEM_SERVICES.md).\n\n')
-    table += 'Real = shared software; faked = synthetic source; limited = host differences; missing = unavailable.\n\n'
+    table += ('Real uses shared software. Faked uses a synthetic source. Limited covers host differences, including '
+              'calls that return an unsupported error. Missing indicates a gap in coverage.\n\n')
     table += '| Call | Since API | Capability | Simulator | Reason |\n|---|---|---|---|---|\n'
     for e in calls:
         table += '| `%s` | %s | %s | %s | %s |\n' % (e['name'], e['since'], e['capability'] or 'none', e['simulator']['status'], e['simulator']['reason'])

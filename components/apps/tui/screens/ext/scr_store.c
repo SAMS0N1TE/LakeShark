@@ -670,11 +670,10 @@ static void draw_desk(tui_surface *sf, tui_rect area, const ls_store_status_t *s
    one key that gets it. A board with no way online opens on what it has. */
 static tui_rect s_sq_key[2];
 static char s_sq_do[2];
-static void sq_foot(tui_surface *sf, tui_rect a, int i, int x, int w, char what, const char *label, const char *value, uint8_t hue, bool on)
+static void sq_foot(tui_surface *sf, tui_rect a, int i, int count, char what, const char *label, const char *value, uint8_t hue, bool on)
 {
-    s_sq_key[i] = tui_rect_make(a.x + x, a.y + a.h - 4, w, 4);
     s_sq_do[i] = what;
-    sq_key(sf, a, s_sq_key[i], label, value, hue, on);
+    s_sq_key[i] = sq_footer_key(sf, a, i, count, label, value, hue, on);
 }
 /* Bytes that arrived, a mark for each share of them. */
 static void sq_arrived(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
@@ -695,9 +694,12 @@ static void sq_shelf(tui_surface *sf, tui_rect a, const ls_store_status_t *st, b
         for (int i = 0; i < C_N; i++) s_sq_tab[i] = tui_rect_make(0, 0, 0, 0);
         return;
     }
-    char upd[8] = "UPD";
-    if (st->updates) snprintf(upd, sizeof(upd), "UPD %d", st->updates > 99 ? 99 : st->updates);
-    sq_tabs(sf, a, (const char *const[C_N]){"ALL", upd, "MINE", "RADIO", "FIELD", "SYS", "USER"}, C_N, S.cat, NULL, s_sq_tab);
+    char upd[8] = "";
+    if (st->updates) snprintf(upd, sizeof(upd), "%d", st->updates > 99 ? 99 : st->updates);
+    const char *const labels[C_N] = {"ALL", "UPD", "MINE", "RAD", "FLD", "SYS", "USER"};
+    tui_rect row = tui_rect_make(a.x,a.y,a.w,SQ_TAB_ROWS);
+    for (int i=0;i<C_N;i++)
+        sq_slot(sf,row,C_N,i,&s_sq_tab[i],labels[i],i==1 ? upd : NULL,i==S.cat ? TUI_GREEN : TUI_CYAN,i==S.cat);
     uint8_t hue = TUI_WHITE;
     if (gone) { snprintf(t, sizeof(t), "NO WI-FI ADD-ON"); hue = TUI_YELLOW; }
     else if (!online) { snprintf(t, sizeof(t), "NO WI-FI%s", st->loaded ? ", the list kept from last time" : ""); hue = TUI_YELLOW; }
@@ -705,15 +707,15 @@ static void sq_shelf(tui_surface *sf, tui_rect a, const ls_store_status_t *st, b
     else if (st->msg_bad) { snprintf(t, sizeof(t), "%.42s", st->msg); hue = TUI_YELLOW; }
     else if (S.find[0]) { snprintf(t, sizeof(t), "%d with \"%s\" in them", S.nvis, S.find); hue = TUI_CYAN; }
     else t[0] = 0;
-    tui_put_str(sf, a, a.x + 2, a.y + 3, t, SQ_INK(hue));
-    const int top = a.y + 3 + (t[0] != 0);
+    tui_put_str(sf, a, a.x + 2, a.y + SQ_TAB_ROWS, t, SQ_INK(hue));
+    const int top = a.y + SQ_TAB_ROWS + (t[0] != 0);
     int end = a.y + a.h;
-    if (!online && !gone && link_app() >= 0) { end -= 4; sq_foot(sf, a, 0, 1, a.w - 2, 'w', "WI-FI", "join a network", TUI_YELLOW, false); }
+    if (!online && !gone && link_app() >= 0) { end -= 4; sq_foot(sf, a, 0, 1, 'w', "WI-FI", "join a network", TUI_YELLOW, false); }
     else if (online && st->updates) {
         end -= 4;
         snprintf(t, sizeof(t), st->busy ? "%d to go" : "%d waiting", st->updates);
-        sq_foot(sf, a, 0, 1, 27, 'a', "UPDATE ALL", t, TUI_YELLOW, st->busy);
-        sq_foot(sf, a, 1, 29, a.w - 30, 'r', "RELOAD", "the list", TUI_CYAN, false);
+        sq_foot(sf, a, 0, 2, 'a', "UPDATE ALL", t, TUI_YELLOW, st->busy);
+        sq_foot(sf, a, 1, 2, 'r', "RELOAD", "the list", TUI_CYAN, false);
     }
     const tui_rect r = S.list = tui_rect_make(a.x + 1, top, a.w - 2, (end - top) / 2 * 2);
     S.rows = r.h / 2;
@@ -817,21 +819,20 @@ static void sq_app(tui_surface *sf, tui_rect a, const ls_store_status_t *st, boo
     const bool asking = S.rm_until > esp_timer_get_time() && !strcmp(S.rm_id, p->id);
     const bool out = have[0] && can_remove();
     const bool open = (s == LS_ST_INSTALLED || s == LS_ST_BUILTIN || (s == LS_ST_UPDATE && !online)) && ls_app_by_id(p->id);
-    const int w0 = out ? 27 : a.w - 2;
     if (mine) {
         if (st->phase == LS_SJ_DOWNLOAD && st->total) snprintf(t, sizeof(t), "%lu of %lu KB", (unsigned long)(st->got / 1024), (unsigned long)((st->total + 1023) / 1024));
         else snprintf(t, sizeof(t), "%s", st->phase == LS_SJ_REMOVE ? "taking it off" : "checking its signature");
-        sq_foot(sf, a, 0, 1, a.w - 2, 0, st->phase == LS_SJ_REMOVE ? "REMOVING" : "GETTING IT", t, TUI_GREEN, true);
+        sq_foot(sf, a, 0, 1, 0, st->phase == LS_SJ_REMOVE ? "REMOVING" : "GETTING IT", t, TUI_GREEN, true);
         return;
     }
-    if (open) sq_foot(sf, a, 0, 1, w0, 'o', "OPEN", p->sub, TUI_GREEN, false);
+    if (open) sq_foot(sf, a, 0, out ? 2 : 1, 'o', "OPEN", p->sub, TUI_GREEN, false);
     else if (wants && online) {
         if (s == LS_ST_UPDATE) snprintf(t, sizeof(t), "%.8s to %.8s", have, p->ver);
         else snprintf(t, sizeof(t), "%lu KB to the card", (unsigned long)((p->size + 1023) / 1024));
-        sq_foot(sf, a, 0, 1, w0, 'i', s == LS_ST_UPDATE ? "UPDATE" : "GET", t, s == LS_ST_UPDATE ? TUI_YELLOW : TUI_GREEN, false);
-    } else if (wants && !gone && link_app() >= 0) sq_foot(sf, a, 0, 1, w0, 'w', "WI-FI", "join a network", TUI_YELLOW, false);
+        sq_foot(sf, a, 0, out ? 2 : 1, 'i', s == LS_ST_UPDATE ? "UPDATE" : "GET", t, s == LS_ST_UPDATE ? TUI_YELLOW : TUI_GREEN, false);
+    } else if (wants && !gone && link_app() >= 0) sq_foot(sf, a, 0, out ? 2 : 1, 'w', "WI-FI", "join a network", TUI_YELLOW, false);
     const bool alone = !s_sq_key[0].h;
-    if (out) sq_foot(sf, a, 1, alone ? 1 : 29, alone ? a.w - 2 : a.w - 30, 'x', "REMOVE", asking ? "sure?" : "keeps data", asking ? TUI_RED : TUI_CYAN, asking);
+    if (out) sq_foot(sf, a, 1, alone ? 1 : 2, 'x', "REMOVE", asking ? "sure?" : "keeps data", asking ? TUI_RED : TUI_CYAN, asking);
 }
 static void draw_square(tui_surface *sf, tui_rect a, const ls_store_status_t *st)
 {
@@ -902,7 +903,7 @@ static void draw(tui_surface *sf, tui_rect area)
     uint8_t mat;
     const char *m = message(&st, &mat);
     ls_safe_line(sf, msg, msg.y, m, mat);
-    ls_btn_bar_raised_row(sf, bar, btn, nb, -1);
+    ls_btn_bar_raised(sf, bar, btn, nb, -1);
 }
 
 /* --------------------------------------------------------------- input -- */

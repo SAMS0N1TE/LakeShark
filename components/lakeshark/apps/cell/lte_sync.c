@@ -14,6 +14,9 @@
 #ifndef LTE_SYNC_SEARCH_SAMPLES
 #define LTE_SYNC_SEARCH_SAMPLES 10240
 #endif
+#ifndef LTE_SYNC_LOOK_PEAKS
+#define LTE_SYNC_LOOK_PEAKS 8
+#endif
 #define SEARCH_BLOCKS ((LTE_SYNC_SEARCH_SAMPLES+STEP-1)/STEP)
 #define TAU 6.2831853071795864769f
 #define AT128 (w->tw+3*N/4)             /* the table for 128 points is the tail of the one for 512 */
@@ -118,30 +121,41 @@ static void remember(workspace_t *w,const lte_sync_result_t *r,int frame_start)
     }
     s->cell[slot].r=*r;s->cell[slot].frame_start=frame_start;
 }
-size_t lte_sync_workspace_size(void){return sizeof(workspace_t);}
-int lte_sync_frame_start(const void *memory)
+/* The SSS beside one PSS peak, over +-2 samples and +-2.5 kHz. It must beat
+ * every competing cell sequence; a maximum alone is not evidence. */
+typedef struct { int pci,half,pos,fo; float score; } match_t;
+static bool match(workspace_t *w,const uint8_t *iq,size_t samples,const peak_t *peak,int gap,const uint8_t *bins,match_t *out,
+                  lte_sync_yield_fn yield,void *arg)
 {
-    return memory?((const workspace_t *)memory)->frame_start:-1;
+    const peak_t p=*peak;
+    float best=0,best_ratio=0;int id_best=-1,pos_best=0,fo_best=0;
+    for(int delta=-2;delta<=2;delta++)for(int fo=p.fo-2500;fo<=p.fo+2500;fo+=500) {
+        if(fo==p.fo-2500 && yield && yield(arg))return false;
+        int pos=p.pos+delta;if(pos<gap || pos+128>(int)samples)continue;
+        extract(w,iq,pos,fo,w->p);extract(w,iq,pos-gap,fo,w->s);
+        for(int k=0;k<62;k++)w->h[k]=mul(w->p[bins[k]],conjx(w->pss[p.nid2][k]));
+        float energy=0;
+        for(int k=0;k<62;k++) {
+            cx sum={0,0};for(int d=-2;d<=2;d++){int m=k+d;if(m<0)m=0;if(m>61)m=61;sum.r+=w->h[m].r;sum.i+=w->h[m].i;}
+            sum.r*=.2f;sum.i*=.2f;
+            w->eq[k]=mul(w->s[bins[k]],conjx(sum));energy+=power(w->eq[k]);
+        }
+        float first=0,second=0;int winner=-1;
+        for(int id=0;id<336;id++) {
+            cx sum={0,0};for(int k=0;k<62;k++){sum.r+=w->eq[k].r*w->sss[p.nid2][id][k];sum.i+=w->eq[k].i*w->sss[p.nid2][id][k];}
+            float v=power(sum);if(v>first){second=first;first=v;winner=id;}else if(v>second)second=v;
+        }
+        float score=first/(62*energy+1e-9f);
+        if(score>best){best=score;best_ratio=first/(second+1e-9f);id_best=winner;pos_best=pos;fo_best=fo;}
+    }
+    if(!(best>.3f && best_ratio>2 && id_best>=0))return false;
+    *out=(match_t){3*(id_best/2)+p.nid2,id_best&1,pos_best,fo_best,best};
+    return true;
 }
-static bool find(const uint8_t *iq,size_t samples,void *memory,lte_sync_result_t *out,
-                 lte_sync_set_t *set,lte_sync_yield_fn yield,void *arg,int fo_centre,int fo_span,unsigned duplex)
+/* The strongest places a PSS could be in the first `samples`, every root and
+ * frequency step. False when stopped. */
+static bool primary_peaks(workspace_t *w,const uint8_t *iq,size_t search_samples,int fo_centre,int fo_span,lte_sync_yield_fn yield,void *arg)
 {
-    if(memory)((workspace_t *)memory)->frame_start=-1;
-    if(set)set->count=0;
-    if(!out)return false;
-    memset(out,0,sizeof(*out));out->pci=-1;
-    if(!iq || !memory || !(duplex&(LTE_SYNC_FDD|LTE_SYNC_TDD)) || samples<28800 || samples>153600 || fo_span<0 || fo_span>40000 ||
-       fo_centre<-40000 || fo_centre>40000)return false;
-    workspace_t *w=memory;memset(w,0,sizeof(*w));w->frame_start=-1;sequences(w);
-    /* Overlap-save matched filtering, 128-sample useful OFDM symbol.
-     * Search the oscillator error in 5 kHz steps: +/-40 kHz when it is not
-     * known, a narrow window around the expected offset once it is. */
-    /* One full half-frame plus boundary margin locates timing candidates.
-     * Check their repetitions against the remaining IQ, rather than doing
-     * every expensive frequency search again for each identical occasion. */
-    /* The PC build searches the full capture: USB recordings can contain
-     * timing discontinuities before a later, usable continuous segment. */
-    const size_t search_samples=samples<LTE_SYNC_SEARCH_SAMPLES?samples:LTE_SYNC_SEARCH_SAMPLES;
     size_t block=0;
     for(size_t off=0;off+128<=search_samples;off+=STEP,block++) {
         cx *input=w->input_fft[block];
@@ -174,6 +188,78 @@ static bool find(const uint8_t *iq,size_t samples,void *memory,lte_sync_result_t
             if(yield && yield(arg))return false;
         }
     }
+    return true;
+}
+static void sync_bins(uint8_t *bins){for(int k=0;k<62;k++)bins[k]=(uint8_t)lte_fft_at(128,k<31?97+k:k-30);}
+int lte_sync_look(const uint8_t *iq,size_t samples,void *memory,lte_sync_seen_t *out,int max,
+                  lte_sync_yield_fn yield,void *arg,unsigned duplex,int fo_centre,int fo_span)
+{
+    if(!iq || !memory || !out || max<1 || samples<280 || fo_span<0 || fo_span>80000 || fo_centre<-80000 || fo_centre>80000)return 0;
+    workspace_t *w=memory;memset(w,0,sizeof(*w));w->frame_start=-1;sequences(w);
+    if(samples>LTE_SYNC_SEARCH_SAMPLES)samples=LTE_SYNC_SEARCH_SAMPLES;
+    if(!primary_peaks(w,iq,samples,fo_centre,fo_span,yield,arg))return 0;
+    /* A symbol that is there is among the best few, and each one costs. */
+    for(int i=1;i<w->count;i++) {peak_t p=w->peaks[i];int k=i;while(k && w->peaks[k-1].score<p.score){w->peaks[k]=w->peaks[k-1];k--;}w->peaks[k]=p;}
+    if(w->count>LTE_SYNC_LOOK_PEAKS)w->count=LTE_SYNC_LOOK_PEAKS;
+    uint8_t bins[62];sync_bins(bins);
+    int n=0;
+    for(int tdd=0;tdd<2;tdd++) {
+        if(!(duplex&(tdd?LTE_SYNC_TDD:LTE_SYNC_FDD)))continue;
+        for(int i=0;i<w->count;i++) {
+            match_t m;
+            if(yield && yield(arg))return 0;
+            if(!match(w,iq,samples,&w->peaks[i],tdd?412:137,bins,&m,yield,arg))continue;
+            /* Despread adjacent SSS tones before measuring power. A fractional
+               sample delay rotates the tones across the band and can cancel
+               a sum over all 62. Adjacent pairs have the same phase step,
+               except across the unused DC bin. Uncorrelated noise averages
+               out. Full scale at this FFT size is 128 * 127.5 per tone. */
+            extract(w,iq,m.pos-(tdd?412:137),m.fo,w->s);
+            const int8_t *seq=w->sss[m.pci%3][2*(m.pci/3)+m.half];
+            cx sum={0,0};
+            for(int k=1;k<62;k++){
+                if(k==31)continue;
+                cx pair=mul(w->s[bins[k]],conjx(w->s[bins[k-1]]));
+                int sign=seq[k]*seq[k-1];
+                sum.r+=sign*pair.r;
+                sum.i+=sign*pair.i;
+            }
+            const float full=128*127.5f;
+            const float dbfs=10*log10f(fmaxf(sqrtf(power(sum))/(60*full*full),1e-20f));
+            const lte_sync_seen_t s={m.pci,m.half,m.pos-(tdd?2204:832)-9600*m.half,m.fo,w->peaks[i].score,m.score,tdd,dbfs};
+            int k=0;
+            while(k<n && (out[k].pci!=s.pci || out[k].tdd!=s.tdd))k++;
+            if(k<n){if(out[k].sss_score<s.sss_score)out[k]=s;}
+            else if(n<max)out[n++]=s;
+        }
+    }
+    return n;
+}
+size_t lte_sync_workspace_size(void){return sizeof(workspace_t);}
+int lte_sync_frame_start(const void *memory)
+{
+    return memory?((const workspace_t *)memory)->frame_start:-1;
+}
+static bool find(const uint8_t *iq,size_t samples,void *memory,lte_sync_result_t *out,
+                 lte_sync_set_t *set,lte_sync_yield_fn yield,void *arg,int fo_centre,int fo_span,unsigned duplex)
+{
+    if(memory)((workspace_t *)memory)->frame_start=-1;
+    if(set)set->count=0;
+    if(!out)return false;
+    memset(out,0,sizeof(*out));out->pci=-1;
+    if(!iq || !memory || !(duplex&(LTE_SYNC_FDD|LTE_SYNC_TDD)) || samples<28800 || samples>153600 || fo_span<0 || fo_span>40000 ||
+       fo_centre<-40000 || fo_centre>40000)return false;
+    workspace_t *w=memory;memset(w,0,sizeof(*w));w->frame_start=-1;sequences(w);
+    /* Overlap-save matched filtering, 128-sample useful OFDM symbol.
+     * Search the oscillator error in 5 kHz steps: +/-40 kHz when it is not
+     * known, a narrow window around the expected offset once it is. */
+    /* One full half-frame plus boundary margin locates timing candidates.
+     * Check their repetitions against the remaining IQ, rather than doing
+     * every expensive frequency search again for each identical occasion. */
+    /* The PC build searches the full capture: USB recordings can contain
+     * timing discontinuities before a later, usable continuous segment. */
+    const size_t search_samples=samples<LTE_SYNC_SEARCH_SAMPLES?samples:LTE_SYNC_SEARCH_SAMPLES;
+    if(!primary_peaks(w,iq,search_samples,fo_centre,fo_span,yield,arg))return false;
     int seed_count=w->count;
     memcpy(w->seeds,w->peaks,sizeof(w->seeds));w->count=0;
     for(int i=0;i<seed_count;i++) {
@@ -191,45 +277,25 @@ static bool find(const uint8_t *iq,size_t samples,void *memory,lte_sync_result_t
         }
         if(yield && yield(arg))return false;
     }
-    /* Sort peaks in time. Each SSS match must independently beat every
-     * competing cell sequence; a maximum alone is not evidence. */
+    /* Sort peaks in time. */
     for(int i=1;i<w->count;i++) {peak_t p=w->peaks[i];int k=i;while(k && w->peaks[k-1].pos>p.pos){w->peaks[k]=w->peaks[k-1];k--;}w->peaks[k]=p;}
     int *counts=w->counts,*pairs=w->pairs,*last=w->last,*half_last=w->half_last;
     for(int tdd=0;tdd<2;tdd++) {
     if(!(duplex&(tdd?LTE_SYNC_TDD:LTE_SYNC_FDD)) || out->pci>=0)continue;
     /* SSS is the symbol before PSS on an FDD cell. On a TDD one it closes
      * subframe 0 (or 5), and PSS is the third symbol of the next. */
-    uint8_t bins[62];
-    for(int k=0;k<62;k++)bins[k]=(uint8_t)lte_fft_at(128,k<31?97+k:k-30);
+    uint8_t bins[62];sync_bins(bins);
     const int gap=tdd?412:137,pss_at=tdd?2204:832;
     memset(counts,0,sizeof(w->counts));memset(pairs,0,sizeof(w->pairs));
     for(int pi=0;pi<w->count;pi++) {
-        peak_t p=w->peaks[pi];float best=0,best_ratio=0;int id_best=-1,pos_best=0,fo_best=0;
-        for(int delta=-2;delta<=2;delta++)for(int fo=p.fo-2500;fo<=p.fo+2500;fo+=500) {
-            int pos=p.pos+delta;if(pos<gap || pos+128>(int)samples)continue;
-            extract(w,iq,pos,fo,w->p);extract(w,iq,pos-gap,fo,w->s);
-            for(int k=0;k<62;k++)w->h[k]=mul(w->p[bins[k]],conjx(w->pss[p.nid2][k]));
-            float energy=0;
-            for(int k=0;k<62;k++) {
-                cx sum={0,0};for(int d=-2;d<=2;d++){int m=k+d;if(m<0)m=0;if(m>61)m=61;sum.r+=w->h[m].r;sum.i+=w->h[m].i;}
-                sum.r*=.2f;sum.i*=.2f;
-                w->eq[k]=mul(w->s[bins[k]],conjx(sum));energy+=power(w->eq[k]);
-            }
-            float first=0,second=0;int winner=-1;
-            for(int id=0;id<336;id++) {
-                cx sum={0,0};for(int k=0;k<62;k++){sum.r+=w->eq[k].r*w->sss[p.nid2][id][k];sum.i+=w->eq[k].i*w->sss[p.nid2][id][k];}
-                float v=power(sum);if(v>first){second=first;first=v;winner=id;}else if(v>second)second=v;
-            }
-            float score=first/(62*energy+1e-9f);
-            if(score>best){best=score;best_ratio=first/(second+1e-9f);id_best=winner;pos_best=pos;fo_best=fo;}
-        }
-        if(best>.3f && best_ratio>2 && id_best>=0) {
-            int pci=3*(id_best/2)+p.nid2,half=id_best&1;
+        const peak_t p=w->peaks[pi];match_t m;
+        if(match(w,iq,samples,&p,gap,bins,&m,yield,arg)) {
+            const int pci=m.pci,half=m.half,pos_best=m.pos;
             int dt=pos_best-last[pci],n=(dt+4800)/9600;
             if(counts[pci] && n>0 && abs(dt-n*9600)<=5+n*2 && (half^half_last[pci])==(n&1))pairs[pci]++;
             counts[pci]++;last[pci]=pos_best;half_last[pci]=half;
             if(pairs[pci]>=2) {
-                lte_sync_result_t r={pci,counts[pci],pairs[pci],fo_best,p.score,best,tdd};
+                lte_sync_result_t r={pci,counts[pci],pairs[pci],m.fo,p.score,m.score,tdd};
                 int frame=(pos_best-pss_at-half*9600)%19200;
                 if(frame<0)frame+=19200;
                 remember(w,&r,frame);

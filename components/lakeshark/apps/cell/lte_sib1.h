@@ -41,6 +41,14 @@ typedef struct {
     uint8_t message[280];
 } lte_sib1_result_t;
 size_t lte_sib1_workspace_size(void);
+/* Assemble subframe 5 from disjoint frequency ranges at the same SFN mod 8.
+ * Each range has its own timing, oscillator phase and channel estimate. */
+bool lte_sib1_slices_begin(void *workspace, const lte_mib_result_t *mib, int pci, bool tdd);
+bool lte_sib1_slice(void *workspace, const uint8_t *iq, size_t samples, uint32_t rate,
+                    double predicted, int uncertainty, int centre, int cfo, int first, int end,
+                    lte_sync_yield_fn yield, void *arg);
+bool lte_sib1_slices_end(void *workspace, int sfn, lte_sib1_result_t *out,
+                         bool *grant_ok, lte_sync_yield_fn yield, void *arg);
 /* Soft bits kept from one capture of a cell to the next: SIB1 stays the same
  * for minutes, so transmissions seconds apart add up like those of one 80 ms
  * period. Zero it to start; a different cell or block size starts it again,
@@ -61,6 +69,13 @@ bool lte_sib1_find(const uint8_t *iq, size_t samples, uint32_t rate,
                    const lte_sync_result_t *cell, const lte_mib_result_t *mib, double frame_start,
                    void *workspace, lte_sib1_result_t *out,
                    lte_sync_yield_fn yield, void *arg);
+/* One even frame's subframe 5. start is its offset in this look, in
+ * input pairs. pilot_db, when supplied, measures pilot power over residual
+ * power in captured tones when a control grant passes. Otherwise it is NaN. */
+bool lte_sib1_subframe(const uint8_t *iq,size_t samples,uint32_t rate,
+                       const lte_sync_result_t *cell,const lte_mib_result_t *mib,double start,
+                       void *workspace,lte_sib1_memory_t *memory,uint32_t hz,lte_sib1_result_t *out,
+                       float *pilot_db,lte_sync_yield_fn yield,void *arg);
 /* The same, adding to what earlier captures of this cell left in memory.
  * A result clears it. out->combined counts across the captures. */
 bool lte_sib1_find_more(const uint8_t *iq, size_t samples, uint32_t rate,

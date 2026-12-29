@@ -13,6 +13,7 @@ void compact_ui_splash_early(void);
 /* How far boot has got, 0-100, and what it is doing (kept by pointer, so a
    string literal). Never goes backwards. */
 void compact_ui_boot_progress(int pct, const char *label);
+int compact_ui_bench(const char *op);
 bool compact_ui_select_mode(const char *mode);
 /* Follow an explicit control-head selection on the UI task. */
 void compact_ui_show_mode(const char *mode);

@@ -98,3 +98,19 @@ LS_CASE(plan_points_are_on_the_raster_inside_the_band_and_hold_the_known_cells)
     }
     LS_CHECK(total>90);
 }
+
+LS_CASE(a_gap_or_a_skipped_stop_never_completes_a_band)
+{
+    cell_walk_t w;
+    cell_walk_begin(&w);
+    cell_walk_add(&w,740000000);
+    cell_walk_add(&w,881500000);
+    uint32_t a=cell_rows_at(w.stop[0].hz),b=cell_rows_at(w.stop[1].hz);
+    cell_walk_done(&w,true,0,0,power(12),0);
+    w.at=1;
+    cell_walk_done(&w,false,0,0,0,0);
+    LS_EQ_UINT(cell_walk_covered(&w,a|b),a);
+    cell_walk_done(&w,true,0,0,power(12),0);
+    LS_EQ_UINT(cell_walk_covered(&w,a|b),b);
+    LS_EQ_UINT(cell_walk_covered(&w,a|b),0);
+}

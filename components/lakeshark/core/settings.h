@@ -415,6 +415,13 @@ void settings_reset_app(const app_t *a);
 
 int  settings_speech_voice_get(void);
 void settings_speech_voice_set(int voice);
+/* The chosen voice pack's id, at most 16 characters; empty: a built-in voice. */
+void settings_speech_pack_get(char *id, size_t n);
+void settings_speech_pack_set(const char *id);
+bool settings_speech_clear_get(void);
+uint32_t settings_speech_alerts_get(void);
+void settings_speech_alerts_set(uint32_t bits);
+void settings_speech_clear_set(bool on);
 bool settings_get_callouts(uint32_t *packed);
 void settings_set_callouts(uint32_t packed);
 /* The HackRF's reference error in ppm: positive when its clock runs fast

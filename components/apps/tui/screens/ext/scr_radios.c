@@ -16,6 +16,7 @@
 
 #include "../../ls_tui.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_key_face.h"
 #include "../../ls_slide.h"
 #include "../../ls_deskframe.h"
 #include "../../ls_deskui.h"
@@ -105,7 +106,7 @@ static const char *lr_only(const ls_opt_t *o)
 }
 #if LS_HAS_C6
 static int ble_boot_get(const ls_opt_t *o) { (void)o; return settings_get_ble_at_boot(); }
-/* The phone and Flipper link: its background search and connection. Off
+/* The phone and Flipper link and Bluetooth keyboards. Off
    saves the C6's BLE receiver; BLE apps still scan on their own. Takes
    effect now and at every boot. */
 static void ble_boot_set(const ls_opt_t *o, int v)
@@ -167,7 +168,7 @@ static const ls_opt_t RADIO_OPTIONS[] = {
     { .label = "MMCX1 USE", .kind = LS_OPT_TOGGLE,
       .names = MMCX_USE_NAMES, .get = mmcx_use_get, .set = mmcx_use_set },
 #if LS_HAS_C6
-    { .label = "PHONE/FLIPPER LINK", .kind = LS_OPT_TOGGLE,
+    { .label = "BLUETOOTH", .kind = LS_OPT_TOGGLE,
       .names = WARNING_NAMES, .get = ble_boot_get, .set = ble_boot_set },
     { .label = "WI-FI AT BOOT", .kind = LS_OPT_TOGGLE,
       .names = WARNING_NAMES, .get = wifi_boot_get, .set = wifi_boot_set },
@@ -313,7 +314,10 @@ static const char *mesh_state(void)
     static char text[64];
     ls_mesh_socket_t s;
     ls_mesh_socket_get(&s);
-    if (s.blocked)
+    if (!s.present && !s.held && !s.blocked && !ls_mesh_running()) {
+        if (ls_lora_fitted() == LS_LORA_CHIP_NONE) return "No chip detected";
+        snprintf(text, sizeof(text), "%s %s", ls_lora_fitted_name(), ls_tr("parked"));
+    } else if (s.blocked)
         snprintf(text, sizeof(text), "%s %s", ls_tr(s.chip), ls_tr("blocked"));
     else if (s.held && strcmp(s.owner, "MeshCore") && strcmp(s.owner, "none"))
         snprintf(text, sizeof(text), "%s %s %s", ls_tr(s.chip), ls_tr("held by"), holder_name(s.owner));
@@ -484,6 +488,9 @@ static const char *wifi_state(void)
 static void open_link(bool on)
 { (void)on; for (int i = 0; i < ls_app_count(); i++) { const ls_app_t *a = ls_app_at(i); if (a && !strcmp(a->id, "link")) { ls_app_open(i); return; } } }
 static const char *link_action(void) { return "OPEN LINK"; }
+#if LS_HAS_C6
+static const char *ble_action(void) { return ble_read() == RS_OFF ? "TURN ON" : link_action(); }
+#endif
 
 #if LS_TV_RX_USB
 static radio_state_t w16_read(void) { return !ls_w16_present() ? RS_ABSENT : ls_tv_running() ? RS_BUSY : RS_ON; }
@@ -515,7 +522,7 @@ static const radio_row_t ROWS[] = {
       svc_read, svc_set, svc_state, svc_action, true },
 #if LS_HAS_C6
     { "BLE",  "phones, trackers, keyboards",
-      ble_read, open_link, ble_state, link_action },
+      ble_read, open_link, ble_state, ble_action },
     { "WI-FI", "updates, maps, weather, sharing",
       wifi_read, open_link, wifi_state, link_action },
 #endif
@@ -557,6 +564,14 @@ static const char *sdr_word(radio_state_t st)
    and half of them get it wrong - the classic "does ON mean it is on, or
    that pressing it turns it on". The border says the state and the key says
    the action, so neither has to be guessed from the other. */
+static const char *row_what(int i)
+{
+#if LS_HAS_C6
+    if (ROWS[i].read == ble_read && ble_read() == RS_OFF) return "off: no keyboard connects";
+#endif
+    return ROWS[i].what;
+}
+
 static const char *action_word(radio_state_t s, bool can)
 {
     if (!can) return "no driver";
@@ -593,7 +608,10 @@ static bool row_detail(int i, char *what, size_t n)
     if (ROWS[i].set == mesh_set) {
         ls_mesh_socket_t socket;
         ls_mesh_socket_get(&socket);
-        snprintf(what, n, "%s / %s", socket.owner, socket.mode);
+        if (!socket.present && !socket.held && !socket.blocked && !ls_mesh_running())
+            snprintf(what, n, "%s", ls_lora_fitted() == LS_LORA_CHIP_NONE ?
+                     "Check the LoRa module" : "Mesh off");
+        else snprintf(what, n, "%s / %s", socket.owner, socket.mode);
         return true;
     }
 #if LS_LORA_RADIOS > 1
@@ -853,8 +871,6 @@ static void draw_switch(tui_surface *sf, tui_rect r)
    is long. */
 static void draw_key(tui_surface *sf, tui_rect r, const char *act, int c, bool sel)
 {
-    const uint8_t face = sel ? A(TUI_BLACK, c | TUI_BRIGHT) : A(TUI_WHITE | TUI_BRIGHT, c);
-    tui_fill(sf, r, ' ', face);
     char a[24], b[24] = "";
     snprintf(a, sizeof(a), "%s", act);
     if ((int)strlen(a) > r.w - 2) {
@@ -863,9 +879,7 @@ static void draw_key(tui_surface *sf, tui_rect r, const char *act, int c, bool s
         if (cut) { snprintf(b, sizeof(b), "%.*s", r.w - 2, cut + 1); *cut = 0; }
         a[r.w - 2] = 0;
     }
-    const int y = r.y + (r.h - (b[0] ? 2 : 1)) / 2;
-    tui_put_str(sf, r, r.x + (r.w - (int)strlen(a)) / 2, y, a, face);
-    if (b[0]) tui_put_str(sf, r, r.x + (r.w - (int)strlen(b)) / 2, y + 1, b, face);
+    ls_key_paint(sf, r, a, b, c, sel, "widget", 0);
 }
 
 static void hit_add(int i, tui_rect key, tui_rect card)
@@ -883,16 +897,20 @@ static void draw_one(tui_surface *sf, tui_rect a, int i)
     const int c = row_hue(i);
     static live_t v;
     live_read(i, &v);
-    ls_panel_box(sf, a, ls_tr(ROWS[i].name), (uint8_t)c);
+    const int kw = a.w >= 52 ? 16 : 13;
+    const bool side = ROWS[i].set && a.h < 6;
+    tui_rect panel = a;
+    if (side) panel.w -= kw + 1;
+    ls_panel_box(sf, panel, ls_tr(ROWS[i].name), (uint8_t)c);
     const char *w = ls_tr(ROWS[i].state_text ? ROWS[i].state_text() : state_word(st));
-    const int room = a.w - (int)strlen(ls_tr(ROWS[i].name)) - 8;
+    const int room = panel.w - (int)strlen(ls_tr(ROWS[i].name)) - 8;
     char t[72];
     snprintf(t, sizeof(t), " %.*s ", room < 0 ? 0 : room > 60 ? 60 : room, w);
-    tui_put_str(sf, a, a.x + a.w - 2 - (int)strlen(t), a.y, t,
+    tui_put_str(sf, panel, panel.x + panel.w - 2 - (int)strlen(t), panel.y, t,
                 st == RS_BUSY ? lit(TUI_GREEN) : st == RS_FAILED ? lit(TUI_RED) : st == RS_OFF ? LS_ATTR_DIM : lit(TUI_YELLOW));
 
-    const int kw = a.w >= 52 ? 16 : 13;
-    const tui_rect key = tui_rect_make(a.x + a.w - kw - 1, a.y + 1, kw, a.h - 2);
+    const tui_rect key = side ? tui_rect_make(a.x + a.w - kw, a.y, kw, a.h)
+                              : tui_rect_make(a.x + a.w - kw - 1, a.y + 1, kw, a.h - 2);
     const tui_rect in = tui_rect_make(a.x + 2, a.y + 1, a.w - kw - 5, a.h - 2);
     if (ROWS[i].set) draw_key(sf, key, ls_tr(ROWS[i].action_text ? ROWS[i].action_text() : action_word(st, true)),
                               st == RS_BUSY && ROWS[i].set != open_link ? TUI_RED : c, sel);
@@ -901,7 +919,7 @@ static void draw_one(tui_surface *sf, tui_rect a, int i)
 
     if (ROWS[i].set == ant_set && in.h >= 3) { draw_switch(sf, in); return; }
     char what[72];
-    if (!row_detail(i, what, sizeof(what))) snprintf(what, sizeof(what), "%s", ls_tr(ROWS[i].what));
+    if (!row_detail(i, what, sizeof(what))) snprintf(what, sizeof(what), "%s", ls_tr(row_what(i)));
     if (in.w < (int)strlen(what)) {
         what[in.w > 0 ? in.w : 0] = 0;
         char *last = ls_tui_is_square() ? strrchr(what, ',') : NULL;      /* end on a whole word */
@@ -1006,7 +1024,7 @@ static void draw_compact(tui_surface *sf, tui_rect area)
         tui_put_str(sf, row, x + 16, y, w, sel ? band : lamp == LS_FAINT_FG || lamp == LS_DIM_FG ? dim : ls_ink_hue(A(lamp, bg)));
         char what[72];
         const int room = act_x - 2 - (x + 32);
-        snprintf(what, sizeof(what), "%.*s", room < 0 ? 0 : room > 70 ? 70 : room, ls_tr(ROWS[i].what));
+        snprintf(what, sizeof(what), "%.*s", room < 0 ? 0 : room > 70 ? 70 : room, ls_tr(row_what(i)));
         tui_put_str(sf, row, x + 32, y, what, sel ? band : dim);
         const char *act = ROWS[i].action_text ? ROWS[i].action_text() : action_word(st, can);
         tui_put_str(sf, row, act_x, y, ls_tr(act), sel ? band : can ? ls_ink(LS_INK_ACCENT, A(TUI_CYAN, TUI_BLACK)) : dim);
@@ -1040,7 +1058,7 @@ static void draw_compact(tui_surface *sf, tui_rect area)
                     ls_ink_hue(A(st == RS_BUSY ? TUI_GREEN | TUI_BRIGHT : st == RS_ON ? TUI_YELLOW | TUI_BRIGHT
                       : st == RS_FAILED ? TUI_RED | TUI_BRIGHT : DIM_FG, TUI_BLACK)));
         char line[96];
-        snprintf(line, sizeof(line), "%.*s", in.w - 2 < 95 ? in.w - 2 : 95, ls_tr(ROWS[i].what));
+        snprintf(line, sizeof(line), "%.*s", in.w - 2 < 95 ? in.w - 2 : 95, ls_tr(row_what(i)));
         tui_put_str(sf, in, in.x + 1, in.y + 1, line, text);
         char what[72];
         if (row_detail(i, what, sizeof(what)) && in.h >= 3)
@@ -1166,7 +1184,8 @@ static void draw(tui_surface *sf, tui_rect area)
 static bool row_missing(int i)
 {
 #if LS_HAS_LORA
-    if (ROWS[i].read == mesh_read) return !ls_lora_present();
+    if (ROWS[i].read == mesh_read)
+        return !ls_lora_present() && ls_lora_fitted() == LS_LORA_CHIP_NONE && !ls_mesh_running();
 #endif
     return ROWS[i].read() == RS_ABSENT;
 }
@@ -1215,6 +1234,9 @@ static void toggle(int i)
     if (!ROWS[i].set) return;
     if (ROWS[i].read() == RS_ABSENT && ROWS[i].set != open_link) return;
     s_error = NULL;
+#if LS_HAS_C6
+    if (ROWS[i].read == ble_read && ble_read() == RS_OFF) { ble_boot_set(NULL, 1); return; }
+#endif
     ROWS[i].set(ROWS[i].read() == RS_OFF);
 }
 

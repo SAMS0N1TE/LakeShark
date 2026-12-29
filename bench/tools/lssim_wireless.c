@@ -3,6 +3,7 @@
 #include "ls_ble_heard.h"
 #include "ls_rterm_log.h"
 #include "ls_wireless.h"
+#include "ls_fetch.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,18 +88,32 @@ bool __wrap_ls_nfc_suite_block(unsigned block, uint8_t out[16], uint16_t *known)
 static ls_wireless_snapshot_t s_model;
 static bool s_seeded;
 
+static void connection(const char *ssid)
+{
+    const bool up = ssid && *ssid;
+    s_model.wifi_connected = s_model.wifi_signal = up;
+    s_model.wifi_rssi = s_model.channel = 0;
+    for (int i = 0; up && i < s_model.ap_count; ++i)
+        if (!strcmp(ssid, s_model.aps[i].ssid)) {
+            s_model.wifi_rssi = s_model.aps[i].rssi;
+            s_model.channel = s_model.aps[i].channel;
+            break;
+        }
+    snprintf(s_model.ssid, sizeof(s_model.ssid), "%s", up ? ssid : "");
+    snprintf(s_model.ip, sizeof(s_model.ip), "%s", up ? "192.168.1.42" : "");
+    snprintf(s_model.wifi_status, sizeof(s_model.wifi_status), "%s%s",
+             up ? "Connected: " : "Disconnected", s_model.ssid);
+}
+
 static void seed(void)
 {
     if (s_seeded) return;
     s_seeded = true;
-    s_model.wifi_available = s_model.wifi_connected = s_model.wifi_signal = true;
+    s_model.wifi_available = true;
     s_model.now_ms = s_model.scan_ms = 60000;
     s_model.scan_revision = 1;
     s_model.saved_count = 8;
     s_model.ap_count = 12;
-    snprintf(s_model.ssid, 33, "Home Net");
-    snprintf(s_model.ip, sizeof(s_model.ip), "192.168.1.42");
-    snprintf(s_model.wifi_status, sizeof(s_model.wifi_status), "Connected: Home Net");
     snprintf(s_model.message, sizeof(s_model.message), "2 networks saved");
     const char *env = getenv("LSSIM_WIFI");      /* none: the add-on is not on the board */
     if (env && !strcmp(env, "none")) {
@@ -107,7 +122,6 @@ static void seed(void)
         s_model.ap_count = 0;
         return;
     }
-    s_model.wifi_rssi = -42; s_model.channel = 6;
     for (int i = 0; i < 8; ++i)
         snprintf(s_model.saved[i], 33, i == 0 ? "Home Net" : i == 1 ? "Office Net" : "Saved site %d", i);
     for (int i = 0; i < 12; ++i) {
@@ -118,10 +132,15 @@ static void seed(void)
         s_model.aps[i].secure = i != 3;
         s_model.aps[i].saved = i < 2;
     }
+    connection(getenv("LSSIM_STORE_OFFLINE") ? NULL : s_model.aps[0].ssid);
+    if (!s_model.wifi_connected) return;
     for (int i = 0; i < 60; ++i)
         ls_wireless_history_push(&s_model.history, i * 1000, i > 50 ? -42 - i % 5 : i > 20 ? -58 - i * 7 % 11 : -74 + i * 5 % 9,
                                 true, 0, false, false, 0, 0);
 }
+
+/* STORE and LINK must agree even after a simulated JOIN or LEAVE. */
+bool ls_fetch_online(void) { seed(); return s_model.wifi_connected; }
 
 /* LSSIM_WIFI_SCANS=N: N scans ten seconds apart, one a frame, levels wandering as a
    walk through a building moves them. LSSIM_BLE=1: a room of made-up devices
@@ -149,6 +168,12 @@ static void room(void)
         { "", -63, 0x004c, 0, 0.5f }, { "Dock Speaker", -69, 0x009e, 0x0840, 0.3f }, { "", -74, 0x0006, 0, 0.7f },
         { "Tire Front L", -79, 0x0100, 0, 0.4f }, { "", -82, 0x00e0, 0, 1.1f }, { "Thermo 12", -71, 0xec88, 0x0300, 0.6f },
         { "", -88, 0x0075, 0, 0.8f }, { "Bike Light", -91, 0x0601, 0, 0.35f } };
+    if (getenv("LSSIM_BT_OFF")) {
+        extern bool settings_get_ble_at_boot(void);
+        s_model.bt_available = true;
+        s_model.bt_running = settings_get_ble_at_boot();
+        return;
+    }
     if (!getenv("LSSIM_BLE")) return;
     s_model.bt_available = s_model.bt_running = true;
     const int64_t now = esp_timer_get_time();
@@ -189,6 +214,12 @@ bool ls_wireless_request(ls_wireless_op_t op, const char *ssid, const char *pass
 {
     (void)pass;
     seed();
+    if (s_model.wifi_available) {
+        if (op == LS_WIRELESS_LEAVE) connection(NULL);
+        if (op == LS_WIRELESS_JOIN && ssid) connection(ssid);
+        if (op == LS_WIRELESS_SAVED && s_model.saved_count)
+            connection(ssid && *ssid ? ssid : s_model.saved[0]);
+    }
     if (op == LS_WIRELESS_FORGET && ssid) {
         for (int i = 0; i < s_model.saved_count; ++i) {
             if (strcmp(ssid, s_model.saved[i])) continue;
@@ -205,6 +236,11 @@ bool ls_wireless_request(ls_wireless_op_t op, const char *ssid, const char *pass
 
 static bool rid_started;
 void ls_wireless_rid_request(bool on) { rid_started=on; }
+bool ls_wireless_lent(char who[32], int64_t *since) {
+    const char *state=getenv("LSSIM_RID_RX"),*name=getenv("LSSIM_LENT_TO");
+    snprintf(who,32,"%s",name?name:"SPECTRE"); *since=esp_timer_get_time()-134000000;
+    return state && atoi(state)==LS_RID_RX_LENT;
+}
 ls_rid_rx_t ls_wireless_rid_status(void) {
     const char *state=getenv("LSSIM_RID_RX");
     if(state) return (ls_rid_rx_t)atoi(state);

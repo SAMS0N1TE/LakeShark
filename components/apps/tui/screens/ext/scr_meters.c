@@ -10,6 +10,8 @@
    row per meter with its mechanical counter. A lamp lights for a moment when
    a reading lands and the screen is still otherwise. */
 
+#include "../../ls_rf_panel.h"
+static const char gain_owner;
 #include "../../ls_tui_screen.h"
 
 #include <math.h>
@@ -144,7 +146,7 @@ static int o_get_centre(const ls_opt_t *o) { (void)o; return s_centre; }
 static void o_set_centre(const ls_opt_t *o, int v) { (void)o; s_centre = v >= 0 && v <= N_CENTRES ? v : 0; start(); }
 static double o_dwell(const ls_opt_t *o) { (void)o; return s_dwell_s; }
 static void o_set_dwell(const ls_opt_t *o, double v) { (void)o; s_dwell_s = (int)(v + 0.5); if (s_centre >= N_CENTRES) start(); }
-static void o_show_dwell(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%d s a centre", s_dwell_s); }
+static void o_show_dwell(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%d s", s_dwell_s); }
 static const char *const SHOW_NAMES[] = { "ALL", "PINNED" };
 static int o_get_show(const ls_opt_t *o) { (void)o; return s_show; }
 static void o_set_show(const ls_opt_t *o, int v) { (void)o; s_show = v ? 1 : 0; s_seq = UINT32_MAX; }
@@ -762,7 +764,7 @@ static void sq_keys(tui_surface *sf, tui_rect r, const lsm_meter_t *sel)
         char t[32];
         snprintf(t, sizeof(t), "no %s here", ls_rsel_name(radio()));
         const square_btn_t b[] = { { "PICK RADIO", t, TUI_YELLOW, 1, 'r', true } };
-        square_bar(sf, r, b, 1, &s_sq_bar);
+        square_grid(sf, r, b, 1, &s_sq_bar);
         return;
     }
     const bool on = on_air(), stuck = !on && s_why[0];
@@ -771,7 +773,7 @@ static void sq_keys(tui_surface *sf, tui_rect r, const lsm_meter_t *sel)
         snprintf(t, sizeof(t), "stop %s", s_holder);
         const square_btn_t b[] = { { "RADIOS", t, TUI_YELLOW, 3, 'x', true },
                                    { "RADIO", ls_rsel_name(radio()), TUI_CYAN, 2, 'r', false } };
-        square_bar(sf, r, b, 2, &s_sq_bar);
+        square_grid(sf, r, b, 2, &s_sq_bar);
         return;
     }
     const square_btn_t b[] = {
@@ -780,7 +782,7 @@ static void sq_keys(tui_surface *sf, tui_rect r, const lsm_meter_t *sel)
         { sel && sel->pinned ? "UNPIN" : "PIN", !sel ? "none" : sel->pinned ? "pinned" : "to top", sel ? TUI_YELLOW : TUI_BLACK, 3, sel ? 'p' : 0, sel && sel->pinned },
         { "NAME", !sel ? "none" : sel->name[0] ? sel->name : "none", sel ? TUI_MAGENTA : TUI_BLACK, 3, sel ? 'n' : 0, false },
     };
-    square_bar(sf, r, b, 4, &s_sq_bar);
+    square_grid(sf, r, b, 4, &s_sq_bar);
 }
 
 /* What listens, on the frame's line; the lamp lights as a reading lands. */
@@ -962,7 +964,15 @@ static void desk_fill(int which, ls_dui_menu_t *m)
 static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_YELLOW };
 #endif
 static void draw_inner(tui_surface *sf, tui_rect a);
-static void draw(tui_surface *sf, tui_rect a)
+static void draw_content(tui_surface *sf, tui_rect area);
+static void draw(tui_surface *sf, tui_rect area)
+{
+    tui_rect body=ls_rf_aux_begin(area,s_src==SRC_SDR ? LS_RSEL_SUBGHZ_READ : -1,&gain_owner);
+    draw_content(sf,body);
+    ls_rf_aux_draw(sf,area);
+}
+
+static void draw_content(tui_surface *sf, tui_rect a)
 {
     draw_inner(sf, a);
 #if LS_TUI_HAS_COMPACT
@@ -1005,7 +1015,8 @@ static void draw_inner(tui_surface *sf, tui_rect a)
 #endif
     {
     const int bh = ls_btn_raised_height(a, 5);
-    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bh), b, 5, -1);
+    ls_btn_bar_radio(sf, tui_rect_make(a.x, a.y, a.w, bh), b, 5, -1, LS_BTN_SLOT_SCREEN,
+                     LS_BTN_RADIO_RAISED, 0, NULL);
     a.y += bh;
     a.h -= bh;
     }
@@ -1100,6 +1111,7 @@ static void radio_picked(ls_rsel_radio_t r) { s_radio = r; start(); }
 
 static bool key(ls_tk_t k, char c)
 {
+    if (ls_rf_aux_key(&gain_owner,k,c)) return true;
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK) && ls_df_key(k, c)) return true;
 #endif
@@ -1123,6 +1135,7 @@ static bool key(ls_tk_t k, char c)
 
 static bool touch(int col, int row)
 {
+    if (ls_rf_aux_touch(&gain_owner,col,row)) return true;
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK) && ls_df_touch(col, row)) return true;
 #endif

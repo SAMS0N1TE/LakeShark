@@ -98,6 +98,10 @@ void ls_errlog_early(void);
    before if it ended badly (an abnormal reset, or panicked: a core entered
    the panic handler). crumb is the panic crumb's text, may be empty. */
 void ls_errlog_boot(bool panicked, const char *crumb);
+/* Boot-local state. A failed write leaves the fault visible in reports
+   without connecting the reset to a previous error in flash. */
+const char *ls_errlog_boot_fault(void);
+bool ls_errlog_current(const ls_errlog_rec_t *record);
 /* This run's last words so far (DIAG shows them live). */
 size_t ls_errlog_live(char *out, size_t n);
 /* One line straight into the last words, past the log and stdout: for a

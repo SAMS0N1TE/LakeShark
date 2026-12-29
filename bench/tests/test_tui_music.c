@@ -70,6 +70,8 @@ void ls_tui_radio_want(const char *m){radio_wanted=m;radio_wants++;}
 bool ls_music_seek_ms(uint32_t ms){(void)ms;return true;}
 bool ls_music_toggle(void){state=state==LS_MUSIC_PLAYING?LS_MUSIC_PAUSED:LS_MUSIC_PLAYING;return true;}
 void ls_music_stop(void){state=LS_MUSIC_STOPPED;}
+void ls_music_close_request(void) { ls_music_close(); }
+bool ls_music_close_pending(void) { return false; }
 ls_music_state_t ls_music_state(void){return state;}
 int ls_music_volume(void){return volume;}
 int audio_volume_get(void){return volume;}void audio_volume_set(int v){volume=v;}void audio_volume_preview(int v){volume=v;}

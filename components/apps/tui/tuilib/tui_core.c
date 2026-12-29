@@ -81,7 +81,7 @@ void tui_put_char(tui_surface *s, tui_rect clip, int x, int y, char ch,
         return;
     tui_cell *cell = &s->back[y * s->w + x];
     cell->ch = ch;
-    cell->attr = attr;
+    cell->attr = attr; cell->face = 0;
 }
 
 /* Base letters for U+00C0..U+017F (Latin-1 letters and Latin Extended-A),
@@ -297,7 +297,7 @@ void tui_put_str(tui_surface *s, tui_rect clip, int x, int y, const char *str,
             continue;
         tui_cell *cell = &s->back[y * s->w + cx];
         cell->ch = ch;
-        cell->attr = attr;
+        cell->attr = attr; cell->face = 0;
     }
 }
 
@@ -307,7 +307,7 @@ void tui_fill(tui_surface *s, tui_rect r, char ch, uint8_t attr) {
         tui_cell *row = &s->back[y * s->w];
         for (int x = c.x; x < c.x + c.w; x++) {
             row[x].ch = ch;
-            row[x].attr = attr;
+            row[x].attr = attr; row[x].face = 0;
         }
     }
 }
@@ -321,7 +321,7 @@ void tui_hline(tui_surface *s, tui_rect clip, int x, int y, int len, char ch,
     int x1 = x + len < c.x + c.w ? x + len : c.x + c.w;
     if (x1 <= x0) return;
     tui_cell *row = &s->back[y * s->w];
-    for (; x0 < x1; x0++) { row[x0].ch = ch; row[x0].attr = attr; }
+    for (; x0 < x1; x0++) { row[x0].ch = ch; row[x0].attr = attr; row[x0].face = 0; }
 }
 
 void tui_vline(tui_surface *s, tui_rect clip, int x, int y, int len, char ch,
@@ -332,7 +332,7 @@ void tui_vline(tui_surface *s, tui_rect clip, int x, int y, int len, char ch,
     int y1 = y + len < c.y + c.h ? y + len : c.y + c.h;
     for (; y0 < y1; y0++) {
         tui_cell *cell = &s->back[y0 * s->w + x];
-        cell->ch = ch; cell->attr = attr;
+        cell->ch = ch; cell->attr = attr; cell->face = 0;
     }
 }
 
@@ -418,6 +418,7 @@ size_t tui_surface_present(tui_surface *s, tui_out_fn out, void *ctx) {
                 continue;
             int i = y * s->w + x;
             tui_cell b = s->back[i];
+            if (b.face & TUI_FACE) b.attr = TUI_ATTR_FG(b.attr);
             if (b.ch == s->front[i].ch && b.attr == s->front[i].attr)
                 continue;
             if (x != cx || y != cy)

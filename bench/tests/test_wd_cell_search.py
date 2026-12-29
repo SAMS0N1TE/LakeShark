@@ -19,7 +19,7 @@ RUNNER = [str(ROOT / 'bench' / f) for f in ('harness/ls_test.c', 'harness/shim_i
 
 DRIVE = r'''
 #include "ls_mod.h"
-#define MOD_FN(mod, sym, load) LS_MOD_FN(mod, sym, load)
+#define CELL_FN(sym, load) ls_mod_hold_sym("cell", #sym, load)
 #define DECODER(name) module_##name
 %(stubs)s
 #include "test_cell_monitor.c"
@@ -44,6 +44,12 @@ void *ls_mod_sym(const char *id, const char *name, bool load)
     if (!strcmp(name, "cell_look_workspace_size")) return (void *)module_cell_look_workspace_size;
     return NULL;
 }
+
+void *ls_mod_hold_sym(const char *id, const char *name, bool load)
+{
+    return ls_mod_sym(id,name,load);
+}
+void ls_mod_drop(const char *id) { if (strcmp(id,"cell")) abort(); }
 
 /* ---- WARDRIVE */
 enum { WD_REGION_NA, WD_REGION_EU, WD_REGION_AU };

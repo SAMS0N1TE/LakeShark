@@ -57,6 +57,12 @@ typedef struct {
    once and do not keep it: a kept one keeps the module in memory. Callers that
    ask often use LS_MOD_FN. */
 void *ls_mod_sym(const char *id, const char *name, bool load);
+/* Pin a module across a call or a task. A task whose entry point is in the
+   module must release its pin from firmware, after leaving module code. */
+bool ls_mod_hold(const char *id);
+void *ls_mod_hold_sym(const char *id, const char *name, bool load);
+void ls_mod_drop(const char *id);
+void ls_mod_task_exit(const char *id, bool psram) __attribute__((noreturn));
 
 /* Somebody works with it by name: it stays for the next minute. */
 void ls_mod_used(const char *id);

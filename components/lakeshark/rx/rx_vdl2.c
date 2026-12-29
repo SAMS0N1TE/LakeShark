@@ -5,6 +5,7 @@
 #include "vdl2_air.h"
 #include "acars_app.h"
 #include "adsb_state.h"
+#include "ls_air_id.h"
 #include "ls_decoded.h"
 #include "ls_time.h"
 #include "esp_heap_caps.h"
@@ -63,6 +64,11 @@ static void on_acars(void *user, const vdl2_acars_t *m)
     o.text_len = n;
     o.crc_ok = true;
     acars_app_post(&o);
+    if (!m->uplink) {
+        char flight[7] = "";
+        for (int i = 0; i < 6 && m->flight[i] > ' '; i++) flight[i] = m->flight[i];
+        adsb_state_heard_text(m->icao ? m->icao : ls_air_icao_of(o.reg), o.reg, flight, ADSB_BY_VDL2, o.ts_us);
+    }
 
     ls_decoded_t d;
     memset(&d, 0, sizeof(d));
@@ -125,13 +131,18 @@ static void on_position(void *user, const vdl2_pos_t *p)
         station_seen(user, p);
         return;
     }
+    if (adsb_state_replay()) return;
     adsb_aircraft_t *a = adsb_state_find_or_create(p->icao);
     if (!a) return;
     const int64_t now = esp_timer_get_time();
-    a->sources |= 4;
-    a->last_seen_us = now;
+    a->sources |= 1u << ADSB_BY_VDL2;
+    a->last_seen_us = a->source_seen_us[ADSB_BY_VDL2] = now;
     a->msg_count++;
     a->good_msg_count++;
+    /* This one is a tenth of a degree wide: only for an aircraft that sends no better. */
+    if (a->pos_valid && a->pos_from != ADSB_BY_VDL2 && now - a->pos_ts_us < 120000000) return;
+    a->pos_from = ADSB_BY_VDL2;
+    a->pos_radius_m = 5500;
     a->lat = (float)p->lat;
     a->lon = (float)p->lon;
     a->pos_valid = true;

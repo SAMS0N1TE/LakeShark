@@ -1,15 +1,50 @@
 /* Production drag/wheel handlers, viewport projection and finger channels. */
 #include "ls_test.h"
-#include "../../components/apps/tui/screens/ext/scr_map.c"
 
+static int options_opened;
+static void test_open_options(void) { options_opened++; }
+
+/* Observe calls into the picker while keeping its menu and action graph out of
+   this navigation fixture. The (void) declarations still name the real function. */
+#define MAP_OPTIONS_ENTRY(entry, ...) entry
+#define open_options(...) MAP_OPTIONS_ENTRY(__VA_OPT__(open_options,) test_open_options)(__VA_ARGS__)
+#include "../../components/apps/tui/screens/ext/scr_map.c"
+#undef open_options
+#undef MAP_OPTIONS_ENTRY
+
+#include "ls_touch.h"
+extern void ls_touch_frame(const ls_touch_contact_t *,unsigned);
 static int cell_w=10,cell_h=17;
+enum { GRID_COLS = 160, GRID_ROWS = 60 };
+static int picker_closed;
+int ls_picker_body_top(void) { return panel_top()+1; }
+void ls_picker_close(void) { picker_closed++; }
 void ls_tui_geometry(int *cols,int *rows,int *cw,int *ch)
 {
-    if(cols)*cols=160;
-    if(rows)*rows=60;
+    if(cols)*cols=GRID_COLS;
+    if(rows)*rows=GRID_ROWS;
     if(cw)*cw=cell_w;
     if(ch)*ch=cell_h;
 }
+int ls_tui_turned(int *w, int *h)
+{
+    if (w) *w = GRID_COLS * cell_w;
+    if (h) *h = GRID_ROWS * cell_h;
+    return 0;
+}
+void ls_tui_inset(int *ox, int *oy)
+{
+    if (ox) *ox = 0;
+    if (oy) *oy = 0;
+}
+/* This fixture draws the app without a cached tray underlay. */
+bool ls_tui_tray_freeze(tui_surface *sf, tui_rect area, const void *owner, bool moving)
+{
+    (void)sf; (void)area; (void)owner; (void)moving;
+    return false;
+}
+void ls_tui_tray_save(void) {}
+void ls_tui_tray_note(uint32_t draw_us) { (void)draw_us; }
 static int glass_x,glass_y;
 static bool glass_down;
 __attribute__((externally_visible)) bool ls_touch_read(uint16_t *x,uint16_t *y,bool *pressed)
@@ -69,6 +104,29 @@ LS_CASE(every_view_follows_grid_pixels_on_glass_and_in_a_window)
         finger(window,x,y,false);drag_pan();LS_CHECK(!s_dragging);
     }
 }
+LS_CASE(two_contacts_anchor_the_real_frame_and_one_remaining_finger_cannot_coast)
+{
+    cell_w=10;cell_h=17;
+    for(int i=0;i<2;i++) {
+        prepare(i?MAP_VIEW_CC_PICTURE:MAP_VIEW_FIELD,52,56);
+        ls_touch_contact_t p[2]={{1,130,300},{2,330,300}};
+        double lat,lon;
+        frame_ll(20*sub_x(),(300.0/17-5)*sub_y(),s_pw,s_ph,&lat,&lon);
+        ls_touch_frame(p,2);drag_pan();LS_CHECK(pinching);
+        check_pointer(lat,lon,230,300);
+        p[0].x=105;p[1].x=355;
+        ls_touch_frame(p,2);drag_pan();
+        LS_NEAR(pinch_scale,1.25,.0001);check_pointer(lat,lon,230,300);
+        p[0].x=45;p[1].x=445;p[1].y=p[0].y=340;
+        ls_touch_frame(p,2);drag_pan();
+        LS_EQ_INT(ls_map_zoom(),15);check_pointer(lat,lon,245,340);
+        p[0].x=175;ls_touch_frame(p,1);drag_pan();
+        check_pointer(lat,lon,245,340);
+        ls_touch_frame(p,0);drag_pan();LS_CHECK(!pinching);
+        for(int n=0;n<20;n++) { drag_pan();check_pointer(lat,lon,245,340); }
+    }
+}
+
 LS_CASE(cartocore_pan_uses_its_own_scale_even_before_the_next_draw)
 {
     cell_w=10;cell_h=17;
@@ -148,4 +206,67 @@ LS_CASE(release_applies_the_last_pixels_once_even_between_frames)
         check_pointer(lat,lon,x0-203,y0-105);
         drag_pan();check_pointer(lat,lon,x0-203,y0-105);
     }
+}
+
+LS_CASE(handle_tracks_partial_pulls_and_release_between_frames)
+{
+    cell_w=10;cell_h=17;
+    prepare(MAP_VIEW_FIELD,52,65);
+    panel.enabled=true;
+    ls_tui_touch_tray(true);
+    panel.area=(tui_rect){0,1,52,69};
+    panel.height=21;
+    const int bottom=69*cell_h, top=bottom-panel.height*cell_h;
+    for(int step=1;step<=24;step*=2) {
+        panel_set(false);
+        finger(false,240,bottom,true);drag_pan();
+        for(int i=step;i<21;i+=step) {
+            finger(false,240,bottom-i*cell_h,true);drag_pan();
+            if(i>1) LS_EQ_INT(panel.depth,i);
+        }
+        finger(false,240,top,true);
+        finger(false,240,top,false);drag_pan();
+        LS_CHECK(panel.open && !panel.moving && !s_dragging);
+        finger(false,240,top,true);drag_pan();
+        for(int i=step;i<21;i+=step) {
+            finger(false,240,top+i*cell_h,true);drag_pan();
+            if(i>1) LS_EQ_INT(panel.depth,21-i);
+        }
+        finger(false,240,bottom,true);
+        finger(false,240,bottom,false);drag_pan();
+        LS_CHECK(!panel.open && !panel.moving && !s_dragging);
+    }
+    for(int i=0;i<=11;i++) {
+        panel_set(false);
+        finger(false,240,bottom,true);
+        finger(false,240,bottom-i*cell_h,true);
+        finger(false,240,bottom-i*cell_h,false);drag_pan();
+        LS_EQ_INT(panel.open,i>=6);
+    }
+
+    /* A sideways pull advances the tray page, then reaches the picker. */
+    panel.grid.cols=4;
+    panel.grid.rows=2;
+    panel.page=0;
+    options_opened=0;
+    for(int i=0;i<2;i++) {
+        finger(false,240,top,true);drag_pan();
+        finger(false,180,top,true);drag_pan();
+        finger(false,180,top,false);drag_pan();
+        LS_EQ_INT(1,panel.page);
+        LS_EQ_INT(i,options_opened);
+        LS_CHECK(panel.open && !panel.turning && !s_dragging);
+    }
+
+    /* An active picker owns its own pull. MAP must leave its tray and centre alone. */
+    panel.list=true;
+    finger(false,240,top,true);
+    finger(false,240,bottom,true);
+    finger(false,240,bottom,false);drag_pan();
+    LS_EQ_INT(0,picker_closed);
+    LS_CHECK(panel.open && panel.list && !panel.moving && !s_dragging);
+    double lat,lon;ls_map_get_center(&lat,&lon);
+    LS_NEAR(lat,28.54,1e-7);LS_NEAR(lon,-81.38,1e-7);
+    memset(&panel,0,sizeof panel);
+    ls_tui_touch_tray(false);
 }

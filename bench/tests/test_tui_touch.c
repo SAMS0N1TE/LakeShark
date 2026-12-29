@@ -2,6 +2,8 @@
 
 #include "ls_test.h"
 #include "ls_tui_touch.h"
+#include "ls_touch.h"
+extern void ls_touch_frame(const ls_touch_contact_t *,unsigned);
 
 #include <string.h>
 #include <stdbool.h>
@@ -80,6 +82,20 @@ static void settle(void)
 
 /* ---------------------------------------------------------------- cases -- */
 
+LS_CASE(a_pinch_with_a_stationary_first_contact_does_not_fire_a_tap)
+{
+    settle();
+    ls_touch_contact_t p[2]={{0,105,93},{1,220,93}};
+    finger_at(10,5,true);
+    ls_touch_frame(p,1); LS_CHECK(!poll(NULL));
+    ls_touch_frame(p,2); LS_CHECK(!poll(NULL));
+    ls_touch_frame(p,1); LS_CHECK(!poll(NULL));
+    finger_at(10,5,false);
+    ls_touch_frame(p,0); LS_CHECK(!poll(NULL));
+    finger_at(10,5,true); LS_CHECK(!poll(NULL));
+    finger_at(10,5,false); LS_CHECK(poll(NULL));
+}
+
 LS_CASE(a_press_alone_fires_nothing)
 {
     settle();
@@ -156,6 +172,17 @@ LS_CASE(a_drag_that_returns_to_the_first_cell_still_fires)
     finger_at(10, 5, true); poll(NULL);
     s_pressed = false;
     LS_CHECK(poll(NULL));
+}
+
+LS_CASE(a_drag_claimed_by_the_picture_cannot_fire_on_return)
+{
+    settle();
+    finger_at(10, 5, true); poll(NULL);
+    finger_at(14, 5, true); poll(NULL);
+    ls_tui_touch_claim();
+    finger_at(10, 5, true); poll(NULL);
+    s_pressed = false;
+    LS_CHECK(!poll(NULL));
 }
 
 LS_CASE(a_finger_dragged_off_the_grid_and_lifted_fires_nothing)

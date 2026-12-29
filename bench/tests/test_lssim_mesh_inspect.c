@@ -51,6 +51,14 @@ static void run(const char *opts, const char *last)
 
 static bool said(const char *what) { return strstr(s_out, what) != NULL; }
 
+static void option_face(const char *label, const char *value)
+{
+    int lc = 0, lr = 0, vc = 0, vr = 0;
+    LS_CHECK_MSG(drawn_at(s_out, label, &lc, &lr) && drawn_at(s_out, value, &vc, &vr) &&
+                 abs(lc - vc) <= 1 && vr == lr + 1,
+                 "%s should display %s below it:\n%s", label, value, s_out);
+}
+
 
 static void reply_mode(bool on)
 {
@@ -105,9 +113,9 @@ LS_CASE(inspector_options_step_in_both_directions)
 {
     run("-x ~2,@right,@enter,+i,+o,@right,@left,@right -o bench/build/inspect-ui.bmp", NULL);
     LS_CHECK(said("INSPECT OPTIONS"));
-    LS_CHECK(said("35 SEC"));
-    LS_CHECK(said("MIN INTERVAL"));
-    LS_CHECK(said("OFF"));
+    option_face("TIMEOUT", "35 SEC");
+    option_face("MIN INTERVAL", "60 SEC");
+    option_face("AUTO REPEAT", "off");
 }
 LS_CASE(trace_and_telemetry_results_remain_visible)
 {
@@ -152,8 +160,8 @@ LS_CASE(landscape_inspector_header_and_buttons)
 LS_CASE(options_offer_login_password_and_answering)
 {
     run("-x ~2,@right,@enter,+i,+o -o bench/build/inspect-ui.bmp", NULL);
-    LS_CHECK(said("LOGIN PASSWORD"));
-    LS_CHECK(said("BLANK (GUEST)"));
+    option_face("LOGIN", "blank");
+    option_face("ANSWER THIS", "no");
 }
 
 LS_CASE(repeater_status_shows_uptime_from_the_response)
@@ -174,6 +182,6 @@ LS_CASE(typed_password_is_sent_with_the_login)
 LS_CASE(a_node_can_be_allowed_to_read_our_telemetry_from_inspect_options)
 {
     run("-x ~2,@right,@enter,+i,+o,@down,@down,@down,@down,@enter,~2 -o bench/build/inspect-ui.bmp", NULL);
-    LS_CHECK(said("ANSWER THIS NODE"));
+    option_face("ANSWER THIS", "yes");
     LS_CHECK(said("mesh-stub telem-allow A41F09D7C2B8E350 1"));
 }

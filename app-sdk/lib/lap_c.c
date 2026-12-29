@@ -557,6 +557,27 @@ C float N(tanhf)(float x)
     return fabsf(x) > 10 ? copysignf(1, x) : (float)((double)N(sinhf)(x) / (double)N(coshf)(x));
 }
 
+/* Subtract whole binary multiples, largest first. Dividing and truncating
+   the quotient would lose low bits for long intervals and small periods. */
+C double N(fmod)(double x, double y)
+{
+    if (!isfinite(x) || isnan(y) || y == 0) return NAN;
+    double r = fabs(x), unit = fabs(y);
+    if (r < unit) return x;
+    int shifts = 0;
+    while (unit <= DBL_MAX / 2 && unit * 2 <= r) {
+        unit *= 2;
+        ++shifts;
+    }
+    for (;;) {
+        if (r >= unit) r -= unit;
+        if (!shifts || r == 0) break;
+        unit *= .5;
+        --shifts;
+    }
+    return copysign(r, x);
+}
+
 C double N(trunc)(double x)
 {
     dbits_t b = {x};

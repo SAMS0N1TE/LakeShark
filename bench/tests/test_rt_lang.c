@@ -265,7 +265,8 @@ LS_CASE(the_weather_mesh_and_app_lines)
 {
     static const struct { int kind; const char *line, *err; } L[] = {
         { RT_WHEN, "weather alert", NULL }, { RT_WHEN, "weather alert with \"Tornado\"", NULL }, { RT_WHEN, "mesh heard \"Sam\"", NULL },
-        { RT_WHEN, "aircraft within 3mi below 1500ft", NULL }, { RT_IF, "pressure falls 1.5mb in 2h", NULL }, { RT_IF, "app is p25", NULL },
+        { RT_WHEN, "aircraft within 3mi below 1500ft", NULL }, { RT_WHEN, "aircraft within 3mi of lake", NULL },
+        { RT_WHEN, "aircraft within 3mi below 1500ft of lake", NULL }, { RT_IF, "pressure falls 1.5mb in 2h", NULL }, { RT_IF, "app is p25", NULL },
         { RT_WHEN, "app says timer/done", NULL }, { RT_DO, "app do timer/start", NULL },
         { RT_WHEN, "app says timer", "like timer/done" }, { RT_WHEN, "app says ../x", "only letters" }, { RT_WHEN, "app says a/b/c", "only letters" },
         { RT_WHEN, "aircraft within 3mi below 3mi", "a height above the sea" }, { RT_WHEN, "pressure falls 2in in 3h", "a pressure drop" },

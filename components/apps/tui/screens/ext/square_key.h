@@ -1,9 +1,10 @@
 #pragma once
 /* A thumb key on a square face: an outline, its name, and under that how the
-   thing it opens stands. No fill: the glass behind it is the page's. */
+   thing it opens stands. The value shares the name's centre. */
 #include <stdio.h>
 #include <string.h>
 #include "../../ls_tui_ui.h"
+#include "../../ls_key_face.h"
 #include "../../ls_deskui.h"
 #include "../../ls_slide.h"
 #include "../../ls_radio_select.h"
@@ -27,17 +28,7 @@ static inline const char *square_dist(char *out,size_t n,double metres)
 static inline void square_key(tui_surface *sf,tui_rect r,const char *name,const char *now,uint8_t hue,bool on)
 {
     if(r.w<4 || r.h<3)return;
-    const uint8_t ink=TUI_ATTR(hue|TUI_BRIGHT,TUI_BLACK);
-    tui_fill(sf,r,' ',LS_ATTR_DIM);
-    ls_rframe(sf,r,r,on?'=':'-',ink);
-    const bool two=now && now[0] && r.h>=4;
-    char line[48];
-    const int in=r.w-2<(int)sizeof(line)-1?r.w-2:(int)sizeof(line)-1,y=r.y+(r.h-(two?2:1))/2;
-    snprintf(line,sizeof(line),"%.*s",in,name);
-    tui_put_str(sf,r,r.x+(r.w-(int)strlen(line))/2,y,line,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
-    if(!two)return;
-    snprintf(line,sizeof(line),"%.*s",in,now);
-    tui_put_str(sf,r,r.x+(r.w-(int)strlen(line))/2,y+1,line,ink);
+    ls_key_face(sf,r,name,now,hue|TUI_BRIGHT,on,"page");
 }
 /* When something was, on the board's own clock: "7:33a" today, "Sep 24, 2:40p" before that. */
 __attribute__((unused,cold)) static const char *square_when(char *out,size_t n,time_t utc)
@@ -50,21 +41,20 @@ __attribute__((unused,cold)) static const char *square_when(char *out,size_t n,t
     else snprintf(out,n,"%.3s %d, %s",MON+at.tm_mon%12*3,at.tm_mday,c);
     return out;
 }
-/* A bar of them: `w` is each one's share of the width, key 0 cannot be pressed. */
+/* Older declarations carry a weight. All action columns now have equal pitch. */
 typedef struct { const char *name, *now; uint8_t hue, w; char key; bool on; } square_btn_t;
 typedef struct { tui_rect r[5]; char key[5]; int n; } square_bar_t;
-static inline void square_bar(tui_surface *sf,tui_rect r,const square_btn_t *b,int n,square_bar_t *bar)
+static inline void square_grid(tui_surface *sf,tui_rect r,const square_btn_t *b,int n,square_bar_t *bar)
 {
-    int all=0,x=r.x;
-    for(int i=0;i<n;i++)all+=b[i].w;
     bar->n=n;
-    for(int i=0;i<n;i++) {
-        const int w=i==n-1?r.x+r.w-x:(r.w-n+1)*b[i].w/all;
-        bar->r[i]=tui_rect_make(x,r.y,w,r.h);bar->key[i]=b[i].key;
-        square_key(sf,bar->r[i],b[i].name,b[i].now,b[i].hue,b[i].on);
-        x+=w+1;
+    for (int i=0;i<n;i++) {
+        bar->r[i]=ls_key_slot(r,n,i);
+        bar->key[i]=b[i].key;
+        uint8_t hue=b[i].hue ? b[i].hue|TUI_BRIGHT : TUI_WHITE;
+        ls_key_paint(sf,bar->r[i],b[i].name,b[i].now,hue,b[i].on,"page",ls_key_split(r.w,n,i));
     }
 }
+
 static inline char square_bar_hit(const square_bar_t *bar,int col,int row)
 {
     for(int i=0;i<bar->n;i++)if(tui_rect_contains(bar->r[i],col,row))return bar->key[i];

@@ -27,25 +27,24 @@ static square_bar_t s_sq_bar, s_sq_src[2];
 /* ---- the saved drives: three rows each, the road it took beside it ---- */
 #define SQ_SHAPE_W 10
 #define SQ_SHAPE_H 3
-typedef struct { char name[WD_REPLAY_NAME]; uint8_t bits[SQ_SHAPE_H][SQ_SHAPE_W]; } sq_shape_t;
-static EXT_RAM_BSS_ATTR sq_shape_t s_shape[WD_REPLAY_LIST];
-static int s_shape_job;                 /* 1 while the task below reads the card */
+static EXT_RAM_BSS_ATTR uint8_t s_shape[WD_REPLAY_LIST][SQ_SHAPE_H][SQ_SHAPE_W];
 static tui_rect s_sq_drv;
 static int s_drv_top;
 static ls_drag_scroll_t s_drv_drag;
 
 /* One road from its track file: up to 48 places read evenly along it. */
-static void sq_shape_read(sq_shape_t *o)
+static void sq_shape_read(int row, const char *stem)
 {
     static EXT_RAM_BSS_ATTR char buf[512];
     static EXT_RAM_BSS_ATTR double la[48], lo[48];
     char p[160];
-    FILE *f = wd_drive_path(p, sizeof(p), o->name, "gpx", false) ? fopen(p, "rb") : NULL;
+    if (replay_list_cancelled()) return;
+    FILE *f = wd_drive_path(p, sizeof(p), stem, "gpx", false) ? fopen(p, "rb") : NULL;
     if (!f) return;
     int n = 0;
     fseek(f, 0, SEEK_END);
     const long size = ftell(f);
-    for (int i = 0; i < 48; i++) {
+    for (int i = 0; i < 48 && !replay_list_cancelled(); i++) {
         if (fseek(f, size / 48 * i, SEEK_SET)) break;
         buf[fread(buf, 1, sizeof(buf) - 1, f)] = 0;
         const char *t = strstr(buf, "<trkpt lat=\""), *u = t ? strstr(t, "lon=\"") : NULL;
@@ -66,24 +65,15 @@ static void sq_shape_read(sq_shape_t *o)
         for (int j = 0; j <= m; j++) {
             const int px = m ? lx + (x - lx) * j / m : x, py = m ? ly + (y - ly) * j / m : y;
             if (px >= 0 && px < SQ_SHAPE_W * 2 && py >= 0 && py < SQ_SHAPE_H * 4)
-                o->bits[py / 4][px / 2] |= ls_braille_dot((unsigned)(3 - py % 4), px % 2);
+                s_shape[row][py / 4][px / 2] |= ls_braille_dot((unsigned)(3 - py % 4), px % 2);
         }
         lx = x; ly = y;
     }
 }
-static void sq_shape_job(void)
-{
-    for (int i = 0; i < WD_REPLAY_LIST; i++) if (s_shape[i].name[0]) sq_shape_read(&s_shape[i]);
-    __atomic_store_n(&s_shape_job, 0, __ATOMIC_RELEASE);
-}
-static void sq_shapes_start(void)
+static void sq_shapes_reset(void)
 {
     s_drv_top = 0;
-    if (__atomic_load_n(&s_shape_job, __ATOMIC_ACQUIRE)) return;      /* still reading the last list */
     memset(s_shape, 0, sizeof(s_shape));
-    for (int i = 0; i < s_nlogs; i++) memcpy(s_shape[i].name, s_logs[i], WD_REPLAY_NAME);
-    s_shape_job = 1;
-    if (!wd_feed_run(sq_shape_job)) sq_shape_job();
 }
 static void sq_drives(tui_surface *sf, tui_rect a)
 {
@@ -92,7 +82,7 @@ static void sq_drives(tui_surface *sf, tui_rect a)
     ls_rframe(sf, a, a, '-', INK(TUI_CYAN));
     square_edge(sf, a, a.y, false, "SAVED DRIVES", LIT(TUI_CYAN));
     s_sq_drv = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, fit * 3);
-    if (!s_nlogs) { put(sf, a, a.x + 3, a.y + 2, wd_feed_card() ? "none yet" : "NO CARD", a_dim()); return; }
+    if (!s_nlogs) { put(sf, a, a.x + 3, a.y + 2, replay_list_message(), a_strong()); return; }
     ls_drag_scroll(&s_drv_drag, s_sq_drv, 3, &s_drv_top, s_nlogs, fit);
     if (s_drv_top > s_nlogs - fit) s_drv_top = s_nlogs > fit ? s_nlogs - fit : 0;
     snprintf(t, sizeof(t), "%d-%d of %d", s_drv_top + 1, s_drv_top + fit < s_nlogs ? s_drv_top + fit : s_nlogs, s_nlogs);
@@ -100,11 +90,10 @@ static void sq_drives(tui_surface *sf, tui_rect a)
     for (int k = 0; k < fit && s_drv_top + k < s_nlogs; k++) {
         const wd_drive_info_t *d = &s_drive[s_drv_top + k];
         const int y = s_sq_drv.y + k * 3, x = a.x + 14;
-        const sq_shape_t *o = NULL;
-        for (int i = 0; i < WD_REPLAY_LIST && !o; i++) if (!strcmp(s_shape[i].name, s_logs[s_drv_top + k])) o = &s_shape[i];
-        for (int r = 0; o && r < SQ_SHAPE_H; r++)
+        const int i = s_drv_top + k;
+        for (int r = 0; i < s_list_shown && r < SQ_SHAPE_H; r++)
             for (int c = 0; c < SQ_SHAPE_W; c++)
-                if (o->bits[r][c]) ls_braille_put(sf, a, a.x + 2 + c, y + r, (int16_t)(0x2800 | o->bits[r][c]), LIT(TUI_YELLOW));
+                if (s_shape[i][r][c]) ls_braille_put(sf, a, a.x + 2 + c, y + r, (int16_t)(0x2800 | s_shape[i][r][c]), LIT(TUI_YELLOW));
         put(sf, a, x, y, square_when(t, sizeof(t), (time_t)d->start_utc), a_strong());
         if (d->secs >= 3600) snprintf(t, sizeof(t), "%u h %02u", (unsigned)(d->secs / 3600), (unsigned)(d->secs / 60 % 60));
         else if (d->secs) snprintf(t, sizeof(t), "%u min", (unsigned)((d->secs + 30) / 60));
@@ -349,7 +338,7 @@ static void sq_idle(tui_surface *sf, tui_rect a)
             b[i] = (square_btn_t){ wd_kind_short(k), !s_sq.has[k] ? "no radio" : on ? "on" : "off", on ? SQ_HUE[k] : TUI_BLACK, 1,
                                    s_sq.has[k] ? (char)('0' + k) : 0, on };
         }
-        square_bar(sf, tui_rect_make(a.x, r.y + r.h + row * 4, a.w, 4), b, 4, &s_sq_src[row]);
+        square_grid(sf, tui_rect_make(a.x, r.y + r.h + row * 4, a.w, 4), b, 4, &s_sq_src[row]);
     }
 }
 
@@ -451,7 +440,6 @@ static void sq_frame(tui_surface *sf, tui_rect a, uint32_t now, bool say_on)
     s_sq_src[0].n = s_sq_src[1].n = 0;
     s_sq_list.h = s_sq_new.h = s_sq_find.h = 0;
     if (s_page != PG_3D) wd3d_leave();
-    replay_summarize_step();
     if (s_sq_drives) { tui_fill(sf, all, ' ', a_text()); sq_drives(sf, all); return; }
     a.h -= 4;
     tui_fill(sf, all, ' ', a_text());
@@ -468,7 +456,7 @@ static void sq_frame(tui_surface *sf, tui_rect a, uint32_t now, bool say_on)
                 { "END", "replay", TUI_RED, 1, 's', false },
                 { "VIEW", ">", TUI_WHITE, 1, 'k', false },
             };
-            square_bar(sf, bar, b, 5, &s_sq_bar);
+            square_grid(sf, bar, b, 5, &s_sq_bar);
         } else if (!s_sq_more) {
             snprintf(sh, sizeof(sh), "%s", wd3d_label(WD3D_SHOW, lab, sizeof(lab)));
             const square_btn_t b[] = {
@@ -478,7 +466,7 @@ static void sq_frame(tui_surface *sf, tui_rect a, uint32_t now, bool say_on)
                 { "SHOW", sh, TUI_CYAN, 1, 'A' + WD3D_SHOW, false },
                 { "VIEW", ">", TUI_WHITE, 1, 'k', false },
             };
-            square_bar(sf, bar, b, 5, &s_sq_bar);
+            square_grid(sf, bar, b, 5, &s_sq_bar);
         } else {
             const square_btn_t b[] = {
                 { ri.on ? "ZOOM -" : "< TURN", NULL, ri.on ? TUI_BLUE : TUI_YELLOW, 1, (char)('A' + (ri.on ? WD3D_OUT : WD3D_LEFT)), false },
@@ -488,7 +476,7 @@ static void sq_frame(tui_surface *sf, tui_rect a, uint32_t now, bool say_on)
                   (char)('A' + (ri.on ? WD3D_FOLLOW : WD3D_FIT)), ri.on && wd3d_lit(WD3D_FOLLOW) },
                 { ri.on ? "PLAY" : "ZOOM", "<", TUI_WHITE, 1, 'k', false },
             };
-            square_bar(sf, bar, b, 5, &s_sq_bar);
+            square_grid(sf, bar, b, 5, &s_sq_bar);
         }
         if (ri.on) seek_bar(sf, &a, &ri);
         else s_rp_bar = tui_rect_make(0, -1, 0, 0);
@@ -502,7 +490,7 @@ static void sq_frame(tui_surface *sf, tui_rect a, uint32_t now, bool say_on)
             { "PLACE", s_place_on ? "list" : "of this", TUI_MAGENTA, 1, s_norder ? 'p' : 0, s_place_on },
             { "TARGETS", n, TUI_RED, 1, '4', false },
         };
-        square_bar(sf, bar, b, 4, &s_sq_bar);
+        square_grid(sf, bar, b, 4, &s_sq_bar);
     } else if (s_page == PG_LIVE) {
         snprintf(n, sizeof(n), "%u", sq_total());
         snprintf(n2, sizeof(n2), "%u", s_sq.targets);
@@ -514,7 +502,7 @@ static void sq_frame(tui_surface *sf, tui_rect a, uint32_t now, bool say_on)
                 { "LIST", n, TUI_CYAN, 3, '3', false },
                 { "TARGETS", n2, s_sq.targets ? TUI_RED : TUI_WHITE, 3, '4', false },
             };
-            square_bar(sf, bar, b, 4, &s_sq_bar);
+            square_grid(sf, bar, b, 4, &s_sq_bar);
         } else {
             sq_idle(sf, a);
             if (s_card.logs) snprintf(n2, sizeof(n2), "%d drive%s", s_card.logs, s_card.logs == 1 ? "" : "s");
@@ -526,7 +514,7 @@ static void sq_frame(tui_surface *sf, tui_rect a, uint32_t now, bool say_on)
                 { "LIST", st.ever ? n : "empty", st.ever ? TUI_CYAN : TUI_BLACK, 3, st.ever ? '3' : 0, false },
                 { "3D", st.ever ? "road" : "empty", st.ever ? TUI_YELLOW : TUI_BLACK, 3, st.ever ? '2' : 0, false },
             };
-            square_bar(sf, bar, b, 4, &s_sq_bar);
+            square_grid(sf, bar, b, 4, &s_sq_bar);
         }
     } else {
         a.h += 4;               /* TARGETS, RADIOS and ROUTES have keys of their own */

@@ -129,13 +129,14 @@ static inline unsigned step(unsigned s,unsigned u,unsigned *parity_bit)
 }
 /* Max-log-MAP over k bits and the three that end the trellis in state 0.
  * sys already holds the a priori part; ext gets what the parity adds. */
-static void constituent(lte_turbo_t *t,int k,const float *own)
+static bool constituent(lte_turbo_t *t,int k,const float *own,bool (*stop)(void *),void *arg)
 {
     uint8_t to[8][2],z[8][2];
     for(unsigned s=0;s<8;s++)for(unsigned u=0;u<2;u++){unsigned p;to[s][u]=(uint8_t)step(s,u,&p);z[s][u]=(uint8_t)p;}
     float beta[8],back[8];
     for(int s=0;s<8;s++)t->alpha[0][s]=s?-1e9f:0;
     for(int n=0;n<k;n++) {
+        if(!(n%256) && stop && stop(arg))return false;
         float *a=t->alpha[n],*b=t->alpha[n+1];
         for(int s=0;s<8;s++)b[s]=-1e9f;
         for(int s=0;s<8;s++)for(int u=0;u<2;u++) {
@@ -154,6 +155,7 @@ static void constituent(lte_turbo_t *t,int k,const float *own)
         memcpy(beta,back,sizeof(beta));
     }
     for(int n=k-1;n>=0;n--) {
+        if(!(n%256) && stop && stop(arg))return false;
         float zero=-1e9f,one=-1e9f;
         for(int s=0;s<8;s++) {
             float p0=(z[s][0]?-.5f:.5f)*t->par[n]+beta[to[s][0]],p1=(z[s][1]?-.5f:.5f)*t->par[n]+beta[to[s][1]];
@@ -167,8 +169,9 @@ static void constituent(lte_turbo_t *t,int k,const float *own)
         t->ext[n]=.75f*(zero-one);              /* max-log overstates it */
         t->bits[n]=t->ext[n]/.75f+own[n]<0;
     }
+    return true;
 }
-bool lte_turbo_decode(lte_turbo_t *t,int k,int iterations)
+bool lte_turbo_decode_cancel(lte_turbo_t *t,int k,int iterations,bool (*stop)(void *),void *arg)
 {
     const uint16_t *q=block(k);
     if(!q)return false;
@@ -178,7 +181,7 @@ bool lte_turbo_decode(lte_turbo_t *t,int k,int iterations)
         for(int n=0;n<k;n++){t->sys[n]=t->d[0][n]+t->pri[n];t->par[n]=t->d[1][n];}
         t->sys[k]=t->d[0][k];t->par[k]=t->d[1][k];t->sys[k+1]=t->d[2][k];
         t->par[k+1]=t->d[0][k+1];t->sys[k+2]=t->d[1][k+1];t->par[k+2]=t->d[2][k+1];
-        constituent(t,k,t->sys);
+        if(!constituent(t,k,t->sys,stop,arg))return false;
         if(lte_crc(t->bits,k,LTE_CRC24A,24)==0)return true;
         /* Second encoder: interleaved. pri holds the first one's extrinsic. */
         memcpy(t->pri,t->ext,(size_t)k*sizeof(float));
@@ -189,7 +192,7 @@ bool lte_turbo_decode(lte_turbo_t *t,int k,int iterations)
         }
         t->sys[k]=t->d[0][k+2];t->par[k]=t->d[1][k+2];t->sys[k+1]=t->d[2][k+2];
         t->par[k+1]=t->d[0][k+3];t->sys[k+2]=t->d[1][k+3];t->par[k+2]=t->d[2][k+3];
-        constituent(t,k,t->sys);
+        if(!constituent(t,k,t->sys,stop,arg))return false;
         /* Back to natural order; par is free to hold the decisions. */
         memset(t->par,0,(size_t)k*sizeof(float));
         p=0;delta=(uint32_t)(q[1]+q[2])%(uint32_t)k;
@@ -201,4 +204,8 @@ bool lte_turbo_decode(lte_turbo_t *t,int k,int iterations)
         if(lte_crc(t->bits,k,LTE_CRC24A,24)==0)return true;
     }
     return false;
+}
+bool lte_turbo_decode(lte_turbo_t *t,int k,int iterations)
+{
+    return lte_turbo_decode_cancel(t,k,iterations,NULL,NULL);
 }

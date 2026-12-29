@@ -54,6 +54,8 @@ typedef struct {
     /* For apps: lap_map_things and lap_map_track, arguments already checked. */
     int  (*things)(void *out, int max, unsigned kinds);
     int  (*track)(int kind, uint64_t id, void *out, int max);
+    bool (*crossing)(char *out,size_t cap);
+    unsigned (*photo)(unsigned,int,double,double,double,int,int,const uint16_t *,uint16_t *,uint16_t,unsigned);
 } ls_mapkit;
 const ls_mapkit *ls_mapkit_bind(void);
 extern const ls_mapkit *ls_mapkit_now;

@@ -78,3 +78,44 @@ static void draw(void)
 
 `LSSIM_MAPKIT=60` makes up an hour of what was heard, for `lap_map_things` and
 for MAP's own REPLAY, which then says SIM.
+
+## Card imagery and input
+
+For a pixel map, pass one of `LAP_MAP_STREET`, `LAP_MAP_SATELLITE` or
+`LAP_MAP_TOPO` to `lap_map_draw`. Combine it with `LAP_MAP_NAMES` for labels.
+These are values in one field. A missing tile leaves the vectors visible.
+An older firmware may reject the flags with `LAP_RX_EINVAL`, so retry with
+only the names flag. See [card formats](../../docs/MAP_TILES.md).
+
+Include `lap_map_pinch.h` to use the same two-contact calculation as MAP.
+For two contacts from `lap_input_device_state`, call
+`lap_map_pinch(x1, y1, x2, y2, start_span, start_zoom, min_zoom, max_zoom, &p)`.
+On the first valid sample pass zero for the starting span, then keep
+`p.span` and the starting zoom for the rest of the gesture. The result has
+client pixel coordinates `p.x` and `p.y` for the midpoint, the integer
+`p.zoom` to request and a scale relative to that zoom for a preview.
+Reset after both contacts lift.
+
+## Watching a polygon
+
+The header `lap_fence.h` needs no firmware import. Keep one state byte
+per polygon and subject, keyed by the kind and ID in `lap_map_things`.
+Use fresh reported fixes and reset the state if a track or area changes.
+
+```c
+#include "lap_fence.h"
+
+static const double lat[] = { 12.00, 12.00, 12.01 };
+static const double lon[] = { 43.00, 43.01, 43.00 };
+static uint8_t state;
+
+int check_my_fix(double y, double x)
+{
+    if (!lap_fence_valid(lat, lon, 3)) return 0;
+    return lap_fence_update(lat, lon, 3, y, x, &state);
+}
+```
+
+The first fix establishes membership. A subsequent entry returns 1 and an
+exit returns -1. The boundary counts as inside. Use a simple polygon
+spanning less than 180 degrees of longitude, with 3 to 64 points.

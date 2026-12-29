@@ -2,14 +2,58 @@
 import os
 import json
 import pathlib
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CELL = ROOT / 'components/lakeshark/apps/cell'
 UI = ROOT / 'components/apps/tui/screens/ext/scr_cell.c'
+
+
+def picker_pages(render, name, env, key='b', *, opening=None, paths=None):
+    """Follow actual hit boxes, including a short final page."""
+    opening = opening or ('+'+key,)
+    seen = {}
+    expected = {}
+
+    def visit(steps, first=0):
+        script = ',~8,'.join([*opening, *steps]) + ',~8'
+        page = render(name + '-' + str(len(seen)) + '-' + str(len(steps)),
+                      dict(env, LSSIM_LAYOUT='1'), ('-x', script))
+        frame = page.rsplit('layout-frame ', 1)[-1]
+        ox, oy, cw, ch = map(int, frame.splitlines()[0].split(','))
+        entries = re.findall(r'(?m)^layout-entry (\d+)\t[^\t]*\t(.*)$', frame)
+        expected.update(entries)
+        _, total, visible, pages, depth, _, position, start = re.search(r'layout-menu (.*)', frame)[1].split()
+        total, visible, pages, depth, position, start = map(int, (total, visible, pages, depth, position, start))
+        assert pages <= 3 and depth <= 3, frame
+        assert start == first and 0 < visible <= total - start, frame
+        boxes = [json.loads(line[11:])['box'] for line in frame.splitlines()
+                 if line.startswith('layout-key {"kind":"sheet"')]
+        hits = re.findall(r'layout-hit (\d+)\nlayout-route (\w+)', frame)
+        assert len(hits) == len(boxes) == visible, frame
+        for (index, route), (x, y, w, h) in zip(hits, boxes):
+            tap = f'{(x+w//2-ox)//cw}:{(y+h//2-oy)//ch}'
+            if route == 'group':
+                visit([*steps, tap])
+            else:
+                assert index not in seen, (index, frame)
+                seen[index] = expected[index]
+                if paths is not None:
+                    paths[expected[index].split('\t', 1)[0]] = [*opening, *steps, tap]
+        if position + 1 < pages:
+            assert len(steps)<5, steps
+            visit([*steps, '@pgdn'], start + visible)
+        else:
+            assert start + visible == total, frame
+
+    visit([])
+    assert seen==expected and seen, (name, expected.keys()-seen.keys())
+    return '\n'.join(seen.values())
 
 
 def function(source, signature):
@@ -86,7 +130,7 @@ class CellReviewTest(unittest.TestCase):
             return
         if cls._preview_failed:         # once is enough: eight more tries took six minutes
             raise AssertionError(cls._preview_failed)
-        result = subprocess.run([shutil.which('python'), str(ROOT/'bench/tests/cell_preview.py')],
+        result = subprocess.run([sys.executable, str(ROOT/'bench/tests/cell_preview.py')],
                                 text=True, capture_output=True)
         if result.returncode:
             cls._preview_failed = 'cell_preview.py failed before'
@@ -94,13 +138,13 @@ class CellReviewTest(unittest.TestCase):
                 result.returncode, (result.stdout + result.stderr)[-4000:]))
         cls._preview_built = True
 
-    def render(self, name, env_extra=(), args=()):
+    def render(self, name, env_extra=(), args=(), daylight=True):
         """One picture and its text, with only the CELL_ switches given."""
         self.preview()
-        out = ROOT/'bench/out/cell'
+        out = ROOT/os.environ.get('LS_CELL_OUT', 'bench/out/cell')
         env = {k: v for k, v in os.environ.items() if not k.startswith('CELL_')}
         env.update(env_extra)
-        result = subprocess.run([str(out/'lssim-cell.exe'), 'cell', '-D', '-F', '2', '-f', '3', '-d',
+        result = subprocess.run([str(out/'lssim-cell.exe'), 'cell', *(['-D'] if daylight else []), '-F', '2', '-f', '3', '-d',
             '-o', str(out/(name+'.bmp')), *args], env=env, text=True, capture_output=True, check=True)
         (out/(name+'.txt')).write_text(result.stdout)
         return result.stdout
@@ -125,6 +169,14 @@ class CellReviewTest(unittest.TestCase):
         y = next(l for l in rows if 'NAMED' in l and 'CHECK' in l)
         self.assertNotIn('US Cellular', self.render('list-tab-tap', high, ('-x', '45:%d' % int(y[:4]))))
 
+    def test_landscape_chart_survives_drag(self):
+        high = {'CELL_HIGH': '1', 'CELL_BOOK': 'why'}
+        for name, turn in [('wide', ('-l',)), ('tft', ('--tft', '-l'))]:
+            text = self.render('chart-' + name, high, (*turn, '--no-tabs', '-x', '+s,S16:19>16:9'))
+            self.assertIn('FOUND SO FAR', text, name)
+            self.assertRegex(text, r'B71 +B12 +B13 +B14 +B5 +B2\b', name)
+            self.assertIn('ALL 14', text, name)
+
     def test_cells_stand_by_tower_and_on_the_air(self):
         """With no search running the head shows what was found; the list has one block a tower."""
         sites = {'CELL_LR': '1', 'CELL_BOOK': 'sites'}
@@ -140,10 +192,111 @@ class CellReviewTest(unittest.TestCase):
         self.assertLess(text.index('HEARD EARLIER'), text.index(' 322 '))
         self.assertNotIn('xxx', text)
         # A tap on a mast picks it; with a page open it turns to that cell's.
-        picked = self.render('sites-tap', {**sites, 'CELL_STATE': 'done'}, ('-x', '15:16'))
+        picked = self.render('sites-tap', {**sites, 'CELL_STATE': 'done'}, ('-x', '10:16'))
         self.assertIn('B12 740.0 MHz', picked)
         half = self.render('sites-half', {'CELL_LR': '1', 'CELL_BOOK': 'rtl', 'CELL_STATE': 'half'})
-        self.assertIn('not yet', half)
+        self.assertRegex(half, r'\bnot yet\b')
+
+    def test_empty_bands_share_a_strip(self):
+        """Width goes to bands with cells. The others are names at the right, by state, and one grows once a cell is heard."""
+        us = {'CELL_LR': '1', 'CELL_BOOK': 'sites', 'CELL_REGION': '1'}
+        def pieces(text):
+            """The labels under the ground, and the row of MHz below them."""
+            rows = text.splitlines()
+            y = next(i for i, l in enumerate(rows) if re.search(r'\b617\b', l))
+            return rows[y-1], rows[y]
+        for name, turn in [('p', ()), ('l', ('-l',)), ('sq', ('--corep4x',))]:
+            done = self.render('strip-done-'+name, {**us, 'CELL_STATE': 'done'}, turn)
+            words, mhz = pieces(done)
+            self.assertEqual(words.count('empty'), 1, name)
+            self.assertNotRegex(done, r'not yet|\bwait\b', name)
+            for band in ('B12', 'B13', 'B14'):              # a tower each, not one piece for the three
+                self.assertIn(band, words, name)
+            for low in ('2110', '2350', '2496'):
+                self.assertNotIn(low, mhz, name)
+            for band in ('B66', 'B30', 'B41'):
+                self.assertRegex(done, r'\b'+band+r'\b', name)
+                self.assertNotIn(band, words, name)
+            half = self.render('strip-half-'+name, {**us, 'CELL_STATE': 'half'}, turn)
+            self.assertRegex(pieces(half)[0], r'(not yet|wait)', name)
+            one = self.render('strip-one-'+name, {**us, 'CELL_STATE': 'done', 'CELL_MORE': '1'}, turn)
+            self.assertRegex(pieces(one)[0], r'B4\b', name)  # heard: it has a place of its own, named as the list names it
+            self.assertIn('2110', pieces(one)[1], name)
+            self.assertIn('empty', pieces(one)[0], name)
+            every = self.render('strip-every-'+name, {**us, 'CELL_STATE': 'done', 'CELL_MORE': '6'}, turn)
+            self.assertNotIn('empty', every, name)
+            for low in ('2110', '2350', '2496'):
+                self.assertIn(low, pieces(every)[1], name)
+
+    def test_automatic_names_and_marked_level_alignment(self):
+        fixture = {'CELL_BOOK': 'followup'}
+        for shape, flags in [('portrait', ()), ('wide', ('-l',)), ('square', ('--corep4x',))]:
+            for receiver in ('rtl', 'c6'):
+                reading = self.render(f'names-{receiver}-{shape}', {**fixture, 'CELL_NAMES': receiver}, flags, daylight=False)
+                self.assertIn('READING NAME 2 of 5', reading)
+                self.assertIn('STOP', reading)
+                self.assertNotRegex(reading, r'[Nn]ames: HIGH RATE')
+                self.assertNotIn('TOO WEAK FOR A NAME', reading)
+                self.assertRegex(reading, r'(?s)\b47\s+B4\s+2123\.7\b.*HEARD EARLIER\s+1'
+                                          r'.*901-98.*\b73\s+B4\s+2135\.8\b')
+            done = self.render(f'names-weak-{shape}', {**fixture, 'CELL_NAMES': 'weak'}, flags, daylight=False)
+            self.assertIn('TOO WEAK FOR A NAME (-1.6 dB)', done)
+            self.assertIn('NAMED 2', done)
+            rows = done.splitlines()
+            marked = next(i for i, row in enumerate(rows) if re.search(r'\b47\s+B\d+\s+2123\.7\b', row))
+            col = rows[marked].index('2123.7')
+            level = re.search(r'\[[^\]]*\]\s+-69\b', rows[marked + 1])
+            self.assertIsNotNone(level)
+            self.assertLess(level.start(), col)
+            self.assertGreater(level.end(), col + len('2123.7'))
+        stopped = self.render('names-rtl-stop', {**fixture, 'CELL_NAMES': 'rtl'}, ('-k', 's'), daylight=False)
+        self.assertNotIn('READING NAME', stopped)
+        self.assertIn('SEARCH', stopped)
+        self.assertIn('NAMED 2', stopped)
+        self.assertIn('HEARD EARLIER', stopped)
+
+    def test_rtl_name_targets_are_ranked_and_gated_on_measured_margin(self):
+        source = (CELL/'cell_rtl_names.inc').read_text()
+        declarations = source[source.index('#define RTL_NAME_MAX'):source.index('static void rtl_names_offer')]
+        run(r'''
+#include <assert.h>
+#include <math.h>
+#include <string.h>
+#include "cell_look.h"
+#include "cell_monitor.h"
+static int applied_ppm;
+static unsigned weak, shortfall;
+static void scan_progress(unsigned phase,unsigned tune,unsigned tunes,uint32_t hz){
+    assert(phase==CELL_PH_NAME_WEAK && !tunes && !hz);
+    weak++;shortfall=tune;
+}
+''' + declarations + function(source, 'static void rtl_names_offer(') + r'''
+int main(void){
+    cell_look_t look={.count=1};
+    cell_seen_t *row=&look.cell[0];
+    row->mib.n_rb=25;row->sinr_db=1;row->level_dbfs=-49;
+    rtl_collect=true;
+    rtl_names_offer(2123700000u,&look);
+    assert(!rtl_target_count);
+    row->mib_sure=true;row->sinr_db=-3.6f;
+    rtl_names_offer(2123700000u,&look);
+    assert(!rtl_target_count && weak==1 && shortfall==16);
+    row->sinr_db=1;
+    for(int i=1;i<=7;i++){
+        row->pci=i;row->level_dbfs=-60+i;
+        rtl_names_offer(2123700000u,&look);
+    }
+    assert(rtl_target_count==5 && rtl_targets[0].pci==7 && rtl_targets[4].pci==3);
+    row->pci=4;row->level_dbfs=-40;
+    rtl_names_offer(2123700000u,&look);
+    assert(rtl_target_count==5 && rtl_targets[0].pci==4 && rtl_targets[1].pci==7);
+    assert(rtl_targets[4].pci==3);
+    row->tdd=true;row->pci=30;row->sinr_db=NAN;
+    rtl_names_offer(2123700000u,&look);
+    assert(weak==1 && rtl_target_count==5 && isnan(rtl_targets[1].sinr));
+    return 0;
+}
+''')
 
     def test_since_the_last_visit(self):
         """What is new, gone, louder and weaker here, visit by visit, with the tower where the bearings cross."""
@@ -184,12 +337,14 @@ class CellReviewTest(unittest.TestCase):
         self.assertIn('VISITS HERE', sheet('sq-swipe', ',S40:14>8:14'))
 
     def test_what_each_radio_reads(self):
-        """The sheet says what names need, in a rate, and marks the receiver in use."""
+        """The radio sheet lists each receiver's naming capabilities and counts decoded names."""
         lr = {'CELL_LR': '1', 'CELL_BOOK': 'sites', 'CELL_STATE': 'done'}
         for name, turn in [('reads-p', ()), ('reads-l', ('-l',)), ('reads-sq', ('--corep4x',))]:
             text = self.render(name, lr, (*turn, '-k', 'i'))
             self.assertIn('WHAT EACH RADIO READS', text, name)
-            self.assertRegex(text, r'CARRIER +no +no +(yes, )?at 8 MS/s', name)
+            self.assertRegex(text, r'LR2021 +RTL-SDR +HACKRF', name)
+            self.assertRegex(text, r'CARRIER +no +if strong +(yes, )?at 8 MS/s', name)
+            self.assertRegex(text, r'AREA, CELL +no +if strong +(yes, )?at 8 MS/s', name)
             self.assertRegex(text, r'9 of 21 (cells )?named by their own message', name)
 
     def test_page_of_one_cell(self):
@@ -204,26 +359,39 @@ class CellReviewTest(unittest.TestCase):
         self.assertIn('WORTH A LOOK', why)
         self.assertIn('These are measurements', why)
         self.assertIn('CHECK 1', self.render('page-checked', high, ('-x', '@enter,+k,+q')))
-        self.assertIn('Verizon? it has this channel in the US', self.render('page-rtl', {'CELL_BOOK': 'rtl'}, ('-x', '@enter')))
+        rtl = {'CELL_BOOK': 'rtl', 'CELL_REGION': '1'}
+        unnamed = self.render('page-rtl', rtl, ('-x', '@enter'))
+        self.assertRegex(unnamed, r'NETWORK\s+SIB1 not read')
+        guess = self.render('page-rtl-guess', rtl, ('-x', '@down,@down,@down,@enter'))
+        self.assertIn('PCI 266', guess)
+        self.assertRegex(guess, r'NETWORK\s+AT&T likely by frequency')
+        self.assertNotRegex(guess, r'\|\s+(AREA|CELL)\s+\d')
 
-    def test_rtl_search_says_what_it_cannot_read(self):
-        """The small receiver names no operator, and the screen says so before and during a search."""
+    def test_rtl_search_shows_discovery_before_automatic_names(self):
+        """RTL discovery shows confirmed cells before a separate automatic name pass."""
         for name, env, args in [('rtl-empty', {}, ()), ('rtl-run', {'CELL_BOOK': 'rtl', 'CELL_LTE_SCAN': 'run'}, ()),
                                 ('rtl-run-l', {'CELL_BOOK': 'rtl', 'CELL_LTE_SCAN': 'run'}, ('-l',))]:
-            self.assertRegex(self.render(name, env, args), '[Nn]ames: HIGH RATE', name)   # shorter while it searches
+            text = self.render(name, env, args)
+            self.assertIn('RTL-SDR', text, name)
+            self.assertNotRegex(text, r'[Nn]ames: HIGH RATE', name)
+            if env:
+                self.assertIn('Finding cells', text, name)
+                self.assertIn('STOP', text, name)
         # An empty book: the bands a search walks, in every shape, no block of colour.
         for name, turn in [('none-p', ()), ('none-l', ('-l',)), ('none-sq', ('--corep4x',))]:
             text = self.render(name, {}, turn)
             self.assertIn('Bands SEARCH will listen to', text, name)
-            for band in ('B71', 'B12', 'B13', 'B5', 'B8'):
+            for band in ('B71', 'B12', 'B13', 'B26', 'B8'):
                 self.assertRegex(text, band + r' +\d+-\d+ .*', name)
+            # What lies whole inside a wider band is searched with it, and named there.
+            self.assertRegex(text, r'B26 +859-894 .*\bB5\b' if name != 'none-sq' else r'B26 +859-894 +wait +\+B5\b', name)
             self.assertRegex(text, r'B28 +758-783 +wait\b' if name == 'none-sq' else 'not searched yet', name)
         half = self.render('none-half', {'CELL_STATE': 'half'})
         self.assertIn('No cells heard', half)
         self.assertEqual(half.count('no cell heard'), 4)
         self.assertIn('not searched yet', half)
         # Under NAMED the book's own cells are counted by band, with the best level and its age.
-        named = self.render('none-named', {'CELL_BOOK': 'rtl', 'CELL_STATE': 'done'}, ('-k', '2'))
+        named = self.render('none-named', {'CELL_BOOK': 'rtl', 'CELL_STATE': 'done', 'CELL_REGION': '1'}, ('-k', '2'))
         self.assertIn('No names read yet', named)
         self.assertRegex(named, r'B13 +\d+-\d+ +2 cells, best -91 dBm, ')
         self.assertIn('searched', named)
@@ -234,7 +402,7 @@ class CellReviewTest(unittest.TestCase):
         moved = self.render('rtl-run-later', {'CELL_BOOK': 'rtl', 'CELL_LTE_SCAN': 'run'}, ('-A', '160', '-f', '9'))
         self.assertEqual(run.splitlines()[:-1], moved.splitlines()[:-1])
         # Overload names where the gain is.
-        self.assertIn('LIST ORDER', self.render('rtl-options', {'CELL_BOOK': 'rtl'}, ('-k', 'o')))
+        self.assertIn('LIST ORDER', picker_pages(self.render, 'rtl-options', {'CELL_BOOK': 'rtl'}, 'o'))
 
     def test_search_on_the_lr2021(self):
         """The same screen on the board's own radio: its name, levels in dBm, the bands it adds."""
@@ -248,70 +416,81 @@ class CellReviewTest(unittest.TestCase):
         self.assertIn('POWER dBm', survey)
         self.assertIn('LR2021 +9.6 ppm', survey)
         self.assertNotIn('dBFS', survey)
-        where = self.render('lr-where', {'CELL_LR': '1'}, ('-k', 'b'))
-        for text in ('All bands', '600 DL / B71', '1900 DL / B2', 'AWS DL / B4'):
+        where = picker_pages(self.render, 'lr-where', {'CELL_LR': '1'})
+        for text in ('All bands', '600 DL / B71', '1900 DL / B25', 'AWS DL / B66', 'MHz CH 38650-39649'):
             self.assertIn(text, where)
-        options = self.render('lr-options', lr, ('-k', 'o'))
+        options = picker_pages(self.render, 'lr-options', lr, 'o')
         self.assertEqual(options.count('RTL-SDR only'), 2)
 
     def test_where_to_search(self):
         """All bands, one band, and on HIGH RATE the presets and one channel."""
-        rtl = self.render('where-rtl', {}, ('-k', 'b'))
+        paths = {}
+        rtl = picker_pages(self.render, 'where-rtl', {}, paths=paths)
         for text in ('All bands', '600 DL / B71', 'EARFCN 68586-68935', '700 DL / B14', '850 DL / B26', '700 DL / B17', 'EARFCN 2400-2649'):
             self.assertIn(text, rtl)
         self.assertNotIn('B66', rtl)               # HackRF-only bands are not offered to the RTL search
-        self.assertIn('EARFCN 2400-2649', self.render('where-high', {'CELL_HIGH': '1'}, ('-k', 'b')))
-        band = self.render('where-b8', {}, ('-x', '+b,@down,@down,@enter'))
-        self.assertIn('B8', band)
-        options = self.render('high-options', {'CELL_HIGH': '1'}, ('-k', 'o'))
+        self.assertIn('EARFCN 8690-9039', picker_pages(self.render, 'where-high', {'CELL_HIGH': '1'}))
+        band = self.render('where-b8', {}, ('-x', ',~8,'.join(paths['900 DL / B8'])))
+        self.assertRegex(band, r'\| +cells +\|+ +900 +\|+ +power +\|')
+        options = picker_pages(self.render, 'high-options', {'CELL_HIGH': '1'}, 'o')
         self.assertIn('SEARCH WHERE', options)
         self.assertNotIn('LORA REPORTS', options)
 
+    def test_a_region_gives_its_own_bands(self):
+        """REGION decides which bands are offered; the report leaves the place out until told otherwise."""
+        for number, there, away in [('1', ('B71', 'B13'), ('B20', 'B28')), ('4', ('B20', 'B8'), ('B71', 'B13')),
+                                    ('3', ('B28', 'B5'), ('B71', 'B20'))]:
+            text = picker_pages(self.render, 'region-'+number, {'CELL_REGION': number})
+            for band in there:
+                self.assertRegex(text, r'\b'+band+r'\b', number)
+            for band in away:
+                self.assertNotRegex(text, r'\b'+band+r'\b', number)
+        for name, env in [('region-options', {}), ('region-options-high', {'CELL_HIGH': '1'})]:
+            options = self.render(name, {'CELL_REGION': '4', **env}, ('-k', 'o'))
+            for part in ('REGION', 'europe'):
+                self.assertIn(part, options, name)
+            rest = picker_pages(self.render, name+'-pages', {'CELL_REGION': '4', **env}, 'o')
+            for part in ('SURVEY REPORT', 'PLACE IN REPORT', 'LEFT OUT'):
+                self.assertIn(part, rest, name)
+
     def test_survey_chart_floor_b28_overload_and_gain(self):
         """A survey pass draws against its floor; B28, the clip warning and the gain show."""
-        self.preview()
-        out = ROOT/'bench/out/cell'
-        exe = out/'lssim-cell.exe'
         def render(name, env_extra, args=()):
-            env = os.environ.copy()
-            for k in ('CELL_HIGH', 'CELL_LTE_HISTORY', 'CELL_LTE_SCAN', 'CELL_SURVEY', 'CELL_COMPARED',
-                      'CELL_OVERLOAD', 'CELL_GAIN_TENTHS'):
-                env.pop(k, None)
-            env.update(env_extra)
-            result = subprocess.run([str(exe), 'cell', '-F', '2', '-f', '3', '-d',
-                '-o', str(out/(name+'.bmp')), *args], env=env, text=True, capture_output=True, check=True)
-            (out/(name+'.txt')).write_text(result.stdout)
-            return result.stdout
-        pick = lambda index: ('-x', ','.join(['+v', '+b'] + ['@down']*index + ['@enter']))
-        bands = render('survey-bands', {}, args=('-k', 'b'))
+            return self.render(name, env_extra, args, daylight=False)
+
+        paths = {}
+        # The picker opens on the tuned band, so start on its first page.
+        bands = picker_pages(render, 'survey-bands', {}, opening=('+v', '+b', '@pgup'), paths=paths)
+        def pick(label):
+            return '-x', ',~8,'.join(paths[label])
         for text in ['800 DL / B20 EU', '700 DL / B28 lo', 'EARFCN 9210-9459', '700 DL / B28 hi',
                      '778-803 MHz EARFCN 9410-9659']:
             self.assertIn(text, bands)
-        # B28 hi, Claro's 15 MHz carrier on the receiver's floor.
-        hi = render('survey-b28hi', {'CELL_SURVEY': '10'}, args=pick(10))
+        # A synthetic 15 MHz carrier on the receiver's floor.
+        hi = render('survey-b28hi', {'CELL_SURVEY': '10'}, args=pick('700 DL / B28 hi'))
         self.assertIn('700 DL / B28 hi', hi)
         self.assertIn('= carrier', hi)
         self.assertRegex(hi, r'floor -6\d dBFS')
         self.assertNotIn('-110..-30', hi)
         self.assertIn('EARFCN 9576', hi)             # 794.6 MHz by the window, not B20's 6186
         self.assertNotIn('overloaded', hi)
-        compared = render('survey-b28hi-compared', {'CELL_SURVEY': '10', 'CELL_COMPARED': '1'}, args=pick(10))
+        compared = render('survey-b28hi-compared', {'CELL_SURVEY': '10', 'CELL_COMPARED': '1'}, args=pick('700 DL / B28 hi'))
         self.assertIn('- baseline', compared)
-        clipped = render('survey-overload', {'CELL_SURVEY': '10', 'CELL_OVERLOAD': '1'}, args=pick(10))
+        clipped = render('survey-overload', {'CELL_SURVEY': '10', 'CELL_OVERLOAD': '1'}, args=pick('700 DL / B28 hi'))
         self.assertIn('RTL overloaded at 786 MHz: O, lower RTL GAIN', clipped)   # where the gain is
-        gain = render('survey-gain', {'CELL_SURVEY': '9', 'CELL_COMPARED': '1', 'CELL_GAIN_TENTHS': '197'}, args=pick(9))
+        gain = render('survey-gain', {'CELL_SURVEY': '9', 'CELL_COMPARED': '1', 'CELL_GAIN_TENTHS': '197'}, args=pick('700 DL / B28 lo'))
         self.assertIn('| 19.7 dB', gain)
-        self.assertNotIn('29.7 dB', render('survey-b28lo', {'CELL_SURVEY': '9'}, args=pick(9)))
-        options = render('survey-options', {}, args=('-k', 'o'))
+        self.assertNotIn('29.7 dB', render('survey-b28lo', {'CELL_SURVEY': '9'}, args=pick('700 DL / B28 lo')))
+        options = picker_pages(render, 'survey-options', {}, 'o')
         self.assertIn('RTL GAIN', options)
         self.assertIn('29.7 dB', options)
-        lower = render('survey-options-gain', {'CELL_GAIN_TENTHS': '144'}, args=('-k', 'o'))
+        lower = picker_pages(render, 'survey-options-gain', {'CELL_GAIN_TENTHS': '144'}, 'o')
         self.assertIn('LEARN at this', lower)
 
     def test_busy_receiver_offers_radios(self):
         """A pass that failed on a busy RTL says where to free it: RADIOS, by tap or x."""
         self.preview()
-        out = ROOT/'bench/out/cell'
+        out = ROOT/os.environ.get('LS_CELL_OUT', 'bench/out/cell')
         exe = out/'lssim-cell.exe'
         def render(name, message, args=()):
             env = {k: v for k, v in os.environ.items() if not k.startswith('CELL_')}
@@ -326,7 +505,9 @@ class CellReviewTest(unittest.TestCase):
         self.assertIn('RADIOS', render('busy-tap', busy, ('-x', '%d:%d,~2' % (col, row)))[2])
         self.assertIn('RADIOS', render('busy-x', busy, ('-k', 'x'))[2])
         self.assertTrue(any('tap here or X' in l for l in render('busy-l', 'LTE receiver: busy', ('-l',))))
-        self.assertTrue(any('RADIOS: who has the RTL' in l for l in render('busy-survey', busy, ('-k', 'v'))))
+        survey = render('busy-survey', busy, ('-k', 'v'))
+        self.assertTrue(any('RADIOS' in name and 'who has the RTL' in value
+                            for name, value in zip(survey, survey[1:])))
         self.assertFalse(any('tap here' in l for l in render('idle', None)))
         self.assertIn('CELL WATCH', render('idle-x', None, ('-k', 'x'))[2])
 
@@ -359,14 +540,14 @@ uint32_t esp_rom_crc32_le(uint32_t crc,const uint8_t *p,uint32_t n);
     def test_high_rate_actions_and_values(self):
         source = UI.read_text()
         funcs = '\n'.join(function(source, s) for s in [
-            'static bool value_busy(', 'static bool value_changed(', 'static bool value_frequency(',
-            'static ls_act_status_t start(', 'static ls_act_status_t stop('])
+            'bool ls_cell_value_busy(', 'bool ls_cell_value_changed(', 'bool ls_cell_value_frequency(',
+            'ls_act_status_t ls_cell_action_start(', 'ls_act_status_t ls_cell_action_stop('])
         run(PREFIX + r'''
 typedef struct {int kind,i;float f;} ls_val_t;
 typedef int ls_args_t;
 typedef int ls_act_status_t;
 enum {LS_VAL_BOOL,LS_VAL_INT,LS_VAL_FLOAT,LS_ACT_OK,LS_ACT_BUSY};
-static bool high,opened=true,survey_view=true,search_all;
+static bool high,opened=true,survey_view=true,search_all,closing;
 static cell_plan_t hrf_plan;
 static unsigned band;
 static uint32_t hrf_frequency=740000000;
@@ -374,6 +555,7 @@ static cell_iq_status_t iq;
 static cell_status_t survey;
 static int survey_starts,iq_starts;
 static bool cell_performance_active(void){return high;}
+bool cell_monitor_receiver_closing(void){return closing;}
 void cell_monitor_get(cell_status_t *s){*s=survey;}
 void cell_iq_get_status(cell_iq_status_t *s){*s=iq;}
 bool cell_iq_auto_begin(cell_plan_t plan,unsigned b,uint32_t hz){(void)plan;(void)b;iq_starts++;iq.busy=true;iq.active_hz=hz;return true;}
@@ -383,14 +565,29 @@ void cell_monitor_stop(void){survey.busy=false;}
 void cell_iq_stop(void){iq.busy=false;}
 ''' + funcs + r'''
 int main(void){
-    ls_val_t out;high=true;assert(start(NULL,NULL)==LS_ACT_OK);
-    assert(iq_starts==1 && !survey_starts);assert(value_busy(&out) && out.i);
-    assert(value_frequency(&out) && out.f>739 && out.f<741);assert(!value_changed(&out));
-    survey.busy=true;assert(stop(NULL,NULL)==LS_ACT_OK);assert(!iq.busy && !survey.busy);
-    high=false;assert(start(NULL,NULL)==LS_ACT_OK && survey_starts==1 && asked==CELL_WATCH);
-    assert(value_busy(&out) && out.i);stop(NULL,NULL);assert(!survey.busy);
-    survey_view=false;start(NULL,NULL);assert(asked==CELL_LTE);search_all=true;start(NULL,NULL);assert(asked==CELL_LTE_ALL && survey_starts==3);
-    opened=false;assert(start(NULL,NULL)==LS_ACT_BUSY && survey_starts==3);
+    ls_val_t out;
+    high=true;
+    assert(ls_cell_action_start(NULL,NULL)==LS_ACT_OK);
+    assert(iq_starts==1 && !survey_starts);
+    assert(ls_cell_value_busy(&out) && out.i);
+    assert(ls_cell_value_frequency(&out) && out.f>739 && out.f<741);
+    assert(!ls_cell_value_changed(&out));
+    survey.busy=true;
+    assert(ls_cell_action_stop(NULL,NULL)==LS_ACT_OK);
+    assert(!iq.busy && !survey.busy);
+    high=false;
+    assert(ls_cell_action_start(NULL,NULL)==LS_ACT_OK && survey_starts==1 && asked==CELL_WATCH);
+    assert(ls_cell_value_busy(&out) && out.i);
+    assert(ls_cell_action_stop(NULL,NULL)==LS_ACT_OK && !survey.busy);
+    survey_view=false;
+    assert(ls_cell_action_start(NULL,NULL)==LS_ACT_OK && asked==CELL_LTE);
+    search_all=true;
+    assert(ls_cell_action_start(NULL,NULL)==LS_ACT_OK && asked==CELL_LTE_ALL && survey_starts==3);
+    closing=true;
+    assert(ls_cell_action_start(NULL,NULL)==LS_ACT_BUSY && survey_starts==3);
+    closing=false;
+    opened=false;
+    assert(ls_cell_action_start(NULL,NULL)==LS_ACT_BUSY && survey_starts==3);
     return 0;
 }
 ''')
@@ -415,6 +612,7 @@ static ls_radio_err_t radio_health_result,stop_result,acquire_result;
 static ls_radio_err_t acquire_error,configure_error;
 static int64_t now,step=100;
 static int64_t esp_timer_get_time(void){now+=step;return now;}
+static bool stopping(void *unused){(void)unused;return false;}
 static void status(void){}
 const char *ls_radio_err_name(ls_radio_err_t e){(void)e;return "fake";}
 ls_radio_err_t ls_radio_acquire(const char *owner,const ls_radio_requirements_t *r,ls_radio_session_t **s)

@@ -25,7 +25,12 @@
 #include "ls_lap_kit.h"
 #include "ls_value.h"
 #include "apps/adsb/adsb_state.h"
+#include "ls_rid.h"
+#ifndef ESP_PLATFORM
+#pragma weak ls_rid_snapshot
+#endif
 #include "apps/adsb/adsb_demo.h"
+#include "apps/adsb/ls_air_id.h"
 #include "esp_timer.h"
 #include <dirent.h>
 #include <errno.h>
@@ -755,6 +760,14 @@ void lap_fill(int x, int y, int w, int h, int16_t c, uint8_t a) {
     int64_t x1 = (int64_t)x + w, y1 = (int64_t)y + h;
     int l = x < 0 ? 0 : x, t = y < 0 ? 0 : y, r = x1 > runtime_state.area.w ? runtime_state.area.w : (int)x1,
         b = y1 > runtime_state.area.h ? runtime_state.area.h : (int)y1;
+#ifdef LSSIM_AIR
+    if (!l && r == runtime_state.area.w && b > t && c == ' ' && getenv("LSSIM_LAYOUT")) {
+        int ch,oy;
+        ls_tui_geometry(NULL,NULL,NULL,&ch);
+        ls_tui_inset(NULL,&oy);
+        printf("layout-erase %d,%d\n",oy + (runtime_state.area.y+t)*ch,(b-t)*ch);
+    }
+#endif
     for (int row = t; row < b; row++)
         for (int col = l; col < r; col++)
             lap_put_cell(col, row, c, a);
@@ -924,7 +937,7 @@ int lap_aircraft(lap_aircraft_t *out, int max) {
     EXT_RAM_BSS_ATTR static lap_aircraft_t sorted[ADSB_MAX_TRACKED], tmp;
     EXT_RAM_BSS_ATTR static adsb_aircraft_t copy;
     lap_gps_t gps;
-    if (!inside() || !out || max <= 0) return 0;
+    if (!inside() || !out || max <= 0 || adsb_state_replay()) return 0;   /* live aircraft only */
     const bool fix = lap_gps(&gps) && gps.fix;
     const int64_t us = esp_timer_get_time();
     int n = 0;
@@ -979,7 +992,7 @@ int lap_aircraft(lap_aircraft_t *out, int max) {
 
 int lap_aircraft_track(uint32_t icao, float *lat, float *lon, int32_t *alt_ft, int max) {
     EXT_RAM_BSS_ATTR static adsb_trail_pt_t trail[ADSB_TRAIL_N];
-    if (!inside() || !lat || !lon || !alt_ft || max <= 0 || icao > 0xFFFFFF) return 0;
+    if (!inside() || !lat || !lon || !alt_ft || max <= 0 || icao > 0xFFFFFF || adsb_state_replay()) return 0;
     for (int i = 0; i < ADSB_MAX_TRACKED; i++) {
         const adsb_aircraft_t *a = adsb_state_get(i);
         if (!a || !a->active || a->icao != icao) continue;
@@ -990,6 +1003,75 @@ int lap_aircraft_track(uint32_t icao, float *lat, float *lon, int32_t *alt_ft, i
         return n;
     }
     return 0;
+}
+
+_Static_assert(sizeof(lap_aircraft_heard_t) == 60, "lap_aircraft_heard_t is app ABI");
+_Static_assert((int)LAP_AIR_LINKS == (int)ADSB_BY_N && (int)LAP_AIR_VDL2 == (int)ADSB_BY_VDL2, "links as the table has them");
+static uint32_t since_ms(int64_t us, int64_t at) {
+    if (at <= 0) return UINT32_MAX;
+    const int64_t ms = us > at ? (us - at) / 1000 : 0;
+    return ms >= UINT32_MAX ? UINT32_MAX - 1 : (uint32_t)ms;
+}
+int lap_air_picture(lap_air_fix_t *out, int max)
+{
+    static EXT_RAM_BSS_ATTR ls_rid_drone_t rid[LS_RID_MAX];
+    if (!inside() || !(ls_lap_granted() & LAP_CAP_RADIO_RX)) return LAP_IO_EACCES;
+    if (max <= 0 || max > ADSB_MAX_TRACKED + LS_RID_MAX ||
+        !ls_lap_api_readable(out, sizeof(*out) * max)) return LAP_IO_EINVAL;
+    if (adsb_state_replay()) return 0;
+    const int64_t us = esp_timer_get_time();
+    int n = 0;
+    for (int k = 0; k < ADSB_MAX_TRACKED && n < max; k++) {
+        const adsb_aircraft_t *a = adsb_state_get(k);
+        if (!a || !a->active || !a->pos_valid || a->pos_ts_us <= 0 || a->pos_ts_us > us ||
+            us - a->pos_ts_us > 120000000) continue;
+        out[n] = (lap_air_fix_t){adsb_state_key(a), since_ms(us,a->pos_ts_us), a->lat, a->lon, a->pos_from, ""};
+        memcpy(out[n++].label,a->callsign,8);
+    }
+#ifndef ESP_PLATFORM
+    if (!ls_rid_snapshot) return n;
+#endif
+    size_t count = ls_rid_snapshot(rid,LS_RID_MAX,us);
+    for (size_t k = 0; k < count && n < max; k++) {
+        const ls_rid_drone_t *d = rid+k;
+        if (!d->position_valid || d->location_us <= 0 || d->location_us > us ||
+            us-d->location_us > 120000000) continue;
+        out[n] = (lap_air_fix_t){d->serial, since_ms(us,d->location_us), d->lat, d->lon,
+            d->address_type == LS_RID_WIFI ? LAP_AIR_RID_WIFI : LAP_AIR_RID_BLE, ""};
+        memcpy(out[n++].label,d->uas_id,20);
+    }
+    return n;
+}
+bool lap_aircraft_heard(uint32_t icao, lap_aircraft_heard_t *out) {
+    EXT_RAM_BSS_ATTR static adsb_aircraft_t a;      /* copied first, as in lap_aircraft */
+    if (!inside() || !out || !icao || icao > 0xFFFFFF || adsb_state_replay()) return false;
+    const adsb_aircraft_t *src = NULL;
+    for (int i = 0; i < ADSB_MAX_TRACKED; i++) {
+        const adsb_aircraft_t *at = adsb_state_get(i);
+        if (!at || !at->active || at->icao != icao) continue;
+        /* A relay's own number may look like another aircraft's address. */
+        if (!src || (src->address_qualifier && !at->address_qualifier)) src = at;
+    }
+    if (!src) return false;
+    a = *src;
+    const int64_t us = esp_timer_get_time();
+    memset(out, 0, sizeof(*out));
+    out->size = sizeof(*out); out->version = 1;
+    for (int k = 0; k < LAP_AIR_LINKS; k++)
+        out->age_ms[k] = a.sources & (1u << k) ? since_ms(us, a.source_seen_us[k]) : UINT32_MAX;
+    out->pos_age_ms = a.pos_valid ? since_ms(us, a.pos_ts_us) : UINT32_MAX;
+    out->accuracy_m = a.pos_valid ? (uint32_t)adsb_state_accuracy_m(&a) : 0;
+    out->refused = a.pos_refused;
+    out->rate10 = (uint16_t)adsb_state_rate10(&a, us);
+    out->texts = a.text_msgs;
+    for (int k = 0; k < 2; k++) { out->level_db10[k] = a.level10[k]; out->level_unit[k] = a.level_kind[k]; }
+    out->place = !a.pos_valid ? LAP_AIR_NO_PLACE : a.pos_from == ADSB_BY_VDL2 ? LAP_AIR_COARSE
+               : a.pos_agreed ? LAP_AIR_AGREED : LAP_AIR_ONE_REPORT;
+    out->on_ground = a.on_ground && us - a.ground_ts_us < 60000000;
+    if (a.reg[0]) memcpy(out->tail, a.reg, 8);
+    else if (a.address_qualifier || !ls_air_reg_of(a.icao, out->tail, sizeof(out->tail))) out->tail[0] = 0;
+    memcpy(out->flight, a.flight, 8);
+    return true;
 }
 
 void lap_aircraft_demo(bool on) {
@@ -1445,6 +1527,54 @@ static void host_helper(void) {}
 #define __umoddi3 host_helper
 #endif
 
+#include "../../../app-sdk/include/lap_nfm.h"
+#include "../../../app-sdk/include/lap_p25.h"
+#include "ls_lap_context.h"
+#include "ls_mod.h"
+int lap_p25(int op,void *buf,int n) {
+#if defined(ESP_PLATFORM) && CONFIG_LS_APP_MODULES && CONFIG_LS_TDP4_UNIVERSAL
+    if(!inside() || !(ls_lap_granted() & LAP_CAP_RADIO_RX) ||
+       (op==LAP_P25_TX && !(ls_lap_granted() & LAP_CAP_RADIO_TX))) return LAP_IO_EACCES;
+    int bytes=n;
+    switch(op) {
+    case LAP_P25_RX:case LAP_P25_TX: if(n!=sizeof(lap_p25_config_t))return LAP_IO_EINVAL;break;
+    case LAP_P25_PUSH:case LAP_P25_PULL:if(n<1 || n>256)return LAP_IO_EINVAL;bytes=2*n;break;
+    case LAP_P25_FINISH:case LAP_P25_STOP:if(n)return LAP_IO_EINVAL;break;
+    case LAP_P25_STATS:if(n!=sizeof(lap_p25_stats_t))return LAP_IO_EINVAL;break;
+    case LAP_DMR_PTT_BEGIN:case LAP_DMR_PTT_HOLD:case LAP_DMR_PTT_FINISH: {
+        lap_dmr_ptt_t p;
+        if(n!=sizeof p || !ls_lap_api_readable(buf,n))return LAP_IO_EINVAL;
+        if(!(ls_lap_granted() & LAP_CAP_RADIO_TX))return LAP_IO_EACCES;
+        memcpy(&p,buf,n);
+        extern int ls_lap_dmr_ptt(int,const lap_dmr_ptt_t *);
+        return ls_lap_dmr_ptt(op,&p);
+    }
+    case LAP_DMR_BENCH_ASK:case LAP_DMR_BENCH_SEND: {
+        lap_dmr_bench_t b;
+        if(n!=sizeof b || !ls_lap_api_readable(buf,n))return LAP_IO_EINVAL;
+        if(!(ls_lap_granted() & LAP_CAP_RADIO_TX))return LAP_IO_EACCES;
+        memcpy(&b,buf,n);
+        extern int ls_lap_dmr_bench(int,const lap_dmr_bench_t *);
+        return ls_lap_dmr_bench(op,&b);
+    }
+    case LAP_P25_SX_FILTER: {
+        lap_p25_sx_filter_t f;
+        if(n!=sizeof f || !ls_lap_api_readable(buf,n))return LAP_IO_EINVAL;
+        memcpy(&f,buf,n);
+        extern int ls_lap_sx_filter(int,int,int);
+        return ls_lap_sx_filter(f.rx,f.bw,f.offset);
+    }
+    default:return LAP_IO_EINVAL;
+    }
+    if(bytes && !ls_lap_api_readable(buf,bytes))return LAP_IO_EINVAL;
+    typedef int (*entry_t)(unsigned,int,void *,int);
+    entry_t io=LS_MOD_FN("p25voice",star_p25_io,op==LAP_P25_RX || op==LAP_P25_TX);
+    if(!io)return LAP_IO_ENOTSUP;
+    return io(ls_lap_context_index(),op,buf,n);
+#else
+    (void)op;(void)buf;(void)n;return LAP_IO_ENOTSUP;
+#endif
+}
 #define EXPORT(name, fn) {name, (uintptr_t)(fn)}
 /* Area blocks are mergeable; names are unique and checked against the public header and SDK exports.txt. */
 static const ls_lap_export_t export_table[] = {

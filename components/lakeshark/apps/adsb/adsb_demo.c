@@ -34,7 +34,7 @@ void adsb_demo_set(int n)
 
     /* Retire any that are going away, so turning the demo down does not leave
        ghosts on the map that never age out. */
-    for (int i = n; i < DEMO_MAX; i++) {
+    for (int i = n; i < DEMO_MAX && !adsb_state_replay(); i++) {
         adsb_aircraft_t *a = adsb_state_find_or_create(DEMO_ICAO_BASE + i);
         if (a) memset(a, 0, sizeof(*a));
     }
@@ -47,7 +47,7 @@ void adsb_demo_set(int n)
 
 void adsb_demo_tick(void)
 {
-    if (s_n <= 0) return;
+    if (s_n <= 0 || adsb_state_replay()) return;
 
     double t = (double)esp_timer_get_time() / 1000000.0;
 
@@ -73,6 +73,8 @@ void adsb_demo_tick(void)
                                        cos((double)s_lat * M_PI / 180.0));
         a->pos_valid = true;
         a->pos_ts_us = esp_timer_get_time();
+        a->sources = 1u << ADSB_BY_1090;
+        a->source_seen_us[ADSB_BY_1090] = a->pos_ts_us;
 
         a->altitude  = 3000 + i * 1500;
         /* The speed the orbit actually flies, so a map that dead reckons

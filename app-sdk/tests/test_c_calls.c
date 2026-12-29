@@ -35,7 +35,7 @@ struct tm *own_gmtime_r(const time_t *, struct tm *);
 float own_truncf(float), own_rintf(float), own_ldexpf(float, int), own_frexpf(float, int *), own_modff(float, float *), own_log2f(float),
     own_log10f(float), own_exp2f(float), own_fdimf(float, float), own_cbrtf(float), own_sinhf(float), own_coshf(float), own_tanhf(float);
 long own_lrintf(float), own_lroundf(float), own_lround(double);
-double own_trunc(double), own_floor(double), own_ceil(double), own_round(double), own_fmax(double, double), own_fmin(double, double),
+double own_fmod(double, double), own_trunc(double), own_floor(double), own_ceil(double), own_round(double), own_fmax(double, double), own_fmin(double, double),
     own_modf(double, double *), own_ldexp(double, int), own_sqrt(double), own_hypot(double, double);
 
 int own___clzsi2(uint32_t), own___clzdi2(uint64_t), own___ctzsi2(uint32_t), own___ctzdi2(uint64_t), own___ffssi2(int),
@@ -219,6 +219,11 @@ static void maths(void)
         CHECK(same(own_truncf(f), truncf(f)) && same(own_rintf(f), rintf(f)));
         CHECK(same(own_trunc(d), trunc(d)) && same(own_floor(d), floor(d)) && same(own_ceil(d), ceil(d)));
         CHECK(same(own_round(d), round(d)));
+        if (i < 10000) {
+            const double y = ODD[i % 17];
+            CHECK(same(own_fmod(d, y), fmod(d, y)));
+            CHECK(same(own_fmod(d, 10000.), fmod(d, 10000.)));
+        }
         if (fabsf(f) < 2e9f) CHECK(own_lrintf(f) == lrintf(f) && own_lroundf(f) == lroundf(f));
         float wf, xf; double wd, xd; int n, m;
         CHECK(same(own_modff(f, &wf), modff(f, &xf)) && same(wf, xf));

@@ -28,7 +28,8 @@ typedef struct { lap_last_table_t t[LAP_LAST_SETTINGS]; int job; } lap_last_t;
 
 void lap_last_load(lap_last_t *l, const char *name);
 uint32_t lap_last_key(const void *setting, size_t n);
-/* Rows past the room are left out; n 0 keeps what is there. False: no card, it stays in memory only. */
+/* Rows past the room are left out. Zero rows keep the previous visit.
+   False means no write was queued. If the card was busy, retry with the same rows later. */
 int lap_last_keep(lap_last_t *l, const char *name, uint32_t key, const void *rows, int size, int n);
 const void *lap_last_rows(const lap_last_t *l, uint32_t key, int size, int *n);
 const char *lap_last_title(const lap_last_t *l, uint32_t key, char *out, size_t cap);

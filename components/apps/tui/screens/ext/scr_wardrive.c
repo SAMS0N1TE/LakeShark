@@ -25,6 +25,7 @@
 #include "../../wardrive/wd_route.h"
 #include "../../wardrive/wd_page.h"
 #include "../../ls_wireless.h"
+#include "../../ls_rid_lent.h"
 #include "../../ls_plate.h"
 #include "../../ls_desk_appbar.h"
 #include "../../ls_calls.h"
@@ -37,6 +38,7 @@
 #include "../../ls_picker.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_key_face.h"
 #include "../../ls_deskui.h"
 #include "../../ls_slide.h"
 #include "square_key.h"
@@ -61,6 +63,8 @@
 #include <string.h>
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #else
 #define EXT_RAM_BSS_ATTR
 #endif
@@ -306,18 +310,25 @@ static void replay_bar(float frac, uint32_t r)
 static EXT_RAM_BSS_ATTR char s_logs[WD_REPLAY_LIST][WD_REPLAY_NAME];
 static int s_nlogs;
 static void page(int p);
-static void replay_picked(int i)
+static void replay_list_cancel(void);
+static void replay_stem(const char *stem)
 {
-    if (i < 0 || i >= s_nlogs) return;
     char why[64];
     /* The 3D view and its map hold megabytes a long drive needs (more the
        longer it was looked around): give them back first. While the drive
        is read the 3D page draws only the notice, so it takes them back after. */
     wd3d_leave();
-    if (!wd_replay_open(s_logs[i], real_ms(), why, sizeof(why))) { say_now(why); return; }
+    if (!wd_replay_open(stem, real_ms(), why, sizeof(why))) { say_now(why); return; }
+    ls_opt_close();                    /* show the loading notice after an OPTIONS pick */
     ls_rfmap_set_extra(NULL);
     s_sel = s_top = 0; s_sel_dev = -1; s_order_ms = 0;
     page(PG_3D);
+}
+static void replay_picked(int i)
+{
+    if (i < 0 || i >= s_nlogs) return;
+    replay_list_cancel();
+    replay_stem(s_logs[i]);
 }
 /* The drives as a table: when (local time, in the zone SET > Time zone
    has, with its daylight time on the day), how long, how far, how many
@@ -426,41 +437,151 @@ static void drive_detail(const wd_drive_info_t *d, char *det, size_t n)
     snprintf(det, n, "%4s %6s %5s %4s", len, km, fd, sz);
 }
 
-/* Old drives without a drive.txt: summed a slice a frame while the list is
-   open ("..." until then), so a 4 MB log never stalls the screen. */
-static int s_sum_at = -1;
+enum { SCAN_IDLE, SCAN_RUNNING, SCAN_DONE };
+static int s_scan;
+#if LS_TUI_HAS_COMPACT
+static int s_dr_scan;
+#endif
 static bool s_sq_drives;        /* a square face lists them as a page of its own */
-static void sq_shapes_start(void);
-static void replay_summarize_step(void)
+static void sq_shape_read(int i, const char *stem);
+static void sq_shapes_reset(void);
+static EXT_RAM_BSS_ATTR wd_drive_info_t s_list_summary[WD_REPLAY_LIST];
+static int s_list_count, s_list_done;
+static int s_list_shown;
+static bool s_list_square, s_list_cancel, s_list_working;
+static enum { LIST_CLOSED, LIST_QUEUED, LIST_SCANNING, LIST_READY, LIST_FAILED } s_list_state;
+
+static bool replay_list_cancelled(void)
 {
-    if (s_sum_at < 0) return;
-    if (!ls_picker_is(replay_picked) && !s_sq_drives) { s_sum_at = -1; wd_drive_summarize(NULL, 0, NULL); return; }   /* its file closes */
-    while (s_sum_at < s_nlogs && s_drive[s_sum_at].summary) s_sum_at++;
-    if (s_sum_at >= s_nlogs) { s_sum_at = -1; return; }
-    wd_drive_info_t d;
-    if (wd_drive_summarize(s_logs[s_sum_at], 48 * 1024, &d) != 1) return;
-    s_drive[s_sum_at] = d;
-    char det[LS_PICKER_DETAIL];
-    drive_detail(&d, det, sizeof(det));
-    ls_picker_set_detail(s_sum_at, det);
-    s_sum_at++;
+    return __atomic_load_n(&s_list_cancel, __ATOMIC_ACQUIRE);
+}
+
+/* The worker publishes the initial table first, then one detail row at a
+   time. Only the worker opens and closes the summary stream while it runs. */
+static bool replay_list_step(void)
+{
+    if (!replay_list_cancelled()) {
+        const int count = __atomic_load_n(&s_list_count, __ATOMIC_RELAXED);
+        if (count < 0) {
+            wd_drive_summarize(NULL, 0, NULL);
+            const int n = wd_replay_list(s_logs, s_drive, WD_REPLAY_LIST, replay_list_cancelled);
+            __atomic_store_n(&s_list_count, n, __ATOMIC_RELEASE);
+            if (n) return true;
+        } else {
+            const int i = __atomic_load_n(&s_list_done, __ATOMIC_RELAXED);
+            if (!s_drive[i].summary && wd_drive_summarize(s_logs[i], 48 * 1024, &s_list_summary[i]) != 1) return true;
+            if (s_list_square) sq_shape_read(i, s_logs[i]);
+            __atomic_store_n(&s_list_done, i + 1, __ATOMIC_RELEASE);
+            if (i + 1 < count) return true;
+        }
+    }
+    wd_drive_summarize(NULL, 0, NULL);
+    __atomic_store_n(&s_list_working, false, __ATOMIC_RELEASE);
+    return false;
+}
+
+#ifdef ESP_PLATFORM
+static void replay_list_job(void)
+{
+    while (replay_list_step()) vTaskDelay(1);
+}
+#endif
+
+static void replay_list_cancel(void)
+{
+    if (s_list_state == LIST_SCANNING || s_list_state == LIST_READY) {
+        __atomic_store_n(&s_list_cancel, true, __ATOMIC_RELEASE);
+#ifndef ESP_PLATFORM
+        if (s_list_working) replay_list_step();
+#endif
+    }
+    s_list_state = LIST_CLOSED;
+}
+
+static const char *replay_list_message(void)
+{
+    if (s_list_state == LIST_QUEUED || s_list_state == LIST_SCANNING) return "Loading saved drives...";
+    if (s_list_state == LIST_FAILED) return "Cannot start the card reader";
+    return wd_feed_card() ? "No saved drives in /sdcard/wardrive yet" : "No card in the board";
+}
+
+static void replay_list_poll(void)
+{
+#ifdef ESP_PLATFORM
+    /* Reap a finished reader even if the picker stays open. */
+    const bool busy = wd_feed_replay_busy();
+#endif
+    if (!s_sq_drives && !ls_picker_is(replay_picked)) {
+        replay_list_cancel();
+        return;
+    }
+    if (s_list_state == LIST_QUEUED) {
+        /* The idle count and the desktop list also migrate loose files. */
+        if (__atomic_load_n(&s_scan, __ATOMIC_ACQUIRE) == SCAN_RUNNING) return;
+#if LS_TUI_HAS_COMPACT
+        if (__atomic_load_n(&s_dr_scan, __ATOMIC_ACQUIRE) == SCAN_RUNNING) return;
+#endif
+#ifdef ESP_PLATFORM
+        if (busy) return;
+#endif
+        s_list_state = LIST_SCANNING;
+        s_list_square = s_sq_drives;
+        if (s_list_square) sq_shapes_reset();
+        __atomic_store_n(&s_list_cancel, false, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_list_count, -1, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_list_done, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_list_working, true, __ATOMIC_RELAXED);
+#ifdef ESP_PLATFORM
+        if (!wd_feed_replay_start(replay_list_job)) {
+            s_list_state = LIST_FAILED;
+            __atomic_store_n(&s_list_working, false, __ATOMIC_RELAXED);
+            if (!s_sq_drives) ls_picker_empty_reason(replay_list_message());
+        }
+#endif
+        return;
+    }
+    if (s_list_state != LIST_SCANNING && s_list_state != LIST_READY) return;
+#ifndef ESP_PLATFORM
+    if (s_list_working) replay_list_step();
+#endif
+    const int n = __atomic_load_n(&s_list_count, __ATOMIC_ACQUIRE);
+    if (n < 0) return;
+    if (s_list_state == LIST_SCANNING) {
+        s_list_state = LIST_READY;
+        s_nlogs = n;
+        if (!s_sq_drives) {
+            ls_picker_empty_reason(n ? NULL : replay_list_message());
+            for (int i = 0; i < n; i++) {
+                char when[32], det[LS_PICKER_DETAIL];
+                when_text(when, sizeof(when), s_drive[i].start_utc);
+                drive_detail(&s_drive[i], det, sizeof(det));
+                ls_picker_add(when, det);
+            }
+        }
+    }
+    const int done = __atomic_load_n(&s_list_done, __ATOMIC_ACQUIRE);
+    while (s_list_shown < done) {
+        const int i = s_list_shown++;
+        if (s_drive[i].summary) continue;
+        s_drive[i] = s_list_summary[i];
+        if (!s_sq_drives) {
+            char det[LS_PICKER_DETAIL];
+            drive_detail(&s_drive[i], det, sizeof(det));
+            ls_picker_set_detail(i, det);
+        }
+    }
 }
 
 static void replay_pick(void)
 {
     if (wd_stats()->running && !wd_stats()->replay) { say_now("STOP the drive first, then replay"); return; }
-    s_nlogs = wd_replay_list(s_logs, s_drive, WD_REPLAY_LIST);
-    s_sum_at = 0;
-    if (ls_tui_is_square()) { s_sq_drives = true; sq_shapes_start(); return; }
+    replay_list_cancel();
+    s_nlogs = s_list_shown = 0;
+    s_list_state = LIST_QUEUED;
+    if (ls_tui_is_square()) { ls_opt_close(); s_sq_drives = true; return; }
     ls_picker_open("REPLAY A DRIVE", replay_picked);
     ls_picker_header(replay_header);
-    if (!s_nlogs) ls_picker_empty_reason(wd_feed_card() ? "No saved drives in /sdcard/wardrive yet" : "No card in the board");
-    for (int i = 0; i < s_nlogs; i++) {
-        char when[32], det[LS_PICKER_DETAIL];
-        when_text(when, sizeof(when), s_drive[i].start_utc);
-        drive_detail(&s_drive[i], det, sizeof(det));
-        ls_picker_add(when, det);
-    }
+    ls_picker_empty_reason(replay_list_message());
 }
 
 /* ------------------------------------------------------------ MAP layer */
@@ -758,10 +879,8 @@ static void car_art(tui_surface *sf, tui_rect a, int x, int y, unsigned arcs, bo
    folder listing alone took 2.5 s, which froze every open (wdperf, 11-27).
    The page keeps the last count until the new one lands. */
 typedef struct { int logs, tracks; uint32_t stop_ms; bool known; char newest[28]; } card_count_t;
-enum { SCAN_IDLE, SCAN_RUNNING, SCAN_DONE };
 static EXT_RAM_BSS_ATTR card_count_t s_card;         /* what the page shows */
 static EXT_RAM_BSS_ATTR card_count_t s_card_next;    /* the job's while SCAN_RUNNING, the screen's after */
-static int s_scan = SCAN_IDLE;
 static uint32_t s_scan_stop;        /* the drive end the running count is for */
 static bool s_card_stale;           /* count again (the screen was opened) */
 
@@ -773,10 +892,10 @@ static void card_scan_job(void)
     c->stop_ms = s_scan_stop;
     const int64_t t0 = esp_timer_get_time();
     /* drives, each in its folder (old loose ones moved in); the newest by when */
-    (void)wd_drives_tidy();
+    (void)wd_drives_tidy(NULL);
     const int64_t t1 = esp_timer_get_time();
     static EXT_RAM_BSS_ATTR char stems[WD_REPLAY_LIST][WD_STEM];
-    const int n = wd_drives(stems, WD_REPLAY_LIST);
+    const int n = wd_drives(stems, WD_REPLAY_LIST, NULL);
     const int64_t t2 = esp_timer_get_time();
     c->logs = n;
     if (n) {
@@ -800,11 +919,12 @@ static void card_poll(void)
         s_card = s_card_next;
         __atomic_store_n(&s_scan, SCAN_IDLE, __ATOMIC_RELAXED);
     }
-    if (s_scan != SCAN_IDLE) return;
+    if (__atomic_load_n(&s_scan, __ATOMIC_RELAXED) != SCAN_IDLE || s_list_state != LIST_CLOSED ||
+        __atomic_load_n(&s_list_working, __ATOMIC_ACQUIRE)) return;
     if (s_card.known && !s_card_stale && s_card.stop_ms == st.stop_ms) return;
     s_card_stale = false;
     s_scan_stop = st.stop_ms;
-    s_scan = SCAN_RUNNING;
+    __atomic_store_n(&s_scan, SCAN_RUNNING, __ATOMIC_RELAXED);
     if (!wd_feed_run(card_scan_job)) card_scan_job();   /* no task (the simulator): here */
 }
 
@@ -873,13 +993,12 @@ static EXT_RAM_BSS_ATTR drives_t s_dr, s_dr_next;
 static ls_dui_table_t s_drt;
 #define DRIVES_W 84                     /* from here a stopped window is the saved drives */
 static bool s_drives_on, s_dr_known, s_dr_stale, s_dr_free;
-static int s_dr_scan = SCAN_IDLE, s_dr_sel, s_dr_sum = -1;
+static int s_dr_sel, s_dr_sum = -1;
 static uint32_t s_dr_stop;
 static tui_rect s_dr_play, s_dr_bars;
 static void drives_job(void)
 {
-    (void)wd_drives_tidy();
-    s_dr_next.n = wd_replay_list(s_dr_next.stem, s_dr_next.d, WD_REPLAY_LIST);
+    s_dr_next.n = wd_replay_list(s_dr_next.stem, s_dr_next.d, WD_REPLAY_LIST, NULL);
     __atomic_store_n(&s_dr_scan, SCAN_DONE, __ATOMIC_RELEASE);
 }
 static void drives_poll(void)
@@ -891,13 +1010,15 @@ static void drives_poll(void)
         if (s_dr_sel >= s_dr.n) s_dr_sel = 0;
         __atomic_store_n(&s_dr_scan, SCAN_IDLE, __ATOMIC_RELAXED);
     }
-    if (s_dr_scan == SCAN_IDLE && (!s_dr_known || s_dr_stale || s_dr_stop != st.stop_ms)) {
+    if (s_list_state == LIST_CLOSED && !__atomic_load_n(&s_list_working, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&s_dr_scan, __ATOMIC_RELAXED) == SCAN_IDLE &&
+        (!s_dr_known || s_dr_stale || s_dr_stop != st.stop_ms)) {
         s_dr_stale = false;
         s_dr_stop = st.stop_ms;
-        s_dr_scan = SCAN_RUNNING;
+        __atomic_store_n(&s_dr_scan, SCAN_RUNNING, __ATOMIC_RELAXED);
         if (!wd_feed_run(drives_job)) drives_job();
     }
-    if (s_dr_sum < 0 || ls_picker_is(replay_picked)) return;
+    if (s_dr_sum < 0 || ls_picker_is(replay_picked) || __atomic_load_n(&s_list_working, __ATOMIC_ACQUIRE)) return;
     while (s_dr_sum < s_dr.n && s_dr.d[s_dr_sum].summary) s_dr_sum++;
     if (s_dr_sum >= s_dr.n) { s_dr_sum = -1; return; }
     wd_drive_info_t d;
@@ -905,7 +1026,10 @@ static void drives_poll(void)
 }
 static void drives_leave(void)
 {
-    if (s_dr_sum >= 0) { wd_drive_summarize(NULL, 0, NULL); s_dr_sum = 0; }
+    if (s_dr_sum >= 0) {
+        if (!__atomic_load_n(&s_list_working, __ATOMIC_ACQUIRE)) wd_drive_summarize(NULL, 0, NULL);
+        s_dr_sum = 0;
+    }
     wd_route_leave();
     s_drives_on = false;
 }
@@ -913,10 +1037,7 @@ static void drives_replay(void)
 {
     if (s_dr_sel >= s_dr.n) return;
     drives_leave();
-    s_nlogs = 1;
-    memcpy(s_logs[0], s_dr.stem[s_dr_sel], sizeof(s_logs[0]));
-    s_drive[0] = s_dr.d[s_dr_sel];
-    replay_picked(0);
+    replay_stem(s_dr.stem[s_dr_sel]);
 }
 static void long_text(char *t, size_t n, const wd_drive_info_t *d)
 {
@@ -1277,6 +1398,23 @@ static void idle_page(tui_surface *sf, tui_rect a)
     if (!ls_tui_compact()) idle_flow(sf, a, &y);
 }
 
+/* An app has the Wi-Fi chip: nothing is found by Wi-Fi or Bluetooth meanwhile, the drive has a hole there. */
+static const char DEAF[] = "WIFI+BT NOT LISTENING";
+static bool deaf(void)
+{
+    return st.running && !st.replay && (st.src[WD_WIFI] || st.src[WD_BLE] || st.src[WD_DRONE]) && ls_wireless_rid_status() == LS_RID_RX_LENT;
+}
+/* The top row of a page while that lasts, and who has the chip where it fits. */
+static void deaf_row(tui_surface *sf, tui_rect *a)
+{
+    if (!deaf()) return;
+    char t[64];
+    ls_rid_lent_text(t, sizeof(t));
+    tui_fill(sf, tui_rect_make(a->x, a->y, a->w, 1), ' ', LS_ATTR_DIM);
+    put(sf, *a, a->x + 1, a->y, DEAF, LIT(TUI_YELLOW));
+    if (a->w >= (int)(sizeof(DEAF) + strlen(t) + 3)) put(sf, *a, a->x + 2 + (int)sizeof(DEAF), a->y, t, LS_ATTR_DIM);
+    a->y++; a->h--;
+}
 /* REC, the time, the arcs, GPS and the card on one row. */
 static void band(tui_surface *sf, tui_rect a, int y)
 {
@@ -1290,6 +1428,11 @@ static void band(tui_surface *sf, tui_rect a, int y)
     x += (int)strlen(t) + 1;
     for (unsigned k = 0; k < 3; k++) tui_put_char(sf, a, x + (int)k, y, ')', k < 1 + st.scans % 3 ? LIT(TUI_CYAN) : a_dim());
     x += 5;
+    if (deaf()) {
+        x -= 5;
+        put(sf, a, x, y, DEAF, LIT(TUI_YELLOW));
+        x += (int)sizeof(DEAF) + 1;
+    }
     const ls_loc_state_t ls = ls_location_key(key, sizeof(key));
     if (st.wifi_fix) {
         /* the known access points are steering, the GPS is not */
@@ -1691,14 +1834,15 @@ static void page_3d(tui_surface *sf, tui_rect a, uint32_t now)
         snprintf(s, sizeof(s), "%.0f %s", (double)speed_shown(st.speed), speed_unit());
         put(sf, a, x, a.y, s, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, G));
         x += (int)strlen(s) + 2;
-        if (st.heading >= 0) {
-            snprintf(s, sizeof(s), "%03.0f", (double)st.heading);
-            put(sf, a, x, a.y, s, TUI_ATTR(TUI_WHITE, G));
-            x += (int)strlen(s) + 2;
-        }
     } else {
-        put(sf, a, x, a.y, "NO FIX", TUI_ATTR(TUI_YELLOW, G));
-        x += 8;
+        const char *fix = st.wifi_fix ? "WI-FI FIX" : st.fix_ms ? "LAST FIX" : "NO FIX";
+        put(sf, a, x, a.y, fix, TUI_ATTR(TUI_YELLOW, G));
+        x += (int)strlen(fix) + 2;
+    }
+    if (st.heading >= 0) {
+        snprintf(s, sizeof(s), "%03dT", (int)lroundf(st.heading) % 360);
+        put(sf, a, x, a.y, s, TUI_ATTR(TUI_WHITE, G));
+        x += (int)strlen(s) + 2;
     }
     /* SHOW: which finds have a sign, a tap steps it */
     char lab[16];
@@ -2146,7 +2290,7 @@ static void show_files(const ls_opt_t *o, char *out, size_t n)
 {
     (void)o;
     const wd_stats_t *s = wd_stats();
-    snprintf(out, n, "%s", s->note[0] ? s->note : s->stamp[0] ? s->stamp : "/sdcard/wardrive");
+    snprintf(out, n, "%u rows", (unsigned)s->rows);
 }
 static void show_locker(const ls_opt_t *o, char *out, size_t n)
 {
@@ -2225,7 +2369,7 @@ static void listen_show(const ls_opt_t *o, char *out, size_t n)
 static void listen_reset(const ls_opt_t *o) { wd_radio_freqs_reset(o->arg); listen_save(o->arg); }
 static void listen_reset_show(const ls_opt_t *o, char *out, size_t n)
 {
-    snprintf(out, n, "%s", wd_radio_freqs_custom(o->arg) ? "yours: tap for the region's" : "region's own");
+    snprintf(out, n, "%s", wd_radio_freqs_custom(o->arg) ? "custom" : "regional");
 }
 #define LISTEN_SLOT(j, s, name) {.label = name, .kind = LS_OPT_NUMBER, .arg = (j) * 10 + (s), .num = listen_num, \
     .set_num = listen_set, .lo = 0, .hi = 3000, .unit = "MHz, 0 empties", .show = listen_show}
@@ -2243,14 +2387,7 @@ static void listen_job_show(const ls_opt_t *o, char *out, size_t n)
 {
     uint32_t khz[WD_FREQ_SLOTS];
     const int k = wd_radio_job_freqs(o->arg, listen_region(), khz);
-    out[0] = 0;
-    for (int i = 0; i < k; i++) {
-        char f[16];
-        snprintf(f, sizeof(f), "%u.%03u", (unsigned)(khz[i] / 1000), (unsigned)(khz[i] % 1000));
-        for (size_t e = strlen(f); e > 2 && f[e - 1] == '0' && f[e - 2] != '.'; e--) f[e - 1] = 0;
-        snprintf(out + strlen(out), n - strlen(out), "%s%s", i ? " " : "", f);
-    }
-    if (!k) snprintf(out, n, "nothing");
+    snprintf(out, n, "%d freq", k);
 }
 static const ls_opt_t LISTEN[] = {
     {.label = "TPMS", .kind = LS_OPT_MENU, .arg = WD_JOB_TPMS, .sub = &LISTEN_TPMS_CTX, .show = listen_job_show},
@@ -2297,7 +2434,7 @@ static void keys_3d(tui_surface *sf, tui_rect *ap, bool wide)
         /* HIDE: the view gets the page; one key brings the keys back */
         static const ls_btn_t k1[1] = { { "SHOW KEYS", NULL, 'h', false, false, false } };
         static const uint8_t h1[1] = { TUI_RED };
-        const int kb = ls_tui_compact() ? 1 : wide ? 2 : 4;
+        const int kb = ls_tui_compact() ? 1 : 4;
         ls_btn_bar_grid_slot(sf, tui_rect_make(ap->x, ap->y + ap->h - kb, ap->w, kb), k1, 1, -1, LS_BTN_SLOT_SCREEN, 1, h1);
         ap->h -= kb;
         s_rp_bar = tui_rect_make(0, -1, 0, 0);
@@ -2316,7 +2453,7 @@ static void keys_3d(tui_surface *sf, tui_rect *ap, bool wide)
     /* a D-pad, three to a row and four rows, each key a full third of the
        width (no margins either side) and six rows tall in portrait */
     const int vb = ls_tui_compact() ? 4 : wide ? 8 : 24;
-    ls_btn_bar_grid_slot(sf, tui_rect_make(ap->x, ap->y + ap->h - vb, ap->w, vb), v, GRID_N, -1, LS_BTN_SLOT_SCREEN, GRID_N / 3,
+    ls_btn_bar_grid_slot(sf, tui_rect_make(ap->x, ap->y + ap->h - vb, ap->w, vb), v, GRID_N, -1, LS_BTN_SLOT_SCREEN, wide && !ls_tui_compact() ? 2 : GRID_N / 3,
                          GRID_HUE);
     ap->h -= vb;
     wd_replay_info_t ri;
@@ -2481,6 +2618,8 @@ static void draw_page(tui_surface *sf, tui_rect a, uint32_t now);
 static void draw_frame(tui_surface *sf, tui_rect a)
 {
     units_settle();                 /* the first fix decides, until someone picks */
+    replay_list_poll();
+    perf_mark(0);
     {
         static bool was;
         wd_replay_tick(real_ms());
@@ -2490,29 +2629,39 @@ static void draw_frame(tui_surface *sf, tui_rect a)
         if (was && !ri.loading && ri.on && ri.full) say_now("long drive: replaying the part that fits");
         was = ri.loading;
     }
-    perf_mark(0);
+    perf_mark(1);
     const uint32_t now = now_ms();
     s_replay_chip = tui_rect_make(0, -1, 0, 0);
-    /* Session work with no worker running starts it: on the first open after
-       boot that is the atlas's load from the card, 5.6 s on the frame when it
-       was stepped here (wdperf, 11-27). Only with no worker at all (the
-       simulator, or a task that could not start) does the frame step it. */
-    if (!wd_feed_worker_alive() && wd_busy() && !wd_feed_spawn() && now - s_step_ms >= 250) { s_step_ms = now; wd_step(now); }
-    wd_lock();
-    st = *wd_stats();
-    ndrops = 0;
-    for (const wd_drop_t *d; ndrops < WD_DROPS && (d = wd_drop_at(ndrops)); ndrops++) drops[ndrops] = *d;
-    wd_unlock();
-    perf_mark(1);
+    /* If the board cannot start the worker, try again on a later frame. The
+       simulator has no board task and steps the same work on its own clock. */
+    if (!wd_feed_worker_alive() && now - s_step_ms >= 250 && wd_busy()) {
+        s_step_ms = now;
+#ifdef ESP_PLATFORM
+        (void)wd_feed_spawn();
+#else
+        wd_step(now);
+#endif
+    }
+    const bool view3d = s_page == PG_3D;
+    if (!view3d) wd_lock();
+    if (!view3d || wd_try_lock()) {
+        st = *wd_stats();
+        if (!view3d) {
+            ndrops = 0;
+            for (const wd_drop_t *d; ndrops < WD_DROPS && (d = wd_drop_at(ndrops)); ndrops++) drops[ndrops] = *d;
+        }
+        wd_unlock();
+    }
+    perf_mark(2);
     if (a.w < 30 || a.h < 16) { ls_panel_notice(sf, a, NULL, "More screen space needed", "Use a smaller font"); return; }
     const bool say_on = s_say[0] && real_ms() - s_say_ms < 4000;
-    if (ls_tui_is_square()) { sq_frame(sf, a, now, say_on); return; }
+    if (ls_tui_is_square()) { deaf_row(sf, &a); sq_frame(sf, a, now, say_on); return; }
     const bool wide = ls_tui_is_wide();
     /* nine keys: three rows of three in portrait, one row on a wide screen */
     const int bar_rows = ls_tui_compact() || wide ? 1 : 3;
     /* sideways with the keyboard on, its keys do it all and the page has the rows */
     const bool typed = wide && !ls_tui_compact() && ls_tui_keyboard_mode();
-    const int bar_h = typed ? 0 : ls_btn_bar_height(ls_tui_compact() ? 1 : wide ? 3 : 9);
+    const int bar_h = typed ? 0 : ls_btn_bar_height(ls_tui_compact() ? 1 : wide ? 4 : 12);
     char list_count[12];
     unsigned all = 0;
     for (int k = 0; k < WD_KINDS; k++) all += st.total[k];
@@ -2542,7 +2691,6 @@ static void draw_frame(tui_surface *sf, tui_rect a)
             else s_rp_bar = tui_rect_make(0, -1, 0, 0);
         } else a = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h);
         if (s_page != PG_3D) wd3d_leave();
-        replay_summarize_step();
         draw_page(sf, a, now);
         ls_dab_end(sf, area, &DAB);
         return;
@@ -2597,8 +2745,7 @@ static void draw_frame(tui_surface *sf, tui_rect a)
     } else s_say[0] = 0;
     }
     if (s_page != PG_3D) wd3d_leave();
-    perf_mark(2);
-    replay_summarize_step();
+    if (s_page != PG_LIVE) deaf_row(sf, &a);
     perf_mark(3);
     draw_page(sf, a, now);
 }
@@ -2629,11 +2776,11 @@ static void draw(tui_surface *sf, tui_rect a)
     memset(s_pt, 0, sizeof(s_pt));
     const int64_t t0 = esp_timer_get_time();
     hint_line(real_ms());
-    draw_frame(sf, a);
+    draw_frame(sf, ls_key_clear_camera(a));
     const int64_t t1 = esp_timer_get_time();
     if (t1 - t0 < WDPERF_SLOW_US || real_ms() - said_ms < 1000) return;
     said_ms = real_ms();
-    ESP_LOGW("wdperf", "slow frame, page %d: %u ms (replay %u, stats %u, chrome %u, summary %u, page %u)",
+    ESP_LOGW("wdperf", "slow frame, page %d: %u ms (picker %u, replay %u, stats %u, chrome %u, page %u)",
              s_page, (unsigned)((t1 - t0) / 1000),
              perf_ms(t0, s_pt[0]), perf_ms(s_pt[0], s_pt[1]), perf_ms(s_pt[1], s_pt[2]),
              perf_ms(s_pt[2], s_pt[3]), perf_ms(s_pt[3], t1));
@@ -2650,7 +2797,10 @@ static void page(int p)
 static bool key(ls_tk_t k, char ch)
 {
     const uint32_t now = now_ms();
-    if (s_sq_drives) { if (k == LS_TK_ESC) { s_sq_drives = false; return true; } if (k != LS_TK_CHAR) return true; }
+    if (s_sq_drives) {
+        if (k == LS_TK_ESC) { s_sq_drives = false; replay_list_cancel(); }
+        return true;
+    }
 #if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;    /* ls_dui_desk is true only while a frame is drawn */
 #endif
@@ -2681,7 +2831,7 @@ static bool key(ls_tk_t k, char ch)
         }
         if (ch == 'x' || ch == 'X') { session_toggle(); return true; }
     }
-    if (k == LS_TK_ESC || ch == 'b' || ch == 'B') {
+    if (ch == 'b' || ch == 'B') {
         if (s_page != PG_LIVE) { page(PG_LIVE); return true; }
         return false;
     }
@@ -2865,12 +3015,13 @@ static void leave(void)
     if (xp && xp->leave) xp->leave();
     ls_tui_pocket_auto(0);              /* auto lock is WARDRIVE's; the lock itself stays until unlocked */
     wd3d_leave();
+    s_sq_drives = false;
+    if (ls_picker_is(replay_picked)) ls_picker_close();
+    replay_list_cancel();
     wd_replay_close();
 #if LS_TUI_HAS_COMPACT
     drives_leave();
 #endif
-    s_sum_at = -1;
-    wd_drive_summarize(NULL, 0, NULL);  /* an old drive's summary left half read lets go of its file */
 }
 
 const ls_tui_screen_t ls_scr_wardrive = {
@@ -2883,6 +3034,13 @@ const ls_tui_screen_t ls_scr_wardrive = {
    one since it was loaded, which MAP and the pages still show. */
 bool ls_wardrive_release(void)
 {
+    if (__atomic_load_n(&s_scan, __ATOMIC_ACQUIRE) == SCAN_RUNNING) return false;
+#if LS_TUI_HAS_COMPACT
+    if (__atomic_load_n(&s_dr_scan, __ATOMIC_ACQUIRE) == SCAN_RUNNING) return false;
+#endif
+#ifdef ESP_PLATFORM
+    if (wd_replay_busy()) return false;
+#endif
     if (wd_stats()->running || wd_stats()->ever || (wd_busy() && !wd_atlas_empty()) || wd_feed_worker_alive() ||
         __atomic_load_n(&s_sig_busy, __ATOMIC_ACQUIRE)) return false;
     ls_lsx_set_store(NULL);

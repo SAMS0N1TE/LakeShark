@@ -23,7 +23,7 @@ end up in the app, no newer firmware is needed, and a function of your own with 
 | `stdio.h` | `sscanf vsscanf` | 2600 with the number readers |
 | `time.h` | `gmtime_r` | 550 |
 | `math.h`, float | `log2f log10f exp2f cbrtf sinhf coshf tanhf truncf rintf nearbyintf lrintf lroundf modff frexpf ldexpf fdimf` | 10 to 420 |
-| `math.h`, double | `floor ceil trunc round lround fmin fmax modf ldexp sqrt hypot` | 90 to 740 |
+| `math.h`, double | `floor ceil trunc round lround fmin fmax modf fmod ldexp sqrt hypot` | 90 to 740 |
 | compiler | `__builtin_clz __builtin_ctz __builtin_popcount __builtin_ffs` and their `ll` forms | 20 to 80 |
 | compiler | 64-bit numbers to and from `float`, `__builtin_powi`, `float` and `double` `_Complex` | 20 to 300 each |
 

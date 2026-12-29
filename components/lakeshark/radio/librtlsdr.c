@@ -1134,6 +1134,16 @@ int rtlsdr_set_tuner_gain(rtlsdr_dev_t *dev, int gain)
     return r;
 }
 
+int rtlsdr_manual_gain_status(rtlsdr_dev_t *dev)
+{
+    if (!dev || (dev->tuner_type != RTLSDR_TUNER_R820T &&
+                             dev->tuner_type != RTLSDR_TUNER_R828D)) return -1;
+    rtlsdr_set_i2c_repeater(dev, 1);
+    int status = r82xx_manual_gain(&dev->r82xx_p);
+    rtlsdr_set_i2c_repeater(dev, 0);
+    return status;
+}
+
 int rtlsdr_get_tuner_gain(rtlsdr_dev_t *dev)
 {
     if (!dev)

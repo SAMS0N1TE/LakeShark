@@ -2,6 +2,7 @@
 glass, sideways and on the 480x480 square."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -74,7 +75,11 @@ for name, a in LAYOUTS.items():
     assert "no rules yet" in g and "READY TO USE" in g, (name, g)
     # Switched on it is kept, and routines are offered to be turned on with it.
     g = grid("@down,@enter,+o", *a, seed="empty")
-    assert "ROUTINES ARE OFF" in g and "Turn them on" in g, (name, g)
+    assert "ROUTINES ARE OFF" in g, (name, g)
+    faces = re.search(r"\|( *Turn them[^|]*)\| *\|? *(Leave them[^|]*)\|[^\n]*\n *\d+ \|([^|]*)\| *\|([^|]*)\|", g)
+    assert faces, (name, g)
+    assert " ".join((faces[1] + " " + faces[3]).split()) == "Turn them on", (name, g)
+    assert " ".join((faces[2] + " " + faces[4]).split()) == "Leave them off", (name, g)
     g = grid("@down,@enter,+o,@enter,@esc", *a, seed="empty")
     assert "1 armed" in g and "[ARMED]" in g and "READY TO USE" in g and "Warn me when a tracker follows" not in g, (name, g)
 g = grid("@down,@enter,+o,@down,@enter,@esc", seed="empty")
@@ -93,7 +98,8 @@ g = grid("+n,@enter," + WHEN + ",+3")
 assert "detect tracker moving" in g and "Kept" in g, g
 # A time that can be left out: it comes in at a usual value and goes again.
 g = grid("+n,@enter," + WHEN + ",+2")
-assert "By 10 min" in g and "10m" in g and "Leave it out" in g, g
+assert "By 10 min" in g and "10m" in g, g
+assert re.search(r"\|\| +Leave it +\|[^\n]*\n[^\n]*\|\| +out +\|", g), g
 g = grid("+n,@enter," + WHEN + ",+2,@right,@esc")
 assert "detect tracker for 20m" in g, g
 g = grid("+n,@enter," + WHEN + ",+2,@down,@down,@down,@down,@enter")
@@ -105,7 +111,11 @@ half = "+n,@enter,+a,@enter,@enter,+b"
 g = grid(half)
 assert "NOT KEPT YET" in g and "not finished" in g and "last one stays in use" in g, g
 g = grid(half + ",+b")
-assert "THIS RULE IS NOT WHOLE" in g and "forget the changes" in g, g
+assert "DISCARD UNFINISHED EDITS?" in g and "NOT KEPT YET" in g, g
+assert re.search(r"\| +Keep +\|\| +Discard +\|[^\n]*\n[^\n]*\| +editing +\|\| +edits +\|", g), g
+for cancel in ("@enter", "@esc"):
+    g = grid(half + ",+b," + cancel)
+    assert "DISCARD UNFINISHED EDITS?" not in g and "NOT KEPT YET" in g and "+- IF" in g, g
 g = grid(half + ",+b,@down,@enter")
 assert "New rule" in g and "NOT KEPT" not in g and "[OFF]" in g, g
 g = grid(half + ",+u")

@@ -1,5 +1,6 @@
 /* See cell_who.h. */
 #include "cell_who.h"
+#include "cell_core.h"
 #include <string.h>
 
 /* A sector number comes round again and a channel changes hands at the edge
@@ -18,35 +19,27 @@ static bool within(const cell_entry_t *a, const cell_entry_t *b, float metres)
 {
     return !a->fix || !b->fix || cell_entry_metres(a, b->lat6 / 1e6, b->lon6 / 1e6) < metres;
 }
-/* In the United States: what the cell was heard at, or the country code of
-   anything read. Canada shares band 13, so the strip beside it stays out. */
-static bool in_us(const cell_entry_t *rows, unsigned n, const cell_entry_t *e)
+/* FirstNet holds the nationwide terrestrial Band 14 licence. AT&T runs
+ * the network under contract. See FCC 24-114 paragraphs 13-14 and 47 USC 1421. Limit the hint to the occupied broadband block. */
+static const char *holder(const cell_entry_t *e)
 {
-    if (e->fix) {
-        const float lat = e->lat6 / 1e6f, lon = e->lon6 / 1e6f;
-        return lat > 24.4f && lon > -125 && lon < -66 && lat < (lon < -95.2f ? 48.9f : 41.6f) && (lat > 32.6f || lon > -106.4f) &&
-               !(lat > 48.2f && lon < -123);
-    }
-    for (unsigned i = 0; i < n; i++)
-        if (rows[i].named && rows[i].plmns && rows[i].plmn[0].mcc >= 310 && rows[i].plmn[0].mcc <= 316) return true;
-    return false;
-}
-/* Channels with one holder across the country: Verizon's upper 700 MHz block,
-   the public safety block AT&T runs, and AT&T's 2.3 GHz. */
-static const char *holder(uint32_t hz)
-{
-    if (hz > 746000000 && hz < 756000000) return "Verizon";
-    if (hz > 758000000 && hz < 768000000) return "AT&T";
-    if (hz > 2350000000u && hz < 2360000000u) return "AT&T";
+    if(cell_region()!=CELL_REGION_US || e->tdd || !e->n_rb)return "";
+    const uint32_t half=e->n_rb*90000u;
+    if(e->hz>=758000000u+half && e->hz<=768000000u-half)return "AT&T";
     return "";
 }
 
 cell_who_t cell_who(const cell_entry_t *rows, unsigned n, const cell_entry_t *e)
 {
     cell_who_t w = { CELL_WHO_NOBODY, "", NULL };
+    if (e->sources == CELL_BY_LR) return w;
     const char *own = read_name(e);
     if (own[0]) return (cell_who_t){ CELL_WHO_READ, own, e };
-    if (e->named) return w;                             /* it named somebody we do not know */
+    if (e->named || (e->sources & (CELL_BY_C6 | CELL_BY_NR))) return w;                             /* it named somebody we do not know */
+    if(e->sources & CELL_BY_RTL) {
+        const char *name=holder(e);
+        return name[0] ? (cell_who_t){ CELL_WHO_CHANNEL, name, NULL } : w;
+    }
     bool torn = false;
     for (unsigned i = 0; i < n; i++) {
         const cell_entry_t *o = &rows[i];
@@ -60,7 +53,8 @@ cell_who_t cell_who(const cell_entry_t *rows, unsigned n, const cell_entry_t *e)
         w = (cell_who_t){ how, name, o };
     }
     if (torn) w = (cell_who_t){ CELL_WHO_NOBODY, "", NULL };
-    if (!w.how && !torn && holder(e->hz)[0] && in_us(rows, n, e)) w = (cell_who_t){ CELL_WHO_CHANNEL, holder(e->hz), NULL };
+    const char *name=holder(e);
+    if (!w.how && !torn && name[0]) w = (cell_who_t){ CELL_WHO_CHANNEL, name, NULL };
     return w;
 }
 
@@ -73,11 +67,12 @@ unsigned cell_carriers(const cell_entry_t *rows, const bool *now, unsigned n, ce
         if (!now[i] || e->level10 == CELL_LEVEL_NONE) continue;
         const cell_who_t w = cell_who(rows, n, e);
         if (!w.how) { (*nameless)++; continue; }
+        const bool by_frequency=w.how==CELL_WHO_CHANNEL;
         unsigned k = 0;
-        while (k < c && strcmp(out[k].name, w.name)) k++;
+        while (k < c && (strcmp(out[k].name, w.name) || out[k].by_frequency!=by_frequency)) k++;
         if (k == c) {
             if (c == max) continue;
-            out[c++] = (cell_carrier_t){ w.name, e, 0, false };
+            out[c++] = (cell_carrier_t){ w.name, e, 0, false, by_frequency };
         }
         out[k].cells++;
         out[k].sure |= w.how >= CELL_WHO_EARLIER;

@@ -112,6 +112,8 @@ ls_radio_err_t ls_radio_acquire(const char *owner,const ls_radio_requirements_t 
 void ls_radio_release(ls_radio_session_t *session){(void)session;}
 ls_radio_err_t ls_radio_iq_configure(ls_radio_session_t *s,const ls_radio_iq_config_t *cfg,ls_radio_iq_config_t *actual)
 {(void)s;*actual=*cfg;return LS_RADIO_OK;}
+ls_radio_err_t ls_radio_iq_set_gain(ls_radio_session_t *s,ls_radio_gain_mode_t mode,int value,int *actual)
+{ (void)s; *actual=mode==LS_RADIO_GAIN_AUTO ? 0 : value; return LS_RADIO_OK; }
 ls_radio_err_t ls_radio_iq_start(ls_radio_session_t *s){(void)s;return LS_RADIO_OK;}
 ls_radio_err_t ls_radio_iq_stop(ls_radio_session_t *s){(void)s;return LS_RADIO_OK;}
 ls_radio_err_t ls_radio_iq_read(ls_radio_session_t *s,void *dst,size_t n,uint32_t wait,size_t *got)

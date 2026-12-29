@@ -149,6 +149,16 @@ static void send_pair(double lat, double lon)
     feed(odd);
 }
 
+/* These flights go farther between two frames than anything flies, to reach the
+   next zone: the aircraft says so, or its position would be held back. */
+static void at_speed(int kt)
+{
+    adsb_aircraft_t *a = adsb_state_find_or_create(SENDER);
+    a->velocity = kt;
+    a->velocity_valid = true;
+    a->velocity_ts_us = esp_timer_get_time();
+}
+
 static void send_one(double lat, double lon, int odd)
 {
     uint8_t f[14];
@@ -261,6 +271,7 @@ LS_CASE(one_frame_carries_a_track_when_the_pair_has_gone_stale)
     LS_CHECK_MSG(a->pos_valid, "the pair did not give a position to start from");
 
     
+    at_speed(4800);
     ls_shim_time_advance(11000000);
     send_one(28.45, -81.05, 1);
 
@@ -293,6 +304,9 @@ LS_CASE(a_fresh_pair_reacquires_after_the_local_anchor_expires)
     a->lon = -81.26f + 360.0f / 52.0f;
     ls_shim_time_advance(60000000);
     send_pair(28.30, -81.26);
+    LS_CHECK(a->lon > -80);              /* one pair against the last place waits */
+    ls_shim_time_advance(1000000);
+    send_pair(28.30, -81.26);
     LS_CHECK_MSG(nm_apart(a->lat, a->lon, 28.30, -81.26) < 0.1,
                  "valid pair retained alias %.5f, %.5f", a->lat, a->lon);
 }
@@ -302,6 +316,7 @@ LS_CASE(local_tracking_crosses_the_dateline)
     reset();
     ls_shim_time_set(1000000);
     send_pair(28.30, 179.95);
+    at_speed(1800);
     ls_shim_time_advance(11000000);
     send_one(28.30, -179.95, 1);
     adsb_aircraft_t *a = adsb_state_find_or_create(SENDER);
@@ -571,6 +586,7 @@ LS_CASE(recent_own_fix_precedes_a_motion_aliased_pair)
 {
     reset(); ls_shim_time_set(1000000);
     send_pair(42.36, -71.06);
+    at_speed(1500);
     ls_shim_time_advance(9000000);
     send_one(42.42, -71.06, 0);
     const adsb_aircraft_t *a = adsb_state_get(0);

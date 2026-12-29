@@ -865,24 +865,23 @@ static void draw_square(tui_surface *sf, tui_rect a, const ls_hub_status_t *st)
 {
     const bool all = C.ch == CH_ALL;         /* mesh and rooms on one line: a reply needs no Wi-Fi */
     const bool rooms = all || ls_hub_online() || ls_chat_count() || ls_inbox_seq() || !sq_no_wifi_module();
-    const int th = rooms ? 3 : 0;
+    const int th = rooms ? SQ_TAB_ROWS : 0;
     char t[80];
     if (rooms) {
-        char nm[CH_N][20];
-        const char *names[CH_N];
         tui_rect hit[CH_N];
+        tui_rect row = tui_rect_make(a.x, a.y, a.w, SQ_TAB_ROWS);
         for (int c = 0; c < CH_N; c++) {
             const int u = c == C.ch ? 0 : unread(c);
             const char *r = !room(c)[0] ? c == CH_CC ? "country" : "area" : c == CH_AREA ? "area" : room(c);
-            if (u) snprintf(nm[c], sizeof(nm[c]), "#%.10s %d", r, u > 99 ? 99 : u); else snprintf(nm[c], sizeof(nm[c]), "#%.10s", r);
-            names[c] = nm[c];
+            char label[16], count[8] = "";
+            hit[c] = ls_key_slot(row, CH_N, c);
+            snprintf(label, sizeof(label), "#%s", r);
+            if (u) snprintf(count, sizeof(count), "%d", u > 99 ? 99 : u);
+            ls_key_paint(sf, hit[c], label, count, c == C.ch ? TUI_GREEN : TUI_CYAN,
+                         c == C.ch, "page", ls_key_split(row.w, CH_N, c));
         }
-        const char *h = ls_chat_handle();
-        sq_tabs(sf, a, names, CH_N, C.ch, NULL, hit);
         C.tab_y = a.y;
         for (int c = 0; c < CH_N; c++) C.tab_x[c] = hit[c].x, C.tab_w[c] = hit[c].w;
-        const int hx = a.x + a.w - 1 - (int)strlen(h);
-        if (h[0] && hx > hit[CH_N - 1].x + hit[CH_N - 1].w) tui_put_str(sf, a, hx, a.y + 1, h, A(handle_hue(h) | TUI_BRIGHT));
     }
     const bool online = all || ls_hub_online();
     const bool module = !online && sq_no_wifi_module();
@@ -928,6 +927,8 @@ static void draw_square(tui_surface *sf, tui_rect a, const ls_hub_status_t *st)
         snprintf(t, sizeof(t), "%s ", to[0] == ' ' ? to + 1 : to);
         tui_put_str(sf, in, in.x, in.y, t, online ? SQ_INK(TUI_CYAN) : LS_ATTR_DIM);
         if (online) tui_put_char(sf, in, in.x + (int)strlen(t), in.y, '_', SQ_BRIGHT(TUI_GREEN));
+        const char *h = ls_chat_handle();
+        if (rooms && h[0]) tui_put_str(sf, in, in.x + in.w - (int)strlen(h), in.y + 1, h, A(handle_hue(h) | TUI_BRIGHT));
     } else {
         const char *s = C.draft + (len > in.w * 2 ? len - in.w * 2 : 0);
         for (int i = 0; i < 2 && (int)strlen(s) > i * in.w; i++) {
@@ -1118,7 +1119,7 @@ static bool touch(int col, int row)
     else if (b == 3) find();
     else if (b == 4) listen_toggle();
     if (b >= 0 && b < nb) return true;
-    if (row == C.tab_y || row == C.tab_y + 1 || (ls_tui_is_square() && row == C.tab_y + 2))
+    if (row == C.tab_y || row == C.tab_y + 1 || (ls_tui_is_square() && row >= C.tab_y && row < C.tab_y + SQ_TAB_ROWS))
         for (int c = 0; c < CH_N; c++)
             if (col >= C.tab_x[c] && col < C.tab_x[c] + C.tab_w[c]) { go(c); return true; }
     if (ls_tui_is_square() && C.side.h > 0 && tui_rect_contains(C.side, col, row)) {

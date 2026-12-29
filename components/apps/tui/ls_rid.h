@@ -7,6 +7,7 @@
 extern "C" {
 #endif
 #define LS_RID_MAX 32
+#define LS_RID_WIFI 4             /* address_type of a drone heard over Wi-Fi; Bluetooth's are 0 to 3 */
 typedef struct {
     uint32_t serial;
     uint8_t mac[6], address_type, uas_raw[20], id_type, ua_type;
@@ -33,6 +34,7 @@ size_t ls_rid_snapshot(ls_rid_drone_t *out, size_t cap, int64_t now_us);
 typedef struct { unsigned count; int nearest_m; char id[21]; } ls_rid_summary_t;
 void ls_rid_summary(ls_rid_summary_t *out, bool gps, double lat, double lon, int64_t now);
 void ls_rid_clear(void);
+/* New drone notices count the first Basic ID, never a location alone. */
 uint32_t ls_rid_generation(void);
 int ls_rid_command(int argc, char **argv);
 #ifdef __cplusplus

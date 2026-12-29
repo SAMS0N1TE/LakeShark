@@ -399,7 +399,7 @@ static void offer_act(uint32_t item, int a)
     if (a == 1) { ls_report_offer_done(); return; }            /* NOT NOW: asked and answered */
     if (a == 0) {                                               /* SEND: as it is, answer as a notice */
         ls_report_offer_done();
-        if (ls_report_send("sent from the after-crash notice", false)) {
+        if (ls_report_send("sent from the restart notice", false)) {
             ls_hub_status_t st;
             ls_hub_status(&st);
             R.seq = st.seq;
@@ -428,8 +428,14 @@ void ls_netui_tick(void)
     asked = true;
     if (!ls_report_offer_pending()) return;
     ls_notice_t n = { .accent = TUI_YELLOW, .screen = -1, .steady = true, .activate = offer_act };
-    snprintf(n.title, sizeof(n.title), "AFTER A CRASH");
-    snprintf(n.body, sizeof(n.body), "LakeShark restarted after a crash. Send the report so it gets fixed?");
+    const ls_errlog_rec_t *e = ls_errlog_newest();
+    if (e && (!strcmp(e->reason, "brownout") || !strcmp(e->reason, "power glitch"))) {
+        snprintf(n.title, sizeof(n.title), "POWER DROPPED");
+        snprintf(n.body, sizeof(n.body), "Power dropped. Check the cable and what is plugged in. Send a report?");
+    } else {
+        snprintf(n.title, sizeof(n.title), "AFTER A CRASH");
+        snprintf(n.body, sizeof(n.body), "LakeShark restarted after a crash. Send the report so it gets fixed?");
+    }
     snprintf(n.actions[0], sizeof(n.actions[0]), "SEND");
     snprintf(n.actions[1], sizeof(n.actions[1]), "NOT NOW");
     ls_notify_post(&n);

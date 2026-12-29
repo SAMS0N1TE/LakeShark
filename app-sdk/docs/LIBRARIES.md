@@ -16,13 +16,28 @@ does not run are failures. `python app-sdk/tests/test_libraries.py --write` puts
 
 | Library | What it does | API | Memory |
 |---|---|---|---|
-| [lap_listen](../lib/lap_listen.h) | Picks a radio that reaches your frequency, opens it, comes back after a loss and has a word for what is going on | 2.1 | `lap_listen_t` 768 B |
+| [lap_air_pairs](../lib/lap_air_pairs.h) | Check the first 16 bit pairs in an LR2021 1090 MHz reply | - | none |
+| [lap_air_rx](../lib/lap_air_rx.h) | Read FANET, ADS-L and PFLAA aircraft reports | 2.14 | `lap_air_rx_t` 144 B |
+| [lap_c6_envelope](../lib/lap_c6_envelope.h) | Measure a burst envelope in a C6 sample buffer | - | caller's samples |
+| [lap_c6_panel](../lib/lap_c6_panel.h) | Draw and operate the C6 burst controls | 2.24 | 65,520 bytes for samples |
+| [lap_steer](../lib/lap_steer.h) | Use finger position to steer a ship and assist aiming | - | none |
+| [lap_rate](../lib/lap_rate.h) | Select a supported sample rate across gaps in the radio's ranges | 2.4 | none |
+| [lap_cell_csv](../lib/lap_cell_csv.h) | Format a cell record without coordinates ([example](CELLS.md#csv-rows-for-an-app-log)). The record type needs API 2.16. | - | none |
+| [lap_lte](../lib/lap_lte.h) | Check repeated LTE sync and broadcast data in a CU8 recording ([build notes](#short-lte-recordings)) | - | 249236 bytes of workspace |
+| [lap_last](../lib/lap_last.h) | Keep the previous results for up to eight settings on the card | 2.3 | `lap_last_t` 3.9 KB |
+| [lap_letters](../lib/lap_letters.h) | Draw call signs with distinct letters and digits | 1.0 | none |
+| [lap_pack](../lib/lap_pack.h) | Pack fields into a caller-supplied byte buffer | - | `lap_pack_t` 16 B |
+| [lap_glide](../lib/lap_glide.h) | Interpolate positions between timestamped reports | - | `lap_glide_t` 400 B |
+| [lap_meet](../lib/lap_meet.h) | Share short records between up to eight peers with host handover | 2.4 | `lap_meet_t` 6.6 KB |
+| [lap_meet_udp](../lib/lap_meet_udp.h) | Connect a group over local UDP with network permission | 2.4 | `lap_meet_udp_t` 12 B |
+| [lap_listen](../lib/lap_listen.h) | Picks a radio that reaches your frequency, opens it, comes back after a loss and has a word for what is going on | 2.4 | `lap_listen_t` 768 B |
 | [lap_rxwhy](../lib/lap_rxwhy.h) | Why a radio does not run, in a sentence with the way out: who has it, what is missing ([example](#lap_rxwhy)) | 2.0 | none |
 | [lap_fft](../lib/lap_fft.h) | A spectrum of the samples you read, and a tone between two bins | - | `lap_fft_t` 16 KB |
 | [lap_quiet](../lib/lap_quiet.h) | Learns how loud a band usually is and says what is new | - | `lap_quiet_t` 260 B |
 | [lap_alive](../lib/lap_alive.h) | Which channels of a list are in use, how often and at which hours | - | `lap_alive_t` 30 KB + `lap_alive_now_t` 38 KB |
 | [lap_due](../lib/lap_due.h) | Who sends again and again, how often, and when each is due next ([example](#lap_due)) | - | `lap_due_t` 13 KB |
 | [lap_beat](../lib/lap_beat.h) | Whether something comes and goes in a given beat, 60 times a second or once | - | `lap_beat_t` 32 B |
+| [lap_wide](../lib/lap_wide.h) | Wide signals out of slow level sweeps, and how their widths compare to a Wi-Fi channel ([example](#lap_wide)) | - | `lap_wide_t` 4.5 KB |
 | [lap_ab](../lib/lap_ab.h) | Whether antenna B is better than A, and whether the difference is real | - | `lap_ab_t` 148 B |
 | [lap_room](../lib/lap_room.h) | Whether a sender is in this room or next door ([example](#lap_room)) | - | `lap_room_t` 164 B |
 | [lap_tape](../lib/lap_tape.h) | Records an RTL-SDR's raw 1.92 MS/s to the card and plays it back | 1.1 | `lap_tape_t` 328 B |
@@ -32,12 +47,16 @@ does not run are failures. `python app-sdk/tests/test_libraries.py --write` puts
 | Library | What it does | API | Memory |
 |---|---|---|---|
 | [lap_cw](../lib/lap_cw.h) | Morse: finds and reads up to eight stations at once ([example](#lap_cw)) | - | 2.4 MB at 48 kHz, 3.6 MB at 250 kHz |
+| [lap_frs](../lib/lap_frs.h) | Centre frequency of each FRS channel, 1 to 22 | - | none |
 | [lap_pager](../lib/lap_pager.h) | Pagers: POCSAG and FLEX, letter by letter with what was mended | - | `lap_pager_bytes()` 87 KB a channel |
 | [lap_sig](../lib/lap_sig.h) | Which modulation, speed and bits an unknown burst has, its fields and check sums | - | 4 B a pair and under 128 KB |
 | [lap_press](../lib/lap_press.h) | One press of a remote measured, and whether two presses carry the same code | - | `lap_press_t` 12 B |
 | [lap_bits](../lib/lap_bits.h) | Lays codes over each other and counts which bits stay ([example](#lap_bits)) | - | a byte a bit |
 | [lap_lay](../lib/lap_lay.h) | What each byte of an unknown packet does: fixed, counter, slow value, check sum | - | `lap_lay_t` 524 B |
 | [lap_dot11](../lib/lap_dot11.h) | Wi-Fi frames as `lap_capture_read` gives them | - | `lap_dot11_t` 118 B |
+| [lap_air_log](../lib/lap_air_log.h) | Read or write a 1090 or 978 MHz frame in the ADS-B card format ([example](#lap_air_log)) | - | none |
+| [lap_drone](../lib/lap_drone.h) | Classify drone observations and explain each group as WATCH does ([example](#lap_drone)) | - | none |
+| [lap_rid](../lib/lap_rid.h) | A drone's Remote ID out of a Wi-Fi frame: beacon or Wi-Fi Aware ([example](#lap_rid)) | - | none |
 | [lap_ndef](../lib/lap_ndef.h) | What is on an NFC tag, in words, and messages to write on one | - | `lap_ndef_t` 1.4 KB |
 | [lap_bthome](../lib/lap_bthome.h) | Sensor values in a Bluetooth advertisement, as Home Assistant reads them | - | `lap_bthome_t` 28 B |
 
@@ -78,7 +97,7 @@ does not run are failures. `python app-sdk/tests/test_libraries.py --write` puts
 | [lap_trail](../lib/lap_trail.h) | One number over time, a minute as well as a day | 1.0 | `lap_trail_t` 140 B |
 | [lap_wave](../lib/lap_wave.h) | A sound as a picture, loudness and pitch | - | `lap_wave_t` 44 B |
 | [lap_qr](../lib/lap_qr.h) | A code for phones to scan | 1.0 | `lap_qr_t` 684 B |
-| [lap_art](../lib/lap_art.h) | A small canvas of dots for the head of a page | 1.0 | `art_t` 784 B |
+| [lap_art](../lib/lap_art.h) | A small canvas of dots for the head of a page | 2.1 | `art_t` 784 B |
 | [lap_paint](../lib/lap_paint.h) | Skies, water, lamps and scenery in the board's 65536 colours, for `lap_image` | 1.1 | `lap_paint_t` 12 B and 2 B a dot |
 
 ## Touch, keys and lists
@@ -228,6 +247,89 @@ static void draw(void)
 ```
 
 **Shows** `it is in here: 23 dB louder`
+
+### Short LTE recordings
+
+This helper needs a checkout of the firmware sources. Compile `lap_lte.c`, `lte_looks.c`, `lte_resample.c`, `lte_sync.c`, `lte_fft.c`, `lte_mib.c` and `lte_code.c` from `components/lakeshark/apps/cell` alongside the caller. The standalone app library does not include the decoder.
+
+Allocate `lap_lte_workspace_size()` bytes with malloc and pass that buffer to `lap_lte_recording` with up to 2 million complex unsigned byte pairs. Use 1.92 MS/s or 2 to 20 MS/s. Read confirmed entries with `lte_looks_cell`. Check that `mibs >= 2` before using broadcast fields. An empty list means there was no repeatable match in those windows.
+
+### lap_air_log
+
+Pass each complete line without its newline to `lap_air_log_read`. Check the return value before using the frame. The reader checks the format. The aircraft decoder checks the payload. Use `lap_air_log_line` with a buffer of `LAP_AIR_LINE_MAX` bytes to write a frame with its newline.
+
+```c
+#include "lap_air_log.h"
+static void draw(void)
+{
+    lap_air_frame_t f;
+    if (lap_air_log_read("1090 1533 -18.2fs 5D4840D6F8740F r", &f, NULL) == LAP_AIR_LINE_FRAME)
+        lap_printf(0, 0, LAP_UI_TEXT, "%u bytes at %lu ms", (unsigned)f.n, (unsigned long)f.ms);
+}
+```
+
+**Shows** `7 bytes at 1533 ms`
+
+### lap_drone
+
+A location message may arrive before the sender broadcasts a Basic ID. Keep the observation in UNKNOWN until a name arrives.
+
+```c
+#include "lap_drone.h"
+static void draw(void)
+{
+    lap_drone_group_t g = lap_drone_group(LAP_DRONE_RID, false, false);
+    lap_printf(0, 0, LAP_UI_TEXT, "%s", lap_drone_reason(LAP_DRONE_RID, g, false, false, false));
+}
+```
+
+**Shows** `waiting for a Basic ID`
+
+### lap_rid
+
+What an app does with each frame `lap_capture_read` gives it. The frame here is made up: a beacon with one message.
+
+```c
+#include "lap_rid.h"
+#include <string.h>
+static void draw(void)
+{
+    static uint8_t f[24 + 12 + 32] = { [0] = 0x80, [36] = 0xDD, 30, 0xFA, 0x0B, 0xBC, 0x0D, 1, 0x02, 0x12 };
+    uint8_t ad[LAP_RID_AD];
+    lap_rid_t r;
+    memcpy(f + 45, "MADEUP-0001", 11);
+    lap_clear(LAP_UI_DIM);
+    if (lap_rid_frame(f, sizeof f, &r))
+        lap_printf(0, 0, LAP_UI_TEXT, "%.20s, as Bluetooth: %d bytes", (const char *)r.msg + 2, (int)lap_rid_ad(&r, ad, sizeof ad));
+}
+```
+
+**Shows** `MADEUP-0001, as Bluetooth: 31 bytes`
+
+### lap_wide
+
+What an app does with the levels of a sweep, 24 sweeps and more. The band here is made up: a 10 MHz signal at 2459.
+
+```c
+#include "lap_wide.h"
+static void draw(void)
+{
+    static lap_wide_t w;
+    lap_wide_say_t say[LAP_WIDE_SAYS];
+    lap_wide_begin(&w, 84);
+    for (int sweep = 0; sweep < 24; sweep++) {
+        float dbm[84];
+        for (int i = 0; i < 84; i++) dbm[i] = i >= 55 && i < 65 && sweep % 4 ? -62 : -100;
+        lap_wide_row(&w, dbm);
+    }
+    lap_clear(LAP_UI_DIM);
+    if (lap_wide_find(&w, 2400, 1, say, LAP_WIDE_SAYS))
+        lap_printf(0, 0, LAP_UI_TEXT, "%.0f MHz wide, %d%% of the time%s", (double)say[0].width, say[0].busy,
+                   say[0].kind == LAP_WIDE_NARROW ? ": narrow" : "");
+}
+```
+
+**Shows** `10 MHz wide, 75% of the time: narrow`
 
 ### lap_spot
 

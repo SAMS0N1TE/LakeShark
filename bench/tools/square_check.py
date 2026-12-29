@@ -6,11 +6,11 @@ import subprocess
 import sys
 import tempfile
 
-SHEET = ["fm", "p25", "falls", "radio", "adsb", "link", "gps", "diag", "sweep"]
+SHEET = ["fm", "p25", "falls", "radio", "adsb", "link", "diag", "sweep"]
 # app, tap COL:ROW, must change the picture: the keys the square faces draw themselves
 TAPS = [("p25", "39:25"), ("fm", "20:6"), ("radio", "5:25"), ("adsb", "6:25"), ("adsb", "20:5"),
-        ("labs", "20:10"), ("link", "22:24"), ("gps", "18:3"), ("sweep", "4:25"), ("falls", "16:25"),
-        ("mesh", "22:3"), ("fm", "+0,22:22"), ("subghz", "30:19,40:25"), ("subghz", "30:19,5:25"), ("subghz", "8:19"), ("subghz", "20:4"), ("tv", "20:12")]
+        ("labs", "20:10"), ("link", "22:24"), ("gps", "18:3"), ("sweep", "4:25"), ("falls", "16:12"),
+        ("mesh", "36:3"), ("fm", "+0,22:22"), ("subghz", "30:19,40:25"), ("subghz", "30:19,5:25"), ("subghz", "8:19"), ("subghz", "20:4"), ("tv", "20:12")]
 # app, one way, another way: LAKE TV's full screen, and that it ends or holds
 SAME = [("tv", "20:0,20:0", "20:12,20:20"), ("tv", "20:0,20:0", "20:12,`l"), ("tv", "20:0,20:0", "20:12,`d5"),
         ("home", "`r", "`d3"), ("tv", "20:12,`d1", "`d1,20:12"), ("tv", "20:12,`d4,`l", "20:12,`d4,`l,`t,`-")]
@@ -18,13 +18,34 @@ SAME = [("tv", "20:0,20:0", "20:12,20:20"), ("tv", "20:0,20:0", "20:12,`l"), ("t
 
 def shot(sim, app, script, here):
     out = os.path.join(here, "x.bmp")
-    r = subprocess.run([sim, app, "--corep4x", "-x", script, "-o", out], cwd=here,
-                       capture_output=True, text=True, errors="replace", timeout=60)
+    r = subprocess.run([sim, app, "--corep4x", "-d", "-x", script, "-o", out], cwd=here,
+                       capture_output=True, text=True, errors="replace", timeout=60, check=True)
     with open(out, "rb") as f:
         return r.stdout, f.read()
 
 
 def deck(sim, app):
+    if app in ("fm", "falls", "p25", "radio", "adsb"):
+        # The receiver tray owns the first control. Tap its minus sign
+        # and verify the actual gain step as well as the changed picture.
+        pull = "S21:26>21:16,~5,"
+        minus = "2:24" if app == "adsb" else "2:20"
+        old, new = ("49", "48") if app == "adsb" else ("28", "25")
+        if app == "fm":
+            old, new = "28.0 dB", "25.4 dB"
+        with tempfile.TemporaryDirectory() as d:
+            before, a = shot(sim, app, pull + "20:0,~4", d)
+            after, b = shot(sim, app, pull + minus + ",~4", d)
+            if a == b or "GAIN " + old not in " ".join(before.split()) or "GAIN " + new not in " ".join(after.split()):
+                return f"{app}: gain did not step from {old} to {new}"
+            # Keep the old actions covered through their current routes.
+            routes = {"p25": (pull + "S38:24>4:24,~5,S38:24>4:24,~5,5:24,~5", "BUSIEST / 16 MIN"),
+                      "radio": ("+r,~5", "selected"), "adsb": ("+m,~20", "LAKESHARK  MAP")}
+            if app in routes:
+                script, want = routes[app]
+                if want not in shot(sim, app, script, d)[0]:
+                    return f"{app}: missing {want}"
+        return None
     with tempfile.TemporaryDirectory() as d:
         said, _ = shot(sim, app, "`d0", d)
     line = next((s for s in said.splitlines() if s.startswith("deck:")), "deck: nothing")

@@ -57,7 +57,8 @@ LS_CASE(all_band_sweeps_fit_tuner_and_cover_every_bin)
 {
     static int8_t bins[CELL_MAX_BINS];float fft[512];
     for(int i=0;i<512;i++)fft[i]=-70;
-    for(unsigned b=0;b<cell_band_count;b++) {
+    for(unsigned b=0;b<cell_band_total;b++) {
+        if(!cell_row_rtl(b))continue;
         ls_sweep_plan_t p;
         LS_CHECK(ls_sweep_plan(cell_bands[b].low,cell_bands[b].high,CELL_BIN,CELL_RATE,&p));
         LS_CHECK(p.n_bins<=CELL_MAX_BINS);

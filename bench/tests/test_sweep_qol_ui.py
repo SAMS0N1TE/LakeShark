@@ -17,23 +17,28 @@ def grid(name, *args):
                                    env=base, text=True, cwd=bench)
 
 
-def key_width(g, word):
-    """Cells between the side rails of the portrait key holding `word`."""
-    line = next(ln for ln in g.splitlines() if word in ln and "|" in ln)
-    col = line.find(word)
-    left = line.rfind("|", 0, col)
-    right = line.find("|", col)
-    return right - left - 1
+def key(g, word):
+    """Width and a tap point inside the portrait key holding `word`."""
+    for line in reversed(g.splitlines()):
+        if not line[:4].strip().isdigit() or word not in line:
+            continue
+        cells = line[4:]
+        col = cells.index(word)
+        left = cells.rfind("|", 0, col)
+        right = cells.find("|", col)
+        if 0 <= left < col < right:
+            return right - left - 1, f"{(left + right) // 2}:{int(line[:4])}"
+    raise AssertionError((word, g))
 
 
 # Portrait keys share the width: each at least seven cells, and they answer.
 g = grid("keys")
 for w in ("START", "VIEW", "ROOM", "OPTIONS"):
-    assert key_width(g, w) >= 7, (w, key_width(g, w), g)
-assert sum(key_width(g, w) for w in ("START", "MUTED", "VIEW", "ROOM", "OPTIONS")) >= 35, g
+    assert key(g, w)[0] >= 7, (w, key(g, w)[0], g)
+assert sum(key(g, w)[0] for w in ("START", "MUTED", "VIEW", "ROOM", "OPTIONS")) >= 35, g
 assert "SELECT" not in g, g        # a tap on a row selects it
-assert "STOP" in grid("tap-start", "-x", "5:67")
-assert "SWEEP OPTIONS" in grid("tap-options", "-x", "46:66")
+assert "STOP" in grid("tap-start", "-x", key(g, "START")[1])
+assert "SWEEP OPTIONS" in grid("tap-options", "-x", key(g, "OPTIONS")[1])
 print("PASS portrait keys share the width and answer taps")
 
 # After START the receiver box says it is starting, not stopped.

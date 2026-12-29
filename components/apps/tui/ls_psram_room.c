@@ -35,7 +35,8 @@ static size_t room(size_t want, size_t last, int close_ms)
     for (int i = 0; i < N && now < (i == N - 1 || (i == APPS && hurry) ? last : want); i++) {
         if (!KEEP[i].give) continue;
         if (i == GLOBE && map_open()) continue;     /* a map in another window would load them again */
-        const bool gone = KEEP[i].give(!i || (i == APPS && hurry) ? close_ms : KEEP[i].wait_ms);
+        const int wait_ms = !close_ms || !i || (i == APPS && hurry) ? close_ms : KEEP[i].wait_ms;
+        const bool gone = KEEP[i].give(wait_ms);
         now = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
         if (!i && !gone && last < want && now >= last) break;    /* its megabytes are on their way */
     }

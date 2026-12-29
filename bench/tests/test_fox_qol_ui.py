@@ -29,10 +29,16 @@ def has(rows, *words):
     return text
 
 
-# TUNE's frequency is whole under its name.
+# The header shows the whole frequency once and TUNE opens it for editing.
 rows = grid()
-assert any(" TUNE " in rows[i] and "146.565" in rows[i + 1] for i in range(len(rows) - 1)), "\n".join(rows[-14:])
-print("PASS the frequency is whole on its key")
+text = has(rows, "146.5650 MHz")
+assert text.count("146.565") == 1, text
+y, line = next((y, line) for y, line in enumerate(rows) if " TUNE " in line)
+x = line.index("TUNE") + 2
+left, right = line.rindex("|", 0, x), line.index("|", x)
+assert rows[y + 1][left + 1:right].strip() == "MHz", text
+has(grid("-x", f"{x}:{y},~3"), "FOX FREQUENCY", "146.565 MHz")
+print("PASS the tuning key opens the frequency shown in the header")
 
 # A turn: the pretend fox stands 350 degrees from the walk's end; the circle finds it.
 SIM = dict(LSSIM_RFS="1", LSSIM_FOX="20")
@@ -82,9 +88,16 @@ print("PASS a held receiver gets a RADIOS key")
 t = has(grid("-x", "+x,~2", LSSIM_FOX="20"), "FOX HUNT", "WHAT EACH WAY HEARD")
 assert "RADIOS: STOP" not in t, t
 
-has(grid("-x", "+r,~3"), "a pretend TX (console: rfsim) ||")
+t = has(grid("-x", "+r,~3"), "SIMULATED", "test TX")
+assert re.search(r"\| *SIMULATED *\|.*\n.*\| *test TX *\|", t), t
 has(grid("-k", "a"), "Sound on")
-has(grid("-k", "o"), "SOUND RISES WITH LEVEL")
+pitch = grid("-k", "o")
+tap_pitch = at(pitch, "PITCH", 2)
+for sw, value in ((pitch, "off"),
+                  (grid("-k", "o", "-x", tap_pitch), "on"),
+                  (grid("-k", "o", "-x", f"{tap_pitch},{tap_pitch}"), "off")):
+    t = has(sw, "FOX HUNT OPTIONS", "PITCH")
+    assert re.search(rf"\| *PITCH *\|.*\n.*\| *{value} *\|", t), t
 print("PASS RADIO picker, SOUND")
 
 # No row of key names anywhere, and every page draws in every shape.

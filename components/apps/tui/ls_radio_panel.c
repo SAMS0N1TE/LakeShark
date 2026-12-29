@@ -1,5 +1,6 @@
 #include "ls_radio_panel.h"
 #include "ls_level.h"
+#include "ls_key_face.h"
 #include "esp_timer.h"
 #include <stdlib.h>
 #include "ls_slide.h"
@@ -1457,7 +1458,7 @@ static void front(ls_radio_panel_t *p, const ls_radio_view_t *v, tui_surface *sf
     glass(sf, tui_rect_make(body.x, body.y, body.w, gh), p, v, wide);
     tui_rect rest = tui_rect_make(body.x, body.y + gh, body.w, body.h - gh);
     if (sh) {
-        start_deck(p, v, sf, tui_rect_make(rest.x, rest.y + 1, rest.w, sh), wide);
+        start_deck(p, v, sf, ls_clear_side_camera(tui_rect_make(rest.x, rest.y + 1, rest.w, sh)), wide);
         rest.y += sh + 2;
         rest.h -= sh + 2;
     } else {
@@ -1537,15 +1538,30 @@ static void compact_panel(ls_radio_panel_t *p, const ls_radio_view_t *v,
         controls.x += (controls.w - 28) / 2;
         controls.w = 28;
     }
-    tui_rect body = tui_rect_make(a.x, a.y + 4, a.w, controls.y - a.y - 5);
+    const bool short_view = wide && a.h < 15;
+    const int header = short_view ? 1 : 4;
+    tui_rect body = tui_rect_make(a.x, a.y + header, a.w, controls.y - a.y - header - !short_view);
+    tui_rect lens;
+    if (wide && ls_tui_cutout(&lens) && controls.y < lens.y+lens.h && controls.y+bh > lens.y) {
+        controls.y=body.y;
+        body.y+=bh;
+    }
     tui_rect state = tui_rect_make(a.x, a.y, a.w, 3);
     char text[96];
     status_text(p, v, text, sizeof(text), true);
-    tui_box(sf, state, NULL, cyan);
-    line(sf, state, 1, text, amber);
+    if (short_view) tui_put_str(sf, state, state.x, state.y, text, amber);
+    else {
+        tui_box(sf, state, NULL, cyan);
+        line(sf, state, 1, text, amber);
+    }
+    if (wide) body = ls_clear_side_camera(body);
     if (p->lists) channel_list(p, v, sf, body);
     else front(p, v, sf, body, wide);
-    ls_btn_bar_raised(sf, controls, p->buttons, p->nbuttons, p->focus);
+    if (wide && !ls_tui_compact()) {
+        controls.x--;
+        controls.w+=2;
+        ls_btn_bar_grid_slot(sf,controls,p->buttons,p->nbuttons,p->focus,LS_BTN_SLOT_SCREEN,1,NULL);
+    } else ls_btn_bar_raised(sf, controls, p->buttons, p->nbuttons, p->focus);
 }
 
 LS_COLD static char action(ls_radio_panel_t *p, const ls_radio_view_t *v, char c);
@@ -1654,8 +1670,11 @@ static void sq_scan(ls_radio_panel_t *p, const ls_radio_view_t *v, tui_surface *
     if (own) tui_put_str(sf, a, a.x + 1, a.y + 1, p->notice, amber);
     const uint32_t hz = v->receiver.effective_center_known ? (uint32_t)v->receiver.effective_center_hz : v->frequency;
     snprintf(t, sizeof(t), "%lu.%04lu", (unsigned long)(hz / 1000000), (unsigned long)(hz % 1000000 / 100));
-    ls_radio_glass_number(sf, a, a.x + (a.w - ls_radio_glass_number_w(t, 1)) / 2, a.y + 2, t, 1, active ? amber : white, NULL);
-    int y = a.y + 8;
+    /* Keep the ruler above the first key when the receiver tray is up. */
+    const bool compact = a.h < (active ? 11 : 9);
+    if (compact) tui_put_str(sf, a, a.x + (a.w - (int)strlen(t)) / 2, a.y + 2, t, active ? amber : white);
+    else ls_radio_glass_number(sf, a, a.x + (a.w - ls_radio_glass_number_w(t, 1)) / 2, a.y + 2, t, 1, active ? amber : white, NULL);
+    int y = a.y + (compact ? 4 : 8);
     const scan_channel_t *c = active && list ? scan_channel_get(scan_engine_candidate()) : NULL;
     if (c) {
         snprintf(t, sizeof(t), "%.*s  zone %d  %s", (int)sizeof(c->name), c->name, c->zone, c->mode == SCAN_MODE_P25 ? "P25" : "FM");
@@ -1666,6 +1685,7 @@ static void sq_scan(ls_radio_panel_t *p, const ls_radio_view_t *v, tui_surface *
     scan_ruler(v, sf, tui_rect_make(a.x + 1, y, a.w - 2, 1), !(active && list), lo, hi, hold || (active && scan_engine_audio_open()));
     y += 2;
     const tui_rect rest = tui_rect_make(a.x, y, a.w, a.y + a.h - y);
+    if (rest.h <= 0) return;
     if (active && list && p->count > 1) {
         /* What it goes to next, in its order. */
         ls_sq_list_draw(&s_sq, sf, rest, ls_tr("next"), NULL, TUI_CYAN, p->count - 1, sq_chan, "");
@@ -1709,6 +1729,7 @@ static char sq_scan_touch(ls_radio_panel_t *p, const ls_radio_view_t *v, int x, 
 
 void ls_radio_panel_draw(ls_radio_panel_t *p, const ls_radio_view_t *v, tui_surface *sf, tui_rect a)
 {
+    a = ls_key_clear_camera(a);
     ls_radio_view_t actual = *v;
     if (scan_engine_active() && scan_engine_mixed()) {
         const scan_channel_t *c = scan_channel_get(scan_engine_candidate());
@@ -1742,7 +1763,7 @@ void ls_radio_panel_draw(ls_radio_panel_t *p, const ls_radio_view_t *v, tui_surf
     const bool wide = a.w > 72;
     p->scan_choice = false;
     if (ls_tui_is_square()) { sq_scan(p, v, sf, a); return; }
-    if (a.w >= 32 && a.h >= (wide ? 14 : 30) && (a.w < 38 || a.h < 20)) {
+    if (a.w >= 32 && a.h >= (wide ? 11 : 30) && (a.w < 38 || a.h < 20)) {
         compact_panel(p, v, sf, a);
         return;
     }
@@ -1795,7 +1816,11 @@ void ls_radio_panel_draw(ls_radio_panel_t *p, const ls_radio_view_t *v, tui_surf
     } else {
         front(p, v, sf, body, wide);
     }
-    ls_btn_bar_raised(sf, controls, p->buttons, p->nbuttons, p->focus);
+    if (!ls_tui_compact() && controls.h>=4 && p->nbuttons<=4) {
+        controls.x--;
+        controls.w+=2;
+        ls_btn_bar_grid_slot(sf,controls,p->buttons,p->nbuttons,p->focus,LS_BTN_SLOT_SCREEN,1,NULL);
+    } else ls_btn_bar_raised(sf, controls, p->buttons, p->nbuttons, p->focus);
 }
 
 LS_COLD static char action(ls_radio_panel_t *p, const ls_radio_view_t *v, char c)
@@ -2836,10 +2861,10 @@ void ls_levels_draw(ls_levels_t *s, tui_surface *sf, tui_rect a, ls_radio_card_t
     memset(s->name, 0, sizeof(s->name));
     for (int i = 0; i < n; i++) {
         c[i].down = c[i].up = c[i].value_rect = c[i].bar = tui_rect_make(0, -1, 0, 0);
-        /* A level that was moved from anywhere takes the slider. */
-        if (strncmp(s->was[i], c[i].value, sizeof(s->was[i]) - 1)) {
+        /* Only a setting change takes the slider. Live status can change on its own. */
+        if (s->was[i] != c[i].frac) {
             if (s->seen && c[i].live) s->sel = (int8_t)i;
-            snprintf(s->was[i], sizeof(s->was[i]), "%s", c[i].value);
+            s->was[i] = c[i].frac;
         }
     }
     s->seen = true;
@@ -2880,8 +2905,10 @@ void ls_levels_draw(ls_levels_t *s, tui_surface *sf, tui_rect a, ls_radio_card_t
     }
     ls_radio_card_t *k = &c[s->sel];
     k->value_rect = s->name[s->sel];
+    /* Leave a full cell beside the names even at the tightest TFT inset. */
+    const int start = n * (nw + 1) + (a.w >= n * (nw + 1) + 4 + 2 * LV_KEY + 40 ? 4 : 0);
     tui_rect r = two ? tui_rect_make(a.x, a.y + nh + free, a.w, a.h - nh - free)
-                     : tui_rect_make(a.x + n * (nw + 1) + 4, a.y, a.w - n * (nw + 1) - 4, a.h);
+                     : tui_rect_make(a.x + start, a.y, a.w - start, a.h);
     const uint8_t h = k->live ? k->hue : TUI_BLACK | TUI_BRIGHT;
     if (!plain) {
         k->down = tui_rect_make(r.x, r.y, LV_KEY, r.h);

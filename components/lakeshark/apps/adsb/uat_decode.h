@@ -19,8 +19,9 @@ typedef struct {
     double lat, lon;
     bool altitude_valid, velocity_valid, vert_rate_valid;
     int altitude, ns_velocity, ew_velocity, vert_rate;
-    uint8_t airground, emitter_category;
+    uint8_t airground, emitter_category, nic;
     char callsign[9];
+    uint8_t raw[34], raw_n;      /* the corrected bytes under the code, 18 or 34 */
 } uat_fix_t;
 bool uat_frame_decode(const uint8_t *frame, int n, uat_fix_t *fix, int *corrected);
 int uat_uplink_decode(const uint8_t *wire552, uint8_t *payload432);

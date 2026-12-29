@@ -35,14 +35,14 @@ def card(cells, label):
     value = re.compile(r'\[[^]]+\]').match(cells[y], m.start(1))
     return y, y, value, y + 1, bottom, keys[0], keys[1], bar[0], bar[-1]
 
-STEPS = {'VOLUME': ('70%', '80%'), 'GAIN dB': ('26.0', '30.0'), 'SQUELCH': ('11%', '13%')}
+STEPS = {'VOLUME': ('70%', '80%'), 'GAIN dB': ('25.4', '29.7'), 'SQUELCH': ('11% OPEN', '13% OPEN')}
 
 def shared_slider(cells, suffix):
     """Sideways a level is a key with its name and value, and the picked one
     has the long slider and the - and + beside the keys."""
     ly = next(y for y, line in cells.items() if all(label in line for label in STEPS))
     edge = [(r.start(), r.end()) for r in re.finditer(r'={6,}', cells[ly - 1])]
-    end = next(y for y in range(ly + 1, ly + 7) if cells[y].startswith('=' * 6))
+    end = next(y for y in range(ly + 1, ly + 7) if cells[y][edge[0][0]:edge[0][1]] == '=' * (edge[0][1] - edge[0][0]))
     minus = next((a, b) for a, b in edge if cells[ly + 1][a:b].strip(' .:*') == '-')
     plus = next((a, b) for a, b in edge if cells[ly + 1][a:b].strip(' .:*') == '+')
     assert plus[0] - minus[1] >= 40, (suffix, minus, plus)     # long enough for a finger
@@ -108,7 +108,9 @@ for tft in (False, True):
         # Derive targets from HEAD paint: bracketed title value and bar left of -/+.
         if wide:
             shared_slider(cells, suffix)
-        for label in () if wide else ('VOLUME', 'SQUELCH'):
+        gain_card = any("GAIN dB" in line for line in cells.values())
+        levels = ('VOLUME', 'SQUELCH', 'GAIN dB') if gain_card else ('VOLUME', 'SQUELCH')
+        for label in () if wide else levels:
             y, vy, value, top, bottom, down, up, left, right = card(cells, label)
             vx = value.start()
             # Every title character opens exact entry.
@@ -131,8 +133,14 @@ for tft in (False, True):
                 stepped, stepped_cells = render('step-' + str(direction) + '-' + label.split()[0] + '-' + suffix,
                                     wide, '-x', f'{key.start()}:{top}')
                 assert 'CANCEL' not in stepped
-                assert '[' + expected[direction] + ']' in stepped_cells[vy][vx:vx + 8]
-        if not wide:
+                assert '[' + expected[direction] + ']' in stepped_cells[vy][vx:vx + len(value.group())]
+        if not wide and gain_card:
+            # Without the top tabs, the third level fits on the page.
+            y, _, value, *_ = card(cells, 'GAIN dB')
+            assert value.group() == '[28.0]'
+            gain, _ = render('gain-options-' + suffix, wide, '-k', 'o')
+            assert 'OPTIONS' in gain and 'GAIN' in gain and '28.0' in gain, (suffix, gain)
+        elif not wide:
             # Two levels a fingertip apart fill the page: the gain is a key
             # with its value, and opens the list it is set in.
             y, x = next((y, line.index('GAIN 28.0')) for y, line in cells.items() if 'GAIN 28.0' in line)

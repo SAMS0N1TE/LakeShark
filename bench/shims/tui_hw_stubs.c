@@ -1,3 +1,5 @@
+#include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include "adsb_source.h"
 #include "uat_stream.h"
@@ -69,6 +71,16 @@ void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t se
 bool ls_tui_image_now(tui_rect *cells, const uint16_t **src, int *w, int *h, uint32_t *serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; return false; }
 void ls_tui_image_ring(tui_rect cells, const uint16_t *src, int w, int h, int x0, int y0, int dx, int dy, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)x0; (void)y0; (void)dx; (void)dy; (void)serial; }
 void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch) { if (cols) *cols = 0; if (rows) *rows = 0; if (cw) *cw = 0; if (ch) *ch = 0; }
+#endif
+
+#ifdef LS_WF_NO_TOUCH
+#include "ls_tui_touch.h"
+void ls_tui_touch_claim(void) {}
+unsigned ls_tui_touch_pair(int xy[4]) { (void)xy; return 0; }
+uint32_t ls_tui_touch_drags(int *a,int *b,int *c,int *d)
+{ *a=*b=*c=*d=0; return 0; }
+bool ls_tui_touch_px(int *x,int *y,int *a,int *b,int64_t *us)
+{ (void)x; (void)y; (void)a; (void)b; (void)us; return false; }
 #endif
 
 #ifdef LS_TUI_CORNER_STUB
@@ -188,7 +200,8 @@ bool        ls_wf_source_start(ls_wf_src_t src)  { s_src = src; return true; }
    receiver on a desktop and no radio app registry either, so this records
    nothing and does nothing - the question under test is whether the router
    ASKS, and a test that wants to check that asks the router, not this. */
-void ls_tui_radio_want(const char *mode_name) { (void)mode_name; }
+static bool s_parked;     /* asked for no receiver at all */
+void ls_tui_radio_want(const char *mode_name) { s_parked = !mode_name; }
 void ls_tui_radio_screen(bool radio_app) { (void)radio_app; }
 /* The bench has no receiver, so nothing is ever claimed. A screen
    that lights its lamp off this would light it never here, which is the
@@ -308,8 +321,45 @@ speech_voice_t speech_voice_step(int dir)
 { s_voice = (speech_voice_t)((s_voice + SPEECH_VOICE_COUNT + dir) % SPEECH_VOICE_COUNT); return s_voice; }
 const char *speech_voice_name(speech_voice_t v)
 { return v == SPEECH_VOICE_DARK ? "dark" : v == SPEECH_VOICE_FEMALE ? "female" : v == SPEECH_VOICE_CALM ? "calm" : "glitch"; }
+/* LSSIM_VOICES=heart,heart-nano: voices on the card; the first call of
+   speech_voice_used() takes LSSIM_VOICE as the one in use. */
+static char s_used[SPEECH_VOICE_NAME_MAX];
+int speech_card_voices(char (*out)[SPEECH_VOICE_NAME_MAX], int max)
+{
+    const char *e = getenv("LSSIM_VOICES");
+    int n = 0;
+    while (e && *e && n < max) {
+        const size_t len = strcspn(e, ",");
+        snprintf(out[n++], SPEECH_VOICE_NAME_MAX, "%.*s", (int)len, e);
+        e += len + (e[len] == ',');
+    }
+    return n;
+}
+bool speech_voice_use(const char *name)
+{
+    s_used[0] = 0;
+    for (int i = 0; i < SPEECH_VOICE_COUNT; i++)
+        if (!strcmp(name, speech_voice_name((speech_voice_t)i))) { s_voice = (speech_voice_t)i; return true; }
+    snprintf(s_used, sizeof(s_used), "%s", name);
+    return true;
+}
+void speech_voice_used(char *out, size_t n)
+{
+    static bool asked;
+    const char *e = asked ? NULL : getenv("LSSIM_VOICE");
+    if (!asked) speech_voice_use(e && *e ? e : "cockpit");
+    asked = true;
+    snprintf(out, n, "%s", s_used[0] ? s_used : speech_voice_name(s_voice));
+}
 speech_result_t speech_say_async(const char *t) { (void)t; return SPEECH_UNAVAILABLE; }
 void speech_cancel(void) {}
+static bool sim_alerts[SPEAK_KIND_COUNT];
+bool speech_alert_enabled(speak_kind_t kind) { return (unsigned)kind < SPEAK_KIND_COUNT && sim_alerts[kind]; }
+void speech_alert_set(speak_kind_t kind, bool on) { if ((unsigned)kind < SPEAK_KIND_COUNT) sim_alerts[kind] = on; }
+static bool s_speech_clear;
+bool speech_clear_get(void) { return s_speech_clear; }
+void speech_clear_set(bool on) { s_speech_clear = on; }
+void settings_speech_clear_set(bool on) { (void)on; }
 int  speech_volume_get(void) { return s_speech_pct; }
 void speech_volume_set(int pct) { s_speech_pct = pct; }
 void settings_speech_volume_set(int pct) { (void)pct; }
@@ -354,7 +404,10 @@ void adsb_chip_diag_snapshot(adsb_chip_diag_t *out) { if (out) memset(out, 0, si
 #include "ls_mesh.h"
 void ls_mesh_socket_get(ls_mesh_socket_t *out)
 { if (out) { memset(out, 0, sizeof(*out)); strcpy(out->chip, "none");
-    strcpy(out->owner, "none"); strcpy(out->mode, "LoRa"); } }
+    strcpy(out->owner, "none"); strcpy(out->mode, "LoRa");
+    /* LSSIM_LORA_HOLDER: the task that has the LoRa radio until its app is stopped. */
+    const char *who = getenv("LSSIM_LORA_HOLDER");
+    if (who && !s_parked) { out->held = out->present = true; strncpy(out->owner, who, sizeof(out->owner) - 1); } } }
 /* MESH's primary-mesh row and its radio-front lease: the bench has
    MeshCore only and no radio to lend. */
 __attribute__((weak)) int ls_mesh_primary(void) { return 0; }
@@ -436,6 +489,8 @@ esp_err_t lr_wf_start(uint32_t hz)
 void lr_wf_stop(void) { if (s_sim_iq_hz) { s_sim_iq_hz = 0; lr_spec_end(); } }
 /* The waterfall and RF SURVEY start tagged, consumer-less sessions. */
 #include "lr_wf_session.h"
+esp_err_t lr_wf_start_broadcast(uint32_t hz, lr_wf_consumer_t consume)
+{ (void)hz; (void)consume; return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t lr_wf_start_consumer(uint32_t hz, lr_wf_consumer_t consume, void *ctx)
 {
     (void)ctx;
@@ -452,6 +507,7 @@ bool lr_wf_stop_if(lr_wf_consumer_t consume, void *ctx)
 bool lr20xx_stream_source2_active(void) { return false; }
 void lr20xx_scan_wide(bool on) { (void)on; }
 bool lr20xx_scan_is_wide(void) { return false; }
+uint32_t lr20xx_scan_wide_passes(void) { return 0; }
 uint32_t lr20xx_scan_wide_gap_ms(void) { return 0; }
 esp_err_t lr_wf_set_wide(bool on, int32_t offset_hz) { (void)on; (void)offset_hz; return ESP_OK; }
 void lr_wf_set_wide_chip(bool on) { (void)on; }

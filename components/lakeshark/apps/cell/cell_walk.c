@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cell_walk.h"
+#include "cell_core.h"
 #include <math.h>
 #include <string.h>
 
@@ -54,6 +55,7 @@ void cell_walk_done(cell_walk_t *w,bool usable,unsigned cells,unsigned unread,fl
     if(!usable || !w->n)return;
     cell_stop_t *s=&w->stop[w->at];
     const int used=s->gain?s->gain:w->gain,next=cell_gain_next(used,ac_power,rail);
+    s->checked=true;
     s->gain=(uint8_t)next;w->gain=next;
     /* Too quiet or clipped, and nothing read: at once again, a single time. */
     if(!cell_gain_good(ac_power,rail) && next!=used && (!cells || unread) && !w->regained) {
@@ -63,4 +65,14 @@ void cell_walk_done(cell_walk_t *w,bool usable,unsigned cells,unsigned unread,fl
     else if(s->quiet<250 && !w->extra)s->quiet++;
     if(unread && w->extra<(s->stuck?1u:(unsigned)CELL_WALK_EXTRA)){w->extra++;w->again=true;return;}
     s->stuck=unread!=0;
+}
+
+uint32_t cell_walk_covered(cell_walk_t *w,uint32_t planned)
+{
+    for(unsigned i=0;i<w->n;i++) {
+        cell_stop_t *s=&w->stop[i];
+        if(!s->checked)planned&=~cell_rows_at(s->hz);
+        s->checked=false;
+    }
+    return planned;
 }

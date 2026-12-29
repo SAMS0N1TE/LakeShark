@@ -4,10 +4,14 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-
+#include "ls_touch_path.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* One coherent sample in grid pixels. A remaining finger after a pinch
+   belongs to that gesture until both lift. */
+unsigned ls_tui_touch_pair(int xy[4]);
 
 typedef struct { int col, row; } ls_tui_touch_t;
 
@@ -29,6 +33,19 @@ int ls_tui_touch_history(ls_tui_touch_event_t *out, int max);
 /* True when a completed tap landed on a cell. Non-blocking; call once a
    frame. A press alone reports nothing - only a press and release on the
    same cell counts. */
+/* A drag accepted by a control cannot also become a tap on release. */
+void ls_tui_touch_claim(void);
+void ls_tui_touch_motion(ls_touch_motion_t motion);
+void ls_tui_touch_tray(bool enabled);
+void ls_tui_touch_changed(void);
+void ls_tui_touch_discard(void);
+unsigned ls_tui_touch_fingers(void);
+bool ls_tui_touch_blocked(void);
+int ls_tui_touch_velocity(void);
+int ls_tui_touch_excursion(void);
+bool ls_tui_touch_tap_px(int *x0,int *y0,int *x,int *y);
+/* While drawing behind a list the app may see only presses above its lip. */
+void ls_tui_touch_limit(int row);
 bool ls_tui_touch_poll(ls_tui_touch_t *out);
 
 /* True while a finger is down: the cell it went down on and the cell it is

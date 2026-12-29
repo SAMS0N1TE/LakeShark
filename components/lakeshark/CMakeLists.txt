@@ -1,17 +1,20 @@
 
 if(CMAKE_SCRIPT_MODE_FILE)
     file(GLOB_RECURSE LS_SRCS
-        board/*.c core/*.c radio/*.c audio/*.c audio/*.cpp output/*.c dsp/*.c nfc/*.c rx/*.c
+        board/*.c core/*.c radio/*.c audio/*.c audio/words/*.c audio/*.cpp output/*.c dsp/*.c nfc/*.c rx/*.c
         apps/*/*.c apps/*/*.cpp apps/*/*.S)
 else()
     file(GLOB_RECURSE LS_SRCS CONFIGURE_DEPENDS
-        board/*.c core/*.c radio/*.c audio/*.c audio/*.cpp output/*.c dsp/*.c nfc/*.c rx/*.c
+        board/*.c core/*.c radio/*.c audio/*.c audio/words/*.c audio/*.cpp output/*.c dsp/*.c nfc/*.c rx/*.c
         apps/*/*.c apps/*/*.cpp apps/*/*.S)
 endif()
 
 # P25 uses IQ only. Retain OS4 research sources for explicit host benches;
 # their learned classifiers and assembly model do not belong in firmware.
 list(FILTER LS_SRCS EXCLUDE REGEX "/apps/p25/p25_os4_(decode|lut|nn|nn_model|nn_pie)\\.(c|S)$")
+
+# The receiver and SDK apps read and write the same air log format.
+list(APPEND LS_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_air_log.c)
 
 # LakeShark LR: no USB host, dongle drivers, SX1262 or dongle-only apps.
 # lr_only_stubs.c answers for them with "not present".
@@ -219,10 +222,11 @@ if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
               apps/p25/scan_ctrl_nvs.c apps/p25/p25_entry_settings.c
               apps/p25/p25_tg_roster.c apps/p25/p25_pack.c apps/p25/p25_p2_follow.c
               apps/adsb/uat_console.c apps/adsb/adsb_demo.c apps/dmr/dmr_report.c
+              apps/adsb/air_log.c apps/adsb/adsb_filter.c apps/adsb/air_tape.c apps/adsb/ls_air_id.c
               # control and bookkeeping around the receivers (archive, scan
               # and mode control, USB descriptors, tones, speech): -Os saves
               # about 6 KB and none of it touches a sample.
-              audio/call_archive.c audio/notification_tone.c audio/audio_events.c audio/plane_audio.c audio/speech.c audio/call_recorder.c audio/mesh_phrase.c radio/usb_net_desc.c radio/usb_host.c radio/iq_coverage.c apps/fm/air_scan.c apps/fm/fm_air.c apps/fm/fm_wx.c apps/fm/fm_bcast.c apps/adsb/app_adsb.c apps/adsb/adsb_state.c apps/acars/acars_app.c apps/p25/scanner.c apps/p25/p25_qual.c apps/p25/p25_voice_hold.c
+              audio/call_archive.c audio/notification_tone.c audio/audio_events.c audio/plane_audio.c audio/speech.c audio/speech_text.c audio/words/speech_words.c audio/words/speech_read.c audio/words/speech_guess.c audio/words/word_reader.c audio/call_recorder.c audio/mesh_phrase.c radio/usb_net_desc.c radio/usb_host.c radio/iq_coverage.c apps/fm/air_scan.c apps/fm/fm_air.c apps/fm/fm_wx.c apps/fm/fm_bcast.c apps/adsb/app_adsb.c apps/adsb/adsb_state.c apps/acars/acars_app.c apps/p25/scanner.c apps/p25/p25_qual.c apps/p25/p25_voice_hold.c
               dsp/sigid.c dsp/sigid_pack.c dsp/sigid_channel.c apps/fm/fm_hf.c audio/tone.c apps/p25/grant_follower.c)
         list(REMOVE_ITEM LS_HOT_SRCS ${CMAKE_CURRENT_LIST_DIR}/${f})
     endforeach()

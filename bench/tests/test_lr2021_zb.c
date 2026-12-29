@@ -30,7 +30,15 @@ static uint32_t zbt_wait(void) { longjmp(s_turn, 1); return 1; }
 /* No card: the writer never runs. */
 bool ls_sdcard_mounted(void) { return false; }
 #define uxQueueMessagesWaiting(queue) ((void)(queue), 0)
+#ifdef __MINGW32__
+/* Use the Windows CRT's flush for the included writer. */
+#include <io.h>
+#define fsync _commit
+#endif
 #include "lr2021_zb.inc"
+#ifdef __MINGW32__
+#undef fsync
+#endif
 
 static void turn(void)
 {

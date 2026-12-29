@@ -1034,7 +1034,7 @@ public:
                 pkt->path_len > bytes / width) return ACTION_RELEASE;
         }
         check_own_echo(pkt);
-#if defined(ESP_PLATFORM) && (CONFIG_LS_BOARD_T_DISPLAY_P4 || CONFIG_LS_PANEL_RUNTIME)
+#if defined(ESP_PLATFORM) && LS_HAS_CARTOCORE
         if(pkt && s_radio) {
             const unsigned band=s_mesh_lora_cfg.freq_hz/100000;
             const unsigned via=pkt->getPathHashCount()!=0;

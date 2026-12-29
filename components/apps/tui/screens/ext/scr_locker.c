@@ -173,6 +173,7 @@ static void pick_open(void)
         ls_picker_add(".. UP", "the folder above");
         L.npick = 1;
     }
+    const int parent_rows = L.npick;
     DIR *d = opendir(L.dir);
     for (int pass = 0; d && pass < 2; pass++) {        /* folders first, then files */
         rewinddir(d);
@@ -203,9 +204,10 @@ static void pick_open(void)
             ls_picker_add(e->d_name, det);
         }
     }
+    if (L.npick == parent_rows)
+        ls_picker_empty_reason(d ? "Nothing in this folder" : "No card, or this folder is gone");
     if (d) closedir(d);
     if (more) { snprintf(det, sizeof(det), "+%d%s more", more, more < 99 ? "" : "+"); ls_picker_add(det, "not listed"); }
-    ls_picker_empty_reason(d ? "Nothing in this folder" : "No card, or this folder is gone");
 }
 
 /* -------------------------------------------------------------- more -- */
@@ -709,11 +711,10 @@ static const char *message(const ls_hub_status_t *st, int64_t now, char *t, size
    they have left where the list leaves room, and the key for how things stand. */
 static tui_rect s_sq[2], s_sq_tab[2];
 static char s_sq_do[2];
-static void sq_foot(tui_surface *sf, tui_rect a, int i, int x, int w, char what, const char *label, const char *value, uint8_t hue)
+static void sq_foot(tui_surface *sf, tui_rect a, int i, int count, char what, const char *label, const char *value, uint8_t hue)
 {
-    s_sq[i] = tui_rect_make(a.x + x, a.y + a.h - 4, w, 4);
     s_sq_do[i] = what;
-    sq_key(sf, a, s_sq[i], label, value, hue, false);
+    s_sq[i] = sq_footer_key(sf, a, i, count, label, value, hue, false);
 }
 /* Each file by its age, as tall as it is big, against the 14 days it stays. */
 static void sq_days(tui_surface *sf, tui_rect r)
@@ -789,7 +790,7 @@ static void draw_square(tui_surface *sf, tui_rect a, const ls_hub_status_t *st, 
     size_str(sz, sizeof(sz), used);
     snprintf(t, sizeof(t), "%s of 200", sz);
     sq_tabs(sf, a, (const char *const[2]){tab[0], tab[1]}, 2, !s_send, online && rd == 1 ? t : NULL, s_sq_tab);
-    tui_rect body = tui_rect_make(a.x + 1, a.y + 3, a.w - 2, a.h - 7);
+    tui_rect body = tui_rect_make(a.x + 1, a.y + SQ_TAB_ROWS, a.w - 2, a.h - SQ_TAB_ROWS - 4);
     uint8_t at;
     float frac;
     const char *m = message(st, 0, t, sizeof(t), &at, &frac);
@@ -813,13 +814,13 @@ static void draw_square(tui_surface *sf, tui_rect a, const ls_hub_status_t *st, 
     ls_locker_file_t f;
     const bool have = online && rd == 1 && picked(&f);
     if (!online) {
-        if (module) sq_foot(sf, a, 0, 1, a.w - 2, 'b', "FILES", "on the card", TUI_YELLOW);
-        else sq_foot(sf, a, 0, 1, a.w - 2, 'w', "WI-FI", "not on", TUI_YELLOW);
-    } else if (rd == 0) sq_foot(sf, a, 0, 1, a.w - 2, 'l', "LINK A COMPUTER", LOCKER_WEB, TUI_GREEN);
+        if (module) sq_foot(sf, a, 0, 1, 'b', "FILES", "on the card", TUI_YELLOW);
+        else sq_foot(sf, a, 0, 1, 'w', "WI-FI", "not on", TUI_YELLOW);
+    } else if (rd == 0) sq_foot(sf, a, 0, 1, 'l', "LINK A COMPUTER", LOCKER_WEB, TUI_GREEN);
     else {
-        if (s_send) sq_foot(sf, a, 0, 1, 27, 'u', "UPLOAD", "from the card", TUI_CYAN);
-        else sq_foot(sf, a, 0, 1, 27, have ? 'g' : 'r', have ? "GET IT" : "LOOK AGAIN", have ? L.inbox_have[s_rows[L.sel]] ? "again" : "to the card" : LOCKER_WEB, TUI_MAGENTA);
-        sq_foot(sf, a, 1, 29, a.w - 30, 'm', "OPTIONS", "link, delete", TUI_CYAN);
+        if (s_send) sq_foot(sf, a, 0, 2, 'u', "UPLOAD", "from the card", TUI_CYAN);
+        else sq_foot(sf, a, 0, 2, have ? 'g' : 'r', have ? "GET IT" : "LOOK AGAIN", have ? L.inbox_have[s_rows[L.sel]] ? "again" : "to the card" : LOCKER_WEB, TUI_MAGENTA);
+        sq_foot(sf, a, 1, 2, 'm', "OPTIONS", "link, delete", TUI_CYAN);
     }
 }
 

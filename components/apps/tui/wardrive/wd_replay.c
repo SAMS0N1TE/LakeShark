@@ -5,6 +5,8 @@
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #else
 #define EXT_RAM_BSS_ATTR
 #endif
@@ -199,7 +201,8 @@ static bool inner(const char *s, const char *el, char *out, size_t n)
    feed takes the earliest of the three heads, so nothing is sorted whole. */
 enum { R_FIX, R_MARK, R_ROW, RUNS };
 static int run_lo[RUNS], run_hi[RUNS], cur[RUNS];
-enum { L_IDLE, L_ROOM, L_GPX, L_CSV };
+enum { L_IDLE, L_PROBE, L_ROOM, L_GPX, L_CSV };
+enum { JOB_IDLE, JOB_READING, JOB_DONE };
 #define ROOM_MS 4000                /* how long an open waits for memory to be given back */
 #define MIN_EV 16                   /* the smallest part of a drive worth playing */
 static uint32_t room_t0;
@@ -207,7 +210,10 @@ static long l_size[2];              /* the GPX's and the CSV's bytes */
 static int stage;
 static FILE *lf;
 static long l_read, l_total;
-static EXT_RAM_BSS_ATTR char l_dir[96], l_stem[WD_REPLAY_NAME];
+static EXT_RAM_BSS_ATTR char l_stem[WD_REPLAY_NAME];
+static EXT_RAM_BSS_ATTR int job_state, read_pct;
+static EXT_RAM_BSS_ATTR bool cancel_job;
+static bool requested;              /* the UI is waiting for this recording */
 static unsigned l_k;                /* track points read (a clock for a track without one) */
 static int c_tc;                    /* the track point the rows have reached */
 static uint32_t c_last;
@@ -311,11 +317,9 @@ static int by_time(const void *pa, const void *pb)
     return a->t < b->t ? -1 : a->t > b->t;
 }
 
-static bool open_part(const char *ext)
+static bool open_part(const char *path)
 {
-    char path[160];
-    wd_drive_path(path, sizeof(path), l_stem, ext, false);
-    lf = fopen(path, "r");
+    lf = *path ? fopen(path, "r") : NULL;
     /* reads in 16 KB pieces, not the stream's default few hundred bytes:
        the card is shared with map downloads and every read waits its turn */
     static EXT_RAM_BSS_ATTR char vbuf[16384];
@@ -338,17 +342,22 @@ static void gpx_done(void)
 
 /* ------------------------------------------------------------ the list */
 
-int wd_replay_list(char name[][WD_REPLAY_NAME], wd_drive_info_t *info, int max)
+int wd_replay_list(char name[][WD_REPLAY_NAME], wd_drive_info_t *info, int max,
+                   bool (*cancelled)(void))
 {
-    (void)wd_drives_tidy();             /* old loose drives into their folders, once */
-    const int n = wd_drives((char (*)[WD_STEM])name, max);
-    for (int i = 0; i < n; i++) wd_drive_info(name[i], &info[i]);
+    if (cancelled && cancelled()) return 0;
+    (void)wd_drives_tidy(cancelled);    /* finish any move already in progress */
+    if (cancelled && cancelled()) return 0;
+    const int n = wd_drives(name, max, cancelled);
+    for (int i = 0; i < n; i++) {
+        if (cancelled && cancelled()) return 0;
+        wd_drive_info(name[i], &info[i]);
+    }
     return n;
 }
 
 /* ------------------------------------------------------------ playback */
 
-static bool loading(void) { return stage != L_IDLE; }
 static uint32_t ms_at(uint32_t t) { return base_ms + t * 1000u; }
 
 static void feed_one(const ev_t *e)
@@ -419,18 +428,24 @@ static bool restart_session(void)
 }
 
 static EXT_RAM_BSS_ATTR char l_why[64];
+static EXT_RAM_BSS_ATTR char l_path[2][160];
 
-static void load_fail(const char *why)
+static void discard_load(void)
 {
-    snprintf(l_why, sizeof(l_why), "%s", why);
     if (lf) { fclose(lf); lf = NULL; }
     stage = L_IDLE;
     if (E) { wd_feed_free(E); E = NULL; }
     ne = 0;
 }
 
-/* Everything read: times from the start, the session begun, playing. */
-static void load_finish(uint32_t real)
+static void load_fail(const char *why)
+{
+    snprintf(l_why, sizeof(l_why), "%s", why);
+    discard_load();
+}
+
+/* Everything read: convert event times to offsets before publishing the recording. */
+static void load_finish(void)
 {
     /* No track: the rows' places are the route. */
     if (run_hi[R_FIX] == 0) {
@@ -456,19 +471,21 @@ static void load_finish(uint32_t real)
     utc0 = t0 > 1577836800u ? (long)t0 : 0;
     for (int i = 0; i < ne; i++) E[i].t -= t0;
     len_s = t1 - t0;
+    stage = L_IDLE;
+}
+
+static void play_loaded(uint32_t real)
+{
     base_ms = real;
     pos_ms = 0;
     last_real = real;
     paused = false;
     speed = 4;                      /* fast enough to see a drive move, slow enough to follow it */
-    stage = L_IDLE;
     if (!restart_session()) { load_fail(wd_stats()->note[0] ? wd_stats()->note : "the last drive is still saving"); return; }
     on = true;
     feed(0);
 }
 
-/* One slice of reading. */
-static uint32_t l_t0, l_slices;
 static int64_t now_us(void)
 {
 #ifdef ESP_PLATFORM
@@ -478,12 +495,10 @@ static int64_t now_us(void)
 #endif
 }
 
-/* One slice of reading: lines until 30 ms have gone (the frame stays
-   responsive) or a cap, whichever first. */
-static void load_step(uint32_t real)
+/* Give the card worker a chance to yield or take a cancellation between slices. */
+static void load_step(void)
 {
     static EXT_RAM_BSS_ATTR char line[LINE];
-    if (!l_slices++) l_t0 = real;
     const int64_t until = now_us() + 30000;
     for (int n = 0; n < SLICE_LINES * 8 && (n < 16 || now_us() < until); n++) {
         if (!lf || !fgets(line, sizeof(line), lf)) {
@@ -491,12 +506,11 @@ static void load_step(uint32_t real)
             if (stage == L_GPX) {
                 gpx_done();
                 stage = L_CSV;
-                if (open_part("csv")) continue;
+                if (open_part(l_path[1])) continue;
             }
             run_hi[R_ROW] = ne;
-            printf("replay: read %ld bytes, %d events in %u ms over %u frames\n", l_read, ne, (unsigned)(real - l_t0), (unsigned)l_slices);
-            l_slices = 0;
-            load_finish(real);
+            printf("replay: read %ld bytes, %d events\n", l_read, ne);
+            load_finish();
             return;
         }
         l_read += (long)strlen(line);
@@ -506,43 +520,35 @@ static void load_step(uint32_t real)
             fclose(lf); lf = NULL;
             if (stage == L_GPX) gpx_done();
             run_hi[R_ROW] = ne;
-            load_finish(real);
+            load_finish();
             return;
         }
     }
 }
 
 /* The events' memory is in hand: start reading the files. */
-static bool begin_reading(void)
+static void begin_reading(void)
 {
     ne = 0; n_pts = n_rows = n_marks = 0; l_k = 0;
     for (int r = 0; r < RUNS; r++) run_lo[r] = run_hi[r] = cur[r] = 0;
     l_read = 0; l_total = l_size[0] + l_size[1];
     l_why[0] = 0;
-    if (l_size[0] && open_part("gpx")) stage = L_GPX;
-    else { gpx_done(); stage = L_CSV; if (!open_part("csv")) { load_fail("cannot read the log"); return false; } }
-    return true;
+    if (l_size[0] && open_part(l_path[0])) stage = L_GPX;
+    else { gpx_done(); stage = L_CSV; if (!open_part(l_path[1])) load_fail("cannot read the log"); }
 }
 
-bool wd_replay_open(const char *stem, uint32_t real, char *why, size_t n)
+static void probe_drive(uint32_t real)
 {
-    if (wd_stats()->running && !wd_stats()->replay) { snprintf(why, n, "STOP the drive first"); return false; }
-    wd_replay_close();
-    const char *dir = wd_feed_dir();
-    if (!*dir) { snprintf(why, n, "no card"); return false; }
-    snprintf(l_dir, sizeof(l_dir), "%s", dir);
-    snprintf(l_stem, sizeof(l_stem), "%s", stem);
-    snprintf(name_now, sizeof(name_now), "%s", stem);
+    if (!*wd_feed_dir()) { load_fail("no card"); return; }
     /* The files' sizes bound the events (no line is under 60 bytes): memory
        for that many, no more. Without a track the rows make the route too. */
     long size[2] = { 0, 0 };
     for (int k = 0; k < 2; k++) {
-        char path[160];
         struct stat st;
-        wd_drive_path(path, sizeof(path), stem, k ? "csv" : "gpx", false);
-        if (!stat(path, &st)) size[k] = (long)st.st_size;
+        if (wd_drive_path(l_path[k], sizeof(l_path[k]), l_stem, k ? "csv" : "gpx", false) &&
+            !stat(l_path[k], &st)) size[k] = (long)st.st_size;
     }
-    if (!size[0] && !size[1]) { snprintf(why, n, "nothing to replay in %s", stem); return false; }
+    if (!size[0] && !size[1]) { load_fail("nothing to replay in that drive"); return; }
     long lines = (size[0] + size[1]) / 60 + 16;
     if (!size[0]) lines *= 2;
     cap_ev = (int)(lines < MAX_EV ? lines : MAX_EV);
@@ -555,10 +561,9 @@ bool wd_replay_open(const char *stem, uint32_t real, char *why, size_t n)
         stage = L_ROOM;
         room_t0 = real;
         l_read = 0; l_total = size[0] + size[1];
-        return true;
+        return;
     }
-    if (!begin_reading()) { snprintf(why, n, "%s", l_why); return false; }
-    return true;
+    begin_reading();
 }
 
 /* Waiting for memory: the whole bound once it is there, and once the wait is
@@ -571,14 +576,87 @@ static void room_step(uint32_t real)
             cap_ev /= 2;
             E = wd_feed_alloc(sizeof(ev_t) * (size_t)cap_ev);
         }
-    if (E) { (void)begin_reading(); return; }
+    if (E) { begin_reading(); return; }
     if (real - room_t0 >= ROOM_MS) load_fail("not enough memory to replay");
+}
+
+static int job_status(void) { return __atomic_load_n(&job_state, __ATOMIC_ACQUIRE); }
+static bool cancelled(void) { return __atomic_load_n(&cancel_job, __ATOMIC_ACQUIRE); }
+
+static void read_cycle(uint32_t real)
+{
+    if (cancelled()) discard_load();
+    else if (stage == L_PROBE) probe_drive(real);
+    else if (stage == L_ROOM) room_step(real);
+    else load_step();
+    if (stage == L_IDLE) __atomic_store_n(&job_state, JOB_DONE, __ATOMIC_RELEASE);
+    else if (l_total) __atomic_store_n(&read_pct, (int)((int64_t)l_read * 100 / l_total), __ATOMIC_RELAXED);
+}
+
+#ifdef ESP_PLATFORM
+static void read_drive(void)
+{
+    do {
+        read_cycle((uint32_t)(now_us() / 1000));
+        if (stage != L_IDLE) vTaskDelay(stage == L_ROOM ? pdMS_TO_TICKS(100) : 1);
+    } while (stage != L_IDLE);
+}
+
+/* Once the task is suspended it can no longer be executing module code. */
+bool wd_replay_busy(void)
+{
+    if (wd_feed_replay_busy()) return true;
+    if (!requested && job_status() == JOB_DONE) {
+        discard_load();
+        __atomic_store_n(&job_state, JOB_IDLE, __ATOMIC_RELAXED);
+    }
+    return requested;
+}
+#endif
+
+bool wd_replay_open(const char *stem, uint32_t real, char *why, size_t n)
+{
+    (void)real;
+    if (wd_stats()->running && !wd_stats()->replay) { snprintf(why, n, "STOP the drive first"); return false; }
+    wd_replay_close();
+    snprintf(name_now, sizeof(name_now), "%s", stem);
+    requested = true;
+    return true;
+}
+
+static void poll_load(uint32_t real)
+{
+#ifdef ESP_PLATFORM
+    if (wd_feed_replay_busy()) return;
+#else
+    /* The simulator advances the same reader on its virtual clock. */
+    if (job_status() == JOB_READING) { read_cycle(real); return; }
+#endif
+    if (job_status() == JOB_DONE) {
+        __atomic_store_n(&job_state, JOB_IDLE, __ATOMIC_RELAXED);
+        if (!requested || cancelled()) { discard_load(); return; }
+        requested = false;
+        if (E) play_loaded(real);
+    } else if (requested) {
+        snprintf(l_stem, sizeof(l_stem), "%s", name_now);
+        stage = L_PROBE;
+        l_read = l_total = 0;
+        l_why[0] = 0;
+        __atomic_store_n(&read_pct, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&cancel_job, false, __ATOMIC_RELAXED);
+        __atomic_store_n(&job_state, JOB_READING, __ATOMIC_RELEASE);
+#ifdef ESP_PLATFORM
+        if (!wd_feed_replay_start(read_drive)) {
+            load_fail("cannot start the card reader");
+            __atomic_store_n(&job_state, JOB_DONE, __ATOMIC_RELEASE);
+        }
+#endif
+    }
 }
 
 void wd_replay_tick(uint32_t real)
 {
-    if (stage == L_ROOM) { room_step(real); return; }
-    if (loading()) { load_step(real); return; }
+    if (requested || job_status() != JOB_IDLE) { poll_load(real); return; }
     if (!on) return;
     const uint32_t dt = real - last_real;
     last_real = real;
@@ -593,9 +671,9 @@ uint32_t wd_replay_now(uint32_t real)
     return on ? base_ms + (uint32_t)pos_ms : real;
 }
 
-bool wd_replay_on(void) { return on || loading(); }
+bool wd_replay_on(void) { return on || requested; }
 
-const char *wd_replay_error(void) { return l_why; }
+const char *wd_replay_error(void) { return requested || job_status() == JOB_READING || cancelled() ? "" : l_why; }
 
 void wd_replay_close(void)
 {
@@ -607,22 +685,32 @@ void wd_replay_close(void)
         wd_unlock();
     }
     on = false;
-    if (lf) { fclose(lf); lf = NULL; }
-    stage = L_IDLE;
-    if (E) { wd_feed_free(E); E = NULL; }
-    ne = 0;
+    requested = false;
+    if (job_status() != JOB_IDLE) {
+        __atomic_store_n(&cancel_job, true, __ATOMIC_RELEASE);
+#ifdef ESP_PLATFORM
+        /* The reader can be blocked in FAT. It closes its own stream. */
+        (void)wd_replay_busy();
+        return;
+#endif
+    }
+    discard_load();
+    __atomic_store_n(&job_state, JOB_IDLE, __ATOMIC_RELAXED);
 }
 
 void wd_replay_info(wd_replay_info_t *o)
 {
     memset(o, 0, sizeof(*o));
     o->on = on; o->paused = paused; o->done = done; o->speed = speed;
-    o->loading = loading();
-    o->read_pct = l_total ? (int)(l_read * 100 / l_total) : 0;
+    o->loading = requested;
+    snprintf(o->name, sizeof(o->name), "%s", name_now);
+    if (!on) {
+        if (requested && job_status() != JOB_IDLE && !cancelled()) o->read_pct = __atomic_load_n(&read_pct, __ATOMIC_RELAXED);
+        return;
+    }
     o->pos_s = (uint32_t)(pos_ms / 1000); o->len_s = len_s;
     o->points = n_pts; o->rows = n_rows; o->marks = n_marks;
     o->full = ne >= cap_ev;
-    snprintf(o->name, sizeof(o->name), "%s", name_now);
 }
 
 void wd_replay_pause(uint32_t real)

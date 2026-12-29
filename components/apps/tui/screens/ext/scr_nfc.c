@@ -58,11 +58,10 @@ static void enter(void){if(ls_tui_is_square())saved_read();focus=-1;slot=0;selec
 static tui_rect sq_keys[3];
 static char sq_do[3];
 static unsigned sq_tall=1;
-static void sq_foot(tui_surface *sf,tui_rect a,int i,int x,int w,char what,const char *label,const char *value,uint8_t hue)
+static void sq_foot(tui_surface *sf,tui_rect a,int i, int count, char what,const char *label,const char *value,uint8_t hue)
 {
-    sq_keys[i]=tui_rect_make(a.x+x,a.y+a.h-4,w,4);
     sq_do[i]=what;
-    sq_key(sf,a,sq_keys[i],label,value,hue,false);
+    sq_keys[i] = sq_footer_key(sf, a, i, count, label, value, hue, false);
 }
 static const char *sq_kind_of(unsigned sak)
 {
@@ -139,7 +138,7 @@ static void draw_no_reader(tui_surface *sf,tui_rect a)
         tui_put_str(sf,in,in.x+in.w-1-(int)strlen(t),y+1,t,SQ_INK(all?TUI_GREEN:TUI_YELLOW));
     }
     snprintf(t,sizeof(t),"%d saved",nsaved);
-    sq_foot(sf,a,0,1,a.w-2,'f',"FILES",t,TUI_CYAN);
+    sq_foot(sf, a, 0, 1, 'f',"FILES",t,TUI_CYAN);
 }
 static void draw_square(tui_surface *sf,tui_rect a)
 {
@@ -154,13 +153,13 @@ static void draw_square(tui_surface *sf,tui_rect a)
     ls_btn_bar_raised(sf,tui_rect_make(a.x,a.y,a.w,0),deck,4,-1);
     if(card.busy){
         if(card.blocks)snprintf(t,sizeof(t),"%u of %u blocks read",card.read_blocks,card.blocks); else snprintf(t,sizeof(t),"no card on it yet");
-        sq_foot(sf,a,0,1,a.w-2,'x',"STOP",t,TUI_YELLOW);
+        sq_foot(sf, a, 0, 1, 'x',"STOP",t,TUI_YELLOW);
     }else if(!card.identified){
-        sq_foot(sf,a,0,1,25,'r',"READ A CARD","all it holds",TUI_GREEN);
-        sq_foot(sf,a,1,27,a.w-28,'i',"SCAN","number only",TUI_CYAN);
+        sq_foot(sf, a, 0, 2, 'r',"READ A CARD","all it holds",TUI_GREEN);
+        sq_foot(sf, a, 1, 2, 'i',"SCAN","number only",TUI_CYAN);
     }else{
-        sq_foot(sf,a,0,1,25,'r',"READ",card.read_blocks?"again":"all it holds",TUI_GREEN);
-        sq_foot(sf,a,1,27,a.w-28,'s',"SAVE","on the SD card",TUI_CYAN);
+        sq_foot(sf, a, 0, 2, 'r',"READ",card.read_blocks?"again":"all it holds",TUI_GREEN);
+        sq_foot(sf, a, 1, 2, 's',"SAVE","on the SD card",TUI_CYAN);
     }
     const char *say=feedback[0]?feedback:card.status;
     if(!card.identified){       /* the reader, and what it says */

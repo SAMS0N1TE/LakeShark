@@ -1,6 +1,9 @@
 /* API 2.16, lap_cell_*: permission, ownership, a search over made-up cells
  * (bench/shims/ls_lap_cell_sim.c) and the records an app gets. */
 #include "ls_lap_api.h"
+#include "../../components/lakeshark/apps/cell/cell_core.h"
+#include "../../components/lakeshark/apps/cell/cell_book.h"
+#include "../../app-sdk/lib/lap_cell_csv.h"
 #include "ls_lap_cell.h"
 #include "ls_lap_radio.h"
 #include "ls_lap_sys.h"
@@ -14,6 +17,7 @@ static uint32_t now = 1000;
 static uint32_t ms(void) { return now; }
 extern uint32_t (*ls_lap_api_host_clock)(void);
 bool ls_lap_cell_sim_step(const char *c);
+void ls_lap_cell_sim_rtl_broadcast(uint32_t hz, const cell_heard_t *heard);
 static unsigned checks;
 #define OK(x) do { assert(x); checks++; } while (0)
 
@@ -50,9 +54,36 @@ int main(void)
     lap_cell_status_t st;
     char text[96];
 
+    char line[192];
+    lap_cell_t sample = { .nets = 2, .net = { {1, 1, 2}, {1, 2, 3} }, .flags = LAP_CELL_NAMED | LAP_CELL_POS,
+                          .earfcn = UINT32_MAX, .level_tenths = INT16_MIN, .lat = 10.12345, .lon = -20.54321 };
+    OK(lap_cell_csv_row(line, sizeof(line), NULL) && !strstr(line, "lat"));
+    OK(lap_cell_csv_row(line, sizeof(line), &sample) && strstr(line, "001-01 001-002"));
+    OK(!strstr(line, "10.12345") && !strstr(line, "-32768") && !strstr(line, "4294967295"));
+    const size_t row_len = strlen(line);
+    OK(lap_cell_csv_row(line, row_len + 1, &sample) == row_len && !strcmp(line + row_len - 2, "\r\n"));
+    OK(!lap_cell_csv_row(line, row_len, &sample) && !line[0]);
+    sample.flags = 0;
+    OK(lap_cell_csv_row(line, sizeof(line), &sample) && !strstr(line, "001-01"));
+    OK(!lap_cell_csv_row(line, 8, &sample) && !line[0]);
+    sample.nets = LAP_CELL_NETS + 1;
+    OK(!lap_cell_csv_row(line, sizeof(line), &sample));
+
     /* Outside a callback, and without the permission, there is nothing. */
     OK(lap_cell_start(LAP_CELL_ALL_BANDS, 0, 0) == LAP_RX_EINVAL && lap_cell_serial() == 0);
+    lap_c6_tx_t wave={0};
+    lap_c6_result_t result;
+    OK(lap_c6_tx(&wave)==LAP_RX_EACCES);
+    begin("txonly", LAP_CAP_RADIO_TX);
+    wave.listen=1;
+    OK(lap_c6_tx(&wave)==LAP_RX_EACCES);
+    wave.listen=0;
+    OK(lap_c6_tx(&wave)==LAP_RX_ENODEV);
+    OK(lap_c6_result(&result)==LAP_RX_ENODEV);
+    end();
     begin("nocap", 0);
+    OK(lap_c6_tx(&wave)==LAP_RX_EACCES);
+    OK(lap_c6_result(&result)==LAP_RX_EACCES);
     OK(lap_cell_start(LAP_CELL_ALL_BANDS, 0, 0) == LAP_RX_EACCES);
     OK(lap_cell_status(&st) == LAP_RX_EACCES);
     lap_cell_t *held = ls_lap_calloc(4, sizeof(*held));
@@ -69,8 +100,9 @@ int main(void)
     ls_lap_api_set_image(NULL, 0);
     int b12 = -1;
     for (int i = 0; i < bands; i++) { OK(band[i].index == i && band[i].high_hz > band[i].low_hz); if (band[i].band == 12) b12 = i; }
-    OK(bands >= 10 && b12 >= 0 && band[b12].first_earfcn == 5010);
+    OK(bands == 12 && band[11].band == 29 && band[11].first_earfcn == 9660 && b12 >= 0 && band[b12].first_earfcn == 5010);
     /* What it will not take. */
+    OK(lap_cell_start(LAP_CELL_C6_LTE,0,0)==LAP_RX_ENODEV && lap_cell_start(LAP_CELL_C6_NR,0,0)==LAP_RX_ENODEV);
     OK(lap_cell_start(bands, 0, 0) == LAP_RX_ERANGE && lap_cell_start(-2, 0, 0) == LAP_RX_ERANGE);
     OK(lap_cell_start(0, 739050000, 0) == LAP_RX_ERANGE && lap_cell_start(0, 1981250000, 0) == LAP_RX_ERANGE);
     OK(lap_cell_start(0, 0, 8) == LAP_RX_EINVAL && lap_cell_status(NULL) == LAP_RX_EINVAL);
@@ -123,6 +155,14 @@ int main(void)
     n = lap_cell_levels(id, level, 64);
     OK(n >= 15 && level[0].age_s >= level[n - 1].age_s && level[n - 1].level_tenths < -500);
     OK(lap_cell_levels(id, level, 4) == 4 && lap_cell_levels(65535, level, 4) == 0 && lap_cell_levels(1u << 20, level, 4) == LAP_RX_EINVAL);
+    /* Switching to the regional walk starts at its first wide row, B12. */
+    cell_region_use(CELL_REGION_US);
+    OK(lap_cell_start(LAP_CELL_ALL_BANDS, 0, 0) == LAP_RX_OPENING);
+    run(900);
+    OK(lap_cell_status(&st) == 0 && st.mine && st.band == b12);
+    lap_cell_stop();
+    run(1000);
+    cell_region_use(CELL_REGION_ALL);
     /* Changing over: the running look lets go first. */
     OK(lap_cell_start(LAP_CELL_ALL_BANDS, 0, LAP_CELL_KEEP_GOING) == LAP_RX_OPENING);
     run(60000);
@@ -149,6 +189,59 @@ int main(void)
     OK(lap_cell_status(&st) == 0 && st.mine && st.cells == 8);
     run(4000);
     OK(lap_cell_status(&st) == 0 && !st.mine && st.ended == 0);
+
+    /* A carrier can enter the book on its MIB and gain names on a later look. */
+    const uint32_t rtl_hz = 764500000;
+    cell_heard_t rtl = { .pci = 41, .level10 = -822, .n_rb = 25, .ports = 2, .mib_sure = true };
+    ls_lap_cell_sim_rtl_broadcast(rtl_hz, &rtl);
+    ls_lap_api_set_image(cell, sizeof(cell));
+    n = lap_cells(cell, 64, sizeof(cell[0]), LAP_CELLS_BY_LEVEL);
+    c = NULL;
+    for (int i = 0; i < n; i++) if (cell[i].hz == rtl_hz) c = &cell[i];
+    OK(c && !(c->flags & LAP_CELL_NAMED) && !c->nets && !strcmp(c->name, "PCI 41"));
+    const lte_sib1_t sib = { .plmns = 2, .plmn = {{310, 410, 3, false}, {1, 7, 2, false}}, .cell_id = 501, .tac = 42 };
+    rtl.sib1 = &sib;
+    ls_lap_cell_sim_rtl_broadcast(rtl_hz, &rtl);
+    n = lap_cells(cell, 64, sizeof(cell[0]), LAP_CELLS_BY_LEVEL);
+    c = NULL;
+    for (int i = 0; i < n; i++) if (cell[i].hz == rtl_hz) c = &cell[i];
+    OK(c && (c->flags & LAP_CELL_NAMED) && !(c->flags & LAP_CELL_HIGH_RATE) && !strcmp(c->name, "AT&T"));
+    OK(c->nets == 2 && c->net[1].mcc == 1 && c->net[1].mnc == 7 && c->net[1].mnc_digits == 2);
+    end();
+    /* The C6 fixture stays opt-in, even in an app with permission. */
+    static int16_t iq[2 * LAP_C6_PAIRS];
+    lap_c6_plan_t plan = {.center_hz=2412000000u, .rate_hz=16000000, .steps=2, .step_hz=5000000};
+    lap_c6_look_t look;
+    begin("look", LAP_CAP_RADIO_RX);
+    OK(lap_c6_start(&plan)==LAP_RX_ENODEV);
+#ifdef _WIN32
+    OK(_putenv_s("LAPSIM_C6", "fixture")==0);
+#else
+    OK(setenv("LAPSIM_C6", "fixture", 1)==0);
+#endif
+    OK(lap_c6_start(&plan)==0);
+    OK(lap_c6_tx(&wave)==LAP_RX_EACCES);
+    ls_lap_api_set_image(iq, sizeof(iq));
+    OK(lap_c6_read(iq,LAP_C6_PAIRS-1,&look)==LAP_RX_EINVAL);
+    OK(lap_c6_read(iq,LAP_C6_PAIRS,&look)==LAP_C6_PAIRS);
+    OK(look.number==1 && look.center_hz==2412000000u && iq[0]==1024 && iq[3]==1024);
+    OK(lap_c6_read(iq,LAP_C6_PAIRS,&look)==LAP_C6_PAIRS);
+    OK(look.number==2 && look.center_hz==2417000000u);
+    lap_c6_stop();
+    OK(lap_c6_read(iq,LAP_C6_PAIRS,&look)==LAP_RX_EAGAIN);
+    ls_lap_api_set_image(NULL, 0);
+    end();
+    begin("burst", LAP_CAP_RADIO_TX);
+    OK(lap_c6_start(&plan)==LAP_RX_EACCES);
+    OK(lap_c6_tx(&wave)==LAP_RX_EINVAL);
+    wave=(lap_c6_tx_t){.channel=1,.steps=2,.repeats=2,.backoff_db=20,.dwell_us=1000};
+    OK(lap_c6_tx(&wave)==0);
+    OK(lap_c6_tx(&wave)==LAP_RX_EBUSY);
+    OK(lap_c6_result(&result)==0);
+    OK(lap_c6_result(&result)==1 && result.bursts==4 && result.off_us==34000);
+    OK(lap_c6_tx(&wave)==0);
+    lap_c6_stop();
+    OK(lap_c6_result(&result)==LAP_RX_EAGAIN);
     end();
     printf("test_lap_cell: %u checks passed\n", checks);
     return 0;

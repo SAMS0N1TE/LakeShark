@@ -30,6 +30,7 @@ bool ResolveTokenBuf(const char* tok, char* out, std::size_t cap,
   std::string ipa;
   if (overrides != nullptr && overrides->Lookup(tok, &ipa)) {
   } else if (HasDigit(tok) && NumberWordToIpa(tok, &ipa)) {
+  } else if (ReadWord(tok, &ipa)) {
   } else if (DictLookup(tok, &ipa)) {
   } else if (LetterHomophoneToIpa(tok, &ipa)) {
   } else {

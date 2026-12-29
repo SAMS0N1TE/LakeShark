@@ -1627,7 +1627,7 @@ static void quick_face(const qent_t *e, const char **name, int *icon, uint8_t *h
 {
     if (e->kind == Q_MUTE) {
         const bool m = mute_here() && audio_is_muted();
-        *name = m ? "MUTED" : "SOUND";
+        *name = "SOUND";
         *icon = m ? LS_ICON_MUTED : LS_ICON_SPEAKER;
         *hue = m ? TUI_RED : TUI_GREEN;
         *lit = m;
@@ -1666,7 +1666,7 @@ static int quick_rows(int rows)
     const int tile = LS_ICON_ROWS + 4, tall = LS_ICON_ROWS + 4, fit = (rows + 1) / tile;
     if ((rows - tall + 1) / tile >= (fit > 1 ? fit : 1)) return tall;
     if (rows - tall >= tile && fit > 2) return tall;
-    return rows - 3 >= tile - 1 ? 3 : 0;
+    return rows - 3 >= tile - 1 ? 4 : 0;
 }
 
 static void draw_quick(tui_surface *sf, tui_rect r)
@@ -1709,12 +1709,13 @@ static void draw_quick(tui_surface *sf, tui_rect r)
             ls_icon_draw(sf, cell, x + (cw - LS_ICON_COLS) / 2, r.y + 1, icon,
                          foc ? band : TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
             char name[24];
-            snprintf(name, sizeof(name), "%s", ls_tr(nm));
+            if (mute) snprintf(name, sizeof(name), "%s %s", ls_tr(nm), ls_tr(lit ? "OFF" : "ON"));
+            else snprintf(name, sizeof(name), "%s", ls_tr(nm));
             int nw = (int)strlen(name);
             if (nw > cw) { nw = cw; name[nw] = 0; }
             tui_put_str(sf, cell, x + (cw - nw) / 2, r.y + r.h - 2, name,
                         foc ? band : lit ? (mute ? bad : good) : text);
-            if (lit && cw >= 6) tui_put_str(sf, r, x + cw - 5, r.y, mute ? "  OFF" : " LIVE", mute ? bad : good);
+            if (lit && !mute && cw >= 6) tui_put_str(sf, r, x + cw - 5, r.y, " LIVE", good);
             s_rhit[s_rn] = cell;
             s_rent[s_rn++] = list[i];
         }
@@ -1941,11 +1942,11 @@ static void draw(tui_surface *sf, tui_rect area)
         const bool hole_left = ls_tui_cutout(&hole) && hole.x == 0 &&
                                hole.y < body.y + body.h &&
                                hole.y + hole.h > body.y;
-        tui_rect right = tui_rect_make(body.x + body.w, body.y, status_w, body.h);
+        tui_rect right = tui_rect_make(body.x + body.w, body.y, status_w, body.h - qh);
         if (hole_left) {
             /* Mirrored, with the same two columns of air the tiles leave
                on the other side. */
-            right = tui_rect_make(body.x, body.y, status_w - 2, body.h);
+            right = tui_rect_make(body.x, body.y, status_w - 2, body.h - qh);
             body.x += status_w;
         }
         draw_status(sf, right);
@@ -1953,7 +1954,7 @@ static void draw(tui_surface *sf, tui_rect area)
     /* QUICK lies on the bar and does not turn with the page. */
     if (qh) {
         body.h -= qh;
-        draw_quick(sf, tui_rect_make(body.x, body.y + body.h, body.w, qh));
+        draw_quick(sf, tui_rect_make(area.x, body.y + body.h, area.w, qh));
     }
 #if LS_HAS_SLIDES
     s_win = body;

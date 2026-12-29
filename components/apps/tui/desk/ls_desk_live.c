@@ -83,7 +83,7 @@ int dk_sys_bt(int *connected)
     return bonded;
 }
 #else
-int dk_sys_bt(int *connected)
+__attribute__((weak)) int dk_sys_bt(int *connected)
 {
     if (connected) *connected = 0;
     return -1;                                   /* no Bluetooth host in this build */

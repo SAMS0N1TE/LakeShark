@@ -6,6 +6,7 @@ BACK on the DEX goes to the room, and its mesh-off and no-Wi-Fi lines say
 what to do."""
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -43,7 +44,8 @@ print("PASS DECK says why a report is refused")
 # A text shown as dots never stands on the screen, and its owner is told where it lies.
 g = grid("board_gamepad", "gp-dots", "5:key==;8:dialogpick=2;12:dialogpick=1;16:dialogtext=sesame;20:dialogtext=door", 60)
 assert "DOOR" in g and "********" in g and "sesame" not in g, g
-assert "in clear" in grid("board_gamepad", "gp-sure", "5:key==;8:dialogpick=2", 30)
+g = grid("board_gamepad", "gp-sure", "5:key==;8:dialogpick=2", 30)
+assert "Save in clear on the card for anyone to read?" in g and "NO" in g and "YES" in g, g
 g = grid("board_gamepad", "gp-land", "3:key=g;40:periphconnect", 80, "-l")
 assert "LEFT" in g and "RIGHT" in g and "COMPUTER CONNECTED" in g, g
 print("PASS DECK hides a text and pads sideways")
@@ -72,15 +74,18 @@ g = grid("meshlang", "ml-httperr", "0:httperror=-105", 300)
 assert "Could not reach terminalbay.com (-105), RELOAD" in g and "pack list: not read" in g, g
 sha = "a" * 64
 g = grid("meshlang", "ml-list", f"0:httpbody=pack lang-fr LANG x 180000 {sha} packs/lang-fr.bin 20261119", 300)
-assert "Turn them on in MESHTASTIC" in g and "RELOAD," not in g and "176 KB" in row_with(g, "FRENCH"), g
+assert "MESHTASTIC reads these" in g and "RELOAD," not in g and "176 KB" in row_with(g, "FRENCH"), g
 print("PASS MESH LANGUAGES keeps the pack list's reason")
 
 # MESHLING: the keyboard reaches PING, SNIFF and DEX; BACK on the DEX goes to the room.
 g = grid("meshling", "mg-dex", "", 60, "-k", "d")
-assert "+- DEX ---" in g and "+- BACK -+" in g and "<- room" in g, g
+assert "+- DEX ---" in g, g
+assert re.search(r"\| +BACK +\|\| +DIARY +\|[^\n]*\n[^\n]*\| +<- room +\|", g), g
 assert "WI-FI: NONE YET, SNIFF LOOKS" in g and "LAST SNIFF: 0" not in g, g
-g = grid("meshling", "mg-dex-back", "", 60, "-k", "d", "-x", "@esc")
-assert "+- DEX ---" not in g and "+- DEX --+" in g, g
+g = grid("meshling", "mg-dex-back", "", 60, "-k", "d", "-x", "~3,32:66,~3")
+assert "+- DEX ---" not in g and re.search(r"\| +DEX +\|\| +DIARY +\|", g), g
+g = grid("meshling", "mg-dex-escape", "", 60, "-k", "d", "-x", "~3,@esc,~3")
+assert "LAKESHARK  HOME" in g and "ALL APPS" in g and "<- room" not in g, g
 g = grid("meshling", "mg-ping", "20:key=p", 30)
 assert "THE MESH IS OFF: START IT IN MESH" in g, g
 g = grid("meshling", "mg-sniff", "20:key=s", 30)

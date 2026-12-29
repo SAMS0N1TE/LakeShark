@@ -60,13 +60,19 @@ typedef struct {
 } ls_wireless_snapshot_t;
 
 typedef enum { LS_RID_RX_OFF, LS_RID_RX_UNAVAILABLE, LS_RID_RX_STARTING,
-    LS_RID_RX_FAILED, LS_RID_RX_PAUSED, LS_RID_RX_LISTENING } ls_rid_rx_t;
+    LS_RID_RX_FAILED, LS_RID_RX_PAUSED, LS_RID_RX_LISTENING,
+    LS_RID_RX_LENT,     /* the coprocessor's radio is recording for an app (c6_sdr.h): no Bluetooth, no Wi-Fi */
+} ls_rid_rx_t;
+/* LS_RID_RX_LENT: who has the radio, as it named itself, and since when (esp_timer). */
+bool ls_wireless_lent(char who[32], int64_t *since_us);
 void ls_wireless_rid_request(bool on);
 /* Drone Watch's independent passive RID observer, ORed with the screen. */
 void ls_wireless_drone_rid(bool on);
 /* Ensure the shared observer/detector worker exists without opening a screen. */
 void ls_wireless_wake(void);
 ls_rid_rx_t ls_wireless_rid_status(void);
+/* Who asked for Remote ID, NULL when nobody does. WARDRIVE asks by the same call. */
+const char *ls_wireless_rid_watcher(void);
 /* only the worker talks to the radios; draw reads one snapshot. */
 void ls_wireless_set_active(bool active);
 void ls_wireless_observe(bool active);

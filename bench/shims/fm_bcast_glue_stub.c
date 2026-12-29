@@ -13,3 +13,6 @@ void fm_wx_audio(void *dsp, int demod_samples, const int16_t *pcm, int n)
     (void)dsp; (void)demod_samples; (void)pcm; (void)n;
 }
 void fm_wx_on_same(const void *alert, void *user) { (void)alert; (void)user; }
+
+uint32_t settings_get_fm_bcast(uint32_t fallback) { return fallback; }
+void settings_set_fm_bcast(uint32_t opts) { (void)opts; }

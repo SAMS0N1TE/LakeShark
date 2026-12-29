@@ -27,6 +27,7 @@ typedef struct {
     float hits[MAX_SC],weight[MAX_SC],err[MAX_SC];
     cx crs[4][4][2*MAX_SC/12];              /* [port][its CRS symbol] */
     bool seen[MAX_SC];                      /* inside the received band */
+    uint8_t slice[MAX_SC];                  /* independent tuner phase per interval */
     reg_t reg[16*100];uint16_t order[16*100];
     uint8_t taken[4][MAX_SC];
     uint8_t scramble[2*12*14*3];
@@ -211,7 +212,8 @@ static bool estimate(workspace_t *w)
     int tones=2*w->n_rb;
     for(int port=0;port<w->ports && port<2;port++)for(int n=0;n<4;n++) {
         int shift=crs_shift(w->pci,port,n);
-        for(int m=1;m<tones;m++)if(m!=w->n_rb && w->seen[6*m+shift] && w->seen[6*m-6+shift])
+        for(int m=1;m<tones;m++)if(m!=w->n_rb && w->seen[6*m+shift] && w->seen[6*m-6+shift] &&
+                                   w->slice[6*m+shift]==w->slice[6*m-6+shift])
             slope=add(slope,mul(pilot(w,port,n,m),cj(pilot(w,port,n,m-1))));
         if(n<2)for(int m=0;m<tones;m++)if(w->seen[6*m+shift])
             turn=add(turn,mul(pilot(w,port,n+2,m),cj(pilot(w,port,n,m))));
@@ -236,7 +238,7 @@ static bool estimate(workspace_t *w)
             cx sum={0,0};float total=0;
             for(int d=-REACH+1;d<REACH;d++) {
                 int at=k+d;
-                if(at<0 || at>=w->sc || !w->hits[at])continue;
+                if(at<0 || at>=w->sc || !w->hits[at] || w->slice[at]!=w->slice[k])continue;
                 float g=(float)(REACH-(d<0?-d:d));
                 sum=add(sum,scale(w->raw[at],g));total+=g*w->hits[at];
             }
@@ -426,6 +428,7 @@ size_t lte_sib1_workspace_size(void){return sizeof(workspace_t);}
 
 typedef struct { lte_sync_yield_fn call; void *arg; bool stopped; } stop_t;
 static bool stop(stop_t *s){return s->stopped || (s->call && (s->stopped=s->call(s->arg)));}
+static bool turbo_stop(void *arg){return stop(arg);}
 
 /* Looks for the grant with one reading of the control region's length. */
 static bool find_grant(workspace_t *w,int control,grant_t *g,int *aggregation,stop_t *s)
@@ -454,17 +457,75 @@ static bool find_grant(workspace_t *w,int control,grant_t *g,int *aggregation,st
     return false;
 }
 
+static bool decode_grid(workspace_t *w,int sfn,int occasions,lte_sib1_memory_t *kept,
+                        int *period,int *size,int *combined,int expected_rv,lte_sib1_result_t *out,
+                        bool *grant_ok,float *pilot_db,stop_t *s)
+{
+    int rb=w->n_rb;
+    if(!estimate(w))return false;
+    float score[3];format_scores(w,score);
+    /* The likeliest length first; the check bits settle it. */
+    grant_t g={0};int cfi=0,aggregation=0;bool found=false;
+    for(int turn=0;turn<3 && !found;turn++) {
+        int best=0;
+        for(int c=1;c<3;c++)if(score[c]>score[best])best=c;
+        score[best]=-INFINITY;cfi=best+1;
+        /* How often TDD repeats PHICH here depends on the up/down split,
+         * which is what SIB1 is about to say: most cells send none. */
+        for(int times=w->tdd?0:1;times<(w->tdd?3:2) && !found;times++) {
+            reserve_phich(w,times);
+            found=find_grant(w,cfi+(rb<=10),&g,&aggregation,s);
+            if(s->stopped)return false;
+        }
+    }
+    if(!found || (expected_rv>=0 && g.rv!=expected_rv))return false;
+    if(grant_ok)*grant_ok=true;
+    if(pilot_db){
+        float signal=0,residual=0;
+        for(int k=0;k<w->sc;k++) {
+            if(!w->seen[k])continue;
+            for(int p=0;p<w->ports;p++){
+                int count=p<2?4:2;
+                for(int n=0;n<count;n++)if(k%6==crs_shift(w->pci,p,n))
+                    signal+=power(w->h[p][k]);
+            }
+            residual+=w->err[k];
+        }
+        /* An estimate on captured reference elements, conditional on a
+         * valid control grant. Includes interference and channel-fit error. */
+        if(signal>0 && residual>0)*pilot_db=10*log10f(signal/residual);
+    }
+    int bits=block_size[g.column][g.mcs]+24;
+    /* The same message goes out four times in 80 ms, differently coded. */
+    if((*period!=sfn/8 && !kept) || *size!=bits){memset(w->turbo.d,0,sizeof(w->turbo.d));*combined=0;}
+    *period=sfn/8;*size=bits;
+    if(!collect(w,&g,cfi+(rb<=10)))return false;
+    (*combined)++;
+    if(kept){kept->bits=bits;kept->combined=*combined;memcpy(kept->d,w->turbo.d,sizeof(kept->d));}
+    if(stop(s))return false;
+    if(!lte_turbo_decode_cancel(&w->turbo,bits,8,turbo_stop,s))return false;
+    lte_sib1_result_t r={.sfn=sfn,.occasions=occasions,.cfi=cfi,.aggregation=aggregation,.rb_start=g.start,
+        .n_prb=g.length,.tbs=bits-24,.rv=g.rv,.combined=*combined,.distributed=g.distributed,.message_bytes=(bits-24)/8};
+    for(int n=0;n<bits-24;n++)r.message[n/8]|=(uint8_t)(w->turbo.bits[n]<<(7-n%8));
+    if(!lte_sib1_parse(r.message,(size_t)r.message_bytes,&r.info))return false;
+    *out=r;
+    if(kept)memset(kept,0,sizeof(*kept));
+    return true;
+}
+
 #define MOST_COMBINED 24
-static bool find(const uint8_t *iq,size_t samples,uint32_t rate,
+static bool find(bool single,const uint8_t *iq,size_t samples,uint32_t rate,
                  const lte_sync_result_t *cell,const lte_mib_result_t *mib,double frame_start,
-                 void *memory,lte_sib1_memory_t *kept,uint32_t channel,lte_sib1_result_t *out,lte_sync_yield_fn yield,void *arg)
+                 void *memory,lte_sib1_memory_t *kept,uint32_t channel,lte_sib1_result_t *out,
+                 float *pilot_db,lte_sync_yield_fn yield,void *arg)
 {
     if(!out)return false;
     memset(out,0,sizeof(*out));
     if(!iq || !cell || !mib || !memory)return false;
     int pci=cell->pci,cfo_hz=cell->cfo_hz;
+    const int max_cfo=single?85000:50000;
     if(rate<2000000 || rate>20000000 || pci<0 || pci>503 ||
-       !(frame_start>=0) || frame_start>2e6 || samples>4000000 || cfo_hz<-50000 || cfo_hz>50000)return false;
+       !(frame_start>=0) || frame_start>2e6 || samples>4000000 || cfo_hz<-max_cfo || cfo_hz>max_cfo)return false;
     int rb=mib->n_rb,ports=mib->antenna_ports;
     if((rb!=6 && rb!=15 && rb!=25 && rb!=50 && rb!=75 && rb!=100) || (ports!=1 && ports!=2 && ports!=4) ||
        mib->phich_resource<0 || mib->phich_resource>3)return false;
@@ -486,7 +547,7 @@ static bool find(const uint8_t *iq,size_t samples,uint32_t rate,
         size=kept->bits;combined=kept->combined;
     }
     for(int frame=0;;frame++) {
-        double start=frame_start+frame*(rate/100.)+5*(rate/1000.);
+        double start=frame_start+frame*(rate/100.)+(single?0:5)*(rate/1000.);
         if(start+rate/1000.>(double)samples)break;
         int sfn=(mib->sfn+frame-mib->first_frame+1024)%1024;
         if(sfn&1)continue;
@@ -497,39 +558,8 @@ static bool find(const uint8_t *iq,size_t samples,uint32_t rate,
             double at=(15360*(l/7)+160+2192*(l%7)-60)/30.72e6;
             transform(w,iq,start+at*rate,cfo_hz,w->grid[l]);
         }
-        if(!estimate(w))continue;
-        float score[3];format_scores(w,score);
-        /* The likeliest length first; the check bits settle it. */
-        grant_t g={0};int cfi=0,aggregation=0;bool found=false;
-        for(int turn=0;turn<3 && !found;turn++) {
-            int best=0;
-            for(int c=1;c<3;c++)if(score[c]>score[best])best=c;
-            score[best]=-INFINITY;cfi=best+1;
-            /* How often TDD repeats PHICH here depends on the up/down split,
-             * which is what SIB1 is about to say: most cells send none. */
-            for(int times=w->tdd?0:1;times<(w->tdd?3:2) && !found;times++) {
-                reserve_phich(w,times);
-                found=find_grant(w,cfi+(rb<=10),&g,&aggregation,&s);
-                if(s.stopped)return false;
-            }
-        }
-        if(!found)continue;
-        int bits=block_size[g.column][g.mcs]+24;
-        /* The same message goes out four times in 80 ms, differently coded. */
-        if((period!=sfn/8 && !kept) || size!=bits){memset(w->turbo.d,0,sizeof(w->turbo.d));combined=0;}
-        period=sfn/8;size=bits;
-        if(!collect(w,&g,cfi+(rb<=10)))continue;
-        combined++;
-        if(kept){kept->bits=bits;kept->combined=combined;memcpy(kept->d,w->turbo.d,sizeof(kept->d));}
-        if(stop(&s))return false;
-        if(!lte_turbo_decode(&w->turbo,bits,8))continue;
-        lte_sib1_result_t r={.sfn=sfn,.occasions=occasions,.cfi=cfi,.aggregation=aggregation,.rb_start=g.start,
-            .n_prb=g.length,.tbs=bits-24,.rv=g.rv,.combined=combined,.distributed=g.distributed,.message_bytes=(bits-24)/8};
-        for(int n=0;n<bits-24;n++)r.message[n/8]|=(uint8_t)(w->turbo.bits[n]<<(7-n%8));
-        if(!lte_sib1_parse(r.message,(size_t)r.message_bytes,&r.info))continue;
-        *out=r;
-        if(kept)memset(kept,0,sizeof(*kept));
-        return true;
+        if(decode_grid(w,sfn,occasions,kept,&period,&size,&combined,-1,out,NULL,pilot_db,&s))return true;
+        if(s.stopped)return false;
     }
     return false;
 }
@@ -537,11 +567,170 @@ bool lte_sib1_find(const uint8_t *iq,size_t samples,uint32_t rate,
                    const lte_sync_result_t *cell,const lte_mib_result_t *mib,double frame_start,
                    void *memory,lte_sib1_result_t *out,lte_sync_yield_fn yield,void *arg)
 {
-    return find(iq,samples,rate,cell,mib,frame_start,memory,NULL,0,out,yield,arg);
+    return find(false,iq,samples,rate,cell,mib,frame_start,memory,NULL,0,out,NULL,yield,arg);
 }
 bool lte_sib1_find_more(const uint8_t *iq,size_t samples,uint32_t rate,
                         const lte_sync_result_t *cell,const lte_mib_result_t *mib,double frame_start,
                         void *memory,lte_sib1_memory_t *kept,uint32_t channel,lte_sib1_result_t *out,lte_sync_yield_fn yield,void *arg)
 {
-    return find(iq,samples,rate,cell,mib,frame_start,memory,kept,channel,out,yield,arg);
+    return find(false,iq,samples,rate,cell,mib,frame_start,memory,kept,channel,out,NULL,yield,arg);
+}
+
+bool lte_sib1_subframe(const uint8_t *iq,size_t samples,uint32_t rate,
+                       const lte_sync_result_t *cell,const lte_mib_result_t *mib,double start,
+                       void *workspace,lte_sib1_memory_t *memory,uint32_t hz,lte_sib1_result_t *out,
+                       float *pilot_db,lte_sync_yield_fn yield,void *arg)
+{
+    if(pilot_db)*pilot_db=NAN;
+    if (!mib || mib->first_frame || (mib->sfn & 1) || samples > rate/500) return false;
+    return find(true,iq,samples,rate,cell,mib,start,workspace,memory,hz,out,pilot_db,yield,arg);
+}
+/* Convert one useful OFDM symbol to the 256-point LTE frequency grid. The
+ * independent LO is removed before the FFT. The window opens inside the CP. */
+static void slice_symbol(workspace_t *w,const uint8_t *iq,uint32_t rate,double start,int l,
+                         int cfo,int centre,int first,int end)
+{
+    double at=start+(15360*(l/7)+160+2192*(l%7)-60)*(rate/30.72e6);
+    cx phase=cis(-TAU*cfo*at/rate),step=cis(-TAU*cfo/3840000.);
+    int base=(int)at;
+    float position=(float)(at-base),stride=rate/3840000.f;
+    for(int j=0;j<256;j++) {
+        int i=(int)position;
+        float share=position-i;
+        const uint8_t *p=iq+2*(base+i);
+        cx sample={p[0]+share*(p[2]-p[0])-127.5f,p[1]+share*(p[3]-p[1])-127.5f};
+        w->buf[j]=mul(sample,phase);
+        phase=mul(phase,step);
+        position+=stride;
+    }
+    lte_fft_forward(w->buf,256,w->tw);
+    cx shift=cis(TAU*centre*(15360*(l/7)+160+2192*(l%7)-60)/2048.);
+    for(int k=first;k<end;k++) {
+        int tone=k-w->sc/2+(k>=w->sc/2);
+        w->grid[l][k]=mul(w->buf[lte_fft_at(256,(tone-centre)&255)],shift);
+    }
+}
+
+/* Estimate integer timing from the repeated tail at the start of each symbol.
+ * Allow a new delay and clock estimate on every hop. */
+typedef struct { int offset[SYMBOLS], length[SYMBOLS], window; cx rotation; } prefix_t;
+static float slice_prefix(const uint8_t *iq,const prefix_t *prefix,int at)
+{
+    cx sum={0};float energy=0;
+    for(int l=0;l<SYMBOLS;l++) {
+        int base=at+prefix->offset[l];
+        for(int j=0;j<prefix->length[l];j++) {
+            const uint8_t *p=iq+2*(base+j);
+            const uint8_t *tail=p+2*prefix->window;
+            cx a={p[0]-127.5f,p[1]-127.5f},b={tail[0]-127.5f,tail[1]-127.5f};
+            sum=add(sum,mul(b,cj(a)));energy+=power(a)+power(b);
+        }
+    }
+    return 2*mul(sum,prefix->rotation).r/(energy+1);
+}
+
+static float slice_pilots(workspace_t *w,int first,int end,cx *slope,cx *turn)
+{
+    float energy=0;
+    *slope=(cx){0};*turn=(cx){0};
+    for(int p=0;p<w->ports && p<2;p++)for(int n=0;n<4;n++)for(int m=first/6;m<end/6;m++) {
+        cx v=pilot(w,p,n,m);
+        energy+=power(v);
+        if(m>first/6 && m!=w->n_rb)*slope=add(*slope,mul(v,cj(pilot(w,p,n,m-1))));
+        if(n>=2)*turn=add(*turn,mul(v,cj(pilot(w,p,n-2,m))));
+    }
+    return (power(*slope)+power(*turn))/(1+energy*energy);
+}
+
+bool lte_sib1_slices_begin(void *memory,const lte_mib_result_t *mib,int pci,bool tdd)
+{
+    if(!memory || !mib || pci<0 || pci>503 || mib->phich_resource<0 || mib->phich_resource>3)return false;
+    int rb=mib->n_rb,ports=mib->antenna_ports;
+    if((rb!=6 && rb!=15 && rb!=25 && rb!=50 && rb!=75 && rb!=100) || (ports!=1 && ports!=2 && ports!=4))return false;
+    workspace_t *w=memory;
+    memset(w,0,sizeof(*w));
+    w->pci=pci;w->n_rb=rb;w->sc=12*rb;w->ports=ports;w->tdd=tdd;
+    w->phich_extended=mib->phich_duration;w->phich_resource=mib->phich_resource;
+    prepare_crs(w);lte_fft_table(w->tw,256);
+    return true;
+}
+
+bool lte_sib1_slice(void *memory,const uint8_t *iq,size_t samples,uint32_t rate,
+                    double predicted,int uncertainty,int centre,int cfo,int first,int end,
+                    lte_sync_yield_fn yield,void *arg)
+{
+    workspace_t *w=memory;
+    if(!w || !iq || rate<2000000 || rate>3200000 || rate%15000 || cfo<-50000 || cfo>50000 ||
+       first<0 || first%12 || end>w->sc || end%12 || end<=first ||
+       centre!=(first+end-w->sc)/2 || (uint32_t)(end-first+2)*7500u>=rate/2 ||
+       uncertainty<0 || uncertainty>(int)(rate/400) || !(predicted>=uncertainty+4) ||
+       predicted+uncertainty+rate/1000.+4>samples)return false;
+    /* Find the symbol phase first. Nearby symbols can have equally good CPs.
+     * The pilots identify the correct symbol and subframe within the time bound. */
+    prefix_t prefix={.window=(int)(rate/15000),.rotation=cis(-TAU*cfo/15000.)};
+    for(int l=0;l<SYMBOLS;l++) {
+        prefix.offset[l]=(int)lround((15360*(l/7)+2192*(l%7)+(l%7?16:0))*(rate/30.72e6));
+        prefix.length[l]=(int)((l%7?144:160)*(rate/30.72e6));
+    }
+    int anchor=(int)lround(predicted),lo=anchor-uncertainty,hi=anchor+uncertainty;
+    int half_symbol=(int)(rate/27000),start=anchor;
+    float best_prefix=-INFINITY;
+    for(int a=anchor-half_symbol;a<=anchor+half_symbol;a++) {
+        if(a<lo || a>hi)continue;
+        float score=slice_prefix(iq,&prefix,a);
+        if(score>best_prefix){best_prefix=score;start=a;}
+    }
+    float best=-1;
+    int found=start;
+    int steps=1+(int)(uncertainty*14000./rate);
+    for(int symbol=-steps;symbol<=steps;symbol++) {
+        if(yield && yield(arg))return false;
+        int at=start+(int)lround(symbol*(rate/14000.));
+        if(at+half_symbol/4<lo || at-half_symbol/4>hi)continue;
+        float refined=-INFINITY;
+        int pick=at;
+        for(int a=at-half_symbol/4;a<=at+half_symbol/4;a++) {
+            if(a<lo || a>hi)continue;
+            float score=slice_prefix(iq,&prefix,a);
+            if(score>refined){refined=score;pick=a;}
+        }
+        for(int l=0;l<SYMBOLS;l++)if(l%7==0 || l%7==4)
+            slice_symbol(w,iq,rate,pick,l,cfo,centre,first,end);
+        cx slope,turn;
+        float quality=slice_pilots(w,first,end,&slope,&turn);
+        if(quality>best){best=quality;found=pick;}
+    }
+    if(best<0)return false;
+    for(int l=0;l<SYMBOLS;l++)slice_symbol(w,iq,rate,found,l,cfo,centre,first,end);
+    cx slope,turn;
+    slice_pilots(w,first,end,&slope,&turn);
+    float delay=atan2f(slope.i,slope.r)/6,drift=atan2f(turn.i,turn.r)/7;
+    cx step=cis(-delay);
+    for(int l=0;l<SYMBOLS;l++) {
+        cx phase=cis(-l*drift);
+        for(int k=first;k<end;k++) {
+            if(k==w->sc/2)phase=mul(phase,step);
+            w->grid[l][k]=mul(w->grid[l][k],phase);
+            phase=mul(phase,step);
+        }
+    }
+    for(int k=first;k<end;k++) {
+        w->seen[k]=true;
+        w->slice[k]=(uint8_t)(1+first/12);
+    }
+    return true;
+}
+
+bool lte_sib1_slices_end(void *memory,int sfn,lte_sib1_result_t *out,bool *grant_ok,lte_sync_yield_fn yield,void *arg)
+{
+    if(grant_ok)*grant_ok=false;
+    if(!out)return false;
+    memset(out,0,sizeof(*out));
+    workspace_t *w=memory;
+    if(!w || sfn<0 || sfn>1023 || (sfn&1))return false;
+    for(int k=0;k<w->sc;k++)if(!w->seen[k])return false;
+    static const int rv[]={0,2,3,1};
+    int period=-1,size=0,combined=0;
+    stop_t s={yield,arg,false};
+    return decode_grid(w,sfn,1,NULL,&period,&size,&combined,rv[(sfn/2)%4],out,grant_ok,NULL,&s);
 }

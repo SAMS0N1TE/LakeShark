@@ -18,7 +18,8 @@ static ls_lora_cfg_t cfg = {.freq_hz = 915000000, .sf = 9, .bw_hz = 125000};
 static ls_lora_cfg_t original;
 const ls_lora_cfg_t *ls_lora_cfg(void) { return &cfg; }
 void ls_lora_cfg_default(ls_lora_cfg_t *out) { *out = cfg; }
-uint32_t ls_lora_caps(void) { return 0; }
+static uint32_t caps;
+uint32_t ls_lora_caps(void) { return caps; }
 ls_lora_chip_t ls_lora_chip(void) { return LS_LORA_CHIP_LR20XX; }
 bool ls_lora_fsk_active(void) { return false; }
 bool ls_lora_scanning(void) { return false; }
@@ -86,7 +87,7 @@ static void push_wide(session_t *s)
             data[2 * k + 1] = (uint8_t)(int8_t)lrint(TONE * sin(phase));
         }
         phase = fmod(phase, 2 * PI);
-        LS_CHECK(collect_wide(s, data, sizeof(data), first, WIDE_RATE_HZ, LR20XX_IQ8));
+        LS_CHECK(collect_wide(s, data, sizeof(data), first, s->broadcast ? 250000 : WIDE_RATE_HZ, LR20XX_IQ8));
         first += 512;
     }
 }
@@ -97,6 +98,11 @@ void vTaskDelay(TickType_t ticks)
         TaskFunction_t task = owner_task; owner_task = NULL; task(owner_arg); return;
     }
     ++delays; ls_shim_time_advance(3000);
+    if (session->broadcast && delays == 10) {
+        LS_EQ_INT(ESP_ERR_INVALID_ARG, lr_wf_retune(108000001));
+        LS_EQ_INT(ESP_OK, lr_wf_retune(108000000));
+        return;
+    }
     if (atomic_load(&session->capture_stop)) { capture(session); return; }
     for (unsigned i = 0; i < n_script; ++i)
         if (script[i].at == delays) LS_EQ_INT(ESP_OK, lr_wf_set_wide(script[i].on, script[i].offset));
@@ -140,6 +146,7 @@ static void consume(void *ctx, const uint8_t *data, size_t bytes, bool spare)
 static unsigned heap_before;
 static void fresh(void)
 {
+    caps = 0;
     lr_wf_stop(); lr_spec_enable(true); lr_spec_end();
     cfg = (ls_lora_cfg_t){.freq_hz = 915000000, .sf = 9, .bw_hz = 125000}; original = cfg;
     LS_EQ_INT(ESP_OK, lr_wf_set_wide(false, LR_WF_WIDE_OFFSET_HZ));
@@ -163,6 +170,34 @@ static void run_and_stop(uint32_t hz, lr_wf_stats *out)
 /* Mean frequency (Hz) and level of the tone over the measured output. */
 static double tone_hz(void) { return measured ? turn / measured * LR_DDC_OUT_HZ / (2 * PI) : 1e9; }
 static double tone_level(void) { return measured ? amp / measured : 0; }
+
+static void broadcast(void *ctx, const uint8_t *iq, size_t bytes, bool spare)
+{
+    (void)ctx; (void)spare;
+    if (!iq) { resets++; return; }
+    LS_EQ_UINT(bytes, 1024);
+    LS_EQ_UINT(iq[0], TONE);
+    wide_pairs += bytes / 2;
+}
+LS_CASE(broadcast_delivers_checked_iq8_and_preserves_the_waterfall)
+{
+    fresh();
+    LS_EQ_INT(ESP_ERR_INVALID_ARG, lr_wf_start_broadcast(98500000, broadcast));
+    caps = LS_LORA_CAP_RX_EXT;
+    LS_EQ_INT(ESP_ERR_INVALID_ARG, lr_wf_start_broadcast(108000001, broadcast));
+    esp_err_t err = lr_wf_start_broadcast(98500000, broadcast);
+    LS_EQ_INT(ESP_OK, err);
+    if (err != ESP_OK) return;
+    vTaskDelay(1);
+    LS_EQ_INT(session->error, ESP_OK);
+    LS_EQ_INT(streamed_iq.route, LR20XX_IQ_SOURCE0_250);
+    LS_EQ_UINT(streamed_iq.frequency_hz, 108000000);
+    LS_EQ_UINT(confirmed_hz, 108000000);
+    LS_EQ_UINT(wide_pairs, 2048 * (stop_at - 3)); /* hop + capture stop */
+    LS_EQ_UINT(resets, 2);
+    lr_wf_stop();
+    LS_EQ_UINT(heap_before, ls_shim_heap_outstanding());
+}
 
 LS_CASE(wide_streams_576k_at_lo_below_channel_and_feeds_125k_chunks)
 {

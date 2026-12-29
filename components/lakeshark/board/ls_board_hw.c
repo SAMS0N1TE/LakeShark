@@ -3,6 +3,8 @@
 
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_attr.h"
+#include "esp_system.h"
 #include <stdatomic.h>
 #include "esp_check.h"
 #include "freertos/FreeRTOS.h"
@@ -49,6 +51,22 @@ static const char *TAG = "board_hw";
 #define C6_VIA_EXPANDER 1
 #else
 #define C6_VIA_EXPANDER 0
+#endif
+
+#if LS_HAS_C6_HOST_REJOIN
+/* A trial selects its predecessor at entry. Even a short EN pulse would
+   boot that predecessor before the host can query the trial. */
+#define C6_REJOIN_MAGIC 0x4336524au
+static RTC_NOINIT_ATTR volatile uint32_t s_rejoin;
+static bool s_rejoining;
+void ls_board_hw_c6_restart_host(void)
+{
+    s_rejoin = C6_REJOIN_MAGIC;
+    esp_restart();
+}
+bool ls_board_hw_c6_rejoining(void) { return s_rejoining; }
+#else
+bool ls_board_hw_c6_rejoining(void) { return false; }
 #endif
 #if defined(LS_BOARD_C6_EN_GPIO) && (LS_BOARD_C6_EN_GPIO >= 0)
 #define C6_VIA_GPIO 1
@@ -484,7 +502,7 @@ bool ls_board_hw_c6_look(void)
        its supply going off did. Only the first look, at start, takes that
        time: later ones are asked for by a page. An empty socket can read as
        on as well. */
-    const bool silent = first && !found && was_on;
+    const bool silent = first && !found && was_on && !ls_board_hw_c6_rejoining();
     first = false;
     if (silent) {
         (void)ls_board_hw_c6_enable(false);
@@ -510,6 +528,10 @@ bool ls_board_hw_c6_look(void) { return true; }
 
 esp_err_t ls_board_hw_early_init(void)
 {
+#if LS_HAS_C6_HOST_REJOIN
+    s_rejoining = s_rejoin == C6_REJOIN_MAGIC && esp_reset_reason() == ESP_RST_SW;
+    s_rejoin = 0;
+#endif
 #if defined(LS_BOARD_PIO_ADDRS)
     /* LDO4 feeds SD and GPIO39-48: on from boot. */
 #ifdef LS_BOARD_SDCARD_LDO_CHAN
@@ -529,6 +551,17 @@ esp_err_t ls_board_hw_early_init(void)
     if (pm != ESP_OK) ESP_LOGE(TAG, "power manager 0x%02X: %s", LS_BOARD_PMIC_M5PM1_ADDR, esp_err_to_name(pm));
     esp_err_t err = m5ioe1_rails();
 #if defined(LS_BOARD_C6_OPTIONAL)
+#if LS_HAS_C6_HOST_REJOIN && CONFIG_LS_BOARD_M5_COREP4X
+    if (s_rejoining) {
+        ESP_LOGW(TAG, "Rejoining C6 without reset");
+    } else if (ls_board_hw_c6_state() == 1) {
+        /* GPIO42 also controls the Stamp's regulator. Give its rail time to
+           discharge before powering up a fresh SDIO slave. */
+        ESP_RETURN_ON_ERROR(ls_board_hw_c6_enable(false), TAG, "C6 supply disable");
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        ESP_LOGW(TAG, "C6 add-on supply cycled through GPIO42");
+    }
+#endif
     (void)ls_board_hw_c6_look();
 #endif
 #else
@@ -619,8 +652,15 @@ esp_err_t ls_board_hw_early_init(void)
 
 #if C6_VIA_EXPANDER
     /* Restart the companion with the host so SDIO receives a fresh init event. */
-    ESP_RETURN_ON_ERROR(ls_board_hw_c6_enable(false), TAG, "C6 reset assertion failed");
-    vTaskDelay(pdMS_TO_TICKS(20));
+#if LS_HAS_C6_HOST_REJOIN
+    if (s_rejoining) {
+        ESP_LOGW(TAG, "Rejoining C6 without reset");
+    } else
+#endif
+    {
+        ESP_RETURN_ON_ERROR(ls_board_hw_c6_enable(false), TAG, "C6 reset assertion failed");
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
     ESP_RETURN_ON_ERROR(ls_board_hw_c6_release(), TAG, "C6 reset release failed");
 #endif
 

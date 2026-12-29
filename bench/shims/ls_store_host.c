@@ -2,11 +2,12 @@
    bench/fixtures/store (catalog.json, community.json); "installed" apps are
    a small table; downloads and installs succeed at once.
      LSSIM_STORE_DIR=folder     other catalogs than the fixtures
-     LSSIM_STORE_OFFLINE=1      no network (the kept-list / no Wi-Fi views)
+     LSSIM_STORE_OFFLINE=1      start disconnected until LINK joins a network
      LSSIM_STORE_JOB=id:got:total   a download under way, to look at it */
 #include "ls_fetch.h"
 #include "ls_lap.h"
 #include "ls_store.h"
+#include "ls_app.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,15 @@
 static struct { char id[32], ver[16]; } inst[16] = {
     {"dice", "2.0"}, {"pinball", "1.1"}, {"meshtastic", "1.0"}, {"net_diag", "1.1.0"}, {"lan_scan", "1.0.0"},
 };
+
+/* LSSIM_STORE_FRESH=1 starts with an empty card. GET registers the
+   compiled LAPSIM app under its catalog id, so OPEN runs its real UI. */
+static ls_app_t fresh;
+void ls_store_host_fresh(const ls_app_t *tile)
+{
+    fresh = *tile;
+    memset(inst, 0, sizeof(inst));
+}
 
 int ls_store_host_installed(const char *id, char *have, int cap)
 {
@@ -34,8 +44,6 @@ void ls_store_host_opened(void)
     unsigned long got = 0, total = 0;
     if (j && sscanf(j, "%31[^:]:%lu:%lu", id, &got, &total) == 3) ls_store_sim_job(id, (uint32_t)got, (uint32_t)total);
 }
-
-bool ls_fetch_online(void) { return !getenv("LSSIM_STORE_OFFLINE"); }
 
 ls_fetch_result_t ls_fetch_run(const ls_fetch_req_t *q, uint32_t *got, int *http)
 {
@@ -69,6 +77,10 @@ bool ls_lap_install_file(const char *src, const char *dest, size_t size, const u
     const int i = ls_store_find(id);
     for (int k = 0; k < 16; k++)
         if (!inst[k].id[0] || !strcmp(inst[k].id, id)) {
+            if (fresh.id && !strcmp(fresh.id, id) && !ls_app_by_id(id) && ls_app_register(&fresh) < 0) {
+                snprintf(why, cap, "sim directory full");
+                return false;
+            }
             snprintf(inst[k].id, sizeof(inst[k].id), "%s", id);
             snprintf(inst[k].ver, sizeof(inst[k].ver), "%s", i >= 0 ? ls_store_at(i)->ver : "1");
             why[0] = 0;
@@ -83,7 +95,11 @@ bool ls_lap_remove(const char *id, bool data, char *why, size_t cap)
     (void)data;
     snprintf(why, cap, "%s", "");
     for (int k = 0; k < 16; k++)
-        if (!strcmp(inst[k].id, id)) { inst[k].id[0] = 0; return true; }
+        if (!strcmp(inst[k].id, id)) {
+            if (fresh.id && !strcmp(fresh.id, id)) ls_app_unregister(id);
+            inst[k].id[0] = 0;
+            return true;
+        }
     snprintf(why, cap, "not installed");
     return false;
 }

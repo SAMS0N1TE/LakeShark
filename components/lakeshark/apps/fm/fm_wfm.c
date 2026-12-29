@@ -20,7 +20,37 @@ static EXT_RAM_BSS_ATTR int16_t s_disc[FM_DSP_CHUNK / 2];
 static EXT_RAM_BSS_ATTR fm_wfm_status_t s_pub;
 static fm_ct_trust_t s_ct;
 static uint32_t s_ct_seen;
-static int s_publish_tick;
+static unsigned s_since_pub;
+static EXT_RAM_BSS_ATTR uint8_t s_u8[1024 + 15] __attribute__((aligned(16)));
+
+/* Convert signed LR pairs to offset binary. PIE does eight pairs per
+   iteration. A short or unaligned DMA tail uses the same XOR in C. */
+static void offset_binary(uint8_t *dst, const uint8_t *src, int n)
+{
+#if defined(CONFIG_IDF_TARGET_ESP32P4) && defined(__riscv)
+    static const uint32_t sign[4] __attribute__((aligned(16))) = {
+        0x80808080u, 0x80808080u, 0x80808080u, 0x80808080u
+    };
+    while (((uintptr_t)src & 15) && n) {
+        *dst++ = *src++ ^ 128u;
+        --n;
+    }
+    if (n >= 16) {
+        const uint32_t *mask = sign;
+        int chunks = n >> 4;
+        __asm__ volatile (
+            "esp.vld.128.ip q0,%2,16\n"
+            "1: esp.vld.128.ip q1,%1,16\n"
+            "esp.xorq q1,q1,q0\n"
+            "esp.vst.128.ip q1,%0,16\n"
+            "addi %3,%3,-1\n"
+            "bnez %3,1b\n"
+            : "+&r"(dst), "+&r"(src), "+&r"(mask), "+&r"(chunks) :: "memory");
+        n &= 15;
+    }
+#endif
+    for (int i = 0; i < n; ++i) dst[i] = src[i] ^ 128u;
+}
 
 static bool ensure(void)
 {
@@ -33,11 +63,13 @@ static bool ensure(void)
 
 void fm_wfm_reset(void)
 {
+    fm_band_measure(0, NULL, 0, 0, false); /* never span a gap or a retune */
     if (!ensure()) return;
     wfm_mpx_reset(s_mpx);
     memset(&s_ct, 0, sizeof(s_ct));
     s_ct_seen = 0;
-    s_publish_tick = 0;
+    s_since_pub = 0;
+    fm_wfm_idle();
 }
 
 void fm_wfm_idle(void)
@@ -55,18 +87,31 @@ static void offer_clock(const rds_info_t *rds)
     s_ct_seen = rds->ct_seq;
     const bool trusted = fm_ct_trust(&s_ct, rds->ct_unix, esp_timer_get_time());
     if (!trusted || ls_time_is_synced() || fm_bcast_opt(FM_BC_CLOCK_OFF)) return;
+#ifdef ESP_PLATFORM
     struct timeval tv = { .tv_sec = (time_t)rds->ct_unix, .tv_usec = 0 };
     settimeofday(&tv, NULL);
     ls_time_note_set();
     ESP_LOGI(TAG, "wall clock set from RDS CT (PI %04X)", rds->pi);
+#endif
 }
 
-int fm_wfm_block(fm_dsp_t *dsp, const uint8_t *iq, int iq_len,
+int fm_wfm_block(fm_dsp_t *dsp, bool lr, uint32_t hz, const uint8_t *iq, int iq_len,
                  int16_t *pcm, int max)
 {
-    if (!ensure()) return fm_demod_wide(dsp, iq, iq_len, pcm, max);
+    if (lr) {
+        if (iq_len > 1024) return 0;
+        uint8_t *aligned_tail = s_u8 + ((uintptr_t)iq & 15);
+        offset_binary(aligned_tail, iq, iq_len);
+        iq = aligned_tail;
+    }
+    if (!ensure()) return lr ? 0 : fm_demod_wide(dsp, iq, iq_len, pcm, max);
     wfm_mpx_set_rds(s_mpx, !fm_bcast_opt(FM_BC_RDS_OFF));
-    wfm_mpx_set_mono(s_mpx, fm_bcast_opt(FM_BC_MONO));
+    wfm_mpx_set_mono(s_mpx, lr || fm_bcast_opt(FM_BC_MONO));
+    wfm_mpx_deemphasis(s_mpx, fm_wfm_us() == 50);
+    /* A hop needs just the discriminator and envelope. Decode the
+       multiplex again on return to the operator's station. */
+    const bool search = fm_band_busy();
+    if (search && s_pub.running) fm_wfm_reset();
     int out = 0, chunks = 0;
     float noise = 0.0f;
     for (int off = 0; off < iq_len; off += FM_DSP_CHUNK) {
@@ -74,15 +119,23 @@ int fm_wfm_block(fm_dsp_t *dsp, const uint8_t *iq, int iq_len,
         const int nd = fm_demod_disc(dsp, iq + off, n, s_disc, FM_DSP_CHUNK / 2);
         noise += dsp->demod_noise;
         chunks++;
-        out += wfm_mpx_process(s_mpx, s_disc, nd, pcm + out, NULL, max - out);
+        if (search) {
+            fm_band_measure(hz, s_disc, nd, dsp->demod_noise, lr);
+            continue;
+        }
+        out += lr ? wfm_mpx_250(s_mpx, s_disc, nd, pcm + out, NULL, max - out)
+                  : wfm_mpx_process(s_mpx, s_disc, nd, pcm + out, NULL, max - out);
     }
     /* The noise reading over the whole block, not its last chunk. */
     if (chunks > 1) dsp->demod_noise = noise / (float)chunks;
+    if (search) return 0;
     offer_clock(&s_mpx->rds.info);
+    s_since_pub += out;
     /* The card when it changes; the meters about eight times a second. */
     if (s_mpx->rds.info.seq != s_pub.rds.seq || s_mpx->stereo != s_pub.stereo ||
-        !s_pub.running || ++s_publish_tick >= 4) {
-        s_publish_tick = 0;
+        !s_pub.running || s_since_pub >= WFM_MPX_OUT / 8) {
+        s_since_pub = 0;
+        s_pub.hz = hz;
         s_pub.running = true;
         s_pub.pilot = s_mpx->pilot;
         s_pub.stereo = s_mpx->stereo;

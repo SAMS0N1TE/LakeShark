@@ -49,7 +49,8 @@ bool lap_sheet_draw(lap_sheet_t *s, int rows, const char *title, uint8_t attr, i
     s->top = h - LAP_SHEET_HANDLE - show;
     lap_fill(0, s->top, cols, h - s->top, ' ', attr);
     lap_hline(0, s->top, cols, '=', attr);
-    const int bar = cols / 5, at = (cols - bar) / 2;
+    /* Match the grid parity so both shoulders have the same width. */
+    const int at = (cols - cols / 5) / 2, bar = cols - 2 * at;
     lap_fill(at, s->top, bar, 1, LAP_BLOCK, attr);
     if (title && *title) lap_put_str((cols - (int)strlen(title)) / 2, s->top + 1, title, attr);
     lap_put_str(at - 3, s->top + 1, s->open ? "v" : "^", attr);

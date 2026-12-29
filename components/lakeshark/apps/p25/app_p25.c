@@ -1,3 +1,5 @@
+#include "rx_gain.h"
+#pragma weak rx_lr_bind
 #include "ls_static_task.h"
 #include "../../core/ls_mem_plain.h"
 #include "call_archive.h"
@@ -435,8 +437,8 @@ static void p25_apply_cqpsk_request(void)
 
 static void p25_apply_demod_mode(demod_mode_t mode)
 {
-    /* The LR source owns its fixed C4FM DSP until it releases the stream. */
-    if (P25.lr_iq_active) return;
+    /* Both onboard sources own their fixed C4FM DSP. */
+    if (P25.lora_rx || P25.lr_iq_active) return;
     P25.demod_gain = p25_demod_output_gain(mode, P25.demod_invert);
     if (!dsp_select_mode(&s_dsp, mode, P25.demod_gain)) {
         p25_publish_demod();
@@ -457,9 +459,9 @@ static void p25_apply_demod_mode(demod_mode_t mode)
 
 LS_COLD void p25_demod_set_preference(int preference)
 {
-    /* Preserve the SDR preference and its settings while LR IQ owns DSP.
+    /* Preserve the SDR preference and its settings during onboard RX.
        Refuse before changing Phase II, acquisition, or the shared pipeline. */
-    if (P25.lr_iq_active) return;
+    if (P25.lora_rx || P25.lr_iq_active) return;
     p25_p2_enable(false);
     int normalized = p25_demod_preference_normalize(preference);
     p25_demod_control_init(&s_demod_control, normalized,
@@ -474,7 +476,7 @@ LS_COLD void p25_demod_set_preference(int preference)
 int p25_demod_get_preference(void) { return s_demod_control.preference; }
 demod_mode_t p25_demod_get_active(void)
 {
-    return P25.lr_iq_active ? DEMOD_C4FM : s_demod_control.active;
+    return P25.lora_rx || P25.lr_iq_active ? DEMOD_C4FM : s_demod_control.active;
 }
 const char *p25_demod_get_name(void)
 {
@@ -1383,6 +1385,8 @@ static void dsd_decoder_task(void *arg)
             if (s_dsd_state.p25_frame_valid && s_dsd_state.p25_ess_valid &&
                 s_dsd_state.p25_algid != 0x80)
                 call_archive_audio(CALL_P25, 0, 0, 0, false, NULL, 0);
+            /* A saved SDR preference must not take the SX to a TDMA call. */
+            s_grant_follower.phase1_only = P25.lora_rx && !P25.lr_iq_active;
             if (p25_receive_frame(&g_p25_scan, &s_grant_follower,
                 &s_dsd_state, now_grant, p25_tune_policy_allows_grant(
                     scan_engine_active(), p25_program_survey_active_now()) &&
@@ -1634,7 +1638,11 @@ static bool p25_lora_wanted(void)
     if (p25_split_wanted()) return false;
     /* Fitted, not bound: the mesh parks the chip when it stops, and the run
        starts it again. */
-    if (strcmp(ls_lora_fitted_name(), "LR2021")) return false;
+    if (strcmp(ls_lora_fitted_name(), "LR2021")
+#if CONFIG_LS_TDP4_UNIVERSAL
+        && ls_lora_fitted()!=LS_LORA_CHIP_SX126X
+#endif
+    ) return false;
     if (ls_rsel_saved(LS_RSEL_P25) == LS_RSEL_LORA) return true;
     return !p25_iq_present();
 }

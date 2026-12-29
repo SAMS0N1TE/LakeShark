@@ -16,11 +16,13 @@ extern "C" {
 #define LS_RADIO_ENDPOINT_NAME_MAX     64
 #define LS_RADIO_OWNER_MAX             32
 #define LS_RADIO_MAX_FREQUENCY_RANGES   4
-#define LS_RADIO_MAX_RATE_RANGES        4
+#define LS_RADIO_MAX_RATE_RANGES        8
 
 /* Stable service identity used by explicit RTL diagnostics and recovery. */
 #define LS_RADIO_ENDPOINT_RTL_USB "rtl-sdr.usb"
 #define LS_RADIO_ENDPOINT_HACKRF_USB "hackrf.usb"
+/* The Wi-Fi coprocessor, for looks at 2 GHz (c6_sdr.h). */
+#define LS_RADIO_ENDPOINT_COPROCESSOR "coprocessor.sdr"
 
 typedef struct ls_radio_session ls_radio_session_t;
 
@@ -56,11 +58,17 @@ typedef enum {
     LS_RADIO_RX_IQ_U8  = 1u << 0,
     LS_RADIO_RX_PACKET = 1u << 1,
     LS_RADIO_TX_PACKET = 1u << 2,
+    /* Short recordings with gaps between them, never a stream. An endpoint
+       has this INSTEAD of LS_RADIO_RX_IQ_U8, so no receiver that needs a
+       stream can be given one. Configure, gain, start, retune and stop are
+       the same calls; reading is ls_radio_iq_read_look. */
+    LS_RADIO_RX_IQ_LOOKS = 1u << 3,
 } ls_radio_cap_t;
 
 typedef enum {
     LS_RADIO_IQ_FORMAT_NONE           = 0,
     LS_RADIO_IQ_FORMAT_U8_INTERLEAVED = 1u << 0,
+    LS_RADIO_IQ_FORMAT_S16_INTERLEAVED = 1u << 1,   /* looks only */
 } ls_radio_iq_format_t;
 
 typedef enum {
@@ -118,6 +126,21 @@ typedef struct {
     uint32_t nominal_rate_hz;
     ls_radio_iq_transport_t transport;
 } ls_radio_iq_read_receipt_t;
+
+/* Where samples from ls_radio_iq_read_look belong. */
+#define LS_RADIO_LOOK_CLIPPED 1u     /* the converter was at its limit in this look */
+typedef struct {
+    uint32_t look;                   /* counts every look of the run, lost ones included */
+    uint32_t lost;                   /* looks lost since the run began */
+    uint16_t step;                   /* place in the sweep, 0 when staying */
+    uint16_t flags;                  /* LS_RADIO_LOOK_* */
+    uint32_t first_pair, pairs;      /* of these samples in the look; its length */
+    uint64_t center_hz;              /* what the device says it was tuned to */
+    uint32_t sample_rate_hz, bandwidth_hz;
+    int gain_step;                   /* index of the device's gain table, NOT dB */
+    uint64_t arrival_us;             /* host clock, last piece of the look */
+    uint32_t device_us;              /* device clock at the start of the look */
+} ls_radio_look_t;
 
 /* Optional device-side RX diagnostics. HackRF GET_M0_STATE v1.06 layout.
  * Counters are bytes, not IQ pairs. A failed query means unknown, not zero.
@@ -220,6 +243,12 @@ typedef struct {
      * touching the device (it may be called under the registry lock). */
     ls_radio_err_t (*standby)(void *driver_ctx);
     bool (*in_standby)(void *driver_ctx);
+    /* LS_RADIO_RX_IQ_LOOKS: required instead of iq_read. */
+    ls_radio_err_t (*iq_read_look)(void *driver_ctx, int16_t *iq, size_t pairs,
+                                   uint32_t timeout_ms, size_t *got, ls_radio_look_t *look);
+    ls_radio_err_t (*iq_timing)(void *, bool timed, uint32_t first_us, uint32_t every_us, uint16_t jitter_us);
+    /* Optional: walk steps centres from start_hz, one look each, over and over. */
+    ls_radio_err_t (*iq_sweep)(void *driver_ctx, uint64_t start_hz, uint32_t step_hz, uint16_t steps);
 } ls_radio_driver_ops_t;
 
 typedef struct {
@@ -365,6 +394,20 @@ ls_radio_err_t ls_radio_iq_start(ls_radio_session_t *session);
 ls_radio_err_t ls_radio_iq_read(ls_radio_session_t *session, void *dst,
                                 size_t bytes, uint32_t timeout_ms,
                                 size_t *read_bytes);
+/* Keep the caller's timeout while letting a search cancel between waits. */
+static inline ls_radio_err_t ls_radio_iq_read_cancel(ls_radio_session_t *session, void *dst,
+    size_t bytes, uint32_t timeout_ms, size_t *read_bytes, bool (*stop)(void *), void *arg)
+{
+    ls_radio_err_t e;
+    *read_bytes = 0;
+    do {
+        if (stop && stop(arg)) return LS_RADIO_ERR_STOPPED;
+        uint32_t slice = stop && timeout_ms > 20 ? 20 : timeout_ms;
+        e = ls_radio_iq_read(session,dst,bytes,slice,read_bytes);
+        timeout_ms -= slice;
+    } while (e == LS_RADIO_ERR_TIMEOUT && timeout_ms);
+    return e;
+}
 ls_radio_err_t ls_radio_iq_read_observed(ls_radio_session_t *session, void *dst,
     size_t bytes, uint32_t timeout_ms, size_t *read_bytes,
     ls_radio_iq_read_receipt_t *receipt);
@@ -375,6 +418,22 @@ ls_radio_err_t ls_radio_iq_retune(ls_radio_session_t *session,
                                   uint64_t center_hz, bool fast,
                                   uint64_t *actual_hz);
 ls_radio_err_t ls_radio_iq_stop(ls_radio_session_t *session);
+
+/* For an endpoint with LS_RADIO_RX_IQ_LOOKS. Up to `pairs` I/Q pairs (int16,
+ * full scale 32767) of ONE look: samples of two looks never come in one read.
+ * Read again while look->first_pair + *got < look->pairs. TIMEOUT when no look
+ * came. The taps below see none of this: they expect a stream of bytes. */
+ls_radio_err_t ls_radio_iq_read_look(ls_radio_session_t *session, int16_t *iq,
+                                     size_t pairs, uint32_t timeout_ms,
+                                     size_t *got, ls_radio_look_t *look);
+/* Device clock modulo 2^32. Schedule within 500 ms, every_us=0 for
+ * one look. Untimed plans can randomise the start by up to jitter_us. */
+ls_radio_err_t ls_radio_iq_timing(ls_radio_session_t *, bool timed, uint32_t first_us,
+                                  uint32_t every_us, uint16_t jitter_us);
+/* Sweep start_hz, start_hz + step_hz, ... `steps` centres, one look on each,
+ * before or during streaming. steps 1 stays. A retune ends the sweep. */
+ls_radio_err_t ls_radio_iq_sweep(ls_radio_session_t *session, uint64_t start_hz,
+                                 uint32_t step_hz, uint16_t steps);
 
 /* The capture tap, separate from RF LAB's ls_radio_endpoint_set_iq_tap: one
    listener sees a copy of every I/Q read, on the reading task, after the

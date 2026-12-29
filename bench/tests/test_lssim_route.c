@@ -60,11 +60,20 @@ LS_CASE(compass_go_to_page_follows_route_without_a_manual_target)
 }
 LS_CASE(route_options_touch_and_keyboard_step_the_off_route_distance)
 {
-    run("map","-k o -x @down,@down,@down,@down,@down,@down,@down,@down,@down,@down,@down,@enter,@enter,45:11",false);
-    LS_CHECK(strstr(output,"ROUTE > GUIDANCE")!=NULL);
-    LS_CHECK(strstr(output,"45")!=NULL);LS_CHECK(strstr(output,"RTL-SDR")==NULL);
-    run("map","-k o -x @down,@down,@down,@down,@down,@down,@down,@down,@down,@down,@down,@enter,@enter,@right",true);
-    LS_CHECK(strstr(output,"45")!=NULL);
+    const char *options = "-k o -x @down,@down,@down,@down,@down,@down,@down,@down,@down,@down,@down,@enter,@enter";
+    for (int wide = 0; wide < 2; wide++) {
+        int x = 0, y = 0, value_x = 0, value_y = 0;
+        run("map", options, wide);
+        LS_CHECK(strstr(output, "ROUTE > GUIDANCE") != NULL);
+        LS_CHECK(drawn_at(output, "OFF ROUTE", &x, &y));
+        LS_CHECK(drawn_at(output, " 40 ", &value_x, &value_y) && value_y == y + 1 && abs(value_x - x) < 3);
+        char step[256];
+        snprintf(step, sizeof(step), "%s,%s", options, wide ? "@right" : "35:55");
+        run("map", step, wide);
+        LS_CHECK(strstr(output, "ROUTE > GUIDANCE") != NULL);
+        LS_CHECK(drawn_at(output, " 45 ", &value_x, &value_y) && value_y == y + 1 && abs(value_x - x) < 3);
+        LS_CHECK(strstr(output, "RTL-SDR") == NULL);
+    }
 }
 LS_CASE(clear_route_removes_guidance_through_options)
 {
@@ -76,20 +85,19 @@ LS_CASE(map_labels_sit_on_no_symbol_and_no_other_label)
     /* The route fixture puts a mark, a node, aircraft, the receiver and a
        place name all within a few cells; lssim audits every label the map
        placed against every symbol cell and against each other.
-       Landscape with its touch controls up (3d0adcf8: three bars of raised
-       buttons, a pin ring round each mark) leaves the map nine rows. BASE
-       CAMP has no free cell beside its pin there, so it hangs under the pin
-       instead (label_spots keeps those spots for last). Tapping HIDE KEYS
-       gives the map its rows back. Every name must be there, at once. */
+       Check both states of the landscape tray. Every name must be there,
+       including labels whose pins are close to the tray. */
     char hide[32];
     int hc=0,hr=0;
-    run("map","",true);
-    LS_CHECK(drawn_at(output,"HIDE KEYS",&hc,&hr));
-    snprintf(hide,sizeof(hide),"-x %d:%d",hc,hr);
+    const char *open = "-x @enter,~8";
+    run("map",open,true);
+    LS_CHECK(drawn_at(output,"HIDE",&hc,&hr));
+    snprintf(hide,sizeof(hide),"%s,%d:%d",open,hc,hr);
     const struct { const char *name,*options; int wide; } VIEWS[]={
-        { "portrait","",0 },{ "landscape with keys","",1 },{ "landscape, keys hidden",hide,1 } };
+        { "portrait","",0 },{ "landscape with keys",open,1 },{ "landscape, keys hidden",hide,1 } };
     for(int v=0;v<3;v++) {
         run("map",VIEWS[v].options,VIEWS[v].wide);
+        if (VIEWS[v].wide) LS_CHECK((strstr(output, "ZOOM+") != NULL) == (v == 1));
         const char *audit=strstr(output,"label audit: ");
         LS_CHECK_MSG(audit!=NULL,"no label audit in the output");
         if (!audit) continue;

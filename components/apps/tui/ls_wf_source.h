@@ -62,8 +62,8 @@ const char *ls_wf_preset_none(ls_wf_src_t src);
 void ls_wf_source_lr_span(bool on);
 bool ls_wf_source_lr_span_get(void);
 /* The standalone LR view from the radio's own FFT (on by default where the
-   firmware has it); off uses the I/Q session. A refused chip program turns
-   it off for the boot. */
+   firmware has it); off uses the I/Q session. A program verification error
+   waits for an explicit restart or a new view. */
 void ls_wf_source_lr_chip(bool on);
 bool ls_wf_source_lr_chip_get(void);
 /* App-specific narrow view; cleared on release. Zero follows the radio. */
@@ -73,7 +73,7 @@ void ls_wf_source_lora_band_get(uint32_t *min_hz, uint32_t *max_hz);
 
 typedef enum {
     LS_WF_IDLE_NONE, LS_WF_IDLE_STARTING, LS_WF_IDLE_BUSY,
-    LS_WF_IDLE_WAITING, LS_WF_IDLE_FAILED
+    LS_WF_IDLE_WAITING, LS_WF_IDLE_FAILED, LS_WF_IDLE_CHIP_FAILED
 } ls_wf_idle_t;
 ls_wf_idle_t ls_wf_source_idle(void);
 const char *ls_wf_source_idle_reason(void);
@@ -85,6 +85,8 @@ size_t ls_wf_source_format_status(char *buf, size_t n, uint32_t stops, uint32_t 
                                   uint32_t pumps, uint32_t asks, uint32_t granted,
                                   const char *reason);
 /* The same with this boot's counters and idle reason. */
+/* UI task. Full sweep passes through the last completed row and its uptime. */
+uint32_t ls_wf_source_visits(uint32_t *last_ms);
 size_t ls_wf_source_status(char *buf, size_t n);
 
 /* The LORA source here is the Meshnology W16 on the USB port, by its own
@@ -103,7 +105,10 @@ void ls_wf_source_pump(void);
 /* Turn the feed off. A spectrum nobody is looking at costs FFTs and PSRAM
    bandwidth on the path already competing for it, so leaving is not
    optional. */
+bool ls_wf_owns_iq(void);
 void ls_wf_source_release(void);
+bool ls_wf_source_close_pending(void);
+bool ls_wf_source_finish_close(void);   /* receiver worker only */
 /* Yield a chip FFT or RSSI sweep for a direct LR listen. */
 bool ls_wf_source_yield_lr_sweep(void);
 

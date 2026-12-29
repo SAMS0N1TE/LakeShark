@@ -22,6 +22,8 @@ static int64_t since;
 static const char*names[]={"forge-test.wav","Gojira - The art of dying.wav","Night Dive - Below the surface.wav","LakeShark - Midnight radio.wav"};
 bool ls_music_open(void){state=LS_MUSIC_STOPPED;return true;}
 void ls_music_close(void){state=LS_MUSIC_STOPPED;}
+void ls_music_close_request(void) { ls_music_close(); }
+bool ls_music_close_pending(void) { return false; }
 static int from;
 bool ls_music_scan(int source){from=source;return true;}
 int ls_music_count(void){return !from&&getenv("LSSIM_MUSIC_EMPTY")?0:4;}

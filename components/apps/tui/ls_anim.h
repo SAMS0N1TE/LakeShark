@@ -26,6 +26,9 @@ bool ls_anim_active(void);
    even if slow presentation left decorative phases unshown. */
 bool ls_anim_draw(tui_surface *sf, tui_rect area);
 
+/* Between draw and present, is this frame an opening animation? */
+bool ls_anim_pending(void);
+
 /* The drawn frame reached the panel. Called from ls_tui_present(); a frame
    the app loop drew and then discarded (a regrid) must not advance the
    opening, so drawing alone commits nothing. */

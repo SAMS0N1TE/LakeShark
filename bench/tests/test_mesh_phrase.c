@@ -46,3 +46,13 @@ LS_CASE(a_small_buffer_is_never_overrun)
     mesh_phrase(out, 1, "x: y", false, true);
     LS_EQ_STR(out, "");
 }
+
+/* For the clear reading, which knows what to do with them. */
+LS_CASE(marks_stay_when_asked_for)
+{
+    char out[192];
+    mesh_phrase(out, sizeof(out), "Bob: at 6:30, -5%", false, true);
+    LS_EQ_STR(out, "MESSAGE FROM Bob. at 6 30, 5.");
+    mesh_phrase_marks(out, sizeof(out), "Bob: at 6:30, -5% \xF0\x9F\x98\x80", false, true);
+    LS_EQ_STR(out, "MESSAGE FROM Bob. at 6:30, -5%.");
+}

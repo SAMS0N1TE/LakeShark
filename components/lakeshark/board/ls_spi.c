@@ -120,17 +120,21 @@ esp_err_t ls_spi_device(ls_spi_bus_id_t id, int cs_gpio, uint8_t mode,
         .spics_io_num = cs_gpio,
         .queue_size = queue_size > 0 ? queue_size : 1,
     };
+    __atomic_add_fetch(&s_devices[id], 1, __ATOMIC_RELAXED);
     err = spi_bus_add_device(BUS[id].host, &dev, out);
     if (err == ESP_OK) {
-        xSemaphoreTake(s_lock,portMAX_DELAY);
-        s_devices[id]++;
-        xSemaphoreGive(s_lock);
         ESP_LOGI(TAG, "device on bus %d: cs=%d mode=%u %d Hz",
                  (int)id, cs_gpio, (unsigned)mode, clock_hz);
     } else {
+        __atomic_sub_fetch(&s_devices[id], 1, __ATOMIC_RELAXED);
         ESP_LOGE(TAG, "add device failed: %s", esp_err_to_name(err));
     }
     return err;
+}
+
+unsigned ls_spi_client_count(ls_spi_bus_id_t id)
+{
+    return id >= 0 && id < LS_SPI_BUS_COUNT ? (unsigned)__atomic_load_n(&s_devices[id], __ATOMIC_RELAXED) : 0;
 }
 
 esp_err_t ls_spi_hold(spi_device_handle_t dev)
@@ -146,11 +150,8 @@ esp_err_t ls_spi_remove(ls_spi_bus_id_t id,spi_device_handle_t dev)
 {
     if(!dev || id<0 || id>=LS_SPI_BUS_COUNT)return ESP_ERR_INVALID_ARG;
     esp_err_t err=spi_bus_remove_device(dev);
-    if(err==ESP_OK) {
-        xSemaphoreTake(s_lock,portMAX_DELAY);
-        if(s_devices[id])s_devices[id]--;
-        xSemaphoreGive(s_lock);
-    }
+    if (err == ESP_OK && ls_spi_client_count(id))
+        __atomic_sub_fetch(&s_devices[id], 1, __ATOMIC_RELAXED);
     return err;
 }
 
@@ -163,6 +164,6 @@ void ls_spi_diagnostics(void)
         }
         LS_PRINTF(t_ls_spi_spi_bus_d_sclk, "spi bus %d: sclk=%d mosi=%d miso=%d host=SPI%d up=%s devices=%d\n",
                i, BUS[i].sclk, BUS[i].mosi, BUS[i].miso, (int)BUS[i].host + 1,
-               s_up[i] ? "yes" : "no", s_devices[i]);
+               s_up[i] ? "yes" : "no", (int)ls_spi_client_count(i));
     }
 }

@@ -12,7 +12,14 @@ typedef struct {
     uint8_t dots[PX_W * PX_H / 2];
 } ls_icon_packed_t;
 
+#if defined(LS_ICON_PX_PACKED) && LS_ICON_PX_PACKED
+#include "ls_textpack.h"
+static EXT_RAM_BSS_ATTR ls_icon_packed_t PX[LS_ICON__COUNT];
+LS_PLAIN_STATIC(PX);
+#include "ls_icons_px_packed.inc"
+#else
 #include "ls_icons_px.inc"
+#endif
 
 /* A built-in icon as dots, its accent in the tile's colour. */
 static bool unpack(int icon, uint8_t attr, uint8_t out[PX_H][PX_W])

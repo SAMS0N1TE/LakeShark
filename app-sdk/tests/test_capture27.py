@@ -122,12 +122,12 @@ class Capture27(unittest.TestCase):
         self.assertIn('BLE 5',text)
         self.assertIn('SOURCES',text)                    # the source panel's title on its rule
         # the board's finger-sized keys: one row of four, labels in their middle
-        self.assertRegex(text,r'\| PAUSE \|.*\| TALK .\|.*\| STATS \|.*\| MENU')
+        self.assertRegex(text,r'\| +PAUSE +\|\| +TALK +\|\| +STATS +\|\| +MENU +\|')
     def test_handheld_taps_open_detail_and_step(self):
         # tap packet 13 twice for its tree, then NEXT on the key bar
         text,_=self.run_tap('',landscape=False,frames=120,args=('-x','20:17,20:17,30:66'))
         self.assertIn('Packet 14: EAPOL',text)
-        self.assertRegex(text,r'\| BACK .\| +\| PREV .\| +\| NEXT .\|')
+        self.assertRegex(text,r'\| +BACK +\|\| +PREV +\|\| +NEXT +\|\| +PACKET +\|')
         self.assertIn('Key information: 0x030a',text)
     def test_handheld_menu_soft_key(self):
         text,_=self.run_tap('',landscape=False,frames=120,args=('-x','40:66'))
@@ -158,7 +158,10 @@ class Capture27(unittest.TestCase):
             m=re.search(r'(\d+) in pairs, (\d+) to all, (\d+) name no pair',text)
             self.assertTrue(m,text)
             self.assertIn('EVERYONE',text)
-            self.assertIn('THIS PAIR',text)
+            if args:
+                self.assertRegex(text,r'\| +LIST +\|\| +BACK +\|[^\n]*\n[^\n]*\| +THIS PAIR +\|')
+            else:
+                self.assertRegex(text,r'\| +LIST +\|\| +\|[^\n]*\n[^\n]*\| +THIS +\|\| +BACK +\|')
             text,_=self.run_tap('100:key=y;104:key=@enter',landscape=False,frames=120,args=args)
             self.assertRegex(text,r'Filter: (\S+ <-> \S+|addr == "02:)')   # its short name where the whole one has no room
             listed,total=map(int,re.search(r'(\d+) of (\d+)',text).groups())
@@ -323,9 +326,14 @@ class Capture27(unittest.TestCase):
             text,_=self.run_tap('40:key=/;42:dialogtext=%s'%bad,landscape=False)
             self.assertIn(why,text,bad)
     def test_recent_filters_are_kept(self):
-        text,_=self.run_tap('40:key=/;42:dialogtext=eapol;46:key=/;48:dialogtext=wlan.fc.retry == 1;52:key=x;60:key=r',landscape=False)
+        steps='40:key=/;42:dialogtext=eapol;46:key=/;48:dialogtext=wlan.fc.retry == 1;52:key=x;60:key=r'
+        text,_=self.run_tap(steps,landscape=False)
         self.assertIn('RECENT FILTERS',text)
-        self.assertRegex(text,r'wlan\.fc\.retry == 1[^\n]*\n(.*\n){0,8}.* eapol ')
+        self.assertRegex(text,r'wlan\.~ == 1 +\|\| +eapol +\|')
+        text,_=self.run_tap(steps,landscape=False,frames=90,args=('-x','~80,5:67,~2'))
+        self.assertRegex(text,r'Filter: wlan\.fc\.retry == 1 +0 of 35')
+        text,_=self.run_tap(steps,landscape=False,frames=90,args=('-x','~80,19:67,~2'))
+        self.assertRegex(text,r'Filter: eapol +4 of 35')
     def test_capture_to_card_streams_rotates_and_keeps_the_newest(self):
         """A long capture: every kept frame reaches the card in files of the size
         chosen, though the store holds only the last 4096; the ring removes the
@@ -372,7 +380,7 @@ class Capture27(unittest.TestCase):
         card={'tap-mixed.pcapng':src,'notes.txt':b'not a capture'}
         text,_=self.run_tap('',capture=None,landscape=False,frames=60,card=card,args=('-x','+l,~4'))
         self.assertIn('OPEN CAPTURE',text)
-        self.assertIn('tap-mixed.pcapng',text)
+        self.assertRegex(text,r'tap-m~capng \|[^\n]*\n *\d+ \| +41 KB +\|')
         self.assertNotIn('notes.txt',text)
         text,_=self.run_tap('',capture=None,landscape=False,frames=100,card=card,args=('-x','+l,~4,@enter,~30'))
         n=[sum(f[0]==i for f in frames_of(src)) for i in range(3)]
@@ -399,7 +407,7 @@ class Capture27(unittest.TestCase):
         self.assertRegex(text,r'o WIFI \d+')
         self.assertIn('LIVE',text)
         self.assertNotIn('NOT LIVE',text)
-        self.assertRegex(text,r'\| PAUSE \|')
+        self.assertRegex(text,r'\| +PAUSE +\|')
     def test_a_file_larger_than_the_store_is_browsed_in_parts(self):
         p=Pcapng()
         for i in range(6000):p.wifi(1_000_000+i*1000,beacon(bytes([2,0xaa,0,0,i//256,i%256]),'TEST-Part%d'%i,6,seq=i),ch=6)

@@ -39,7 +39,7 @@ static int s_conn=BLE_HS_CONN_HANDLE_NONE,s_state=BLE_LINK_SYNCING,starts,cancel
 static int64_t s_rescan_at_us,now;
 static struct {int listener_count; char chains[4];int64_t chain_quarantine;} s_adverts={3};
 static ble_scan_mode_t s_scan_mode;
-static bool s_hid_scan_mode,s_sdk_peripheral;
+static bool s_hid_scan_mode,s_sdk_peripheral,s_radio_hold;
 static struct ble_gap_disc_params params;
 static bool ble_hs_synced(void){return synced;}
 static int64_t esp_timer_get_time(void){return now;}
@@ -227,7 +227,7 @@ struct ble_gap_event {int type;};
 struct ble_npl_event {int unused;};
 struct ble_gap_disc_params {int passive,itvl,window,filter_duplicates;};
 static struct ble_npl_event s_scan_event;
-static bool s_scan_event_ready=true,queued,active;
+static bool s_scan_event_ready=true,queued,active,s_radio_hold;
 static int locked,s_start_mux,s_conn=BLE_HS_CONN_HANDLE_NONE;
 static ble_scan_mode_t s_scan_mode;
 static ble_link_state_t s_state;

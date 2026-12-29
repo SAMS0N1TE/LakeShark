@@ -77,6 +77,7 @@ orientation you meant.
 | `p25.mod` | demodulator in use |
 | `p25.sync` | frame sync held |
 | `p25.level` | IQ level, 0..1 - good for `bar=` |
+| `rx.gain` | Receiver gain by driver step, AUTO and sample levels. See [Radio I/O](../../../app-sdk/docs/RADIO_IO.md#receiver-gain-on-handhelds). |
 | `fm.freq` `fm.mode` `fm.gain` | FM tuning |
 | `fm.level` | IQ level, 0..1 |
 | `fm.squelch` | squelch open |

@@ -519,7 +519,9 @@ LS_CASE(map_height_and_column_limits_keep_three_filled_rows_and_red_confirmation
         ls_quick_draw_posture(&q_sf,tui_rect_make(0,0,52,rows),posture!=0,keys,7);
         int height=rows/2;
         for(int y=1;y<=3;y++) {
-            LS_EQ_INT(q_back[y*52+42].attr>>4,TUI_RED);
+            const tui_cell cell = q_back[y*52+42];
+            LS_CHECK(cell.face & TUI_FACE);
+            LS_EQ_INT(TUI_ATTR_FG(cell.attr), TUI_RED);
             int before=s_calls;
             LS_CHECK(ls_quick_touch(42,y,keys,7,ls_quick_grant_builtin(),NULL));
             LS_EQ_INT(s_calls,before+1);

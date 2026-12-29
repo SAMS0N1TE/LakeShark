@@ -94,14 +94,10 @@ uint32_t ls_hackrf_filter_bandwidth(uint32_t requested_hz,
     return selected;
 }
 
+#include "hackrf_gain.h"
 int ls_hackrf_gain_from_setting(int tenths)
 {
-    /* Twice the dB up to the RTL's 49.6, then the rest of the way to the
-       top along a gentler slope: monotonic, every setting still reachable. */
-    if (tenths <= 0) return 0;
-    if (tenths <= 496) return tenths * 2;
-    if (tenths >= 1130) return 1130;
-    return 992 + (tenths - 496) * (1130 - 992) / (1130 - 496);
+    return ls_hackrf_scale(tenths);
 }
 
 unsigned ls_hackrf_decimation(uint32_t rate_hz)

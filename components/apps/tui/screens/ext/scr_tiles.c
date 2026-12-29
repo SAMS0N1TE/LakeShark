@@ -175,11 +175,11 @@ static const ls_opt_ctx_t region_ctx={.name="REGION",.job=-1,.radio=LS_RSEL_NONE
 static void world_show(const ls_opt_t *o,char *text,size_t n) {
     ls_maptiles_stats_t st; ls_maptiles_stats(&st);
     if(o->arg==0) {
-        if(!st.counted) snprintf(text,n,"SELECT TO COUNT");
+        if(!st.counted) snprintf(text,n,"uncounted");
         else snprintf(text,n,"%u TILES %u MB",(unsigned)st.files,(unsigned)((st.bytes+524288u)>>20));
     } else if(o->arg==1) {
         if(st.job) snprintf(text,n,"STOP %u/%u",(unsigned)st.job_done,(unsigned)st.job_total);
-        else snprintf(text,n,"%s",st.note[0]?st.note:"WHAT MAP SHOWS");
+        else snprintf(text,n,"%s",st.note[0]?st.note:"map view");
     } else snprintf(text,n,"%s",st.job?"STOP DOWNLOAD FIRST":"");
 }
 static void world_action(const ls_opt_t *o) {
@@ -1040,12 +1040,12 @@ static void card_square(tui_surface *sf,tui_rect a) {
     tui_rect b=tui_rect_make(a.x+1,a.y,a.w-2,a.h-5);
     const bool shapes=ls_globe_load(NULL)==LS_GLOBE_READY || ls_globe_has_shapes();
     memset(sq_tab,0,sizeof(sq_tab)); planet.w=0;
-    if(shapes) { static const char *const TAB[2]={"LIST","GLOBE"}; sq_tabs(sf,a,TAB,2,sq_globe,NULL,sq_tab); b.y+=3; b.h-=3; }
+    if(shapes) { static const char *const TAB[2]={"LIST","GLOBE"}; sq_tabs(sf,a,TAB,2,sq_globe,NULL,sq_tab); b.y+=SQ_TAB_ROWS; b.h-=SQ_TAB_ROWS; }
     int y=b.y;
     sq_k[0]=(ls_sq_key_t){"GET MAPS",TUI_GREEN,false,'m',"world"};
     sq_k[1]=stale?(ls_sq_key_t){"UPDATE",TUI_MAGENTA,false,'u',"all"}:(ls_sq_key_t){"SEARCH",TUI_YELLOW,false,'s',"a place"};
     sq_k[2]=(ls_sq_key_t){"MAP",TUI_CYAN,false,'a',"open"};
-    sq_keys_at=tui_rect_make(a.x+1,a.y+a.h-4,a.w-2,4);
+    sq_keys_at=tui_rect_make(a.x,a.y+a.h-4,a.w,4);
     ls_sq_keys_draw(sf,sq_keys_at,sq_k,3);
     if(shapes && sq_globe) {
         card_row_h=3; card_area=tui_rect_make(0,0,0,0);
@@ -1298,7 +1298,7 @@ static void draw(tui_surface *sf,tui_rect a) {
     if(sq0) body=a;
     if(!desk && !sq0 && wide_key && (page==0 || page==5)) {
         --nb;
-        get_maps_key=tui_rect_make(a.x+2,bar.y-bh,a.w-4,bh);
+        get_maps_key=tui_rect_make(bar.x,bar.y-bh,bar.w,bh);
         body.h-=bh;
         ls_btn_bar_grid_slot(sf,get_maps_key,btn+4,1,-1,LS_BTN_SLOT_WATERFALL,1,NULL);
     }

@@ -375,6 +375,8 @@ void settings_set_p25_step(uint32_t hz)
     (void)sput_u32("p25_step_v1", hz);
 }
 
+#include "rx_gain_settings.inc"
+
 bool settings_init(void)
 {
     __atomic_store_n(&s_boot_sound,LS_BOARD_BOOT_SOUND_DEFAULT,__ATOMIC_RELEASE);
@@ -416,6 +418,7 @@ bool settings_init(void)
         return false;
     }
     s_nvs_ok = true;
+    load_iq_steps();
 #ifdef ESP_PLATFORM
     ls_tx_unlock_runtime = settings_get_tx_unlocked();   /* the host bench keeps the build constant */
 #endif
@@ -763,7 +766,9 @@ int settings_get_gain(const app_t *a)
     if (!s_nvs_ok || !a) return a ? a->default_gain : 0;
     char k[16]; mk_key(k, sizeof(k), a->name, ls_rsel_gain_field(a->name));
     int32_t v = 0;
-    if (nvs_get_i32(s_nvs, k, &v) == ESP_OK && settings_gain_valid(a->name, v)) return (int)v;
+    if (nvs_get_i32(s_nvs, k, &v) == ESP_OK &&
+        (settings_gain_valid(a->name, v) ||
+         (v >= 0 && v <= 1130 && !strcmp(ls_rsel_gain_field(a->name), "gainh")))) return (int)v;
     return a->default_gain;
 }
 
@@ -2151,6 +2156,46 @@ void settings_speech_voice_set(int v)
 {
     if (!s_nvs_ok || v < 0 || v > 255) return;
     sput_u8("speech_voice", (uint8_t)v);
+}
+
+/* The id lies in two numbers: settings are written later, by a task of their
+   own, and that takes numbers. */
+void settings_speech_pack_get(char *id, size_t n)
+{
+    uint64_t v[2] = { 0, 0 };
+    char s[17] = "cockpit";  /* An explicitly saved empty ID still selects a built-in. */
+    if (s_nvs_ok && nvs_get_u64(s_nvs, "speech_pk0", &v[0]) == ESP_OK && nvs_get_u64(s_nvs, "speech_pk1", &v[1]) == ESP_OK)
+        memcpy(s, v, 16);
+    snprintf(id, n, "%s", s);
+}
+void settings_speech_pack_set(const char *id)
+{
+    uint64_t v[2] = { 0, 0 };
+    if (!s_nvs_ok || strlen(id) > 16) return;
+    memcpy(v, id, strlen(id));
+    sput_u64("speech_pk0", v[0]);
+    sput_u64("speech_pk1", v[1]);
+}
+
+/* How speech reads text (speech_clear_set). Never saved reads as the old way. */
+uint32_t settings_speech_alerts_get(void)
+{
+    uint32_t bits = 0;
+    return s_nvs_ok && nvs_get_u32(s_nvs, "speech_alerts", &bits) == ESP_OK ? bits : 0;
+}
+void settings_speech_alerts_set(uint32_t bits)
+{
+    if (s_nvs_ok) sput_u32("speech_alerts", bits);
+}
+
+bool settings_speech_clear_get(void)
+{
+    uint8_t v = 0;
+    return s_nvs_ok && nvs_get_u8(s_nvs, "speech_clear", &v) == ESP_OK && v;
+}
+void settings_speech_clear_set(bool on)
+{
+    if (s_nvs_ok) sput_u8("speech_clear", on);
 }
 
 /* Callout modes, packed by audio_events.c. False when never saved. */

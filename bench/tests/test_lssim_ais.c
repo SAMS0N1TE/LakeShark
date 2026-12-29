@@ -1,5 +1,6 @@
 /* Production AIS list, detail, options and MAP through the native simulator. */
 #include "ls_test.h"
+#include "lssim_drawn.h"
 #include <stdbool.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -57,7 +58,12 @@ LS_CASE(vessel_list_and_detail_fit_both_postures)
 LS_CASE(touch_opens_the_selected_vessel_in_both_postures)
 {
     for (int wide = 0; wide < 2; ++wide) {
-        run("fm", wide ? "-k 2 -x 90:15,90:15" : "-k 2 -x 26:51,26:51", wide);
+        int col = 0, row = 0;
+        run("fm", "-k 2", wide);
+        LS_CHECK(drawn_at(output, "LITTLE TERN", &col, &row));
+        char tap[96];
+        snprintf(tap, sizeof(tap), "-k 2 -x %d:%d,%d:%d", col, row, col, row);
+        run("fm", tap, wide);
         LS_CHECK(strstr(output, "DEST BOSTON")); LS_CHECK(strstr(output, "366123453"));
     }
 }
@@ -67,8 +73,8 @@ LS_CASE(layered_options_step_in_both_directions_with_keys_and_touch)
         run("fm", "-k 2o -x @enter,@right", wide); LS_CHECK(strstr(output, "35 min"));
         run("fm", "-k 2o -x @enter,@right,@left", wide); LS_CHECK(strstr(output, "30 min"));
     }
-    run("fm", "-k 2o -x @enter,45:11", false); LS_CHECK(strstr(output, "35 min"));
-    run("fm", "-k 2o -x @enter,45:11,30:11", false); LS_CHECK(strstr(output, "30 min"));
+    run("fm", "-k 2o -x @enter,35:63", false); LS_CHECK(strstr(output, "35 min"));
+    run("fm", "-k 2o -x @enter,35:63,15:63", false); LS_CHECK(strstr(output, "30 min"));
     run("fm", "-k 2o -x @down,@enter,@enter,@esc,@esc", false);
     LS_CHECK(strstr(output, "366123453")); LS_CHECK(!strstr(output, "SEA TEST"));
 }

@@ -427,6 +427,7 @@ void mode_s_decode(mode_s_t *self, struct mode_s_msg *mm, unsigned char *msg)
     mm->aa2 = msg[2];
     mm->aa3 = msg[3];
 
+    mm->adsb_version = mm->nacp = -1;
     mm->metype = msg[4] >> 3;
     mm->mesub = msg[4] & 7;
 
@@ -508,13 +509,38 @@ void mode_s_decode(mode_s_t *self, struct mode_s_msg *mm, unsigned char *msg)
             mm->flight[7] = ais_charset[msg[10] & 63];
             mm->flight[8] = '\0';
         }
-        else if (mm->metype >= 9 && mm->metype <= 18)
+        else if (mm->metype >= 5 && mm->metype <= 8)
+        {
+            /* Speed in steps that grow, from an eighth of a knot to 175. */
+            static const struct { uint8_t from; float kt, step; } MOVE[] = {
+                { 2, 0.125f, 0.125f }, { 9, 1, 0.25f }, { 13, 2, 0.5f }, { 39, 15, 1 },
+                { 94, 70, 2 }, { 109, 100, 5 }, { 124, 175, 0 } };
+            const int move = ((msg[4] & 7) << 4) | (msg[5] >> 4);
+            mm->on_ground = 1;
+            mm->fflag = msg[6] & (1 << 2);
+            mm->tflag = msg[6] & (1 << 3);
+            mm->raw_latitude = ((msg[6] & 3) << 15) | (msg[7] << 7) | (msg[8] >> 1);
+            mm->raw_longitude = ((msg[8] & 1) << 16) | (msg[9] << 8) | msg[10];
+            mm->velocity_is_valid = move >= 1 && move <= 124;
+            for (int i = 0; i < 7; i++)
+                if (move >= MOVE[i].from) mm->velocity = (int)lroundf(MOVE[i].kt + (move - MOVE[i].from) * MOVE[i].step);
+            mm->heading_is_valid = (msg[5] >> 3) & 1;
+            mm->heading_is_track = 1;
+            mm->heading = ((((msg[5] & 7) << 4) | (msg[6] >> 4)) * 360) >> 7;
+        }
+        else if (mm->metype == 31 && mm->mesub <= 1)
+        {
+            mm->adsb_version = msg[9] >> 5;
+            mm->nacp = mm->adsb_version ? msg[9] & 15 : 0;
+        }
+        else if ((mm->metype >= 9 && mm->metype <= 18) || (mm->metype >= 20 && mm->metype <= 22))
         {
 
             mm->fflag = msg[6] & (1 << 2);
             mm->tflag = msg[6] & (1 << 3);
             mm->altitude = decode_ac12_field(msg, &mm->unit);
             mm->altitude_is_valid = msg[5] & 1;
+            mm->gnss_height = mm->metype >= 20;
             mm->raw_latitude = ((msg[6] & 3) << 15) |
                                (msg[7] << 7) |
                                (msg[8] >> 1);
@@ -756,6 +782,7 @@ uint32_t mode_s_detect_from(mode_s_t *self, uint16_t *mag, uint32_t maglen,
             struct mode_s_msg mm = {0};
 
             mode_s_decode(self, &mm, msg);
+            mm.signal = (uint32_t)mag[j] + mag[j + 2] + mag[j + 7] + mag[j + 9];
 
             if (mm.crcok)
             {

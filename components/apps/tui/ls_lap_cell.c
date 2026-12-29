@@ -2,6 +2,14 @@
  * board's own search and copies what the book holds. */
 #include "../../../app-sdk/include/lakeshark_app.h"
 #include "ls_lap_cell.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#if CONFIG_LS_C6_SDR
+#include "c6_client.h"
+#include "c6_sdr.h"
+#include "../../lakeshark/apps/cell/cell_c6.h"
+#endif
 #include "ls_lap_api.h"
 #include "ls_lap_context.h"
 #include "ls_lap_radio.h"
@@ -30,17 +38,32 @@ static uint32_t ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 bool ls_lap_cell_be_request(int band, uint32_t hz)
 {
     cell_monitor_init();                /* its worker, once; the stack is in PSRAM */
-    if (hz) return cell_monitor_request_channel(hz);
-    return cell_monitor_request(band < 0 ? CELL_LTE_ALL : CELL_LTE, band < 0 ? 0 : (unsigned)band, false);
+    if (hz) return cell_monitor_request_app(CELL_LTE_CHANNEL,0,hz);
+#if CONFIG_LS_C6_SDR
+    if (band == LAP_CELL_C6_LTE || band == LAP_CELL_C6_NR)
+        return cell_monitor_request_app(band == LAP_CELL_C6_NR ? CELL_C6_NR : CELL_C6, 0, 0);
+#endif
+    return cell_monitor_request_app(band < 0 ? CELL_LTE_COMMON : CELL_LTE, band < 0 ? 0 : (unsigned)band, 0);
 }
-void ls_lap_cell_be_stop(void) { cell_monitor_stop(); }
+void ls_lap_cell_be_stop(void) { cell_monitor_stop_app(); }
 void ls_lap_cell_be_state(ls_lap_cell_state_t *out)
 {
     static EXT_RAM_BSS_ATTR cell_status_t s[2];         /* the screen's and the worker's */
     cell_status_t *c = &s[ls_lap_api_inside() ? 0 : 1];
     cell_monitor_get(c);
     memset(out, 0, sizeof(*out));
+    if (cell_monitor_receiver_closing()) {
+        out->busy = out->receiver = true;
+        out->phase = LAP_CELL_WAITING;
+        snprintf(out->text,sizeof(out->text),"Receiver closing");
+        return;
+    }
     out->receiver = cell_monitor_receiver() != CELL_RX_NONE;
+#if CONFIG_LS_C6_SDR
+    ls_c6_sdr_status_t rx;
+    ls_c6_sdr_status(&rx);
+    out->receiver |= rx.registered;
+#endif
     out->busy = c->busy;
     if (!c->lte && c->busy) { snprintf(out->text, sizeof(out->text), "CELL WATCH is measuring power"); return; }
     out->failed = c->failed;
@@ -75,7 +98,7 @@ static struct {
     uint32_t seq;
     int ended;                  /* of the last search: 0 done, or a LAP_RX_E* */
 } want = { .slot = -1 };
-static struct { bool on, stopping; uint32_t seq, again_ms; bool wait; } run;       /* worker's */
+static struct { atomic_bool on, stopping; uint32_t seq, again_ms; bool wait; } run;
 static void (*wake_io)(void);
 void ls_lap_cell_set_wake(void (*wake)(void)) { wake_io = wake; }
 
@@ -83,20 +106,37 @@ bool ls_lap_cell_wanted(void) { return want.on; }
 
 static bool may(void) { return ls_lap_granted() & LAP_CAP_RADIO_RX; }
 
+/* An app's band index counts the rows an RTL-SDR reaches, in the table's order:
+   the first eleven are the rows themselves, and a new one only adds an index. */
+static int row_of(int index)
+{
+    for (unsigned r = 0; index >= 0 && r < cell_band_total; r++) if (cell_row_rtl(r) && !index--) return (int)r;
+    return -1;
+}
+static int index_of(int row)
+{
+    int n = 0;
+    if (row < 0 || !cell_row_rtl((unsigned)row)) return -1;
+    while (row--) n += cell_row_rtl((unsigned)row);
+    return n;
+}
 int lap_cell_bands(lap_cell_band_t *out, int max)
 {
     if (!ls_lap_api_inside() || !out || max <= 0) return LAP_RX_EINVAL;
-    int n = (int)cell_band_count < max ? (int)cell_band_count : max;
+    int n = 0;
+    while (n < max && row_of(n) >= 0) n++;
     if (!ls_lap_api_readable(out, sizeof(*out) * (size_t)n)) return LAP_RX_EINVAL;
-    for (int i = 0; i < n; i++) {
+    for (int at = 0; at < n; at++) {
+        const int i = row_of(at);
         unsigned first, last;
         cell_band_earfcns((unsigned)i, &first, &last);
-        memset(&out[i], 0, sizeof(out[i]));
-        out[i].size = sizeof(out[i]); out[i].version = 1;
-        out[i].band = cell_bands[i].band; out[i].index = (uint16_t)i;
-        out[i].low_hz = cell_bands[i].low; out[i].high_hz = cell_bands[i].high;
-        out[i].first_earfcn = first; out[i].last_earfcn = last;
-        snprintf(out[i].region, sizeof(out[i].region), "%s",
+        lap_cell_band_t *o = &out[at];
+        memset(o, 0, sizeof(*o));
+        o->size = sizeof(*o); o->version = 1;
+        o->band = cell_bands[i].band; o->index = (uint16_t)at;
+        o->low_hz = cell_bands[i].low; o->high_hz = cell_bands[i].high;
+        o->first_earfcn = first; o->last_earfcn = last;
+        snprintf(o->region, sizeof(o->region), "%s",
                  cell_bands[i].band == 28 ? "APT 700" : cell_bands[i].band == 20 ? "Europe" :
                  cell_bands[i].band == 8 ? "Europe+" : cell_bands[i].band == 5 ? "Americas" : "US");
     }
@@ -109,9 +149,19 @@ int lap_cell_start(int band, uint32_t hz, uint32_t flags)
     if (!may()) return LAP_RX_EACCES;
     if (hz) {
         const int row = cell_band_for_hz(hz);
-        if (row < 0 || row >= (int)cell_band_count || !cell_hz_to_earfcn((unsigned)row, hz, NULL)) return LAP_RX_ERANGE;
+        bool high = false;
+#if CONFIG_LS_C6_SDR
+        high = cell_c6_lte_hz(hz);
+#endif
+        if (!high && (row < 0 || !cell_row_rtl((unsigned)row) || !cell_hz_to_earfcn((unsigned)row, hz, NULL))) return LAP_RX_ERANGE;
         band = row;
-    } else if (band < LAP_CELL_ALL_BANDS || band >= (int)cell_band_count) return LAP_RX_ERANGE;
+    } else {
+        if (band == LAP_CELL_C6_LTE || band == LAP_CELL_C6_NR) {
+#if !CONFIG_LS_C6_SDR
+            return LAP_RX_ENODEV;
+#endif
+        } else if (band != LAP_CELL_ALL_BANDS && (band = row_of(band)) < 0) return LAP_RX_ERANGE;
+    }
     ls_lap_cell_state_t s;
     ls_lap_cell_be_state(&s);
     if (!s.receiver) return LAP_RX_ENODEV;
@@ -121,11 +171,11 @@ int lap_cell_start(int band, uint32_t hz, uint32_t flags)
     if (want.slot >= 0 && want.slot != me && want.on) rc = LAP_RX_EBUSY;
     else {
         want.slot = me; want.on = true; want.band = band; want.hz = hz;
-        want.keep = hz || (flags & LAP_CELL_KEEP_GOING);
+        want.keep = (hz && hz < 1950000000u) || (flags & LAP_CELL_KEEP_GOING);
         want.ended = LAP_RX_OPENING; want.seq++;
     }
     ulk();
-    if (!rc && wake_io) wake_io();
+    if (rc == LAP_RX_OPENING && wake_io) wake_io();
     return rc;
 }
 
@@ -141,6 +191,7 @@ void lap_cell_stop(void)
 
 void ls_lap_cell_end(void)
 {
+    lap_c6_stop();
     lk();
     const bool mine = want.slot == (int)ls_lap_context_index();
     const bool running = mine && run.on && !run.stopping;
@@ -178,7 +229,13 @@ bool ls_lap_cell_service(void)
     if (!on || s.busy) return on;               /* another search is letting go */
     if (run.wait && run.seq == seq && (int32_t)(ms() - run.again_ms) < 0) return true;
     run.wait = false;
-    if (ls_lap_cell_be_request(band, hz)) { run.on = true; run.stopping = false; run.seq = seq; }
+    if (ls_lap_cell_be_request(band, hz)) {
+        lk();
+        const bool abandoned = want.seq != seq;
+        run.seq = seq; run.stopping = abandoned; run.on = true;
+        ulk();
+        if (abandoned) ls_lap_cell_be_stop();
+    }
     return true;
 }
 
@@ -202,7 +259,7 @@ int lap_cell_status(lap_cell_status_t *out)
     out->receiver = s.receiver;
     out->state = s.phase;
     if (on && !s.busy) out->state = LAP_CELL_WAITING;
-    out->band = s.busy ? s.band : -1;
+    out->band = (int16_t)(s.busy ? index_of(s.band) : -1);
     out->hz = s.busy ? s.hz : 0;
     out->step = s.step; out->steps = s.steps;
     out->percent = s.steps ? (uint8_t)(s.step >= s.steps ? 100 : s.step * 100u / s.steps) : 0;
@@ -226,14 +283,15 @@ static void copy_cell(lap_cell_t *o, const cell_entry_t *e, uint32_t up)
     unsigned row, ch;
     o->earfcn = UINT32_MAX;
     const int own = e->band ? cell_band_row(e->band, e->hz) : -1;
-    if (own >= 0 || cell_bands_at(e->hz, -1, &row, 1)) {
+    if (!(e->sources & CELL_BY_NR) && (own >= 0 || cell_bands_at(e->hz, -1, &row, 1))) {
         if (own >= 0) row = (unsigned)own;
         o->band = cell_bands[row].band;
         if (cell_hz_to_earfcn(row, e->hz, &ch)) o->earfcn = ch;
     }
+    if(e->named && e->band)o->band=e->band;
     o->rb = e->n_rb; o->ports = e->ports;
     o->flags = (uint8_t)((e->named ? LAP_CELL_NAMED : 0) | (e->tdd ? LAP_CELL_TDD : 0) | (e->barred ? LAP_CELL_BARRED : 0) |
-                         (e->fix ? LAP_CELL_POS : 0) | (e->sources & CELL_BY_HACKRF ? LAP_CELL_HIGH_RATE : 0));
+                         (e->fix ? LAP_CELL_POS : 0) | (e->sources & CELL_BY_HACKRF ? LAP_CELL_HIGH_RATE : 0) | (e->sources & CELL_BY_C6 ? LAP_CELL_C6 : 0) | (e->sources & CELL_BY_NR ? LAP_CELL_NR : 0));
     if (e->named) {
         o->nets = e->plmns < LAP_CELL_NETS ? e->plmns : LAP_CELL_NETS;
         for (int i = 0; i < o->nets; i++) copy_net(&o->net[i], &e->plmn[i]);
@@ -303,4 +361,58 @@ const char *lap_cell_operator(uint16_t mcc, uint16_t mnc, int mnc_digits)
 {
     const lte_plmn_t p = { .mcc = mcc, .mnc = mnc, .mnc_digits = (uint8_t)mnc_digits };
     return cell_operator(&p);
+}
+
+#if !defined(ESP_PLATFORM) && !CONFIG_LS_C6_SDR
+#include "ls_lap_c6_sim.h"
+#endif
+
+int lap_c6_start(const lap_c6_plan_t *plan)
+{
+    if(!ls_lap_api_inside() || !may())return LAP_RX_EACCES;
+    if(!plan || !ls_lap_api_readable(plan,sizeof(*plan)))return LAP_RX_EINVAL;
+#if CONFIG_LS_C6_SDR || !defined(ESP_PLATFORM)
+    return ls_c6_request((int)ls_lap_context_index(),plan);
+#else
+    return LAP_RX_ENODEV;
+#endif
+}
+int lap_c6_read(int16_t *iq,unsigned cap,lap_c6_look_t *out)
+{
+    if(!ls_lap_api_inside() || !may())return LAP_RX_EACCES;
+    if(!iq || !out || cap<LAP_C6_PAIRS || !ls_lap_api_readable(iq,4*LAP_C6_PAIRS) ||
+       !ls_lap_api_readable(out,sizeof(*out)))return LAP_RX_EINVAL;
+#if CONFIG_LS_C6_SDR || !defined(ESP_PLATFORM)
+    return ls_c6_poll((int)ls_lap_context_index(),iq,out);
+#else
+    return LAP_RX_ENODEV;
+#endif
+}
+int lap_c6_tx(const lap_c6_tx_t *p)
+{
+    if(!ls_lap_api_inside() || !(ls_lap_granted() & LAP_CAP_RADIO_TX))return LAP_RX_EACCES;
+    if(!p || !ls_lap_api_readable(p,sizeof(*p)))return LAP_RX_EINVAL;
+    lap_c6_tx_t plan=*p;
+    if(plan.listen && !may())return LAP_RX_EACCES;
+#if CONFIG_LS_C6_SDR || !defined(ESP_PLATFORM)
+    return ls_c6_send((int)ls_lap_context_index(),&plan);
+#else
+    return LAP_RX_ENODEV;
+#endif
+}
+int lap_c6_result(lap_c6_result_t *out)
+{
+    if(!ls_lap_api_inside() || !(ls_lap_granted() & LAP_CAP_RADIO_TX))return LAP_RX_EACCES;
+    if(!out || !ls_lap_api_readable(out,sizeof(*out)))return LAP_RX_EINVAL;
+#if CONFIG_LS_C6_SDR || !defined(ESP_PLATFORM)
+    return ls_c6_result((int)ls_lap_context_index(),out);
+#else
+    return LAP_RX_ENODEV;
+#endif
+}
+void lap_c6_stop(void)
+{
+#if CONFIG_LS_C6_SDR || !defined(ESP_PLATFORM)
+    ls_c6_close((int)ls_lap_context_index());
+#endif
 }

@@ -1296,7 +1296,6 @@ class TrackedReferenceTests(unittest.TestCase):
         ('components/lakeshark/radio/lr2021_iq/lr2021_iq.h', 'docs/extended-fifo.md'),
         ('components/lakeshark/radio/lr2021_iq/lr2021_iq_dev.h', 'docs/protocol.md'),
         # Radio B code citing Beal's lr2021-re notes by their path in that repo.
-        ('components/lakeshark/radio/lrb/lrb_tbus.c', 'docs/test-bus.md'),
         ('components/lakeshark/radio/lrb/lrb_fmtx.c', 'docs/pram-pll.md'),
         ('components/lakeshark/board/lr2021_ft8tx.inc', 'docs/pram-pll.md'),
     }

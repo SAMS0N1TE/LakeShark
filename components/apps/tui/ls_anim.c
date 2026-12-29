@@ -95,6 +95,8 @@ void ls_anim_cancel(void)
 /* The frame that was drawn reached the panel. Called from ls_tui_present()
    after the raster, which is the only place that knows a frame was actually
    shown rather than drawn and thrown away. */
+bool ls_anim_pending(void) { return s_pending >= 0; }
+
 void ls_anim_presented(void)
 {
     if (s_frame < 0 || s_pending < 0) return;

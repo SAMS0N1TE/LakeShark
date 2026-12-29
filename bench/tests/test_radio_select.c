@@ -34,6 +34,7 @@ static void board(bool rtl, bool hackrf, int lora)   /* lora: 0 none, 1 SX1262, 
     s_board.present[LS_RSEL_GPS] = true;
     s_board.lora_caps = lora == 2 ? LR_CAPS : lora == 1 ? SX_CAPS : 0;
     s_board.lora_lr20xx = lora == 2;
+    s_board.sx_p25 = lora == 1;                  /* the T-Display; the M5 has no such receiver */
     s_board.lora_name = lora == 2 ? "LR2021" : lora == 1 ? "SX126x" : "none";
     ls_rsel_forget();
 }
@@ -136,10 +137,19 @@ LS_CASE(the_keyboard_radios_count_as_there_until_the_board_is_probed)
     LS_CHECK(ls_rsel_absent(LS_RSEL_CC1101) != NULL);
 }
 
-LS_CASE(p25_on_the_lora_chip_is_the_lr2021s)
+LS_CASE(p25_onboard_sx_and_lr_with_optional_usb)
 {
     fresh(false, false, 1);
+    LS_CHECK(ls_rsel_cant(LS_RSEL_P25, LS_RSEL_LORA) == NULL);
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_P25),LS_RSEL_LORA);
+    fresh(true,false,1);
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_P25),LS_RSEL_SDR_RTL);
+    ls_rsel_set(LS_RSEL_P25,LS_RSEL_LORA);
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_P25),LS_RSEL_LORA);
+    fresh(false,false,1);
+    s_board.sx_p25 = false; ls_rsel_forget();    /* the M5 */
     LS_CHECK(ls_rsel_cant(LS_RSEL_P25, LS_RSEL_LORA) != NULL);
+    LS_EQ_INT(ls_rsel_sdr_missing(LS_RSEL_P25), LS_RSEL_SDR_NONE);
     fresh(false, false, 2);
     LS_CHECK(ls_rsel_cant(LS_RSEL_P25, LS_RSEL_LORA) == NULL);
     /* No dongle: P25 goes to the LR2021. A dongle comes first. */
@@ -193,10 +203,10 @@ LS_CASE(mode_s_is_the_lr2021s_and_not_the_sx1262s)
 LS_CASE(each_job_takes_only_the_radios_that_can_run_it)
 {
     fresh(true, true, 1);
-    /* Audio wants an IQ stream; P25 one, or the LR2021's bit stream. */
+    /* P25 also accepts the SX discriminator. FM still requires IQ. */
     LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_SDR_HACKRF) == NULL);
     LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) != NULL);
-    LS_CHECK(ls_rsel_cant(LS_RSEL_P25, LS_RSEL_LORA) != NULL);
+    LS_CHECK(ls_rsel_cant(LS_RSEL_P25, LS_RSEL_LORA) == NULL);
     LS_CHECK(ls_rsel_cant(LS_RSEL_ACARS, LS_RSEL_CC1101) != NULL);
     /* POCSAG is two-level FSK, which the LoRa chip demodulates. */
     LS_CHECK(ls_rsel_cant(LS_RSEL_PAGER, LS_RSEL_LORA) == NULL);
@@ -474,12 +484,14 @@ LS_CASE(lr_fm_picker_range_modes_and_no_dongle)
     ls_rsel_set(LS_RSEL_FM, LS_RSEL_LORA);
     LS_EQ_INT(ls_rsel_resolved(LS_RSEL_FM), LS_RSEL_LORA);
     ls_rsel_fm_context(144000000, true);
-    LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) == NULL);   /* 2 m: inside 84-2740 */
+    LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) == NULL);   /* 2 m: inside 85-2740 */
     ls_rsel_fm_context(91000000, true);
     LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) == NULL);   /* below the ROM's 100 MHz */
-    ls_rsel_fm_context(81000000, true);
+    ls_rsel_fm_context(85000000, true);
+    LS_CHECK(!ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA));
+    ls_rsel_fm_context(84999999, true);
     const char *why = ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA);
-    LS_CHECK(why && strstr(why, "84-2740") != NULL);
+    LS_CHECK(why && strstr(why, "85-2740") != NULL);
     LS_EQ_INT(ls_rsel_resolved(LS_RSEL_FM), LS_RSEL_SDR_RTL);
     ls_rsel_fm_context(91000000, false);
     LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) != NULL);
@@ -746,17 +758,24 @@ static void take_offer(void) { s_offers++; }
 LS_CASE(no_rtl_offers_the_lr2021_with_one_tap_where_it_can_do_the_job)
 {
     ls_shim_time_set(LS_RSEL_SDR_BOOT_GRACE_US + 1);
-    /* P25 on an SX1262 board with no dongle: said, with why the chip cannot. */
+    /* P25 works directly on the SX1262 with no dongle. */
     fresh(false, false, 1);
-    LS_EQ_INT(ls_rsel_sdr_missing(LS_RSEL_P25), LS_RSEL_SDR_NONE);
-    draw_missing(LS_RSEL_P25, NULL, 2);
-    LS_CHECK(strstr(g_text[0], "NO RTL-SDR - plug one in") != NULL);
-    LS_CHECK(row_of("tap") < 0);
-    LS_CHECK(!ls_rsel_sdr_missing_touch(1, 0, LS_RSEL_P25, on_done, NULL));
+    LS_EQ_INT(ls_rsel_sdr_missing(LS_RSEL_P25), LS_RSEL_SDR_HERE);
+    ls_rsel_open(LS_RSEL_P25,on_done);
+    draw_picker();
+    LS_CHECK(row_says("SX1262","selected"));
+    choose(0);
+    LS_EQ_INT(s_chosen, LS_RSEL_LORA);
     /* The LR2021 can: the radio falls back to it, so nothing is missing. */
     fresh(false, false, 2);
     LS_EQ_INT(ls_rsel_effective(LS_RSEL_P25), LS_RSEL_LORA);
     LS_EQ_INT(ls_rsel_sdr_missing(LS_RSEL_P25), LS_RSEL_SDR_HERE);
+    ls_rsel_fm_context(84600000, true);
+    draw_missing(LS_RSEL_FM, NULL, 1);
+    LS_CHECK(row_of("85 MHz") == 0);
+    draw_missing(LS_RSEL_FM, NULL, 2);
+    LS_CHECK(row_of("LR2021: 85-2740 MHz") == 1);
+    LS_CHECK(!ls_rsel_sdr_missing_touch(1, 1, LS_RSEL_FM, on_done, NULL));
     /* FM on WFM, which the LR2021 does not carry: the app's own offer is
        the tap, and taking it leaves the saved radio alone. */
     fresh(false, false, 2);

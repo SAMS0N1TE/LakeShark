@@ -10,10 +10,9 @@ typedef struct { const lap_visit_t *visit; uint8_t source; } look_t;        /* s
 static int looked(uint32_t key, void *ctx)
 {
     const look_t *l = ctx;
-    unsigned row[4];
-    const unsigned n = cell_bands_at(CELL_VISIT_HZ(key), -1, row, 4);
-    for (unsigned i = 0; i < n && i < 4; i++) {
-        const lap_visit_thing_t *t = lap_visit_find(l->visit, CELL_VISIT_BAND(row[i]));
+    /* Any row that holds it, also one of another region: it was listened to. */
+    for (uint32_t rows = cell_rows_at(CELL_VISIT_HZ(key)); rows; rows &= rows - 1) {
+        const lap_visit_thing_t *t = lap_visit_find(l->visit, CELL_VISIT_BAND(__builtin_ctz(rows)));
         if (t && (!l->source || t->kind == l->source)) return 1;
     }
     return 0;

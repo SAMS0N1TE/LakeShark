@@ -47,10 +47,10 @@ add_compile_options(
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-deprecated-enum-enum-conversion")
 
-set(LS_PRODUCT_VERSION "3.7.0")
+set(LS_PRODUCT_VERSION "3.7.1-rc1")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/ls_build_identity.cmake")
 set(PROJECT_VER "${LS_PRODUCT_VERSION}")
-set(LS_PROJECT_VERSION "3.7.0")
+set(LS_PROJECT_VERSION "3.7.1")
 project(lakeshark VERSION ${LS_PROJECT_VERSION})
 
 # IDF 5.5 ships FatFs with exFAT off. 64 GB and larger cards come formatted
@@ -246,8 +246,13 @@ if(ls_hosted_lib)
             list(APPEND ls_pb_unused "ext_coex")
         endif()
         list(JOIN ls_pb_unused "|" ls_pb_unused)
+        set(ls_pb_name_mode)
+        if(CONFIG_LS_TDP4_UNIVERSAL AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
+            set(ls_pb_name_mode --compact-ids)
+            target_compile_definitions(${ls_hosted_lib} PRIVATE LS_HOSTED_COMPACT_RPC_NAMES=64)
+        endif()
         execute_process(COMMAND ${ls_python} ${ls_pb_tool} ${ls_pb_src} ${ls_pb_out}
-                rpc_id__enum_values_by_number "${ls_pb_unused}"
+                rpc_id__enum_values_by_number "${ls_pb_unused}" ${ls_pb_name_mode}
             RESULT_VARIABLE ls_pb_rc)
         if(NOT ls_pb_rc EQUAL 0)
             message(FATAL_ERROR "ls_pb_strip_names.py failed on ${ls_pb_src}")

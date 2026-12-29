@@ -34,6 +34,22 @@ LS_CASE(aprs_and_route_picker_switches_are_independent_and_persist_style)
     LS_CHECK((saved_layers & ~LAYER_BITS) == style_bits());
 }
 
+static bool ble_request,wifi_request;
+void ls_wireless_rid_request(bool on) { ble_request=on; }
+void ls_rid_wifi_want(bool on) { wifi_request=on; }
+LS_CASE(rid_request_is_only_for_this_visit)
+{
+    layers_set(LAYERS_DEFAULT);
+    uint32_t before=saved_layers;
+    layer_pick(N_LAYER_ROWS-1);
+    LS_CHECK(ble_request && wifi_request && layer_shown(MAP_RID_RX));
+    LS_EQ_UINT(before,saved_layers);
+    LS_CHECK(!layer(L_CLASSIC));
+    layers_set(LAYERS_DEFAULT | L_CLASSIC);
+    map_rid_rx(false);
+    LS_CHECK(layer(L_CLASSIC) && (saved_layers & L_CLASSIC));
+    LS_CHECK(!ble_request && !wifi_request && !layer_shown(MAP_RID_RX));
+}
 LS_CASE(ais_layer_has_its_own_persisted_switch)
 {
     layers_set(LAYERS_DEFAULT);
@@ -197,12 +213,15 @@ LS_CASE(labels_keep_their_slot_and_wait_after_an_overlay_collision)
 }
 
 void ls_picker_set_detail(int i,const char *text) { (void)i;(void)text; }
+void ls_picker_group(const char *name) { (void)name; }
+void ls_picker_options(int depth,bool settings) { (void)depth; (void)settings; }
 bool ls_layer_menu(int base,int selected) { (void)base;(void)selected;return true; }
 static int64_t test_now=1000000000;
 int64_t esp_timer_get_time(void) { return test_now; }
 uint32_t ls_mesh_now(void) { return (uint32_t)(test_now/1000000); }
 bool settings_get_home(float *lat,float *lon) { (void)lat;(void)lon;return false; }
 static adsb_aircraft_t test_ac;
+bool adsb_state_replay(void) { return false; }
 const adsb_aircraft_t *adsb_state_get(int i) { return i==0 ? &test_ac : NULL; }
 bool ls_map_render_busy(void) { return false; }
 void ls_map_center(double lat,double lon) { test_lat=lat;test_lon=lon; }

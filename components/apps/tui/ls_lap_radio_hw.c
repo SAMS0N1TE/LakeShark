@@ -11,7 +11,16 @@
  * MeshCore with the same hold FALLS uses and handed back on close. */
 #if defined(ESP_PLATFORM) && !defined(LS_LAP_HOST_TEST)
 #include "sdkconfig.h"
+#include "esp_attr.h"
 #include "ls_lap_radio.h"
+#include "../../../app-sdk/include/lap_nfm.h"
+#if CONFIG_LS_TDP4_UNIVERSAL
+#include "ls_sx_slope.h"
+extern void ls_lap_nfm_publish(const int16_t *,int,bool);
+enum { SX_POLL_PAIRS = 1280 };
+static EXT_RAM_BSS_ATTR int16_t sx_frame[2 * SX_POLL_PAIRS];
+static bool sx_running;
+#endif
 #include "ls_lap_sdr.h"
 #include "ls_lap_burst.h"
 #include "ls_lap_burst_synth.h"
@@ -19,7 +28,6 @@
 #if CONFIG_LS_LRB
 #include "lrb.h"
 #endif
-#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -119,6 +127,9 @@ static int hw_list(lap_radio_info_t *out, int max) {
             snprintf(r->name, sizeof(r->name), "%.15s", ls_lora_fitted_name());
             r->kind = LAP_RADIO_KIND_SX1262;
             r->features = LAP_RXF_BURST;
+#if CONFIG_LS_TDP4_UNIVERSAL
+            if(ls_lora_fitted()==LS_LORA_CHIP_SX126X) r->features|=LAP_RXF_NFM16;
+#endif
             r->min_rate = r->max_rate = LS_BURST_SYNTH_RATE_HZ;
             /* datasheet range, the one the FSK and LoRa drivers accept (lr2021-sdr
                research/sx1262-range: it locks wider, receives best 360..1080 MHz) */
@@ -351,11 +362,17 @@ static void lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spare)
     if (!data || !bytes) { ls_lap_rx_mark_token(token,0,0,LAP_IQ_GAP); return; }
     ls_lap_rx_push_token(token,(const int16_t *)data,bytes/4);
 }
+#include "../../lakeshark/radio/rx_gain.h"
+#pragma weak rx_lr_bind
 static void lr_close(void) {
+#if CONFIG_LS_TDP4_UNIVERSAL
+    if(sx_running) { ls_sx_voice_close();sx_running=false; }
+#endif
     if (lr.started) {
         /* Ours only: lr_wf_stop would also end FM's or another app's. */
         lr_wf_stop_if(lr_consume, lr.ctx);
         lr_wf_set_wide(lr.saved.on, lr.saved.offset_hz);
+        if (rx_lr_bind) rx_lr_bind(RX_LAP,false);
         lr.started = false;
     }
     if (lr.hold_asked) { ls_mesh_radio_hold(false); lr.hold_asked = false; }
@@ -375,15 +392,25 @@ static int lr_start(uint64_t hz) {
    service lease (ls_lap_radio_io_hw.c). */
 static bool lr_hidden(void) { return ls_lap_service_on() && !ls_lap_service_shown(); }
 static int lr_open(const lap_rx_config_t *cfg, ls_lap_rx_actual_t *actual) {
-    if (ls_lora_chip() != LS_LORA_CHIP_LR20XX) return LAP_RX_EUNSUPPORTED;
+    const bool sx=cfg->flags==LAP_RX_NFM16;
+    if (sx ? ls_lora_fitted()!=LS_LORA_CHIP_SX126X : ls_lora_chip()!=LS_LORA_CHIP_LR20XX) return LAP_RX_EUNSUPPORTED;
     if (lr_hidden()) { lr_close(); return LAP_RX_EBUSY; }
-    if (!ls_lora_packet_rx_hz_ok(ls_lora_caps(), (uint32_t)cfg->center_hz)) return LAP_RX_ERANGE;
+    if (!sx && !ls_lora_packet_rx_hz_ok(ls_lora_caps(), (uint32_t)cfg->center_hz)) return LAP_RX_ERANGE;
     if (!lr.hold_asked) {
         if (ls_field_owned() || ls_lora_scanning() || lr_spec_center()) return LAP_RX_EBUSY;
         ls_mesh_radio_hold(true);
         lr.hold_asked = true;
     }
     if (!ls_mesh_radio_held()) return LAP_RX_EAGAIN;          /* MeshCore lets go within a pass or two */
+#if CONFIG_LS_TDP4_UNIVERSAL
+    if(sx) {
+        if(ls_sx_voice_open(cfg->center_hz)!=ESP_OK) {lr_close();return LAP_RX_EBUSY;}
+        sx_running=true;
+        *actual=(ls_lap_rx_actual_t){cfg->center_hz,LAP_NFM_RATE,LAP_GAIN_AUTO};
+        ls_lap_rx_mark(cfg->center_hz,LAP_NFM_RATE,LAP_IQ_RETUNED);
+        return 0;
+    }
+#endif
     lr_wf_wide_get(&lr.saved);
     if (lr_wf_set_wide((cfg->flags & LAP_RX_WIDE) != 0,
                        lr.saved.offset_hz ? lr.saved.offset_hz : LR_WF_WIDE_DEFAULT_HZ) != ESP_OK) {
@@ -392,8 +419,17 @@ static int lr_open(const lap_rx_config_t *cfg, ls_lap_rx_actual_t *actual) {
     }
     /* started only once the session is ours: a start refused because FM
        or another app holds the radio must not have lr_close stop theirs. */
+    if (rx_lr_bind) {
+        rx_lr_choose(RX_LAP,0,false);
+        rx_lr_bind(RX_LAP,true);
+    }
     const int rc = lr_start(cfg->center_hz);
-    if (rc < 0) { lr_wf_set_wide(lr.saved.on, lr.saved.offset_hz); lr_close(); return rc; }
+    if (rc < 0) {
+        if (rx_lr_bind) rx_lr_bind(RX_LAP,false);
+        lr_wf_set_wide(lr.saved.on, lr.saved.offset_hz);
+        lr_close();
+        return rc;
+    }
     lr.started = true;
     *actual = (ls_lap_rx_actual_t){cfg->center_hz, LR_RATE, LAP_GAIN_AUTO};
     return 0;
@@ -409,6 +445,17 @@ static int hw_open(int radio, const lap_rx_config_t *cfg, ls_lap_rx_actual_t *ac
 }
 static int hw_tune(uint64_t hz, ls_lap_rx_actual_t *actual) {
     if (open_kind == K_LORA) {
+#if CONFIG_LS_TDP4_UNIVERSAL
+        if(sx_running) {
+            if(hz<150000000u || hz>959990000u) return LAP_RX_ERANGE;
+            ls_sx_voice_close();
+            sx_running=ls_sx_voice_open(hz)==ESP_OK;
+            if(!sx_running) {lr_close();return LAP_RX_EIO;}
+            actual->center_hz=hz;
+            ls_lap_rx_mark(hz,LAP_NFM_RATE,LAP_IQ_RETUNED);
+            return 0;
+        }
+#endif
         if (!ls_lora_packet_rx_hz_ok(ls_lora_caps(), (uint32_t)hz)) return LAP_RX_ERANGE;
         lr_wf_stop_if(lr_consume, lr.ctx);   /* no old block may be tagged with the new centre */
         const int rc = lr_start(hz);
@@ -437,6 +484,15 @@ static int hw_rate(uint32_t rate, ls_lap_rx_actual_t *actual) {
 static int hw_poll(ls_lap_rx_actual_t *actual) {
     if (open_kind == K_LORA) {
         if (lr_hidden()) { lr_close(); return LAP_RX_EBUSY; }
+#if CONFIG_LS_TDP4_UNIVERSAL
+        if (sx_running) {
+            bool gap;
+            const int n = ls_sx_voice_read(sx_frame, SX_POLL_PAIRS, &gap);
+            if (n < 0) { lr_close(); return LAP_RX_EIO; }
+            if (n > 0) ls_lap_nfm_publish(sx_frame, n, gap);
+            return 0;
+        }
+#endif
         lr_wf_stats st;
         lr_wf_get_stats(&st);
         return st.done && st.error != ESP_OK ? LAP_RX_EIO : 0;

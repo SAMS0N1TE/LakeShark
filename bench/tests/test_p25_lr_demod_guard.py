@@ -37,7 +37,7 @@ class LrDemodGuardTest(unittest.TestCase):
 #include <stdatomic.h>
 typedef enum { DEMOD_C4FM, DEMOD_CQPSK, DEMOD_DIFF_4FSK, DEMOD_FSK4_TRACKING } demod_mode_t;
 static struct {
-    bool lr_iq_active, demod_invert, dsd_has_sync, dsd_nac_valid;
+    bool lora_rx, lr_iq_active, demod_invert, dsd_has_sync, dsd_nac_valid;
     float demod_gain;
     unsigned channel_generation, dsd_bch_ok_count, p25_tsbk_ok_count;
     uint64_t sync_active_until_us;
@@ -73,10 +73,15 @@ int main(void)
     P25.sync_active_until_us=12345;
     dsp_has_signal_lock=1;
     atomic_store(&s_decode_tune_generation, 9);
-    P25.lr_iq_active=true;
-    for (int mode=DEMOD_C4FM; mode<=DEMOD_FSK4_TRACKING; ++mode) {
-        p25_demod_set_preference(mode);
-        p25_apply_demod_mode(mode); /* Guard automatic/internal routes too. */
+    /* First the LR2021 with its I/Q, then the SX1262, which has none. */
+    P25.lora_rx=P25.lr_iq_active=true;
+    for (int pass=0; pass<2; ++pass) {
+        for (int mode=DEMOD_C4FM; mode<=DEMOD_FSK4_TRACKING; ++mode) {
+            p25_demod_set_preference(mode);
+            p25_apply_demod_mode(mode); /* Guard automatic/internal routes too. */
+        }
+        assert(p25_demod_get_active()==DEMOD_C4FM);
+        P25.lr_iq_active=false;
     }
     assert(p25_demod_get_preference()==DEMOD_CQPSK);
     assert(p25_demod_get_active()==DEMOD_C4FM);
@@ -84,7 +89,7 @@ int main(void)
     assert(!p2_calls && !init_calls && !settings_calls && !select_calls && !capture_calls && !publishes);
     assert(!ring_flushes && atomic_load(&s_decode_tune_generation)==9);
     assert(P25.dsd_has_sync && P25.dsd_nac_valid && P25.sync_active_until_us==12345 && dsp_has_signal_lock==1);
-    P25.lr_iq_active=false;
+    P25.lora_rx=false;
     assert(p25_demod_get_active()==DEMOD_CQPSK);
     p25_demod_set_preference(DEMOD_DIFF_4FSK);
     assert(p2_calls==1 && init_calls==1 && settings_calls==1 && select_calls==1);

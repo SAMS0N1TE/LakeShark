@@ -600,3 +600,58 @@ LS_CASE(options_root_returns_to_its_parent_picker) {
     ls_picker_key(LS_TK_ESC,0);LS_CHECK(returned_to_parent);
     ls_opt_poll();LS_CHECK(!ls_picker_active());
 }
+
+static bool touch_caption(const char *name)
+{
+    char text[48];
+    const size_t length=strlen(name);
+    for (int y=ls_picker_body_top();y<27;y++) {
+        for (int x=0;x<47;x++) text[x]=g_back[y*47+x].ch;
+        text[47]=0;
+        const char *found=strstr(text,name);
+        if (found) return ls_picker_touch((int)(found-text)+(int)length/2,y);
+    }
+    return false;
+}
+
+LS_CASE(short_choices_cycle_on_tap_and_long_choices_have_a_back_cell)
+{
+    static const char *const alerts[]={"OFF","TONE","VOICE"};
+    static const char *const speeds[]={"SPEED 1","SPEED 2","SPEED 3","SPEED 4","SPEED 5","SPEED 6"};
+    static const ls_opt_t rows[]={
+        {.label="ALERT",.kind=LS_OPT_CYCLE,.names=alerts,.n=3,.get=get_alert,.set=set_alert},
+        {.label="BAUD",.kind=LS_OPT_CYCLE,.names=speeds,.n=6,.get=get_baud,.set=set_baud},
+    };
+    static const ls_opt_ctx_t ctx={.name="TONE",.job=-1,.radio=LS_RSEL_NONE,LS_OPT_ROWS(rows)};
+    fresh(false);
+    settings_reset();
+    s_baud=2;
+    ls_opt_open(&ctx);
+    tui_surface_setup(&g_sf,g_back,g_front,47,27);
+    const tui_rect area=tui_rect_make(0,14,47,13);
+    tui_frame_begin(&g_sf);
+    ls_picker_panel(&g_sf,area);
+    LS_CHECK(touch_caption("ALERT"));
+    LS_EQ_INT(s_alert,1);
+    LS_CHECK(ls_picker_active());
+    tui_frame_begin(&g_sf);
+    ls_picker_panel(&g_sf,area);
+    LS_CHECK(touch_caption("BAUD"));
+    LS_EQ_INT(s_baud,2);
+    tui_frame_begin(&g_sf);
+    ls_picker_panel(&g_sf,area);
+    LS_CHECK(touch_caption("SPEED 4"));
+    LS_EQ_INT(s_baud,3);
+    tui_frame_begin(&g_sf);
+    ls_picker_panel(&g_sf,area);
+    LS_CHECK(touch_caption("BAUD"));
+    tui_frame_begin(&g_sf);
+    ls_picker_panel(&g_sf,area);
+    LS_CHECK(touch_caption("BACK"));
+    LS_CHECK(ls_picker_active());
+    LS_EQ_INT(ls_picker_current(),1);
+    tui_frame_begin(&g_sf);
+    ls_picker_panel(&g_sf,area);
+    ls_picker_touch(23,ls_picker_tray_top()+1);
+    LS_CHECK(!ls_picker_active());
+}

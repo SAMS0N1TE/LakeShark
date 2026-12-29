@@ -1439,8 +1439,11 @@ static bool key(ls_tk_t k, char c)
     if (ls_df_on(&DESK) && ls_df_key(k, c)) return true;
 #endif
     if (k == LS_TK_TAB) { go(page + 1); return true; }
-    if (k == LS_TK_ESC && page == PG_SUB && hold_hz) { hold_hz = 0; return true; }
-    if (k == LS_TK_ESC && page != PG_DECK) { go(PG_DECK); return true; }
+    if (k == LS_TK_ESC && page != PG_DECK) {
+        hold_hz = 0;
+        go(PG_DECK);
+        return true;
+    }
     if (ls_btn_navigate(k, &slot, &focus, false)) return true;
     if (k == LS_TK_ENTER) { if (focus >= 0 && focus < KEYS && ls_btn_enabled(0, focus)) press(focus); return true; }
     if (k != LS_TK_CHAR || !c) return false;

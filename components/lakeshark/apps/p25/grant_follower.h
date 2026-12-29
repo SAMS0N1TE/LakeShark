@@ -103,6 +103,7 @@ typedef struct {
     int64_t  encrypted_skip_us;
 
     bool     phase2_follow;            /* take P25_CALL_PHASE2 grants */
+    bool     phase1_only;              /* current receiver capability */
     unsigned int phase2_grants;
 
     /* bounded per-TG history. Used for skip-window enforcement and for

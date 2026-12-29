@@ -94,7 +94,8 @@ constexpr int ESP_OK=0;
 static std::atomic<bool> s_mic_run{true},s_mic_busy{true},s_generate{true};
 static void *s_mic_task=(void*)1,*s_mic_stack=(void*)2,*s_mic_tcb=(void*)3,*s_mic_buf=(void*)4;
 static bool s_up=true;
-static bool s_close_pending;
+static bool s_close_pending, s_close_requested;
+static std::atomic_flag s_lifecycle = ATOMIC_FLAG_INIT;
 static void *s_list=(void*)5;
 static void *s_overview=(void*)6,*s_marks=(void*)7,*s_analysis=(void*)8,*s_tools=(void*)9,*s_generator=(void*)10;
 static const char *s_error;
@@ -118,7 +119,7 @@ static void ls_music_marks_free(void *p){if(s_up || s_mic_busy || s_overview)abo
 static void ls_audio_analysis_free(void *p){if(s_up || s_mic_busy || s_overview)abort();if(p)++analysis_frees;}
 static void ls_audio_tools_free(void *p){if(s_up || s_mic_busy || s_overview)abort();if(p)++tools_frees;}
 static void ls_audio_generator_free(void *p){if(s_up || s_mic_busy)abort();if(p)++generator_frees;}
-""" + body('void ls_music_mic_stop(void)') + body('static void mic_release(void)') + body('void ls_music_close(void)') + r"""
+""" + body('void ls_music_mic_stop(void)') + body('static void mic_release(void)') + body('static void music_close(void)') + body('void ls_music_close(void)') + r"""
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"line%d: %s\n",__LINE__,#x);return 2;}}while(0)
 int main(){
  ls_music_close();

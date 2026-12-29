@@ -602,7 +602,6 @@ static void scan_view(tui_surface *sf, tui_rect a, bool playing) {
 /* The picture is drawn and handed over at most this often; lines that
    arrive between go into the history and land together. */
 #define WF_COMPOSE_US 33000
-static const unsigned WF_HOPS[3] = {512, 1024, 2048};
 static ls_audio_wf_opts_t wf_opts = {-100.0f, 80.0f, false, false, 1};
 typedef struct {
   float power[WF_BINS];
@@ -720,7 +719,7 @@ static void waterfall_view(tui_surface *sf, tui_rect a, bool live) {
                  LS_ATTR_DIM);
     return;
   }
-  const unsigned hop = WF_HOPS[span_step];
+  const unsigned hop = ls_audio_view_hop(span_step);
   const float top = rate / 2.0f / wf_opts.top_div;
   wf_settings(rate);
   if (live && !wf_opts.hold)
@@ -792,7 +791,6 @@ void ls_audio_view_waterfall(const ls_audio_wf_opts_t *opts) {
   if (wf_opts.top_div != 2 && wf_opts.top_div != 4 && wf_opts.top_div != 8)
     wf_opts.top_div = 1;
 }
-unsigned ls_audio_view_hop(int span) { return WF_HOPS[(span % 3 + 3) % 3]; }
 float ls_audio_view_output_db(unsigned peak, int volume, float volume_db,
                               bool muted) {
   if (!peak || muted || volume <= 0)

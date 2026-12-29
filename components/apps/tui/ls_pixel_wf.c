@@ -205,26 +205,37 @@ static void draw_line(ls_pwf_t *p, int at, int age)
             int m = 0;
             if (line) {
                 const int a = p->first[i], w = p->last[i];
-                if (w >= 0)
+                if (a < 0) m = 0;
+                else if (w >= 0)
                     m = (line[a] * (256 - w) + line[a + 1] * w) >> 8;
                 else    /* a mixed axis: this pixel covers bins a..-w-1 */
                     for (int k = a; k <= -w - 1; k++)
                         if (line[k] > m) m = line[k];
             }
-            px[(size_t)i * step] = p->lut[m];
+            px[(size_t)i * step] = p->first[i] < 0 ? 0 : p->lut[m];
         }
     } else
     for (int i = 0; i < f; i++) {
         int m = 0;
-        if (line)
+        if (line && p->first[i] >= 0)
             for (int k = p->first[i]; k <= p->last[i]; k++)
                 if (line[k] > m) m = line[k];
-        px[(size_t)i * step] = p->lut[m];
+        px[(size_t)i * step] = p->first[i] < 0 ? 0 : p->lut[m];
     }
     /* The marker, dashed along time: two lit, two dark, by ring position so
        the dashes travel with the picture. */
     const int mk = p->mark1 - 1;
-    if (line && mk >= 0 && !((at >> 1) & 1))
+    if (p->dial1) {
+        const int d = p->dial1 - 1;
+        if (mk >= 0)
+            for (int i = mk - 2; i <= mk + 2 && i < f; ++i)
+                if (i >= 0) px[(size_t)i * step] = i == mk-2 || i == mk+2 ? 0x4000 : p->mark_colour;
+        /* Give every white dot a dark outline even over a clipped carrier. */
+        if (d >= 0 && at % 11 < 8)
+            for (int i = d - 2; i <= d + 2 && i < f; ++i)
+                if (i >= 0) px[(size_t)i * step] = i == d-2 || i == d+2 ||
+                    at%11 == 0 || at%11 == 7 ? 0 : 0xffff;
+    } else if (line && mk >= 0 && !((at >> 1) & 1))
         for (int i = mk; i < mk + 2 && i < f; i++) px[(size_t)i * step] = p->mark_colour;
     p->stat_px += (uint32_t)f;
 }
@@ -244,7 +255,8 @@ void ls_pwf_compose(ls_pwf_t *p, int64_t now_us, int64_t min_us)
 {
     if (!p || !p->img) return;
     p->stat_px = 0;
-    const int lines = p->lines;
+    /* The RF history ring can be taller than the visible image. */
+    const int lines = p->flow==LS_PWF_LEFT ? p->w : p->h;
     /* Coalesce even a full ring of pending lines until the next deadline.
        Explicit appearance changes still repaint immediately. */
     if (!p->redraw && now_us - p->composed_us < min_us) return;

@@ -243,6 +243,8 @@ typedef struct {
     int      dcdc_writes;
     uint32_t proof_ram[25], proof_magic;
     bool proof_fail_result, proof_mapped;
+    bool corrupt_pram;
+    int pram_attempts, pram_first_reset, pram_last_reset, pram_repairs, pram_activations;
     uint32_t capture_ram[256];
     bool capture_enabled, capture_timeout;
     bool capture_fifo, capture_fifo_full, capture_tail_overflow;
@@ -356,6 +358,16 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         case 0x0287: d[0] = 0; d[1] = 28; d[2] = fk.ook_rssi_avg; d[3] = fk.ook_rssi_high;
                      d[4] = fk.ook_rssi_flags; d[5] = fk.ook_lqi; n = 6; break;
         case 0x0106:
+            /* A failed chip upload reads zeros instead of its first block. */
+            if (fk.corrupt_pram && fk.read_addr == 0x801000u) {
+                if (len == 6) fk.pram_repairs++;
+                else {
+                    if (fk.pram_attempts == 0) fk.pram_first_reset = fk.resets;
+                    fk.pram_attempts++;
+                    fk.pram_last_reset = fk.resets;
+                }
+                break;
+            }
             if (fk.read_addr == 0xF30054u) {
                 uint32_t value = fk.capture_timeout ? 0x02002000u : 0x030023FCu;
                 if (!fk.capture_enabled || fk.mode != 4) fk.bad_mode++;
@@ -550,6 +562,7 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
     }
     case 0x0104: {                      /* WriteRegMem32: Addr(3) Data(4) */
         const uint32_t addr = ((uint32_t)t[2] << 16) | ((uint32_t)t[3] << 8) | t[4];
+        if (fk.corrupt_pram && addr >= 0x801000u && addr < 0x802000u) break;
         if (addr == 0xF30028u || addr == 0xF30030u ||
             addr == 0xF3002Cu || addr == 0xF30034u) {
             uint32_t v = ((uint32_t)t[5] << 24) | ((uint32_t)t[6] << 16) | ((uint32_t)t[7] << 8) | t[8];
@@ -581,6 +594,10 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         break;
     }
     case 0x012D:
+        if (fk.corrupt_pram && t[2] == 0) {
+            fk.pram_activations++;
+            break;
+        }
         /* Model the proof's result, not an ARC emulator. Real execution is
            established separately on hardware. */
         if (fk.mode != 1 || t[2] != 0 || fk.proof_ram[0] != 0x600DB002u ||

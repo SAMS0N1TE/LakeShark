@@ -186,7 +186,7 @@ bool p25_grant_call_followable(const p25_grant_follower_t *f,
     if (call->support == P25_CALL_PHASE1)
         return call->slots_per_carrier == 1 && call->slot == 0;
     if (call->support == P25_CALL_PHASE2)
-        return f->phase2_follow && call->slots_per_carrier == 2 &&
+        return !f->phase1_only && f->phase2_follow && call->slots_per_carrier == 2 &&
                call->slot < 2 && call->system_valid && call->wacn &&
                call->sysid;
     return false;

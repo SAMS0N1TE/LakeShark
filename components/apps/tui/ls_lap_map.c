@@ -63,7 +63,7 @@ int lap_map_draw(int x, int y, int w, int h, double lat, double lon, int zoom, u
 {
     tui_surface *sf;
     tui_rect a;
-    if (!ls_lap_api_canvas(&sf, &a) || !place_ok(lat, lon) || zoom < 0 || zoom > 24 || (flags & ~LAP_MAP_NAMES) ||
+    if (!ls_lap_api_canvas(&sf, &a) || !place_ok(lat, lon) || zoom < 0 || zoom > 24 || (flags & ~(LAP_MAP_NAMES|LAP_MAP_TOPO)) ||
         x < 0 || y < 0 || w < 4 || h < 2 || w > a.w || h > a.h || x > a.w - w || y > a.h - h) return LAP_RX_EINVAL;
     lap_map_view_t v = { .size = sizeof(v), .version = 1, .at = { lat, lon } };
     if (view) {
@@ -72,7 +72,7 @@ int lap_map_draw(int x, int y, int w, int h, double lat, double lon, int zoom, u
     if (!HERE) return LAP_RX_EUNSUPPORTED;
     const tui_rect r = tui_rect_make(a.x + x, a.y + y, w, h);
     const char *why = NULL;
-    v.state = (uint8_t)ls_map_preview_app(sf, r, lat, lon, zoom, flags & LAP_MAP_NAMES, &why);
+    v.state = (uint8_t)ls_map_preview_app(sf, r, lat, lon, zoom, flags, &why);
     ls_lap_api_pictured(r);
     int pw = 0, ph = 0, tile = 256, lo = 0, hi = 0;
     ls_map_preview_frame(r, &pw, &ph, &tile);

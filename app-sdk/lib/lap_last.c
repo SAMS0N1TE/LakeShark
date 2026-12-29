@@ -14,7 +14,8 @@ void lap_last_load(lap_last_t *l, const char *name)
 {
     uint32_t schema = 0;
     if (lap_save_read(name, l->t, sizeof(l->t), &schema) != (int)sizeof(l->t) || schema != SCHEMA) memset(l->t, 0, sizeof(l->t));
-    for (int i = 0; i < LAP_LAST_SETTINGS; i++) if ((uint32_t)l->t[i].n * l->t[i].size > LAP_LAST_ROOM) l->t[i].n = 0;
+    for (int i = 0; i < LAP_LAST_SETTINGS; i++)
+        if (!l->t[i].size || (uint32_t)l->t[i].n * l->t[i].size > LAP_LAST_ROOM) l->t[i].n = 0;
     l->job = -1;
 }
 uint32_t lap_last_key(const void *setting, size_t n)
@@ -37,7 +38,9 @@ int lap_last_keep(lap_last_t *l, const char *name, uint32_t key, const void *row
     memset(t, 0, sizeof(*t));
     *t = (lap_last_table_t){ .key = key, .at = now.synced ? (uint32_t)now.unix : 0, .seq = seq + 1, .n = (uint16_t)n, .size = (uint16_t)size };
     memcpy(t->data, rows, (size_t)n * (size_t)size);
-    if (l->job >= 0) lap_sd_poll(l->job);                   /* the one before: done long ago, its place is free again */
+    /* A pending job still owns a queue slot. Keep its handle until a
+       later poll can release it, even if another visit ends quickly. */
+    if (l->job >= 0 && lap_sd_poll(l->job) == LAP_SD_PENDING) return 0;
     l->job = lap_save_write(name, l->t, sizeof(l->t), SCHEMA);
     return l->job >= 0;
 }

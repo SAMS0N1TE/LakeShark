@@ -38,7 +38,7 @@ static const rt_verb_t s_verb[] = {
     { RT_V_P25_TG,        W,     "p25 talkgroup $I",                 "A call on this P25 talkgroup" },
     { RT_V_P25_EMERGENCY, W,     "p25 emergency",                    "A P25 call marked emergency" },
     { RT_V_PAGE,          W,     "page contains $Q",                 "A decoded page has these words" },
-    { RT_V_AIR_WITHIN,    W | E, "aircraft within $K [below $H]",    "An aircraft is this close" },
+    { RT_V_AIR_WITHIN,    W | E, "aircraft within $K [below $H] [of $N]", "An aircraft is this close" },
     { RT_V_AIR_SQUAWK,    W | E, "aircraft squawk $O",               "An aircraft sends this code" },
     { RT_V_MESH,          W,     "mesh message contains $Q",         "A mesh message has these words" },
     { RT_V_MESH_HEARD,    W,     "mesh heard $Q [after $U]",         "A mesh node is heard again" },

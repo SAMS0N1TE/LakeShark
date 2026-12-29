@@ -5,6 +5,8 @@
 #include <math.h>
 #include <stddef.h>
 
+#include "esp_attr.h"
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -32,9 +34,9 @@
    followed one's range. Two at about the same range would otherwise trade
    places, and the view with them. */
 #define NEARER      0.92
-/* At most this many aircraft are framed: the table holds sixteen, and the
-   arrays below are on the UI task's stack. */
-#define MAX_POINTS  16
+/* At most this many aircraft are framed, as many as the table holds. Only the
+   screen asks, so they are worked on in one place and not on its stack. */
+#define MAX_POINTS  64
 
 const char *const ls_follow_names[LS_FOLLOW_MODES] = {
     "OFF", "FIT ALL", "SELECTED", "NEAREST",
@@ -60,6 +62,7 @@ bool ls_follow_picks_zoom(ls_follow_mode_t m)
 
 /* Across and down the world, 0 to 1. */
 typedef struct { double x, y; } merc_t;
+static EXT_RAM_BSS_ATTR merc_t s_at[MAX_POINTS];
 
 static double merc_x(double lon) { return (lon + 180.0) / 360.0; }
 
@@ -140,7 +143,7 @@ int ls_follow_fit_zoom(const ls_follow_pt_t *p, int n, int pw, int ph,
     if (!p || n <= 0) return hi;
     if (pw <= 0 || ph <= 0) return lo;
     if (n > MAX_POINTS) n = MAX_POINTS;
-    merc_t m[MAX_POINTS] = { { 0, 0 } };
+    merc_t *const m = s_at;
     for (int i = 0; i < n; i++) m[i] = merc(p[i].lat, p[i].lon);
     box_t b;
     box_of(m, n, &b);
@@ -312,7 +315,7 @@ static bool fit_all(ls_follow_view_t *v, const ls_follow_in_t *in, bool at_once)
     v->count = n;
     v->picked = true;
     if (!at_once && !may_look(v, in)) return false;
-    merc_t m[MAX_POINTS] = { { 0, 0 } };
+    merc_t *const m = s_at;
     n = 0;
     for (int i = 0; in->air && i < in->n && n < MAX_POINTS; i++)
         if (in_range(in, k, &in->air[i])) m[n++] = merc(in->air[i].lat, in->air[i].lon);

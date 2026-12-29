@@ -29,53 +29,7 @@ static EXT_RAM_BSS_ATTR uint8_t zb_queue_bytes[ZB_SLOTS * sizeof(zb_record_t)];
 static StaticQueue_t zb_queue_control;
 static atomic_uint zb_recording, zb_failed;
 
-static FILE *zb_pcap_open(void)
-{
-    static uint32_t number;
-    char path[64];
-    int fd;
-    do {
-        snprintf(path, sizeof path, LS_SDCARD_MOUNT "/zb%06lu.pcap", (unsigned long)++number);
-        fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0666);
-    } while (fd < 0 && errno == EEXIST);
-    if (fd < 0) return NULL;
-    FILE *file = fdopen(fd, "wb");
-    if (!file) { close(fd); return NULL; }
-    if (!ls_154_pcap_header(file)) {
-        fclose(file);
-        return NULL;
-    }
-    ESP_LOGI(TAG, "802.15.4 capture %s", path);
-    return file;
-}
-
-static void zb_writer(void *arg)
-{
-    FILE *file = NULL;
-    uint32_t session = 0;
-    for (;;) {
-        zb_record_t r;
-        bool got = xQueueReceive(zb.queue, &r, file ? pdMS_TO_TICKS(100) : portMAX_DELAY) == pdTRUE;
-        /* Stop can arrive between a queue timeout and this check. Drain the tail first. */
-        bool ended = !got && session != atomic_load(&zb_recording) && !uxQueueMessagesWaiting(zb.queue);
-        if (file && (ended || (got && session != r.generation))) {
-            if (fclose(file)) atomic_store(&zb_failed, session);
-            file = NULL;
-        }
-        if (got && session != r.generation) {
-            session = r.generation;
-            file = zb_pcap_open();
-            if (!file) atomic_store(&zb_failed, session);
-        }
-        if (file && (got ? !ls_154_pcap_append(file, r.wall_us, r.frame.psdu, r.frame.length,
-                                              r.frame.channel, r.frame.rssi_half_dbm, r.frame.lqi_quarter_db)
-                         : fflush(file) != 0)) {
-            fclose(file);
-            file = NULL;
-            atomic_store(&zb_failed, session);
-        }
-    }
-}
+#include "lr2021_zb_writer.inc"
 
 static bool zb_active(void) { return s_exp_active && s_exp_engine == LR20XX_ENGINE_ZB; }
 

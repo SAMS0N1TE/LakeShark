@@ -473,6 +473,7 @@ void lr20xx_scan_wide(bool on);
 bool lr20xx_scan_is_wide(void);
 /* How long a frequency goes unheard between two looks, lately: what is
    shorter on the air can be missed. */
+uint32_t lr20xx_scan_wide_passes(void); /* complete passes in this row, read at row_done */
 uint32_t lr20xx_scan_wide_gap_ms(void);
 /* Many LoRa channels on one radio (lr2021-re's scan.bin): the chip hops the
  * table with CAD and parks on the first real preamble. The caller pauses the

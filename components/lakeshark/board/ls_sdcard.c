@@ -41,6 +41,7 @@ static char          s_name[24];
    only then takes the real one. */
 #define LS_SDCARD_PROBE "/sdprobe"
 static bool s_tried; /* the boot mount has run */
+static void (*s_mount_progress)(void);
 
 /* `sd nocard`: one software restart that leaves the card alone, so a release
    check can walk the no-card paths (3.5.3 panicked opening SUB-GHZ on a board
@@ -229,7 +230,10 @@ static esp_err_t sd_send(int slot, sdmmc_command_t *cmd)
 static esp_err_t sd_do_transaction(int slot, sdmmc_command_t *cmd)
 {
     const sdmmc_card_t *card = s_card;               /* none while mounting: a card that is not up yet is not asked twice */
-    return ls_sd_again(slot, cmd, card ? card->rca : 0, sd_send);
+    esp_err_t err = ls_sd_again(slot, cmd, card ? card->rca : 0, sd_send);
+    if (!card && s_mount_progress && cmd->data && err == ESP_OK && cmd->error == ESP_OK)
+        s_mount_progress();
+    return err;
 }
 
 static void sd_txn_start(void)
@@ -413,15 +417,19 @@ static esp_err_t mount_locked(void)
     return ESP_OK;
 }
 
-esp_err_t ls_sdcard_mount(void)
+esp_err_t ls_sdcard_mount_boot(void (*progress)(void))
 {
     if (s_card) return ESP_OK;
     SemaphoreHandle_t lk = mount_lock();
     if (lk) xSemaphoreTake(lk, portMAX_DELAY);
+    if (!s_tried) s_mount_progress = progress;
     const esp_err_t err = mount_locked();
+    s_mount_progress = NULL;
     if (lk) xSemaphoreGive(lk);
     return err;
 }
+
+esp_err_t ls_sdcard_mount(void) { return ls_sdcard_mount_boot(NULL); }
 
 void ls_sdcard_unmount(void)
 {
@@ -519,6 +527,11 @@ bool ls_sdcard_ff_path(const char *path, char *out, size_t n)
 #else  /* the board declares no SDIO pins */
 
 esp_err_t ls_sdcard_mount(void) { return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t ls_sdcard_mount_boot(void (*progress)(void))
+{
+    (void)progress;
+    return ESP_ERR_NOT_SUPPORTED;
+}
 void ls_sdcard_unmount(void) { }
 bool ls_sdcard_mounted(void) { return false; }
 void ls_sdcard_nocard_restart(void) { }

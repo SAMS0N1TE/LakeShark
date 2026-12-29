@@ -69,6 +69,7 @@ bool ls_lap_confirm(const char *id);
 bool ls_lap_unattended_ok(const char *id);
 bool ls_lap_is_open(const char *id);
 unsigned ls_lap_stack_unused(void); /* zero means not measured yet */
+void ls_lap_presented(void);        /* UI task, after drawing the successor */
 void ls_lap_poll(void);             /* TUI task, before router draw, also after leaving */
 void ls_lap_console_register(void);
 bool ls_lap_start_worker(void); /* backend worker, PSRAM stack; no app code */

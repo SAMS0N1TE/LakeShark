@@ -50,6 +50,7 @@ typedef struct {
        block shut the audio and cost a whole qualify window to get back, and
        every one of those splices a silence into the speaker. */
     bool    squelch_is_open;
+    uint8_t squelch_setting;
     int     squelch_release_samples;
     float   am_dc;
     /* fm_demod_env's own channel filter: the 256k -> 32k binomial chain the
@@ -60,16 +61,44 @@ typedef struct {
     int     env_pos, env_dec;
 } fm_dsp_t;
 
+/* The HF meter saturates at full scale, so 100 needs an explicit stop. */
+static inline bool fm_level_squelch(float level, int sql)
+{
+    return sql <= 0 || (sql < 100 && level * 1000.0f >= (float)sql);
+}
+
 void fm_dsp_init(fm_dsp_t *s);
 int fm_nfm_squelch(fm_dsp_t *s, int threshold_pct, int samples);
-/* The demod-noise level a squelch setting opens below (0 = always open).
-   Inline so screens can draw the gate mark without linking the DSP. */
-static inline float fm_nfm_squelch_gate(int threshold_pct)
+/* WFM counts 16 kHz output samples. NFM counts 32 kHz discriminator samples. */
+int fm_wfm_squelch(fm_dsp_t *s, int setting, int audio_samples);
+
+/* Both gates open below the threshold. Keep the NFM default and every
+   stricter threshold unchanged. The relaxed end stays below the noise floor. */
+static inline float fm_nfm_squelch_gate(int sql)
 {
-    if (threshold_pct <= 0)  return 99.0f;
-    if (threshold_pct > 100) threshold_pct = 100;
-    if (threshold_pct <= 30) return 1.25f - 0.55f * (float)threshold_pct / 30.0f;
-    return (float)(100 - threshold_pct) * 0.010f;
+    if (sql <= 0) return 99.0f;
+    if (sql < 30) return 0.70f + (30 - sql) * 0.003f;
+    return sql >= 100 ? 0.0f : (100 - sql) * 0.01f;
+}
+
+/* Keep the lower half between the noisy input (0.58) and the measured
+   floor (0.96). Allow 0.02 for the release threshold at the loose end. */
+static inline float fm_wfm_squelch_gate(int sql)
+{
+    if (sql <= 0) return 99.0f;
+    if (sql <= 50) return 0.92f - sql * 0.004f;
+    return sql >= 100 ? 0.0f : (100 - sql) * 0.0144f;
+}
+
+/* Inverse for a finger on the quieting trace, whose axis is 1 - noise. */
+static inline int fm_squelch_setting(bool wide, float noise)
+{
+    if (noise >= 1.0f) return 0;
+    float sql = wide ? (noise >= 0.72f ? (0.92f - noise) / 0.004f
+                                       : 100.0f - noise / 0.0144f)
+              : noise > 0.70f ? 30.0f - (noise - 0.70f) / 0.003f
+              : 100.0f - noise * 100.0f;
+    return sql < 1 ? 1 : sql > 100 ? 100 : (int)(sql + 0.5f);
 }
 
 int  fm_demod_iq(fm_dsp_t *s, const uint8_t *iq, int iq_len,
@@ -87,15 +116,8 @@ int  fm_demod_wide(fm_dsp_t *s, const uint8_t *iq, int iq_len,
 int  fm_demod_disc(fm_dsp_t *s, const uint8_t *iq, int iq_len,
                    int16_t *disc, int max);
 
-/* WHERE A CHANNEL WITH NO SQUELCH COUNTS AS HAVING A CARRIER.
-
-   WFM and the pager, APRS and SAME decoders gate nothing - the speaker or the
-   decoder takes everything - but the screen still says whether a carrier is
-   there, from the noise reading each one already takes. The decoders read
-   the narrowband noise against the gate NFM's squelch has at its default of
-   30. WFM reads its envelope, where dead air sits at 0.96 or above (0.58 into
-   an ADC clipping a tenth of its samples) and a station 6 dB out of the noise
-   at 0.36 or below. */
+/* Data-only channels use the NFM default for their carrier indicator.
+   The WFM reference separates clipped noise and a 6 dB station in tests. */
 #define FM_NFM_CARRIER_NOISE 0.70f
 #define FM_WFM_CARRIER_NOISE 0.45f
 

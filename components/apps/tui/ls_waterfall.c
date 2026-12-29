@@ -1,6 +1,8 @@
 /* The one waterfall. See ls_waterfall.h for why there is only one. */
 #include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_waterfall.h"
+#include "ls_scope.h"
+#include "ls_rf_panel.h"
 #include "ls_options.h"
 #include "ls_i18n.h"
 #include "ls_rffe_ui.h"
@@ -15,6 +17,7 @@
 #include "esp_attr.h"
 
 #include "ls_tui_ui.h"
+#include "ls_key_face.h"
 #include "ls_slide.h"
 #include "ls_deskui.h"
 /* ls_tui_daylight: which way round the ground is. */
@@ -54,6 +57,32 @@ static bool     s_acc_primed;
 static uint8_t  s_decim_n;
 
 static EXT_RAM_BSS_ATTR uint8_t  s_peak[LS_WF_BINS_MAX];
+
+static ls_scope_t s_scope;
+static uint32_t s_step, s_dial, s_center, s_width;
+static int s_bottom, s_shift;
+static tui_rect s_arrow;
+static EXT_RAM_BSS_ATTR uint32_t s_origin[LS_WF_ROWS_MAX];
+static uint32_t s_native_span;
+extern bool ls_wf_source_pan(ls_wf_owner_t,uint32_t,int,bool) __attribute__((weak));
+static bool s_interactive, s_requested;
+
+void ls_wf_scope(uint32_t dial, uint32_t step, int bottom)
+{
+    s_requested = true;
+    s_dial = dial;
+    s_step = step;
+    s_bottom = bottom;
+}
+bool ls_wf_window(uint32_t *left, uint32_t *width)
+{
+    *left = s_center > s_width / 2 ? s_center - s_width / 2 : 0;
+    *width = s_width;
+    return s_width != 0;
+}
+uint32_t ls_rf_dial(void) { return s_interactive && s_have_feed ? s_dial : 0; }
+const char *ls_rf_note(void) { return s_have_feed && s_feed.live ? s_feed.note : NULL; }
+uint32_t ls_wf_pending(void) { return s_interactive ? (s_scope.mark ? s_scope.mark : s_scope.offset && s_arrow.h ? s_dial : 0) : 0; }
 
 static bool     s_marker_initial;
 static int      s_marker = -1;           /* display column, -1 for none     */
@@ -351,6 +380,12 @@ void ls_wf_claim(ls_wf_owner_t owner, const char *label)
         if (s_zoomer) (void)s_zoomer(s_zoom_owner, 1, 0);
         s_real_zoom = false; s_zoom = 1;
     }
+    static ls_wf_owner_t previous;
+    if (owner != LS_WF_OWNER_NONE) {
+        if (owner != previous) s_scope.ready = false;
+        previous = owner;
+    }
+    s_arrow.h=0;
     s_owner = owner;
     snprintf(s_label, sizeof(s_label), "%s", label ? label : "");
     s_head = 0;
@@ -401,6 +436,13 @@ void ls_wf_push(ls_wf_owner_t owner, const float *bins, int n,
     /* A channel mark that is new, or moved (a retune), takes the marker. */
     if (feed && feed->mark_hz && (!s_have_feed || feed->mark_hz != s_feed.mark_hz))
         s_marker_initial = true;
+    const bool new_span = feed && s_have_feed && feed->live && feed->span_hz != s_feed.span_hz;
+    if (new_span || (feed && s_have_feed && feed->live && feed->center_hz != s_feed.center_hz)) {
+        /* Never average a bin with a different piece of RF. */
+        s_acc_primed = false;
+        s_decim_n = 0;
+        memset(s_peak,0,sizeof(s_peak));
+    }
     if (feed) { s_feed = *feed; s_have_feed = true; }
     if (feed && feed->gap) { s_pending_gap = true; s_acc_primed = false; }
 
@@ -413,7 +455,7 @@ void ls_wf_push(ls_wf_owner_t owner, const float *bins, int n,
 
     /* A source that changes its resolution starts a new picture. */
 
-    if (s_nbins && dst_n != s_nbins) {
+    if (s_nbins && (new_span || dst_n != s_nbins)) {
         s_filled = 0;
         s_head = 0;
         s_acc_primed = false;
@@ -454,6 +496,7 @@ void ls_wf_push(ls_wf_owner_t owner, const float *bins, int n,
     s_decim_n = 0;
 
     s_head = (s_head + 1) % LS_WF_ROWS_MAX;
+    s_origin[s_head] = s_feed.center_hz;
     s_row_gap[s_head] = s_pending_gap; s_pending_gap = false;
     uint8_t *row = s_hist[s_head];
     for (int i = 0; i < dst_n; i++) {
@@ -522,9 +565,11 @@ static void visible_band(uint32_t *center_hz, uint32_t *span_hz);
    middle of what is shown; otherwise by cropping the bins. */
 static void zoom_to(uint8_t z)
 {
+    if (s_interactive && s_scope.mark) s_scope.offset = 0;
     if (s_zoomer && s_owner != LS_WF_OWNER_NONE) {
         uint32_t at = ls_wf_marker_hz();
-        if (!at) visible_band(&at, NULL);
+        if (s_interactive && s_scope.offset) at=0;
+        else if (!at) visible_band(&at, NULL);
         if (s_zoomer(s_owner, z, z > 1 ? at : 0)) {
             s_zoom = z; s_real_zoom = z > 1; s_zoom_owner = s_owner;
             return;
@@ -560,7 +605,7 @@ static void visible_bins(int *first, int *count)
         c_bins = s_nbins;
         c_zoom = key;
     }
-    *first = c_first;
+    *first = c_first + s_shift;
     *count = c_count;
 }
 
@@ -597,14 +642,26 @@ static inline int bin_for_col(int x, int w)
     return b < end ? b : end - 1;
 }
 
+/* Offset into an older row for the same RF bin on the newest axis.
+   Never shift the stored samples, even after a hundred direction changes. */
+static int row_delta(int idx)
+{
+    if (!s_feed.live || !s_feed.span_hz || s_origin[idx]==s_feed.center_hz) return 0;
+    const int64_t hz = (int64_t)s_feed.center_hz - s_origin[idx];
+    if (hz >= s_feed.span_hz || hz <= -(int64_t)s_feed.span_hz) return s_nbins;
+    return (int)ls_wf_steps(hz * s_nbins, s_feed.span_hz);
+}
+
 static uint8_t sample(int row_back, int col, int w)
 {
     if (!s_hist || s_filled <= 0) return 0;
     if (row_back >= s_filled) return 0;
     const int idx = (s_head - row_back + LS_WF_ROWS_MAX * 2) % LS_WF_ROWS_MAX;
-    const int lo = bin_for_col(col, w);
-    const int hi = bin_for_col(col + 1, w);
+    const int shift = row_delta(idx);
+    const int lo = bin_for_col(col, w)+shift;
+    const int hi = bin_for_col(col + 1, w)+shift;
     const uint8_t *r = s_hist[idx];
+    if (lo < 0 || lo >= s_nbins) return 0;
     uint8_t v = r[lo];
     for (int b = lo + 1; b <= hi && b < s_nbins; b++)
         if (r[b] > v) v = r[b];
@@ -631,7 +688,12 @@ static void draw_power_axis(tui_surface *sf, tui_rect r)
 {
     if (r.w >= 30 && r.h >= 5 && s_have_feed) {
         tui_rect axis = tui_rect_make(r.x, r.y, 7, r.h);
+        /* Reserve the scale column without shifting the frequency axis.
+           Move it to the far edge when the dial is in the first bins. */
+        if (s_interactive && scope_col(s_dial,s_center,s_width,r.w) < axis.w)
+            axis.x += r.w - axis.w;
         const uint8_t attr = TUI_ATTR(TUI_CYAN, TUI_BLACK);
+        tui_fill(sf, axis, ' ', attr);
         const int lo = s_auto_lo;
         const int hi = s_auto_top > lo + 16 ? s_auto_top : lo + 16;
         for (int tick = 0; tick < 3; ++tick) {
@@ -653,6 +715,7 @@ static void draw_spectrum(tui_surface *sf, tui_rect r)
     ls_ink_keep(r);              /* a scope stays on black in any scheme */
     if (r.h < 1 || r.w < 4) return;
     for (int x = 0; x < r.w; x++) {
+        if (bin_for_col(x, r.w) < 0 || bin_for_col(x, r.w) >= s_nbins) continue;
         uint8_t raw = sample(0, x, r.w);
         if (s_have_preview) {
             raw = 0;
@@ -685,10 +748,14 @@ static void draw_spectrum(tui_surface *sf, tui_rect r)
     }
     draw_power_axis(sf, r);
     /* The marker is drawn last so it is never hidden by a strong bin. */
-    if (s_marker >= 0 && s_marker < r.w)
-        for (int y = 0; y < r.h; y++)
-            tui_put_char(sf, r, r.x + s_marker, r.y + y, LS_TUI_BLOCK_LEFT,
-                         TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    if (s_interactive)
+        scope_lines(sf, r, s_dial, s_center, s_width,
+                    scope_col(s_scope.mark, s_center, s_width, r.w));
+    else if (s_marker >= 0 && s_marker < r.w) {
+        int cw=0;
+        ls_tui_geometry(NULL,NULL,&cw,NULL);
+        scope_overlay(sf,r,s_marker*cw+cw/2,cw,-1);
+    }
 }
 
 /* The ten-step ASCII density ramp, which is older than any of this. */
@@ -783,6 +850,7 @@ static void draw_falls(tui_surface *sf, tui_rect r)
                 tui_put_char(sf, r, r.x, r.y + y, '!', TUI_ATTR(TUI_YELLOW, TUI_BLACK));
                 continue;
             }
+            if (bin_for_col(x, r.w) < 0 || bin_for_col(x, r.w) >= s_nbins) continue;
             if (per_cell == 2) {
                 const int a = level_in_row(sample(y * 2,     x, r.w), y * 2);
                 const int b = level_in_row(sample(y * 2 + 1, x, r.w), y * 2 + 1);
@@ -799,10 +867,14 @@ static void draw_falls(tui_surface *sf, tui_rect r)
         }
     }
 
-    if (s_marker >= 0 && s_marker < r.w)
-        for (int y = 0; y < r.h; y += 2)
-            tui_put_char(sf, r, r.x + s_marker, r.y + y, LS_TUI_BLOCK_LEFT,
-                         TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    if (s_interactive)
+        scope_lines(sf, r, s_dial, s_center, s_width,
+                    scope_col(s_scope.mark, s_center, s_width, r.w));
+    else if (s_marker >= 0 && s_marker < r.w) {
+        int cw=0;
+        ls_tui_geometry(NULL,NULL,&cw,NULL);
+        scope_overlay(sf,r,s_marker*cw+cw/2,cw,-1);
+    }
 }
 
 static void fmt_mhz(char *buf, size_t cap, uint32_t hz)
@@ -811,21 +883,67 @@ static void fmt_mhz(char *buf, size_t cap, uint32_t hz)
              (unsigned)((hz % 1000000u) / 1000u));
 }
 
-static void draw_scale(tui_surface *sf, tui_rect r)
+static uint8_t peak_now(void);
+static uint32_t s_header_hz;
+
+uint32_t ls_wf_header_frequency(void) { return s_header_hz; }
+
+static uint32_t header_dial(const ls_wf_header_t *header)
 {
-    if (!s_have_feed || !s_feed.span_hz || r.w < 24) return;
+    if (header && header->dial_hz) return header->dial_hz;
+    if (s_interactive && s_dial) return s_dial;
+    if (!s_have_feed) return 0;
+    return s_feed.mark_hz ? s_feed.mark_hz : s_feed.center_hz;
+}
+
+static void draw_header(tui_surface *sf, tui_rect r, const ls_wf_header_t *header)
+{
+    if (r.w < 24) return;
     uint32_t center, span;
     visible_band(&center, &span);
     const uint32_t half = span / 2;
-    char lo[16], mid[16], hi[16];
-    fmt_mhz(lo,  sizeof(lo),  center > half ? center - half : 0);
-    fmt_mhz(mid, sizeof(mid), center);
-    fmt_mhz(hi,  sizeof(hi),  center + half);
-    const uint8_t a = LS_ATTR_DIM;
-    tui_put_str(sf, r, r.x, r.y, lo, a);
-    tui_put_str(sf, r, r.x + (r.w - (int)strlen(mid)) / 2, r.y, mid,
-                TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-    tui_put_str(sf, r, r.x + r.w - (int)strlen(hi), r.y, hi, a);
+    int left = r.x, right = r.x + r.w;
+    if (s_have_feed && span) {
+        char lo[16], hi[16];
+        fmt_mhz(lo, sizeof(lo), center > half ? center - half : 0);
+        fmt_mhz(hi, sizeof(hi), UINT32_MAX - center < half ? UINT32_MAX : center + half);
+        tui_put_str(sf, r, left, r.y, lo, LS_ATTR_DIM);
+        left += (int)strlen(lo) + 1;
+        right -= (int)strlen(hi);
+        tui_put_str(sf, r, right--, r.y, hi, LS_ATTR_DIM);
+    }
+    const uint32_t hz = header_dial(header);
+    if (!hz) return;
+    char freq[16];
+    const int digits = snprintf(freq, sizeof(freq), "%u.%06u", (unsigned)(hz / 1000000),
+                                (unsigned)(hz % 1000000));
+    if (right - left < digits) return;
+    const char *mode = header && header->mode ? header->mode : s_label;
+    int mode_w = (int)strlen(mode);
+    if (mode_w + 1 > right - left - digits) mode_w = 0;
+    const int text_w = digits + (mode_w ? mode_w + 1 : 0);
+    int meter_w = right - left - text_w - 1;
+    if (meter_w > 9) meter_w = 9;
+    const int width = text_w + (meter_w > 0 ? meter_w + 1 : 0);
+    const int x = left + (right - left - width) / 2;
+    tui_put_str(sf, r, x, r.y, freq, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    s_header_hz = hz;
+    if (mode_w)
+        tui_put_str(sf, r, x + digits + 1, r.y, mode, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    if (meter_w > 0) {
+        const bool measured = header && header->level_pct >= 0;
+        const int level = measured ? header->level_pct : peak_now() * 100 / 255;
+        const uint8_t hue = measured ? header->level_colour : TUI_GREEN;
+        const int bars = (level * meter_w + 50) / 100;
+        for (int i = 0; i < meter_w; i++)
+            tui_put_char(sf, r, x + text_w + 1 + i, r.y, i < bars ? '|' : '.',
+                         TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+    }
+    if (header && header->dial_hit) {
+        int ch;
+        ls_tui_geometry(NULL, NULL, NULL, &ch);
+        if (ch > 0) *header->dial_hit = tui_rect_make(x, r.y, digits, (44 + ch - 1) / ch);
+    }
 }
 
 /* The column a frequency falls in on the visible band: ls_wf_marker_hz's
@@ -844,6 +962,7 @@ static int col_for_hz(uint32_t hz, int w)
 
 uint32_t ls_wf_marker_hz(void)
 {
+    if (s_interactive) return s_scope.mark ? s_scope.mark : s_dial;
     if (s_marker < 0 || s_marker >= s_plot_rect.w || !s_have_feed || !s_feed.span_hz) return 0;
     /* Still on the channel mark: the channel itself, not its column's middle
        (a 576 kHz span is ~5 kHz a column). */
@@ -910,7 +1029,7 @@ static int draw_level_meter(tui_surface *sf, tui_rect r, int x)
     return (bar_x + 6) - x;
 }
 
-static void draw_readout(tui_surface *sf, tui_rect r)
+static void draw_readout(tui_surface *sf, tui_rect r, bool confirm)
 {
     char buf[96];
     const uint8_t dim = LS_ATTR_DIM;
@@ -920,7 +1039,17 @@ static void draw_readout(tui_surface *sf, tui_rect r)
         tui_put_str(sf,r,r.x,r.y,s_tune_note,hot);return;
     }
     int text_end = r.x;
-    if (s_marker >= 0) {
+    if (s_interactive && (s_scope.mark || s_shift || s_scope.offset)) {
+        const int extra = (s_nbins - (s_real_zoom ? s_nbins : s_nbins / s_zoom)) / 2;
+        const char *edge = abs(s_shift) > extra ? "  TUNE for more" : "";
+        const uint32_t at = s_scope.mark ? s_scope.mark : s_center;
+        if (!confirm || at != ls_wf_pending()) {
+            snprintf(buf, sizeof(buf), "%s %u.%06u MHz%s", s_scope.mark ? "MARK" : "VIEW",
+                     (unsigned)(at/1000000), (unsigned)(at%1000000), edge);
+            tui_put_str(sf, r, r.x, r.y, buf, hot);
+            text_end += (int)strlen(buf);
+        }
+    } else if (s_marker >= 0) {
         const uint32_t hz = ls_wf_marker_hz();
         const uint8_t raw = sample(0, s_marker, s_plot_rect.w);
         /* Report the level in the source's own dB when it told us what its
@@ -936,7 +1065,11 @@ static void draw_readout(tui_surface *sf, tui_rect r)
         }
         char mhz[16];
         fmt_mhz(mhz, sizeof(mhz), hz);
-        snprintf(buf, sizeof(buf), "MARK %s MHz  %s", mhz, lvl);
+        if (hz == s_header_hz)
+            snprintf(buf, sizeof(buf), "%s", lvl);
+        else if (s_interactive)
+            snprintf(buf,sizeof(buf),"ON %u.%06u MHz  %s",(unsigned)(hz/1000000),(unsigned)(hz%1000000),lvl);
+        else snprintf(buf, sizeof(buf), "MARK %s MHz  %s", mhz, lvl);
         tui_put_str(sf, r, r.x, r.y, buf, hot);
         text_end += (int)strlen(buf);
     } else if (s_have_feed && s_feed.note) {
@@ -1010,7 +1143,7 @@ static void contrast_step(void)
     s_cfg.range = next->range;
 }
 
-static void build_buttons(ls_btn_t *b, char v[LS_WF_BTNS][12])
+void ls_rf_buttons(ls_btn_t *b, char v[][12])
 {
     snprintf(v[0], 12, "%s", split_name());
     snprintf(v[1], 12, "%+d", s_cfg.ref);
@@ -1046,7 +1179,7 @@ static void build_buttons(ls_btn_t *b, char v[LS_WF_BTNS][12])
     b[9] = (ls_btn_t){ "CNTRST", v[9], 'c', false, false };
     uint32_t hz=ls_wf_marker_hz();
     if (hz) fmt_mhz(v[10],12,hz);
-    else snprintf(v[10],12,"tap mark");
+    else snprintf(v[10],12,"no mark");
     b[10]=(ls_btn_t){ls_tui_is_wide()?"TUNE":"TUNE MARK",v[10],'y',false,!hz||!s_tuner};
     snprintf(v[11], 12, "%ux", s_zoom);
     b[11] = (ls_btn_t){ "ZOOM", v[11], 'z', false, false };
@@ -1073,13 +1206,21 @@ LS_COLD static void act(int i)
     case 9: contrast_step(); break;
     case 10: {
         uint32_t hz=ls_wf_marker_hz();
+        if (s_interactive && !s_scope.mark && s_scope.offset) {
+            s_scope.offset=0;
+            break;
+        }
         if(!hz||!s_tuner)break;
         s_tune_reason = NULL;
         bool ok=s_tuner(s_owner,hz);
-        snprintf(s_tune_note,sizeof(s_tune_note),ok?"Tune requested: %.3f MHz":"Tune unavailable: %.3f MHz",hz/1e6);
+        snprintf(s_tune_note,sizeof(s_tune_note),ok?"Tune requested: %.6f MHz":"Tune unavailable: %.6f MHz",hz/1e6);
         if (!ok && s_tune_reason) snprintf(s_tune_note,sizeof(s_tune_note),"%s",s_tune_reason);
         s_tune_note_until=esp_timer_get_time()+2500000;
-        if(ok){s_cfg.paused=false;s_marker=s_plot_rect.w/2;}
+        if (ok) {
+            s_cfg.paused = false;
+            s_marker = s_plot_rect.w/2;
+            if (s_interactive) { s_scope.mark = 0; s_scope.offset = 0; }
+        }
         break;
     }
     case 11: zoom_step(); save = false; break;
@@ -1098,7 +1239,7 @@ static void o_wf_show(const ls_opt_t *o, char *out, size_t n)
     }
     ls_btn_t b[LS_WF_BTNS];
     char v[LS_WF_BTNS][12];
-    build_buttons(b, v);
+    ls_rf_buttons(b, v);
     snprintf(out, n, "%s", v[o->arg]);
 }
 static double o_num(const ls_opt_t *o)
@@ -1176,16 +1317,26 @@ const ls_opt_ctx_t *ls_wf_options(void) { cfg_load(); return &CTX_WF; }
 
 LS_COLD bool ls_wf_key(ls_tk_t key, char ch)
 {
+    if (s_interactive && (key == LS_TK_LEFT || key == LS_TK_RIGHT)) {
+        uint32_t at = s_scope.mark ? s_scope.mark : s_dial ? s_dial : s_center;
+        int64_t hz = (int64_t)at + (key == LS_TK_LEFT ? -1 : 1) * (int64_t)(s_step ? s_step : 1);
+        if (hz > 0 && hz <= UINT32_MAX) s_scope.mark = (uint32_t)hz;
+        return true;
+    }
     if (key == LS_TK_CHAR && ch == ' ') { act(10); return true; }
     ls_btn_t b[LS_WF_BTNS];
     char v[LS_WF_BTNS][12];
-    build_buttons(b, v);
+    ls_rf_buttons(b, v);
 
     if (key == LS_TK_CHAR) {
 
         const int i = ls_btn_key(ch, b, LS_WF_BTNS);
         if (i >= 0) { act(i); s_focus = i; return true; }
         if (ch == 'm' || ch == 'M') {
+            if (s_interactive) {
+                s_scope.mark = s_scope.mark ? 0 : scope_pick(s_center, s_width, 1, 0, s_dial, s_step);
+                return true;
+            }
             s_marker = (s_marker < 0) ? s_plot_rect.w / 2 : -1;
             return true;
         }
@@ -1226,36 +1377,114 @@ LS_COLD bool ls_wf_key(ls_tk_t key, char ch)
 #define THUMBS 5
 static const int8_t THUMB_ACT[THUMBS] = { 11, 7, 3, 10, -1 };   /* ZOOM HOLD COLOR TUNE DISPLAY */
 static tui_rect s_thumb[THUMBS];
-static void thumb_draw(tui_surface *sf, tui_rect k, const char *cap, uint8_t hue, bool on)
+static tui_rect s_setting[LS_WF_BTNS];
+static uint8_t s_overflow[LS_WF_BTNS];
+static bool s_falls_face, s_hit_plot;
+static int s_overflow_n;
+
+void ls_wf_clear_hits(void)
 {
-    ls_fill_dither(sf, k, on ? LS_DITHER_HEAVY : LS_DITHER_LIGHT, hue);
-    tui_hline(sf, k, k.x, k.y, k.w, '=', TUI_ATTR(hue, TUI_BLACK));
-    tui_hline(sf, k, k.x, k.y + k.h - 1, k.w, '=', TUI_ATTR(hue, TUI_BLACK));
-    char t[24];
-    snprintf(t, sizeof(t), " %s ", cap);
-    tui_put_str(sf, k, k.x + (k.w - (int)strlen(t)) / 2, k.y + k.h / 2, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    memset(s_setting,0,sizeof(s_setting));
+    memset(s_thumb,0,sizeof(s_thumb));
+    s_falls_face=s_hit_plot=false;
+    s_overflow_n=0;
+    s_bar_rect.h=0;
+    s_arrow.h=0;
+}
+/* Give the most-used controls the first row. On square glass BAND takes
+   COLOR's place in the app row, so fit COLOR beside the other settings. */
+static const uint8_t FALLS_ORDER[] = { 11, 7, 3, 8, 5, 10, 0, 9, 1, 2, 4, 6 };
+static const uint8_t FALLS_HUE[] = {
+    TUI_CYAN, TUI_YELLOW, TUI_YELLOW, TUI_MAGENTA, TUI_GREEN, TUI_GREEN,
+    TUI_RED, TUI_RED, TUI_MAGENTA, TUI_YELLOW, TUI_YELLOW, TUI_CYAN,
+};
+
+static void falls_keys(tui_surface *sf, tui_rect bar, ls_btn_t *b, const char *face_keys)
+{
+    ls_btn_t overflow[LS_WF_BTNS];
+    uint8_t shown[LS_WF_BTNS];
+    int n = 0, extra = 0;
+    b[10].label = "TUNE";
+    if (!face_keys && bar.w>=48 && bar.w<54) {
+        /* The reading above keeps full precision. Round the short
+           preview to fit a six-column portrait row. */
+        static char preview[12];
+        const uint32_t hz=ls_wf_marker_hz();
+        if (hz) snprintf(preview,sizeof(preview),"%.*f",hz>=1000000000 ? 1 : hz>=100000000 ? 2 : 3,hz/1e6);
+        else strcpy(preview,"mark");
+        b[10].value=preview;
+    }
+    b[1].key = 'u';  /* FALLS uses I for IDENTIFY. */
+    const bool band_on_face = face_keys && strchr(face_keys, 'n');
+    const int face_limit = bar.w < 40 ? 3 : (band_on_face ? 5 : 4);
+    for (int i = 0; i < LS_WF_BTNS; i++) {
+        const int a = FALLS_ORDER[i];
+        if (face_keys && strchr(face_keys, b[a].key)) continue;
+        if (face_keys && n == face_limit) {
+            s_overflow[extra] = a;
+            overflow[extra++] = b[a];
+        } else shown[n++] = a;
+    }
+    s_overflow_n=extra;
+    if (extra) {
+        ls_btn_bar_raised_slot(sf, tui_rect_make(bar.x, bar.y, bar.w, 0),
+                               overflow, extra, -1, LS_BTN_SLOT_WATERFALL);
+    }
+
+    const int per_row = face_keys ? n : LS_WF_BTNS / (bar.h / 4);
+    if (per_row == 4 && !face_keys) {
+        /* TUNE needs eight columns for GHz-range MHz readouts. */
+        const uint8_t contrast = shown[7];
+        shown[7] = shown[5];
+        shown[5] = contrast;
+    }
+    for (int i = 0; i < n; i++) {
+        const int a = shown[i], y = bar.y + (i / per_row) * 4, k = i % per_row;
+        const tui_rect box = ls_key_slot(tui_rect_make(bar.x,y,bar.w,4),per_row,k);
+        const uint8_t hue = b[a].dim ? TUI_BLUE : FALLS_HUE[a];
+        s_setting[a] = box;
+        ls_key_paint(sf,box,ls_tr(b[a].label),ls_tr(b[a].value),hue,b[a].on,"direct",ls_key_split(bar.w,per_row,k));
+    }
 }
 
 bool ls_wf_touch(int col, int row)
 {
+    if (s_hit_plot && s_interactive && scope_return(&s_scope,s_arrow,col,row)) return true;
+    if (s_falls_face) {
+        for (int i = 0; i < LS_WF_BTNS; i++) {
+            if (!tui_rect_contains(s_setting[i], col, row)) continue;
+            if (i != 10 || (s_tuner && ls_wf_marker_hz())) act(i);
+            return true;
+        }
+        if (s_overflow_n && row >= LS_DECK_ROW) {
+            const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL);
+            if (i < 0 || i >= s_overflow_n || !ls_btn_enabled(LS_BTN_SLOT_WATERFALL,i)) return false;
+            act(s_overflow[i]);
+            return true;
+        }
+    }
     for (int i = 0; i < THUMBS; i++)
         if (s_thumb[i].h > 0 && tui_rect_contains(s_thumb[i], col, row)) {
             if (THUMB_ACT[i] < 0) ls_opt_open(ls_wf_options());
             else if (THUMB_ACT[i] != 10 || (s_tuner && ls_wf_marker_hz())) act(THUMB_ACT[i]);
             return true;
         }
-    if (row >= LS_DECK_ROW || (s_bar_rect.h > 0 &&
-        row >= s_bar_rect.y && row < s_bar_rect.y + s_bar_rect.h)) {
+    if (tui_rect_contains(s_bar_rect,col,row)) {
         const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL);
-        if (i >= 0) { act(i); s_focus = i; return true; }
+        if (i >= 0 && i < LS_WF_BTNS && ls_btn_enabled(LS_BTN_SLOT_WATERFALL,i)) { act(i); s_focus = i; return true; }
         return true;
     }
 
-    if (row >= s_plot_rect.y && row < s_plot_rect.y + s_plot_rect.h &&
-        col >= s_plot_rect.x && col < s_plot_rect.x + s_plot_rect.w) {
+    if (s_hit_plot && tui_rect_contains(s_plot_rect,col,row)) {
         const int c = col - s_plot_rect.x;
+        if (s_interactive) {
+            if (s_width) s_scope.mark = scope_pick(s_center, s_width, s_plot_rect.w, c, s_dial, s_step);
+            s_bar_hidden = false;
+            s_tune_note_until = 0;
+            return true;
+        }
         s_marker = (s_marker == c) ? -1 : c;
-        if(s_marker>=0)s_bar_hidden=false;
+        if (s_marker >= 0 || s_falls_face) s_bar_hidden = false;
         return true;
     }
     return false;
@@ -1304,10 +1533,11 @@ static int pix_rows_base(void)
 {
     return s_have_feed && s_feed.period_ms >= 1000 ? 8 : s_st.row_ms && s_st.row_ms < 120 ? 2 : 4;
 }
+static int s_time_height;
 static int pix_rows_per_row(void)
 {
     const int k = pix_rows_base();
-    const int fill = (s_pix.h + LS_WF_ROWS_MAX - 1) / LS_WF_ROWS_MAX;
+    const int fill = (s_time_height + LS_WF_ROWS_MAX - 1) / LS_WF_ROWS_MAX;
     return k > fill ? k : fill;
 }
 
@@ -1400,12 +1630,15 @@ static void pix_sync(bool fresh)
         int lo = s_row_lo[idx], hi = s_row_hi[idx];
         if (hi - lo < 8) hi = lo + 8;
         const uint8_t *row = s_hist[idx];
+        int delta = row_delta(idx);
         uint8_t *first = ls_pwf_push(&s_pix);
         if (!first) break;
         for (int i = 0; i < s_nbins && i < LS_WF_BINS_MAX; i++) {
-            int c = ((int)row[i] - lo) * 255 / (hi - lo);
+            int b=i+delta;
+            if (b<0 || b>=s_nbins) { first[i]=0; continue; }
+            int c = ((int)row[b] - lo) * 255 / (hi - lo);
             first[i] = s_row_gap[idx] && i < 8 ? ((i & 1) ? 0 : 255) :
-                       (uint8_t)(c < 0 ? 0 : c > 255 ? 255 : c);
+                       (uint8_t)(c < 1 ? 1 : c > 255 ? 255 : c);
         }
         for (int r = 1; r < k; r++) {
             uint8_t *line = ls_pwf_push(&s_pix);
@@ -1444,9 +1677,12 @@ static bool sm_codes(uint32_t push, uint8_t *out, bool *gap)
     int lo = s_row_lo[idx], hi = s_row_hi[idx];
     if (hi - lo < 8) hi = lo + 8;
     const uint8_t *row = s_hist[idx];
+    int delta = row_delta(idx);
     for (int i = 0; i < s_nbins && i < LS_WF_BINS_MAX; i++) {
-        const int c = ((int)row[i] - lo) * 255 / (hi - lo);
-        out[i] = (uint8_t)(c < 0 ? 0 : c > 255 ? 255 : c);
+        int b=i+delta;
+        if (b<0 || b>=s_nbins) { out[i]=0; continue; }
+        const int c = ((int)row[b] - lo) * 255 / (hi - lo);
+        out[i] = (uint8_t)(c < 1 ? 1 : c > 255 ? 255 : c);
     }
     *gap = s_row_gap[idx];
     return true;
@@ -1559,14 +1795,58 @@ static bool draw_pixels(tui_surface *sf, tui_rect r)
     if (s_pix.pixel_capacity < (size_t)r.w * cw * r.h * ch ||
         s_pix.hist_capacity < (size_t)r.h * ch * LS_WF_BINS_MAX ||
         s_pix.axis_capacity < (size_t)r.w * cw) return false;
-    const bool same = s_pix.img && s_pix.w == r.w * cw && s_pix.h == r.h * ch;
-    if (!ls_pwf_size(&s_pix, LS_PWF_DOWN, r.w * cw, r.h * ch, LS_WF_BINS_MAX)) return false;
+    static uint32_t axis, span;
+    const bool same = (!s_feed.live || (axis == s_feed.center_hz && span == s_feed.span_hz)) &&
+                      s_pix.img && s_pix.w == r.w * cw;
+    /* Resize only the RGB window. Keep time, blend phase and the codes
+       behind the tray in the history allocation made at boot. */
+    int height=r.h*ch;
+    if (same && s_pix.h!=height) {
+        s_pix.h=height;
+        s_pix.pos=0;
+        s_pix.redraw=true;
+    } else if (!ls_pwf_size(&s_pix,LS_PWF_DOWN,r.w*cw,height,LS_WF_BINS_MAX)) return false;
+    s_pix.lines=(int)(s_pix.hist_capacity/LS_WF_BINS_MAX);
+    if (!same || height>s_time_height) s_time_height=height;
+    axis = s_feed.center_hz;
+    span = s_feed.span_hz;
     pix_colours();
+    /* Reserve code zero for an uncovered bin. A measured bin below
+       the colour scale still has a visible floor on a dark display. */
+    if (s_feed.live && !s_light) {
+        s_pix.lut[0]=0;
+        for (int i=1;i<256;i++) if (!s_pix.lut[i]) s_pix.lut[i]=0x0023;
+    }
     const int64_t now = esp_timer_get_time();
     if (smooth_on()) pix_sync_smooth(!same, now);
     else             pix_sync(!same);
     const uint16_t white = ls_tui_active_theme()->palette[TUI_WHITE | TUI_BRIGHT];
-    ls_pwf_mark(&s_pix, s_marker >= 0 && s_marker < r.w ? s_marker * cw + cw / 2 - 1 : -1, white);
+    /* Only remap the axis on a drag. The ring and its time base stay intact. */
+    static int last_shift;
+    if (last_shift != s_shift || s_pix.redraw) {
+        int first, count;
+        visible_bins(&first, &count);
+        if (smooth_on()) ls_pwf_axis_lerp(&s_pix, first, first + count - 1);
+        else ls_pwf_axis_even(&s_pix, first, first + count - 1);
+        if (s_shift) {
+            for (int i = 0; i < s_pix.freq_px; i++) {
+                if (first + i * count / s_pix.freq_px >= s_nbins || s_pix.first[i] < 0 || s_pix.first[i] >= s_nbins)
+                    s_pix.first[i] = -1;
+                else if (s_pix.lerp && s_pix.first[i] == s_nbins - 1)
+                    s_pix.last[i] = -s_nbins;
+                else if (!s_pix.lerp && s_pix.last[i] >= s_nbins)
+                    s_pix.last[i] = s_nbins - 1;
+            }
+        }
+        last_shift = s_shift;
+    }
+    if (s_interactive) {
+        scope_pixels(&s_pix, scope_col(s_dial, s_center, s_width, s_pix.w),
+                     scope_col(s_scope.mark, s_center, s_width, s_pix.w));
+    } else {
+        if (s_pix.dial1) { s_pix.dial1 = 0; s_pix.redraw = true; }
+        ls_pwf_mark(&s_pix, s_marker >= 0 && s_marker < r.w ? s_marker * cw + cw / 2 - 1 : -1, white);
+    }
     /* SMOOTH moves every frame by what is due; PIXEL coalesces. */
     ls_pwf_compose(&s_pix, now, smooth_on() ? 0 : s_have_feed && s_feed.iq ? 100000 : 33000);
     if (s_pix.serial != s_pix_seen) {
@@ -1595,13 +1875,45 @@ static int pix_rows_ready(int room)
     return have >= room ? room : have < 8 ? (room < 4 ? room : 4) : have / 4 * 4;
 }
 
-static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
+static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome,
+                            bool falls_face, const char *face_keys, const ls_wf_header_t *header)
 {
     const int64_t t0 = esp_timer_get_time();
     /* Once per draw; every level below is coloured against it. */
     s_light = ls_tui_daylight();
+    s_interactive = s_requested;
+    s_requested = false;
+    s_shift = 0;
+    if (s_interactive && s_have_feed && s_feed.span_hz && s_nbins) {
+        visible_band(&s_center, &s_width);
+        if (!s_dial && s_feed.mark_hz) s_dial = s_feed.mark_hz;
+        else if (!s_dial && s_feed.iq)
+            s_dial = s_scope.ready && s_scope.offset ? s_scope.dial : s_feed.center_hz;
+        tui_rect hit = s_plot_rect;
+        if (hit.y + hit.h > s_bottom) hit.h = s_bottom - hit.y;
+        const bool live=s_feed.live && ls_wf_source_pan && s_dial;
+        int zoom = scope_follow(&s_scope,hit,s_dial,s_width, live ? 1766000000 :
+                     (int)(s_feed.span_hz-s_width)/2);
+        if (zoom > 0 && s_zoom < (s_real_zoom || (s_zoom == 1 && s_zoomer) ? 32 : 4))
+            zoom_to(s_zoom * 2);
+        if (zoom < 0 && s_zoom > 1) zoom_to(s_zoom / 2);
+        s_native_span = s_feed.span_hz * (s_real_zoom ? s_zoom : 1);
+        static bool tracking;
+        if (live && s_real_zoom && s_scope.offset && s_zoomer) {
+            if (!tracking) tracking=s_zoomer(s_owner,s_zoom,0);
+        } else tracking=false;
+        if (!live || !ls_wf_source_pan(s_owner,s_dial,s_scope.offset,s_scope.dragging)) {
+            int limit=(s_nbins-s_nbins/(s_real_zoom ? 1 : s_zoom))/2;
+            s_shift = (int)ls_wf_steps((int64_t)s_scope.offset*s_nbins,s_feed.span_hz);
+            if (s_shift>limit) s_shift=limit;
+            if (s_shift< -limit) s_shift= -limit;
+        }
+        visible_band(&s_center, &s_width);
+    } else if (s_interactive) s_width = 0;
 
-    if (!s_hist || (s_filled == 0 && !s_have_preview)) {
+    ls_wf_clear_hits();
+    s_header_hz = 0;
+    if (!falls_face && (!s_hist || (s_filled == 0 && !s_have_preview))) {
         const uint8_t dim = LS_ATTR_DIM;
         tui_put_str(sf, area, area.x + 2, area.y + 1,
                     s_cfg.paused ? "HELD" :
@@ -1611,22 +1923,26 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
     }
 
     tui_rect body = area;
+    tui_rect readout = {0};
+    const bool heading = chrome && header_dial(header) && area.h >= 3;
+    s_falls_face = falls_face;
     /* Landscape can put the buttons away. */
 
     const bool square = chrome && ls_tui_is_square() && area.h >= 12;
-    memset(s_thumb, 0, sizeof(s_thumb));
-    if (chrome && !square && ls_tui_is_wide() && s_bar_hidden && !s_cfg.paused && !keys_fitted()) {
+    if (chrome && !square && ls_tui_is_wide() && s_bar_hidden && !s_cfg.paused &&
+        (falls_face || !keys_fitted())) {
         chrome = false;
         s_bar_rect = tui_rect_make(0, -1, 0, 0);
-        tui_put_str(sf, area, area.x + 2, area.y + area.h - 1,
-                    ls_tr("Tap the picture for its controls"),
-                    LS_ATTR_DIM);
-        body = tui_rect_make(area.x, area.y, area.w, area.h - 1);
+        if (!falls_face) {
+            tui_put_str(sf, area, area.x + 2, area.y + area.h - 1,
+                        ls_tr("Tap the picture for its controls"), LS_ATTR_DIM);
+            body.h--;
+        }
     }
     if (chrome) {
         const bool wide = ls_tui_is_wide();
         /* Three portrait rows keep the marker control touchable. */
-        int bar_h = wide ? 3 : 4;
+        int bar_h = wide && ls_tui_keyboard_mode() ? 3 : 4;
         /* A desk window: the keys are a group of controls under the scope,
            in an etched box, not a second toolbar. */
         const bool group = ls_tui_compact() && ls_dui_desk() && area.h >= 14;
@@ -1635,14 +1951,16 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
         if (bar_h < 1) bar_h = 1;
         const bool tall = !square && !group && !ls_tui_compact();
         if (square || (tall && bar_h < 3)) bar_h = 3;
-        const bool fitted = keys_fitted();              /* the picture has the rows */
+        if (tall && !ls_tui_keyboard_mode() && area.h>=10) bar_h=4;
+        const bool fitted = keys_fitted() && !ls_wf_pending();              /* the picture has the rows */
         if (fitted) bar_h = 0;
+        if (falls_face) bar_h = face_keys || area.w >= 108 ? 4 : area.w >= 48 ? 8 : 12;
 
         s_bar_rect = tui_rect_make(area.x, area.y + area.h - bar_h,
                                    area.w, bar_h);
         const int chrome_y = s_bar_rect.y;
         if (group) s_bar_rect = ls_dui_group(sf, s_bar_rect, "Waterfall");
-        body = tui_rect_make(area.x, area.y, area.w, area.h - bar_h - 2);
+        body = tui_rect_make(area.x, area.y, area.w, area.h - bar_h - 1);
         if (group && body.h >= 6) {
             /* A desk window: the picture in a sunken frame (its plot already
                keeps the side columns free); a row over it for the top line. */
@@ -1652,8 +1970,10 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
 
         ls_btn_t b[LS_WF_BTNS];
         char v[LS_WF_BTNS][12];
-        build_buttons(b, v);
-        if (fitted) s_bar_rect = tui_rect_make(0, -1, 0, 0);
+        ls_rf_buttons(b, v);
+        if (heading && ls_wf_marker_hz() == header_dial(header)) v[10][0] = '\0';
+        if (falls_face) falls_keys(sf, s_bar_rect, b, face_keys);
+        else if (fitted) s_bar_rect = tui_rect_make(0, -1, 0, 0);
         else if (square || tall) {
             static const uint8_t hue[THUMBS] = { TUI_CYAN, TUI_RED, TUI_MAGENTA, TUI_YELLOW, TUI_GREEN };
             const ls_btn_t display = { "DISPLAY", "", 0, false, false };
@@ -1665,8 +1985,8 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
                 char cap[24];
                 snprintf(cap, sizeof(cap), "%s %s", a == 10 ? "TUNE" : k->label, a < 0 ? "" : v[a]);
                 if (a < 0 || (i && (square || (int)strlen(cap) + 3 > x1 - x0 || k->dim))) snprintf(cap, sizeof(cap), "%s", a == 10 && !square ? "TUNE" : k->label);
-                s_thumb[i] = tui_rect_make(x0, s_bar_rect.y, x1 - x0 - (i < n - 1), s_bar_rect.h);
-                thumb_draw(sf, s_thumb[i], cap, k->dim ? TUI_BLUE : hue[i], k->on);
+                s_thumb[i] = ls_key_slot(s_bar_rect,n,i);
+                ls_key_paint(sf,s_thumb[i],cap,NULL,k->dim ? TUI_BLUE : hue[i],k->on,"direct",ls_key_split(s_bar_rect.w,n,i));
             }
             s_bar_rect.h = 0;
             if (square) ls_btn_bar_raised_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
@@ -1674,15 +1994,30 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
         else if(wide) ls_btn_bar_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
         else ls_btn_bar_raised_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
 
-        draw_scale(sf, tui_rect_make(area.x + 1, chrome_y - 2,
-                                     area.w - 2, 1));
-        draw_readout(sf, tui_rect_make(area.x + 1, chrome_y - 1,
-                                       area.w - 2, 1));
+        if (!falls_face || s_have_feed) {
+            /* The tray may cover the controls. Keep the axis with the
+               last visible history row, using the same frequency span. */
+            int line=chrome_y;
+            if (s_interactive && line>s_bottom && s_bottom>=body.y+4) {
+                line=s_bottom;
+                body.h=line-body.y-1;
+            }
+            readout = tui_rect_make(area.x+1,line-1,area.w-2,1);
+        }
     } else {
         s_bar_rect = tui_rect_make(0, -1, 0, 0);
     }
 
-    if (body.h < 2 || body.w < 6) { s_st.draw_us = 0; return; }
+    if (heading) {
+        body.y++;
+        body.h--;
+    }
+
+    if (body.h < 2 || body.w < 6) {
+        s_plot_rect = tui_rect_make(0, 0, 0, 0);
+        s_st.draw_us = 0;
+        return;
+    }
 
     int spec_h = body.h * s_cfg.split_pct / 100;
     if (s_cfg.split_pct > 0 && spec_h < 2) spec_h = 2;
@@ -1690,18 +2025,42 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
     /* Until the history reaches the frequency line the trace has some of the
        rest, half its own height at most: it is drawn in cells, and a slow feed
        fills for over a minute. */
-    if (spec_h > 0 && s_hist && s_filled > 0 && (s_cfg.grain == LS_WF_GRAIN_PIXEL || smooth_on()) && ls_tui_has_images()) {
+    if (!s_interactive && spec_h > 0 && s_hist && s_filled > 0 && (s_cfg.grain == LS_WF_GRAIN_PIXEL || smooth_on()) && ls_tui_has_images()) {
         const int most = spec_h * 3 / 2, rest = body.h - pix_rows_ready(body.h - spec_h);
         spec_h = rest > most ? most : rest;
-    } else if (spec_h > 0 && s_have_feed && s_feed.period_ms >= 1000) {
+    } else if (!s_interactive && spec_h > 0 && s_have_feed && s_feed.period_ms >= 1000) {
         int history_rows = s_filled;
         if (s_cfg.grain == LS_WF_GRAIN_DENSE) history_rows = (history_rows + 1) / 2;
         if (history_rows < body.h - spec_h) spec_h = body.h - history_rows;
     }
-    const int fall_h = body.h - spec_h;
+    /* The M5 tray leaves thirteen rows below the signal card. Keep
+       four for the spectrum and nine for history, even during warmup. */
+    const bool glass=ls_tui_is_square() && s_cfg.split_pct && s_cfg.split_pct<100;
+    if (glass && body.h>=13 && spec_h<4) spec_h=4;
+    int fall_h = body.h - spec_h;
+    if (s_interactive && s_bottom < body.y + body.h) {
+        /* Crop the oldest rows. A large spectrum split gives up trace
+           rows first so even a short history stays visible. */
+        const int room = s_bottom - body.y;
+        const int keep = glass && room>=13 ? 9 : fall_h >= 8 ? (fall_h + 1) / 2 : 4;
+        if (spec_h > room - keep) spec_h = room > keep ? room - keep : 0;
+        fall_h = room > spec_h ? room - spec_h : 0;
+    }
+#ifndef ESP_PLATFORM
+    if (s_interactive && getenv("LSSIM_RECEIVER"))
+        printf("Waterfall y=%d free=%d limit=%d\n", body.y + spec_h, fall_h, s_bottom);
+#endif
 
-    s_plot_rect = tui_rect_make(body.x + 1, body.y, body.w - 2, body.h);
-    if (s_marker_initial) {
+    /* An SDK mini view sits directly below the app's own frequency axis.
+       Its caller has already reserved the margins and the left rule. */
+    s_plot_rect = !chrome && !falls_face && s_owner == LS_WF_OWNER_USER
+                ? body : tui_rect_make(body.x + 1, body.y, body.w - 2, spec_h+fall_h);
+    s_hit_plot=true;
+    if (s_interactive) {
+        s_marker = scope_col(ls_wf_marker_hz(), s_center, s_width, s_plot_rect.w);
+        s_marker_initial = false;
+    }
+    if (s_marker_initial && (!falls_face || s_have_feed)) {
         s_marker = s_have_feed && s_feed.mark_hz ? col_for_hz(s_feed.mark_hz, s_plot_rect.w)
                                                  : s_plot_rect.w/2;
         s_marker_initial=false;
@@ -1717,9 +2076,20 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
         const tui_rect fr = tui_rect_make(s_plot_rect.x, body.y + spec_h,
                                           s_plot_rect.w, fall_h);
         if (!draw_pixels(sf, fr)) draw_falls(sf, fr);
+#ifdef LSSIM_AIR
+        if (s_interactive && getenv("LSSIM_LAYOUT")) {
+            int cw,ch,ox,oy;
+            ls_tui_geometry(NULL,NULL,&cw,&ch);
+            ls_tui_inset(&ox,&oy);
+            printf("layout-live %d,%d,%d,%d %u %u %u\n",ox+fr.x*cw,oy+fr.y*ch,
+                   fr.w*cw,fr.h*ch,s_dial,s_center,s_width);
+        }
+#endif
         draw_stall(sf, fr);
     }
 
+    s_arrow = s_interactive ? scope_arrow(sf,s_plot_rect,s_dial,s_center,s_width,
+             scope_col(s_dial,s_feed.center_hz,s_native_span,2)<0) : tui_rect_make(0,-1,0,0);
     s_st.scale_lo  = (uint8_t)s_auto_lo;
     s_st.scale_hi  = (uint8_t)s_auto_hi;
     s_st.scale_top = (uint8_t)s_auto_top;
@@ -1732,9 +2102,12 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
     s_st.draw_us = (uint32_t)(esp_timer_get_time() - t0);
     if (s_st.draw_us > s_st.worst_us) s_st.worst_us = s_st.draw_us;
 
+    if (heading) draw_header(sf, tui_rect_make(body.x+1,body.y-1,body.w-2,1), header);
+    if (readout.h) draw_readout(sf, readout, falls_face && header && s_plot_rect.h >= 4);
+
     /* Embedded panes have no controls or frequency scale of their own, so
        keep the active display crop legible without changing their layout. */
-    if (!chrome && s_zoom > 1) {
+    if (!chrome && !heading && s_zoom > 1) {
         char zoom[8];
         snprintf(zoom, sizeof(zoom), "%ux", s_zoom);
         const int x = area.x + area.w - (int)strlen(zoom) - 1;
@@ -1745,8 +2118,44 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
 static uint32_t s_full_draw_sequence;
 uint32_t ls_wf_full_draw_sequence(void) { return s_full_draw_sequence; }
 void ls_wf_note_full_view(void) { s_full_draw_sequence++; }
-void ls_wf_draw(tui_surface *sf, tui_rect area)      { ls_wf_note_full_view(); layout_and_draw(sf, area, true); }
-void ls_wf_draw_mini(tui_surface *sf, tui_rect area) { layout_and_draw(sf, area, false); }
+void ls_wf_draw(tui_surface *sf, tui_rect area) { ls_wf_draw_header(sf, area, NULL); }
+
+void ls_wf_draw_header(tui_surface *sf, tui_rect area, const ls_wf_header_t *header)
+{
+    ls_wf_note_full_view();
+    layout_and_draw(sf, area, true, false, NULL, header);
+}
+
+tui_rect ls_wf_draw_live(tui_surface *sf, tui_rect area, const ls_wf_header_t *header, bool footer)
+{
+    ls_wf_note_full_view();
+    tui_rect line = tui_rect_make(area.x+1,area.y,area.w-2,1);
+    if (footer) area.h--;
+    area.y++;
+    area.h--;
+    layout_and_draw(sf, area, false, false, NULL, header);
+    draw_header(sf, line, header);
+    if (footer) {
+        line.y = area.y + area.h;
+        draw_readout(sf, line, s_plot_rect.h >= 4);
+    }
+    return s_plot_rect;
+}
+void ls_wf_draw_mini(tui_surface *sf, tui_rect area) { layout_and_draw(sf, area, false, false, NULL, NULL); }
+
+tui_rect ls_wf_draw_falls(tui_surface *sf, tui_rect area, const char *face_keys)
+{
+    ls_wf_note_full_view();
+    layout_and_draw(sf, area, true, true, face_keys, NULL);
+    return s_plot_rect;
+}
+
+tui_rect ls_wf_draw_falls_header(tui_surface *sf, tui_rect area, const ls_wf_header_t *header)
+{
+    ls_wf_note_full_view();
+    layout_and_draw(sf, area, true, true, NULL, header);
+    return s_plot_rect;
+}
 
 void ls_wf_stats(ls_wf_stats_t *out)
 {
@@ -1754,6 +2163,7 @@ void ls_wf_stats(ls_wf_stats_t *out)
     *out = s_st;
     out->pix_updates = s_pix_updates;
     out->pix_lines = s_pix_lines;
+    out->last_push_ms = (uint32_t)(s_last_push_us / 1000);
 }
 
 uint32_t ls_wf_seq(void) { return s_seq; }

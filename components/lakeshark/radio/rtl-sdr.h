@@ -84,6 +84,8 @@ extern "C"
     RTLSDR_API uint32_t rtlsdr_get_tuner_bandwidth(rtlsdr_dev_t *dev);
 
     RTLSDR_API int rtlsdr_get_tuner_gain(rtlsdr_dev_t *dev);
+/* R82xx manual LNA and mixer status, negative if unavailable. */
+int rtlsdr_manual_gain_status(rtlsdr_dev_t *dev);
 
     RTLSDR_API int rtlsdr_set_tuner_if_gain(rtlsdr_dev_t *dev, int stage, int gain);
 

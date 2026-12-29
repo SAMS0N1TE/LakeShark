@@ -24,6 +24,7 @@
 #include "ls_hub.h"
 #include "ls_time.h"
 #include "ls_task_reap.h"
+#include "ls_static_task.h"
 #include "ls_board.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -35,6 +36,7 @@
 #include "sdkconfig.h"
 #include <errno.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -330,12 +332,32 @@ int wd_feed_poll(wd_obs_t *out, int cap, uint32_t now, unsigned *scans)
 
 static void lora_service(void);
 static bool lora_idle(void);
+static atomic_bool s_store_live;
+
+static void store_worker(void)
+{
+    do {
+        const int64_t start = esp_timer_get_time();
+        wd_store((uint32_t)(start / 1000));
+        const int64_t elapsed = esp_timer_get_time() - start;
+        if (elapsed >= 100000) ESP_LOGW("wdperf", "card pass took %u ms", (unsigned)(elapsed / 1000));
+        vTaskDelay(pdMS_TO_TICKS(250));
+    } while (wd_busy());
+    atomic_store(&s_store_live, false);
+}
 
 static void worker(void *arg)
 {
     (void)arg;
+    int64_t previous = 0;
     do {
-        wd_step((uint32_t)(esp_timer_get_time() / 1000));
+        const int64_t start = esp_timer_get_time();
+        if (previous && start - previous >= 400000)
+            ESP_LOGW("wdperf", "sampling gap %u ms", (unsigned)((start - previous) / 1000));
+        previous = start;
+        wd_sample((uint32_t)(start / 1000));
+        if (wd_busy() && !atomic_exchange(&s_store_live, true) && !wd_feed_run(store_worker))
+            atomic_store(&s_store_live, false);
         /* The LoRa chip's session is read ten times between passes: its
            part holds one frame, and a tyre sensor's burst is short. The
            lease is this task's, so it is let go here too. */
@@ -343,7 +365,7 @@ static void worker(void *arg)
             lora_service();
             vTaskDelay(pdMS_TO_TICKS(25));
         }
-    } while (wd_busy() || !lora_idle());
+    } while (wd_busy() || atomic_load(&s_store_live) || !lora_idle());
     s_task = NULL;
 #if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
     ls_task_retire_self();      /* no helper task in internal RAM (ls_task_reap.h) */
@@ -367,7 +389,7 @@ bool wd_feed_spawn(void)
     return s_task != NULL;
 }
 
-bool wd_feed_worker_alive(void) { return s_task != NULL; }
+bool wd_feed_worker_alive(void) { return s_task != NULL || atomic_load(&s_store_live); }
 
 static void run_task(void *arg)
 {
@@ -391,6 +413,37 @@ bool wd_feed_run(void (*job)(void))
     const BaseType_t ok = xTaskCreate(run_task, "wd_job", 6144, (void *)job, 2, NULL);
 #endif
     return ok == pdPASS;
+}
+
+static TaskHandle_t s_replay_task;
+
+static void replay_task(void *arg)
+{
+    ((void (*)(void))arg)();
+    for (;;) vTaskSuspend(NULL);
+}
+
+bool wd_feed_replay_busy(void)
+{
+#if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    if (!s_replay_task) return false;
+    if (eTaskGetState(s_replay_task) != eSuspended) return true;
+    vTaskDeleteWithCaps(s_replay_task);
+    s_replay_task = NULL;
+    return false;
+#else
+    return !ls_static_task_reap(&s_replay_task, 0);
+#endif
+}
+
+bool wd_feed_replay_start(void (*job)(void))
+{
+#if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    return xTaskCreateWithCaps(replay_task, "wd_replay", 6144, (void *)job, 2, &s_replay_task,
+                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
+#else
+    return xTaskCreate(replay_task, "wd_replay", 6144, (void *)job, 2, &s_replay_task) == pdPASS;
+#endif
 }
 
 /* Who holds wd_lock and since when, for the wdperf log only (read without the
@@ -1251,7 +1304,7 @@ int wd_rport_passive(wd_obs_t *out, int cap, uint32_t now)
     s_passive_ms = now;
     /* aircraft, whoever runs ADS-B */
     const adsb_source_t src = adsb_active_source();
-    if (src != ADSB_SRC_NONE) {
+    if (src != ADSB_SRC_NONE && !adsb_state_replay()) {
         const int radio = src == ADSB_SRC_LORA || src == ADSB_SRC_DUAL || src == ADSB_SRC_LRDUAL ? WD_RADIO_LORA : WD_RADIO_SDR;
         for (int i = 0; i < ADSB_MAX_TRACKED && n < cap; i++) {
             const adsb_aircraft_t *a = adsb_state_get(i);

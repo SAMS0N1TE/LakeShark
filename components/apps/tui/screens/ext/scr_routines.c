@@ -1554,6 +1554,7 @@ static void new_done(int i)
 static void new_menu(void)
 {
     ls_picker_open("NEW RULE", new_done);
+    ls_picker_options(0, true);
     ls_picker_add("An empty one", "");
     for (int i = 0; i < rt_examples_count; i++) ls_picker_add(rt_examples[i].what, "");
 }
@@ -1657,10 +1658,9 @@ static bool back(void)
     if (U.page == P_LINE) { go(P_RULE); return true; }
     if (U.page == P_HIST || U.page == P_DRY) { go(U.back); return true; }
     if (U.page == P_RULE && U.err.msg[0]) {
-        ls_picker_open("THIS RULE IS NOT WHOLE", leave_done);
-        ls_picker_note(U.err.msg);
-        ls_picker_add("Go on with it", "");
-        ls_picker_add("Leave, forget the changes", "");
+        ls_picker_open("DISCARD UNFINISHED EDITS?", leave_done);
+        ls_picker_add("Keep editing", "");
+        ls_picker_add("Discard edits", "");
         return true;
     }
     go(P_LIST);

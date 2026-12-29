@@ -30,7 +30,7 @@
 #define WIDE_SLOT_PAIRS  (WIDE_SLOT_BYTES / 2)
 #define WIDE_CHUNK_PAIRS 256u
 /* lr_ddc_out_max(512 pairs at 576k) is 113; leave room. */
-#define WIDE_OUT_PAIRS   160u
+#define WIDE_OUT_PAIRS   260u  /* also holds a 250k block after /2 */
 /* Two check batches behind still counts as keeping up (narrow allows one block). */
 #define WIDE_SPARE_SLOTS 8u
 #define WIDE_RATE_HZ     576000u
@@ -67,7 +67,7 @@ typedef struct {
     void *ctx;
     atomic_uint lost_pairs, gaps;
     /* This run's route, fixed while its capture task lives. */
-    bool run_wide, run_chip, chip_plus;
+    bool run_wide, run_chip, chip_plus, broadcast;
     /* Chip wide: the radio decimates (lr20xx_chip_ddc_live) and the capture
        task only widens its int8 pairs into the narrow queue's IQ16 blocks. */
     uint8_t chip_stage[1024];
@@ -265,6 +265,7 @@ static void confirm(session_t *s, bool *confirmed)
 /* The setting differs from what this run streams. */
 static bool switch_wanted(const session_t *s)
 {
+    if (s->broadcast) return false;
     const bool chip = chip_usable() && chip_lo(s->hz, NULL), on = wide_want() || chip;
     if (on != s->run_wide || chip != s->run_chip) return true;
     return on && !s->run_chip && atomic_load(&wide_offset) != s->run_offset;
@@ -288,7 +289,7 @@ static bool IRAM_ATTR collect_wide(void *arg, const uint8_t *data, size_t bytes,
     if (atomic_load(&s->capture_stop)) return false;
     const unsigned w = atomic_load_explicit(&q->write_index, memory_order_relaxed);
     const unsigned r = atomic_load_explicit(&q->read_index, memory_order_acquire);
-    if (rate == WIDE_RATE_HZ && format == LR20XX_IQ8 && bytes && bytes <= WIDE_SLOT_BYTES &&
+    if (rate == (s->broadcast ? 250000u : WIDE_RATE_HZ) && format == LR20XX_IQ8 && bytes && bytes <= WIDE_SLOT_BYTES &&
         !(bytes % 2) && w - r < WIDE_SLOTS) {
         const unsigned slot = w & (WIDE_SLOTS - 1);
         q->meta[slot].first_pair = first; q->meta[slot].bytes = bytes;
@@ -432,6 +433,9 @@ static int pump_wide(session_t *s, bool *confirmed)
         if (!*confirmed) confirm(s, confirmed);
         const bool spare = w - r <= WIDE_SPARE_SLOTS;
         const size_t pairs = q->meta[slot].bytes / 2;
+        /* WFM needs the whole passband. Keep the observer, capture and
+           waterfall contracts at 125k IQ16, including during a search. */
+        if (s->broadcast) s->consume(s->ctx, q->data[slot], pairs * 2, spare);
         const uint32_t c0 = WF_CYCLES();
         wide_dsp_t *dsp = s->dsp;
         lr20xx_iq_expand8(q->data[slot], dsp->in, pairs);
@@ -441,7 +445,7 @@ static int pump_wide(session_t *s, bool *confirmed)
         const uint32_t c2 = WF_CYCLES();
         /* WIDE SPAN view: the whole route, before the down-converter. One
            atomic load when nobody watches; a window every 25 ms when one does. */
-        lr_span_feed(dsp->in, pairs, s->iq.frequency_hz, s->hz, WIDE_RATE_HZ,
+        lr_span_feed(dsp->in, pairs, s->iq.frequency_hz, s->hz, s->broadcast ? 250000u : WIDE_RATE_HZ,
                      (uint32_t)(esp_timer_get_time() / 1000), spare);
         expand_cycles += c1 - c0; ddc_cycles += c2 - c1;
         if (dsp->ddc.dropped != dropped) atomic_fetch_add(&st.ddc_dropped, dsp->ddc.dropped - dropped);
@@ -450,7 +454,7 @@ static int pump_wide(session_t *s, bool *confirmed)
         for (size_t off = 0; off < n; off += WIDE_CHUNK_PAIRS) {
             const size_t k = n - off < WIDE_CHUNK_PAIRS ? n - off : WIDE_CHUNK_PAIRS;
             const uint8_t *d = (const uint8_t *)(dsp->out + 2 * off);
-            if (s->consume) s->consume(s->ctx, d, k * 4, spare);
+            if (!s->broadcast && s->consume) s->consume(s->ctx, d, k * 4, spare);
             tap_block(d, k * 4, s->hz);
             tap_out(s->hz, d, k * 4);
             lr_spec_feed(d, k * 4, out_first, 1, (uint32_t)(esp_timer_get_time() / 1000), spare);
@@ -474,8 +478,8 @@ static int pump_wide(session_t *s, bool *confirmed)
    the channel and points the down-converter back at it. */
 static esp_err_t prepare_run(session_t *s)
 {
-    s->run_offset = atomic_load(&wide_offset);
-    s->run_chip = chip_usable();
+    s->run_offset = s->broadcast ? 0 : atomic_load(&wide_offset);
+    s->run_chip = !s->broadcast && chip_usable();
     if (s->run_chip) {
         /* The LO a quarter rate below the channel, or above it where below is
            out of the radio's range (the chip then mixes the other way). Same
@@ -489,7 +493,7 @@ static esp_err_t prepare_run(session_t *s)
         }
         s->run_chip = false;
     }
-    s->run_wide = wide_want();
+    s->run_wide = s->broadcast || wide_want();
     if (!s->run_wide) return ESP_OK;
     const uint32_t lo = s->hz - (uint32_t)s->run_offset;
     if (!ls_lora_packet_rx_hz_ok(ls_lora_caps(), lo)) return ESP_ERR_INVALID_ARG;
@@ -507,13 +511,13 @@ static esp_err_t prepare_run(session_t *s)
     if (s->ddc_ready && s->dsp->ddc.offset_hz == s->run_offset) lr_ddc_reset(&s->dsp->ddc);
     else {
         s->ddc_ready = false;
-        if (!lr_ddc_init(&s->dsp->ddc, WIDE_RATE_HZ, s->run_offset, LR_DDC_OUT_HZ) ||
+        if (!lr_ddc_init(&s->dsp->ddc, s->broadcast ? 250000u : WIDE_RATE_HZ, s->run_offset, LR_DDC_OUT_HZ) ||
             lr_ddc_out_max(&s->dsp->ddc, WIDE_SLOT_PAIRS) > WIDE_OUT_PAIRS)
             return ESP_ERR_INVALID_ARG;
         s->ddc_ready = true;
     }
     s->iq = (lr20xx_iq_config_t){
-        .route = LR20XX_IQ_SOURCE0_576, .frequency_hz = lo, .gain = 13,
+        .route = s->broadcast ? LR20XX_IQ_SOURCE0_250 : LR20XX_IQ_SOURCE0_576, .frequency_hz = lo, .gain = 13,
         .path = lr20xx_path_for_hz(lo), .host_gain = true,
     };
     return ESP_OK;
@@ -562,7 +566,7 @@ static void owner(void *arg)
         atomic_store(&st.active, true); atomic_store(&st.wide, s->run_wide);
         atomic_store(&st.channel_hz, s->hz);
         atomic_store(&st.lo_hz, s->run_wide ? s->iq.frequency_hz : s->hz);
-        atomic_store(&st.rate_hz, s->run_chip ? CHIP_RATE_HZ : s->run_wide ? WIDE_RATE_HZ : LR_DDC_OUT_HZ);
+        atomic_store(&st.rate_hz, s->broadcast ? 250000u : s->run_chip ? CHIP_RATE_HZ : s->run_wide ? WIDE_RATE_HZ : LR_DDC_OUT_HZ);
         atomic_store(&st.chip, s->run_chip);
         if (s->run_wide) atomic_fetch_add(&st.runs, 1);
         /* Chip wide arrives as narrow-shaped 125k blocks. */
@@ -678,7 +682,9 @@ esp_err_t lr_wf_retune(uint32_t hz)
     session_lock();
     session_t *s = session;
     esp_err_t err = ESP_ERR_INVALID_STATE;
-    if (s && !atomic_load_explicit(&s->done, memory_order_acquire)) {
+    if (s && s->broadcast && (hz < 87500000u || hz > 108000000u))
+        err = ESP_ERR_INVALID_ARG;
+    else if (s && !atomic_load_explicit(&s->done, memory_order_acquire)) {
         s->retune_t0 = esp_timer_get_time();
         atomic_store(&s->retune_hz, hz);
         err = ESP_OK;
@@ -741,17 +747,25 @@ void lr_wf_get_stats(lr_wf_stats *out)
     get_stats_locked(out);
     session_unlock();
 }
-static esp_err_t start_locked(uint32_t hz, lr_wf_consumer_t consume, void *ctx);
-LS_COLD esp_err_t lr_wf_start_consumer(uint32_t hz, lr_wf_consumer_t consume, void *ctx)
+static esp_err_t start_locked(uint32_t hz, lr_wf_consumer_t consume, void *ctx, bool broadcast);
+esp_err_t lr_wf_start_broadcast(uint32_t hz, lr_wf_consumer_t consume)
 {
+    if (!consume || hz < 87500000u || hz > 108000000u) return ESP_ERR_INVALID_ARG;
     session_lock();
-    const esp_err_t e = start_locked(hz, consume, ctx);
+    const esp_err_t e = start_locked(hz, consume, NULL, true);
     session_unlock();
     return e;
 }
-static esp_err_t start_locked(uint32_t hz, lr_wf_consumer_t consume, void *ctx)
+LS_COLD esp_err_t lr_wf_start_consumer(uint32_t hz, lr_wf_consumer_t consume, void *ctx)
 {
-    if (session && (session->consume != consume || session->ctx != ctx))
+    session_lock();
+    const esp_err_t e = start_locked(hz, consume, ctx, false);
+    session_unlock();
+    return e;
+}
+static esp_err_t start_locked(uint32_t hz, lr_wf_consumer_t consume, void *ctx, bool broadcast)
+{
+    if (session && (session->broadcast != broadcast || session->consume != consume || session->ctx != ctx))
         return ESP_ERR_INVALID_STATE;
     if (session && session->hz != hz) stop_locked(NULL);
     if (session) return atomic_load_explicit(&session->done, memory_order_acquire)
@@ -769,7 +783,7 @@ static esp_err_t start_locked(uint32_t hz, lr_wf_consumer_t consume, void *ctx)
     atomic_init(&s->stop, false); atomic_init(&s->done, false);
     atomic_init(&s->capture_stop, false); atomic_init(&s->capture_done, true);
     atomic_init(&s->orphaned, false); atomic_init(&s->refs, 2);
-    s->hz = hz; s->consume = consume; s->ctx = ctx;
+    s->broadcast = broadcast; s->hz = hz; s->consume = consume; s->ctx = ctx;
     atomic_init(&s->lost_pairs, 0); atomic_init(&s->gaps, 0); atomic_init(&s->retune_hz, 0);
     if (!lr2021_iq_queue_init(&s->queue) ||
         xTaskCreatePinnedToCore(owner, "wf_iq", 6144, s, 10, NULL, 1) != pdPASS) {

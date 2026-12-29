@@ -2,19 +2,30 @@
 #include "ls_picker.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ls_tui_ui.h"
+#include "ls_key_face.h"
 #include "ls_drag_scroll.h"
 #include "ls_i18n.h"
-#include "ls_slide.h"
+#include "ls_tray.h"
 #include "esp_attr.h"
+#include "esp_timer.h"
 
 #define A(fg, bg) TUI_ATTR((fg), (bg))
 
 #define DIM_FG LS_DIM_FG
 
 static bool s_open;
+static tui_rect s_dock;
+static uint8_t (*s_ink)(int);
+bool ls_picker_docked(void) { return s_ink!=NULL; }
+void ls_picker_dock(tui_rect area, uint8_t (*ink)(int))
+{
+    s_dock = area;
+    s_ink = ink;
+}
 static const ls_picker_form_t *s_form;     /* ls_picker_form: the owner's own desk form */
 void ls_picker_form(const ls_picker_form_t *form) { s_form = form; }
 static void (*s_header)(tui_surface *, tui_rect);
@@ -43,7 +54,9 @@ static ls_picker_done_t s_done;
 static void (*s_on_back)(void);
 static void (*s_on_step)(int index, int dir);
 static void (*s_navigate)(int index, int dir);
-static EXT_RAM_BSS_ATTR bool s_stepper[LS_PICKER_MAX], s_off[LS_PICKER_MAX];
+enum { STEP_NUMBER=1, STEP_WORD };
+static EXT_RAM_BSS_ATTR uint8_t s_stepper[LS_PICKER_MAX];
+static EXT_RAM_BSS_ATTR bool s_off[LS_PICKER_MAX];
 
 #define FILTER_MAX 16
 static char s_filter[FILTER_MAX + 1];
@@ -60,12 +73,51 @@ static int  s_nvis;
 static ls_drag_scroll_t s_drag;
 static bool s_free;
 
-#define ROWS_MAX 24
+#define ROWS_MAX 32
 EXT_RAM_BSS_ATTR static tui_rect s_hit_row[ROWS_MAX];
 static int      s_hit_row_at[ROWS_MAX];   /* which s_order entry it shows */
 static int      s_hit_rows;
 EXT_RAM_BSS_ATTR static tui_rect s_hit_dec[ROWS_MAX], s_hit_inc[ROWS_MAX];
 static tui_rect s_hit_prev, s_hit_next, s_hit_close, s_hit_back;
+static uint8_t s_hit_split[ROWS_MAX], s_hit_back_split;
+int ls_picker_body_top(void)
+{
+    return s_hit_close.w ? s_hit_close.y+s_hit_close.h : 0;
+}
+
+/* The tray is a view of s_order. A group, swipe or filter never changes
+   the index that the owner gets back. */
+static EXT_RAM_BSS_ATTR struct {
+    const char *group[LS_PICKER_MAX], *inside;
+    uint8_t view[LS_PICKER_MAX], hue[LS_PICKER_MAX];
+    bool choice[LS_PICKER_MAX], menu[LS_PICKER_MAX], active[LS_PICKER_MAX];
+    uint8_t slots[LS_PICKER_MAX], starts[LS_PICKER_MAX+1];
+    int depth, selected, count, page, pages, top, height;
+    int pixels, finger, travel, release_pixels, release_travel;
+    int64_t released;
+    bool panel, options, groups, follow, cursor;
+    bool dragging, settling, close_after, lit;
+} tray;
+static bool tapped;
+void ls_picker_option(int row, bool submenu, bool choice, bool active)
+{
+    if (row<0 || row>=LS_PICKER_MAX) return;
+    tray.choice[row]=choice;
+    tray.menu[row]=submenu;
+    tray.active[row]=active;
+}
+bool ls_picker_tapped(void) { return tapped; }
+void ls_picker_options(int depth, bool settings)
+{
+    tray.options = settings;
+    tray.depth = depth;
+}
+void ls_picker_group(const char *name)
+{
+    if (s_n) tray.group[s_n-1] = name;
+}
+
+static const char *category(const char *name, uint8_t *hue);
 
 /* ------------------------------------------------------------------ open -- */
 
@@ -96,13 +148,22 @@ static void refilter(void)
 
     if (s_cur >= s_shown) s_cur = s_shown - 1;
     if (s_cur < 0) s_cur = 0;
-    s_top = 0;
+    s_top = tray.page = 0;
+    tray.follow = true;
+    tray.inside = NULL;
     s_free = false;
 }
 
 void ls_picker_open(const char *title, ls_picker_done_t on_done)
 {
+    memset(&tray, 0, sizeof(tray));
+    tray.selected = -1;
+    tray.follow = true;
     s_form = NULL;
+    s_ink = NULL;
+    s_drag = (ls_drag_scroll_t){0};
+    s_hit_rows = 0;
+    s_hit_prev.w = s_hit_next.w = s_hit_close.w = s_hit_back.w = 0;
     snprintf(s_title, sizeof(s_title), "%s", title ? title : "CHOOSE");
     s_why[0] = 0;
     s_note[0] = 0;
@@ -138,6 +199,7 @@ bool ls_picker_add(const char *label, const char *detail)
        and typing "Lodz" on the keyboard finds Łódź. */
     if (tl == label) tui_utf8_fold_str(s_label[s_n]);
     if (td == detail) tui_utf8_fold_str(s_detail[s_n]);
+    category(label ? label : "", &tray.hue[s_n]);
     s_n++;
     refilter();
     return true;
@@ -160,6 +222,9 @@ int ls_picker_current(void)
 
 void ls_picker_select(int index)
 {
+    tray.selected = index;
+    tray.follow = true;
+    s_free = false;
     for (int i = 0; i < s_shown; i++)
         if (s_order[i] == index) { s_cur = i; return; }
 }
@@ -180,7 +245,7 @@ void ls_picker_back(void (*on_back)(void)) { s_on_back = on_back; }
 void ls_picker_stepper(int index, void (*on_step)(int index, int dir))
 {
     if (index < 0 || index >= LS_PICKER_MAX) return;
-    s_stepper[index] = on_step != NULL;
+    s_stepper[index] = on_step ? STEP_NUMBER : 0;
     if (on_step) s_on_step = on_step;
 }
 
@@ -192,8 +257,20 @@ void ls_picker_close(void) { s_form = NULL; s_navigate=NULL; s_open = false; s_d
 void ls_picker_forget(void) { if (!s_open) { s_header = NULL; s_preview = NULL; } }
 void ls_picker_keep_open(void) { s_keep_open=true; }
 
+void ls_picker_stepper_words(int index, void (*on_step)(int index,int dir))
+{
+    ls_picker_stepper(index,on_step);
+    if (index>=0 && index<s_n && on_step) s_stepper[index]=STEP_WORD;
+}
+
 static void go_back(void)
 {
+    if (tray.inside) {
+        tray.inside = NULL;
+        s_top = tray.page = 0;
+        tray.follow = tray.cursor = s_free = false;
+        return;
+    }
     void (*cb)(void) = s_on_back;
     ls_picker_close();
     if (cb) cb();
@@ -206,6 +283,7 @@ static void step(int oi, int dir)
     if (s_stepper[idx] && s_on_step) s_on_step(idx, dir);
 }
 bool ls_picker_active(void) { return s_open; }
+bool ls_picker_has_form(void) { return s_form!=NULL; }
 bool ls_picker_is(ls_picker_done_t on_done) { return s_open && on_done && s_done == on_done; }
 
 static void accept(void)
@@ -215,6 +293,14 @@ static void accept(void)
     const ls_picker_done_t cb = s_done;
     if(!s_keep_open) ls_picker_close();
     if (cb) cb(idx);
+}
+
+void ls_picker_choose(int index)
+{
+    if (!s_open) return;
+    if (index < 0) { go_back(); return; }
+    ls_picker_select(index);
+    if (ls_picker_current() == index) accept();
 }
 
 /* ------------------------------------------------------------------ draw -- */
@@ -232,20 +318,34 @@ static int rows_visible(int body_h)
     return n > 0 ? n : 0;
 }
 
-/* Text over a dithered field, with a space either side. The field is
-   texture, and a word butting straight up against it loses its first and
-   last letter to the pattern - the same reason ls_dither_label draws its
-   own margins. */
+/* Preserve the field's shade under the letters. Switch chips keep their
+   own background. The cell feed still carries the original words. */
+#ifndef ESP_PLATFORM
 static void put_over(tui_surface *sf, tui_rect r, int x, int y,
                      const char *text, uint8_t attr)
 {
     const int n = (int)strlen(text);
     if (n <= 0) return;
-    if (x - 1 >= r.x) tui_put_char(sf, r, x - 1, y, ' ', attr);
-    if (x + n < r.x + r.w) tui_put_char(sf, r, x + n, y, ' ', attr);
-    for (int i = 0; i < n; i++)
-        tui_put_char(sf, r, x + i, y, text[i], attr);
+    tui_rect clip = tui_rect_intersect(r, tui_surface_rect(sf));
+    if (!tui_rect_contains(clip, x, y)) return;
+    const tui_cell field = sf->back[y * sf->w + x];
+    const bool shade = !TUI_ATTR_BG(attr) &&
+        ((uint8_t)field.ch == (uint8_t)LS_TUI_SHADE_25 || (uint8_t)field.ch == (uint8_t)LS_TUI_SHADE_50);
+    if (shade) attr = A(TUI_ATTR_FG(attr), TUI_ATTR_FG(field.attr));
+    const int cells = tui_utf8_cells(text, n);
+    const int left = x > clip.x ? x-1 : x;
+    const int end = x+cells < clip.x+clip.w ? x+cells+1 : clip.x+clip.w;
+    if (left < x) tui_put_char(sf, clip, left, y, ' ', attr);
+    if (end > x+cells) tui_put_char(sf, clip, end-1, y, ' ', attr);
+    tui_put_str(sf, clip, x, y, text, attr);
+    if (shade) {
+        for (int i = left; i < end; i++)
+            sf->back[y*sf->w+i].face = (uint8_t)field.ch == (uint8_t)LS_TUI_SHADE_50
+                                         ? TUI_PAPER_MEDIUM : TUI_PAPER_LIGHT;
+    }
 }
+
+#endif
 
 /* How a value reads at a glance, the same in every OPTIONS list as on the
    SETTINGS pages: a switch that is on is a green pill, one that is off a
@@ -261,6 +361,7 @@ static uint8_t value_attr(const char *v)
     return A(TUI_WHITE, TUI_BLACK);
 }
 
+#ifndef ESP_PLATFORM
 static void draw_row(tui_surface *sf, tui_rect a, int slot, int oi, bool sel)
 {
     /* A row the TFT camera sits on ends short of it, or starts past it. */
@@ -272,8 +373,9 @@ static void draw_row(tui_surface *sf, tui_rect a, int slot, int oi, bool sel)
         else {a.x=hole.x+hole.w+1;a.w=end-a.x;}
     }
     const int idx = s_order[oi];
-    const uint8_t hue = sel ? (TUI_GREEN | TUI_BRIGHT) : TUI_CYAN;
-    const uint8_t text = A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
+    const uint8_t hue = s_ink ? s_ink(idx) : sel ? (TUI_GREEN | TUI_BRIGHT) : TUI_CYAN;
+    const uint8_t text = !s_ink ? A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK)
+                       : sel ? A(TUI_BLACK, hue) : A(hue, TUI_BLACK);
 
     ls_panel_box(sf, a, NULL, hue);
     tui_rect f = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
@@ -349,19 +451,19 @@ static void draw_row(tui_surface *sf, tui_rect a, int slot, int oi, bool sel)
     }
 }
 
-static void draw_button(tui_surface *sf, tui_rect a, const char *label,
-                        bool loud, tui_rect *out)
+static void draw_button(tui_surface *sf, tui_rect bar, int count, int index,
+                        const char *label, bool loud, tui_rect *out)
 {
-    *out = a;
-    if (a.w <= 2 || a.h <= 2) { out->w = 0; return; }
-    const uint8_t hue = loud ? (TUI_GREEN | TUI_BRIGHT) : TUI_CYAN;
-    ls_panel_box(sf, a, NULL, hue);
-    tui_rect f = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
-    if (f.w <= 0 || f.h <= 0) return;
-    ls_fill_dither(sf, f, loud ? LS_DITHER_MEDIUM : LS_DITHER_LIGHT, hue);
-    ls_dither_label(sf, f, (f.h - 1) / 2, label,
-                    A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    *out = ls_key_slot(bar, count, index);
+    const int split = ls_key_split(bar.w, count, index);
+    if (out->w < 3 || out->h < 3) { out->w = 0; return; }
+    const char *word = ls_tr(label);
+    if ((int)strlen(word) > ls_key_room(*out,split)) word = label;
+    ls_key_paint(sf, *out, word, NULL, loud ? TUI_GREEN | TUI_BRIGHT : TUI_CYAN,
+                     loud, "sheet", split);
 }
+
+#endif
 
 /* THE DESK FORM: a popup menu over the app, not a page of thumb rows.
 
@@ -506,6 +608,7 @@ static void draw_compact(tui_surface *sf, tui_rect area)
         tui_put_str(sf, box, kx + 1, ky, ls_tr("type to filter"), dim);
 }
 
+#ifndef ESP_PLATFORM
 /* The note, at most two lines of w, broken at a space. The row under it. */
 static int draw_note(tui_surface *sf, tui_rect inner, int x, int y, int w)
 {
@@ -525,121 +628,466 @@ static int draw_note(tui_surface *sf, tui_rect inner, int x, int y, int w)
     return y;
 }
 
-/* THE SQUARE FACE: ruled rows, 51 pixels or more each, the name over its
-   value or its reason, a level's < and > as outlined keys. The rows are
-   dragged, so there are no paging keys: a bar down the right edge shows
-   where the window is. */
-#define SQ_ROW 3
-static void sq_key(tui_surface *sf, tui_rect r, const char *name, uint8_t hue, bool on)
-{
-    ls_rframe(sf, r, r, on ? '=' : '-', A(hue | TUI_BRIGHT, TUI_BLACK));
-    tui_put_str(sf, r, r.x + (r.w - (int)strlen(name)) / 2, r.y + r.h / 2, name, A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-}
-static void draw_square(tui_surface *sf, tui_rect a)
-{
-    char t[48];
-    ls_ink_unkeep(a);
-    tui_fill(sf, a, ' ', A(TUI_WHITE, TUI_BLACK));
-    tui_hline(sf, a, a.x, a.y, a.w, '=', A(TUI_CYAN, TUI_BLACK));
-    tui_rect b = tui_rect_make(a.x, a.y + 1, a.w, a.h - 1 - SQ_ROW);
-    if (s_flen > 0) {
-        snprintf(t, sizeof(t), "/%s", s_filter);
-        tui_put_str(sf, b, b.x + 1, b.y++, t, A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
-        b.h--;
-    } else if (s_note[0]) {
-        const int y = draw_note(sf, b, b.x + 1, b.y, b.w - 2);
-        b.h -= y - b.y; b.y = y;
-    }
-    int step = SQ_ROW;
-    if (!s_fixed_rows && s_shown > 0 && b.h / s_shown > step) step = b.h / s_shown < 5 ? b.h / s_shown : 5;
-    const int nvis = b.h / step < ROWS_MAX ? b.h / step : ROWS_MAX;
-    if (nvis < 1) return;
-    const bool more = s_shown > nvis;
-    s_nvis = nvis;
-    if (more && ls_drag_scroll(&s_drag, b, step, &s_top, s_shown, nvis)) s_free = true;
-    if (!s_free) {
-        if (s_cur < s_top) s_top = s_cur;
-        if (s_cur >= s_top + nvis) s_top = s_cur - nvis + 1;
-    }
-    if (s_top > s_shown - nvis) s_top = s_shown - nvis;
-    if (s_top < 0) s_top = 0;
+#endif
 
-    int left = a.w - 2;
-    if (more || s_flen > 0) {
-        snprintf(t, sizeof(t), " %d-%d of %d ", s_shown ? s_top + 1 : 0, more ? s_top + nvis : s_shown, s_shown);
-        left -= (int)strlen(t) + 1;
-        tui_put_str(sf, a, a.x + a.w - 1 - (int)strlen(t), a.y, t, A(TUI_WHITE, TUI_BLACK));
-    }
-    snprintf(t, sizeof(t), " %.*s ", left - 2, s_title);
-    tui_put_str(sf, a, a.x + 1, a.y, t, A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-
-    if (!s_shown) tui_put_str(sf, b, b.x + 2, b.y + 1, s_why[0] ? s_why : ls_tr("nothing here"), LS_ATTR_DIM);
-    const int x = b.x + 2, end = b.x + b.w - (more ? 2 : 0);
-    for (int i = 0; i < nvis && s_top + i < s_shown; i++) {
-        const int oi = s_top + i, idx = s_order[oi], y = b.y + i * step;
-        const bool on = oi == s_cur, deep = !strcmp(s_detail[idx], ">");
-        const bool two = s_detail[idx][0] && !deep;
-        const uint8_t v = value_attr(s_detail[idx]);
-        const uint8_t name = s_off[idx] ? LS_ATTR_DIM : A((on ? TUI_GREEN : TUI_WHITE) | TUI_BRIGHT, TUI_BLACK);
-        const uint8_t said = s_off[idx] || v == A(TUI_WHITE, TUI_BLACK | TUI_BRIGHT) ? LS_ATTR_DIM
-                           : A((v == A(TUI_WHITE, TUI_BLACK) && strcmp(s_detail[idx], "selected") ? TUI_CYAN : TUI_GREEN) | TUI_BRIGHT, TUI_BLACK);
-        int stop = end;
-        s_hit_dec[i].w = s_hit_inc[i].w = 0;
-        if (s_stepper[idx]) {
-            const tui_rect inc = tui_rect_make(end - 8, y + (step - SQ_ROW) / 2, 8, SQ_ROW);
-            const tui_rect dec = tui_rect_make(inc.x - 9, inc.y, 8, SQ_ROW);
-            sq_key(sf, dec, "<", TUI_CYAN, false);
-            sq_key(sf, inc, ">", TUI_CYAN, false);
-            s_hit_dec[i] = tui_rect_make(dec.x - 1, y, 9, step);
-            s_hit_inc[i] = tui_rect_make(inc.x, y, 9, step);
-            stop = dec.x - 1;
+/* Function colours are assigned before translation. Large settings tables
+   use the same classification for their first level. */
+static const char *category(const char *name, uint8_t *hue)
+{
+    static const struct { const char *word, *group; uint8_t hue; } tags[] = {
+        {"tx ","SEND",TUI_YELLOW}, {"after a send","SEND",TUI_YELLOW}, {"replay","SEND",TUI_YELLOW},
+        {"learn","LEARN",TUI_GREEN}, {"chart","DISPLAY",TUI_MAGENTA}, {"pulse","DISPLAY",TUI_MAGENTA},
+        {"modulation","RADIO",TUI_YELLOW}, {"capture setup","RADIO",TUI_YELLOW},
+        {"detect","SEARCH",TUI_CYAN}, {"catch bursts","SEARCH",TUI_CYAN},
+        {"preset","RADIO",TUI_YELLOW}, {"clear","RESET",TUI_RED}, {"delete","RESET",TUI_RED}, {"reset","RESET",TUI_RED},
+        {"save","SAVE",TUI_GREEN}, {"report","SAVE",TUI_GREEN}, {"log","SAVE",TUI_GREEN},
+        {"record","SAVE",TUI_GREEN}, {"load","SAVE",TUI_GREEN}, {"file","SAVE",TUI_GREEN},
+        {"radio","RADIO",TUI_YELLOW}, {"gain","RADIO",TUI_YELLOW}, {"rate","RADIO",TUI_YELLOW},
+        {"channel","RADIO",TUI_YELLOW}, {"ppm","RADIO",TUI_YELLOW}, {"power","RADIO",TUI_YELLOW},
+        {"voice","AUDIO",TUI_BLUE}, {"sound","AUDIO",TUI_BLUE}, {"volume","AUDIO",TUI_BLUE},
+        {"list","DISPLAY",TUI_MAGENTA}, {"color","DISPLAY",TUI_MAGENTA}, {"show","DISPLAY",TUI_MAGENTA},
+        {"display","DISPLAY",TUI_MAGENTA}, {"view","DISPLAY",TUI_MAGENTA}, {"map","DISPLAY",TUI_MAGENTA},
+        {"band","SEARCH",TUI_CYAN}, {"search","SEARCH",TUI_CYAN}, {"scan","SEARCH",TUI_CYAN},
+        {"follow","TRUNK",TUI_MAGENTA}, {"grant","TRUNK",TUI_MAGENTA}, {"talkgroup","TRUNK",TUI_MAGENTA},
+        {"encrypted","CALLS",TUI_GREEN}, {"archive","CALLS",TUI_GREEN},
+        {"demod","RADIO",TUI_YELLOW}, {"polarity","RADIO",TUI_YELLOW}, {"front end","RADIO",TUI_YELLOW},
+        {"beep","AUDIO",TUI_BLUE}, {"profile","SAVE",TUI_GREEN}, {"survey","SEARCH",TUI_CYAN},
+        {"region","SEARCH",TUI_CYAN}, {"freq","SEARCH",TUI_CYAN}
+    };
+    for (unsigned i=0; i<sizeof(tags)/sizeof(tags[0]); ++i)
+        if (contains(name,tags[i].word)) {
+            *hue = tags[i].hue | TUI_BRIGHT;
+            return tags[i].group;
         }
-        const int ty = y + (step - 1 - (two ? 2 : 1)) / 2;
-        const tui_rect words = tui_rect_make(b.x, y, stop - b.x, step);
-        if (on) for (int k = 0; k < step - 1; k++) tui_put_char(sf, b, b.x, y + k, '|', A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, words, x, ty, s_label[idx], name);
-        if (two) tui_put_str(sf, words, x, ty + 1, s_detail[idx], said);
-        if (deep) tui_put_char(sf, words, stop - 3, ty, '>', A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-        tui_hline(sf, b, b.x, y + step - 1, stop - b.x, '-', LS_ATTR_FAINT);
-        s_hit_row[i] = tui_rect_make(b.x, y, b.w, step);
-        s_hit_row_at[i] = oi;
-        s_hit_rows = i + 1;
-    }
-    if (more) {
-        const int h = nvis * step, len = h * nvis / s_shown > 1 ? h * nvis / s_shown : 1;
-        const int at = s_top * (h - len) / (s_shown - nvis);
-        for (int k = 0; k < h; k++)
-            tui_put_char(sf, b, b.x + b.w - 1, b.y + k, '|', k >= at && k < at + len ? A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_FAINT);
-    }
-    const tui_rect keys = tui_rect_make(a.x, a.y + a.h - SQ_ROW, a.w, SQ_ROW);
-    s_hit_close = keys;
-    if (s_on_back) {
-        s_hit_back = tui_rect_make(keys.x, keys.y, keys.w / 2, keys.h);
-        s_hit_close = tui_rect_make(keys.x + keys.w / 2 + 1, keys.y, keys.w - keys.w / 2 - 1, keys.h);
-        sq_key(sf, s_hit_back, ls_tr("< BACK"), TUI_GREEN, true);
-    }
-    sq_key(sf, s_hit_close, ls_tr("CLOSE"), TUI_CYAN, false);
+    *hue = TUI_CYAN;
+    return "GENERAL";
 }
 
-void ls_picker_draw(tui_surface *sf, tui_rect area)
+static bool same_group(int i, const char *name)
 {
-    if (!s_open || area.w < 16 || area.h < 12) return;
-    if (s_form && ls_tui_compact()) { s_form->draw(sf, area); return; }
-    if (ls_tui_compact()) {
-        s_hit_rows = 0;
-        s_hit_prev.w = s_hit_next.w = s_hit_close.w = s_hit_back.w = 0;
-        draw_compact(sf, area);
+    return name && tray.group[i] && !strcmp(tray.group[i],name);
+}
+
+static int group_count(const char *name)
+{
+    int count = 0;
+    for (int i=0; i<s_shown; ++i) count += same_group(s_order[i],name);
+    return count;
+}
+
+/* Store only ordinals into the filtered list. No copies of labels, values
+   or callbacks, including while live settings refresh behind a group. */
+static void tray_view(void)
+{
+    const bool sections=tray.group[0] && group_count(tray.group[0])!=s_shown;
+    const int idx = ls_picker_current();
+    if (sections && tray.follow && idx>=0 && group_count(tray.group[idx])>1 &&
+        (tray.cursor || (tray.options && tray.selected>=0)))
+        tray.inside = tray.group[idx];
+    tray.groups = sections && !tray.inside;
+    tray.count = 0;
+    for (int i=0; i<s_shown; ++i) {
+        const int row = s_order[i];
+        if (tray.inside && !same_group(row,tray.inside)) continue;
+        if (tray.groups) {
+            int k=0;
+            while (k<tray.count && !same_group(s_order[tray.view[k]],tray.group[row])) ++k;
+            if (k<tray.count) continue;
+        }
+        tray.view[tray.count++] = (uint8_t)i;
+    }
+}
+
+static void tray_page(int page)
+{
+    if (page<0) page=0;
+    if (page>=tray.pages) page=tray.pages-1;
+    tray.page=page;
+    s_top=tray.starts[page];
+}
+
+void ls_picker_swipe(int dx, int dy)
+{
+    if (!tray.panel || !tray.pages) return;
+    if (!dx) {
+        if (dy>0) ls_picker_close();
         return;
     }
+    if (dx>0 && !tray.page && (s_on_back || tray.inside)) {
+        go_back();
+        return;
+    }
+    tray_page(tray.page+(dx<0?1:-1));
+    if (tray.count) s_cur=tray.view[s_top];
+    tray.follow=tray.cursor=false;
+    s_free=true;
+}
 
+int ls_picker_tray_top(void)
+{
+    return tray.panel?tray.top:-1;
+}
+
+void ls_picker_pull(int dy, int finger, bool lift, int ch)
+{
+    if (!tray.panel || !tray.height || ch<=0) return;
+    const int extent=tray.height*ch;
+    if (!tray.dragging) {
+        if (dy<10) return;
+        tray.travel=0;
+        tray.lit=true;
+    }
+    tray.dragging=!lift;
+    tray.settling=lift;
+    tray.pixels=ls_pull_depth(true,dy,extent);
+    tray.finger=finger;
+    tray.lit=ls_pull_lit(tray.lit,true,dy,extent);
+    if (dy>tray.travel) tray.travel=dy<LS_PULL_TRAVEL?dy:LS_PULL_TRAVEL;
+    if (lift) {
+        tray.close_after=ls_pull_commit(true,dy,extent);
+        tray.release_pixels=tray.pixels;
+        tray.release_travel=tray.travel;
+        tray.released=esp_timer_get_time();
+    }
+}
+
+/* Keep the source text for filtering, keyboard focus and the full caption.
+   Keep meaningful short names on small glass and units with numbers. */
+static const char *short_word(const char *word, int width)
+{
+    static const char *const short_form[][2] = {
+#include "ls_picker_words.inc"
+    };
+    if ((int)strlen(word)>width) {
+        int lo=0, hi=(int)(sizeof(short_form)/sizeof(short_form[0]));
+        while (lo<hi) {
+            int mid=(lo+hi)/2, cmp=strcmp(word,short_form[mid][0]);
+            if (!cmp) { word=short_form[mid][1]; break; }
+            if (cmp<0) hi=mid;
+            else lo=mid+1;
+        }
+    }
+    return word;
+}
+
+static void key_word(char *out, const char *word, int width)
+{
+    word=short_word(word,width);
+    int n=(int)strlen(word);
+    if (n>width) {
+        int whole=0;
+        for (int i=1;i<=width;i++)
+            if (strchr(" ,/(:",word[i])) whole=i;
+        if (whole>0) {
+            n=whole;
+            if (n>2 && word[n-2]==' ' && word[n-1]=='a') n-=2;
+        }
+        else {
+            /* An unbroken user name keeps both its distinguishing ends. */
+            int left=width/2;
+            snprintf(out,LS_PICKER_DETAIL,"%.*s~%s",left,word,word+n-(width-left-1));
+            return;
+        }
+    }
+    if (n<(int)strlen(word)) while (n && strchr(" ,/:",word[n-1])) --n;
+    snprintf(out,LS_PICKER_DETAIL,"%.*s",n,word);
+}
+
+static void key_lines(char *a, char *b, const char *name, const char *value, int w)
+{
+    if (w>=LS_PICKER_DETAIL) w=LS_PICKER_DETAIL-1;
+    if (w<2) { a[0]=b[0]=0; return; }
+    if (!strncmp(name,"A point every",sizeof("A point every")-1)) {
+        /* The square panel gets the unit with the value. The tall panels
+           get it in the label. Use the same short unit on both. */
+        const char *unit=strchr(name,',');
+        unit=unit ? unit+1 : strchr(value,' ');
+        if (unit) {
+            const bool seconds=!strcmp(unit," seconds");
+            const char *short_unit=seconds ? "s" : !strcmp(unit," feet") ? "ft" :
+                                   !strcmp(unit," metres") ? "m" : NULL;
+            if (short_unit) {
+                key_word(a,seconds ? "TIME STEP" : "DIST STEP",w);
+                snprintf(b,LS_PICKER_DETAIL,"%.*s %s",(int)strcspn(value," "),value,short_unit);
+                return;
+            }
+        }
+    }
+    /* A band is identified by both limits. If the channel pair
+       fits, put it under the band and frequency. Otherwise give the
+       frequency range its own line and keep the full band ID. */
+    const char *mhz = strstr(value," MHz ");
+    const char *band = strstr(name," / ");
+    if (mhz && band && (int)strlen(value)>w) {
+        const char *channels=strchr(mhz+5,' ');
+        snprintf(a,LS_PICKER_DETAIL,"%s %.*s",band+3,(int)(mhz-value),value);
+        if (channels && (int)strlen(a)<=w && (int)strlen(channels+1)<=w)
+            snprintf(b,LS_PICKER_DETAIL,"%s",channels+1);
+        else {
+            key_word(a,band+3,w);
+            snprintf(b,LS_PICKER_DETAIL,"%.*s",(int)(mhz-value),value);
+        }
+        return;
+    }
+    if (!strcmp(value,">")) value="";
+    if (!strncmp(value,"[ON]",4)) value="on";
+    else if (!strncmp(value,"[off]",5)) value="off";
+    if (strstr(value," to ") && strstr(value," MHz")) {
+        unsigned lo,hi;
+        if (sscanf(value,"%u to %u MHz",&lo,&hi)==2) {
+            key_word(a,name,w);
+            snprintf(b,LS_PICKER_DETAIL,"%u-%u MHz",lo,hi);
+            if ((int)strlen(b)>w) snprintf(b,LS_PICKER_DETAIL,"%u-%u",lo,hi);
+            return;
+        }
+    }
+    if (!*value && (int)strlen(name)>w) {
+        for (int i=w;i>0;i--) if (name[i]==' ' && (int)strlen(name+i+1)<=w) {
+            snprintf(a,LS_PICKER_DETAIL,"%.*s",i,name);
+            snprintf(b,LS_PICKER_DETAIL,"%s",name+i+1);
+            return;
+        }
+    }
+    key_word(a,name,w);
+    /* Only a complete value or its explicit short form belongs here.
+       Never apply the name fitter to a number, filename or help text. */
+    value=short_word(value,w);
+    const int n=(int)strlen(value);
+    if (n<=w) snprintf(b,LS_PICKER_DETAIL,"%s",value);
+    else if (n>4 && n-4<=w && !strcmp(value+n-4," MHz") &&
+             (int)strspn(value,"0123456789.")==n-4)
+        snprintf(b,LS_PICKER_DETAIL,"%.*s",n-4,value);
+    else b[0]=0;
+}
+
+static int tray_span(int oi)
+{
+    const int i=s_order[oi];
+    return s_stepper[i] && !tray.groups && !tray.choice[i]?2:1;
+}
+
+/* Keep the next one-cell action at the tail of a row if a level needs
+   the next pair of columns. The picker still returns the original index. */
+static void tray_pack(ls_tray_grid_t g, bool back)
+{
+    uint8_t view[LS_PICKER_MAX];
+    bool placed[LS_PICKER_MAX]={0};
+    memcpy(view,tray.view,tray.count*sizeof(*view));
+    const int capacity=g.cols*g.rows;
+    int slot=back, page=0, first=0;
+    tray.starts[0]=0;
+    for (int n=0;n<tray.count;n++) {
+        while (placed[first]) first++;
+        int i=first;
+        if (tray_span(view[i])==2 && slot%g.cols==g.cols-1) {
+            int next=i+1;
+            while (next<tray.count && (placed[next] || tray_span(view[next])==2)) next++;
+            if (next<tray.count) i=next;
+            else slot++;
+        }
+        if (slot==capacity) {
+            tray.starts[++page]=n;
+            slot=back;
+        }
+        placed[i]=true;
+        tray.view[n]=view[i];
+        tray.slots[n]=slot;
+        slot+=tray_span(view[i]);
+    }
+    tray.pages=page+1;
+    tray.starts[tray.pages]=tray.count;
+    if (tray.follow) {
+        for (int i=0;i<tray.count;i++) if (tray.view[i]==s_cur) {
+            int at=0;
+            while (tray.starts[at+1]<=i) at++;
+            tray.page=at;
+            break;
+        }
+        tray.follow=false;
+    }
+    tray_page(tray.page);
+}
+
+static void draw_tray(tui_surface *sf,tui_rect a)
+{
+    int cw, ch;
+    ls_tui_geometry(NULL,NULL,&cw,&ch);
+    if (cw<=0 || cw>15) cw=10;
+    if (ch<=0) ch=17;
+    const int available=a.h-1;
+    ls_tray_grid_t g=ls_tray_grid(a.w,available);
+    if (!s_ink && g.rows>2) g.rows=2;
+    tray_view();
+    const bool back=s_on_back || tray.inside || tray.depth;
+    tray_pack(g,back);
+    if (tray.pages==1 && !tray.groups && !back) {
+        int slots=back;
+        if (tray.count) slots=tray.slots[tray.count-1]+tray_span(tray.view[tray.count-1]);
+        const int rows=(slots+g.cols-1)/g.cols;
+        if (rows<g.rows) g.rows=rows>0?rows:1;
+    }
+    tray.height=ls_tray_height(g);
+    const int extent=tray.height*ch;
+    tray.top=a.y+a.h-tray.height-1;
+    if (!tray.dragging && !tray.settling) {
+        tray.pixels=extent;
+        tray.travel=0;
+    }
+    if (tray.settling) {
+        const int t=ls_pull_progress(esp_timer_get_time()-tray.released);
+        tray.pixels=ls_pull_step(tray.release_pixels,tray.close_after?0:extent,t);
+        tray.travel=ls_pull_step(tray.release_travel,0,t);
+        if (t==256) {
+            tray.settling=false;
+            if (tray.close_after) { ls_picker_close(); return; }
+        }
+    }
+    const int rows=tray.pixels/ch, shift=tray.pixels%ch;
+    a.y+=a.h-rows;
+    a.h=rows;
+    const tui_rect hem=tui_rect_make(a.x,a.y-1,a.w,rows+1);
+    const int finger=tray.dragging||tray.settling?tray.finger:-1;
+    ls_tui_slide_rows(hem,shift,finger,tray.travel,tray.lit,tray.page,tray.pages);
+    if (!rows) return;
+    ls_ink_unkeep(a);
+    tui_fill(sf,a,' ',A(TUI_WHITE,TUI_BLACK));
+
+    if (rows==tray.height) ls_tray_trace(a,g,tray.page,tray.pages);
+    s_hit_close=tui_rect_make(a.x,a.y,a.w,g.head);
+    char title[96];
+    const char *detail=s_note[0]?s_note:s_why;
+    if (s_flen) snprintf(title,sizeof(title),"/%s",s_filter);
+    else if (*detail) snprintf(title,sizeof(title),"%s",detail);
+    else snprintf(title,sizeof(title),"%s%s%s",s_title,tray.inside?" > ":"",tray.inside?tray.inside:"");
+    if (rows>=g.head) ls_tray_heading(sf,a,g.head,title,tray.page,tray.pages);
+    if (back) {
+        int split;
+        tui_rect r=ls_tray_slot(a,g,0,1,&split);
+        if (r.y<a.y+a.h) {
+            ls_key_paint(sf,r,"BACK",NULL,TUI_GREEN|TUI_BRIGHT,false,"navigation",split);
+            s_hit_back=r;
+            s_hit_back_split=split;
+        }
+    }
+
+    const int end=tray.starts[tray.page+1];
+    s_nvis=end-s_top;
+    const int selected=tray.selected;
+    for (int k=s_top;k<end;k++) {
+        const int oi=tray.view[k], i=s_order[oi], span=tray_span(oi);
+        int split;
+        const tui_rect key=ls_tray_slot(a,g,tray.slots[k],span,&split);
+        if (key.y>=a.y+a.h) break;
+        const char *name=s_label[i], *value=s_detail[i];
+        uint8_t hue=s_ink?s_ink(i):tray.hue[i];
+        bool lit=(!tray.options && selected==i) || (tray.cursor && oi==s_cur);
+        char number[24];
+        const bool group=tray.groups && group_count(tray.group[i])>1;
+        if (group) {
+            name=tray.group[i];
+            snprintf(number,sizeof(number),"%d",group_count(name));
+            value=number;
+            lit=selected>=0 && selected<s_n && same_group(selected,name);
+            if (lit && !tray.options) value=s_label[selected];
+        } else if (tray.active[i] || (selected<0 && value_attr(value)==A(TUI_BLACK,TUI_GREEN|TUI_BRIGHT))) lit=true;
+        if (s_off[i] && !group) { hue=DIM_FG; lit=false; }
+        if (tray.menu[i] && !strcmp(name,"Catch")) name="CATCH OPTS";
+        const int room=ls_key_capacity(key,split,cw);
+        const int ends=span==2?ls_tray_end_cells(cw):0;
+        char first[LS_PICKER_DETAIL], second[LS_PICKER_DETAIL];
+        key_lines(first,second,name,value,room-ends*2-!!ends*2);
+        if (tray.options || tray.groups || s_ink) {
+            for (char *c=first;*c;c++) if (*c>='a' && *c<='z') *c-='a'-'A';
+            const bool continuation=(!*value || !strcmp(value,">")) && *second;
+            const bool numeric=strpbrk(second,"0123456789")!=NULL;
+            for (char *c=second;*c;c++) {
+                if (continuation) {
+                    if (*c>='a' && *c<='z') *c-='a'-'A';
+                } else if (!numeric) *c=lower(*c);
+            }
+        }
+#ifdef LSSIM_AIR
+        if (rows==tray.height) ls_tray_value(name,value,second,room-ends*2-!!ends*2);
+#endif
+        ls_key_paint(sf,key,first,second,hue,lit,"sheet",split);
+        const int hit=s_hit_rows++;
+        s_hit_dec[hit]=(tui_rect){0};
+        s_hit_inc[hit]=(tui_rect){0};
+        if (ends && !s_off[i]) {
+            const int y=key.y+(key.h-2)/2, h=2;
+            tui_rect dec=tui_rect_make(key.x+1,y,ends,h);
+            tui_rect inc=tui_rect_make(key.x+key.w-1-ends,y,ends,h);
+            const bool words=s_stepper[i]==STEP_WORD;
+            ls_tray_end(sf,dec,hue,words?'<':'-',cw);
+            ls_tray_end(sf,inc,hue,words?'>':'+',cw);
+            s_hit_dec[hit]=dec;
+            s_hit_inc[hit]=inc;
+        }
+        s_hit_row[hit]=key;
+        s_hit_split[hit]=split;
+        s_hit_row_at[hit]=oi;
+    }
+#ifdef LSSIM_AIR
+    if (getenv("LSSIM_LAYOUT")) {
+        int oy;
+        ls_tui_inset(NULL,&oy);
+        printf("layout-erase %d,%d\n",oy+a.y*ch,a.h*ch);
+        printf("layout-menu keys %d %d %d %d %d %d %d\n",
+               tray.count,s_hit_rows,tray.pages,tray.depth+1+!!tray.inside,a.y,tray.page,s_top);
+        for (int j=0;j<s_n;j++)
+            printf("layout-entry %d\t%s\t%s\t%s\n",j,tray.group[j]?tray.group[j]:"",s_label[j],s_detail[j]);
+        for (int j=0;j<s_hit_rows;j++) {
+            const int i=s_order[s_hit_row_at[j]];
+            const char *route=tray.groups && group_count(tray.group[i])>1?"group":
+                              s_off[i]?"off":tray.menu[i]?"menu":tray.choice[i]?"choice":
+                              s_stepper[i]?"level":"item";
+            printf("layout-hit %d\nlayout-route %s\n",i,route);
+        }
+    }
+#endif
+}
+
+void ls_picker_panel(tui_surface *sf, tui_rect area)
+{
+    if (!s_open || area.w < 16 || area.h < 7) return;
+    s_hit_rows=0;
+    s_hit_prev.w=s_hit_next.w=s_hit_close.w=s_hit_back.w=0;
+    /* Voice has its own two-page selector on glass too. */
+    if (s_form) { s_form->draw(sf,area); return; }
+    if (ls_tui_compact()) {
+        draw_compact(sf,area);
+        return;
+    }
+    tray.panel=true;
+    draw_tray(sf,s_ink ? s_dock : area);
+}
+
+#ifndef ESP_PLATFORM
+/* The standalone, full-height list may include an instrument or a preview.
+   The screen router always uses the panel above. */
+void ls_picker_draw(tui_surface *sf, tui_rect area)
+{
+    if (!s_open || area.w < 16 || area.h < 7) return;
+    if (s_form || ls_tui_compact() || s_ink || area.h<=sf->h/2 || ls_tui_is_square()) {
+        ls_picker_panel(sf,area);
+        return;
+    }
     const uint8_t dim = A(DIM_FG, TUI_BLACK);
     s_hit_rows = 0;
     s_hit_prev.w = s_hit_next.w = s_hit_close.w = s_hit_back.w = 0;
-    if (ls_tui_is_square()) { draw_square(sf, area); return; }
-
+#ifdef LSSIM_AIR
+    /* Both full-width picker paths clear their rectangle. Retire only
+       keys wholly behind it. A dock or custom form may be translucent. */
+    if (!s_ink && getenv("LSSIM_LAYOUT")) {
+        int ch,oy;
+        ls_tui_geometry(NULL,NULL,NULL,&ch);
+        ls_tui_inset(NULL,&oy);
+        printf("layout-erase %d,%d\n",oy + area.y * ch,area.h * ch);
+    }
+#endif
     ls_ink_unkeep(area);                 /* over a scope the picker is still the scheme's */
     tui_fill(sf, area, ' ', A(TUI_WHITE, TUI_BLACK));
-    ls_panel_box(sf, area, s_title, TUI_CYAN);
+    ls_panel_box(sf, area, s_title, s_ink ? s_ink(-1) : TUI_CYAN);
 
     bool side_header=s_header && area.w>=90 && s_shown>1;
     if(side_header) {
@@ -675,9 +1123,12 @@ void ls_picker_draw(tui_surface *sf, tui_rect area)
     }
 
     /* --- the buttons, anchored to the bottom --------------------------- */
-    const int btn_h = 4;
-    const int btn_y = area.y + area.h - 1 - btn_h;
-    tui_rect body = tui_rect_make(area.x + 1, y, area.w - 2, btn_y - y - 1);
+    /* A short landscape list has room for two columns of full keys. */
+    const bool short_list = area.w >= 90 && area.h <= 16;
+    const bool grid = s_ink || short_list;
+    const int btn_h = area.h < 12 ? 3 : 4;
+    const int btn_y = area.y + area.h - btn_h - (grid ? 0 : 1);
+    tui_rect body = tui_rect_make(area.x + 1, y, area.w - 2, btn_y - y + (grid ? 1 : -1));
 
     if (s_preview) {
         tui_rect preview = body;
@@ -693,12 +1144,15 @@ void ls_picker_draw(tui_surface *sf, tui_rect area)
             s_preview(sf, preview);
         }
     }
-    const int nvis = rows_visible(body.h);
+    const int across = grid && body.w >= 90 && s_shown > 1 ? 2 : 1;
+    const int pitch = grid && body.h < 13 && !s_header ? 3 : s_header ? 6 : ROW_STEP;
+    int nvis = grid ? (body.h - 1) / pitch * across : rows_visible(body.h);
+    if (nvis > ROWS_MAX) nvis = ROWS_MAX;
     if (nvis <= 0) return;
     s_nvis = nvis;              /* what a page is worth, see page() */
 
     if (s_shown > nvis &&
-        ls_drag_scroll(&s_drag, body, s_header ? 6 : ROW_STEP, &s_top, s_shown, nvis)) s_free = true;
+        ls_drag_scroll(&s_drag, body, pitch / across, &s_top, s_shown, nvis)) s_free = true;
     if (!s_free) {
         if (s_cur < s_top) s_top = s_cur;
         if (s_cur >= s_top + nvis) s_top = s_cur - nvis + 1;
@@ -711,16 +1165,26 @@ void ls_picker_draw(tui_surface *sf, tui_rect area)
                         s_why[0] ? s_why : "nothing here",
                         s_flen > 0 ? "BKSP clears the filter" : NULL);
     } else {
-        int step = s_header ? 6 : ROW_STEP;
-        if (!s_fixed_rows && s_shown < nvis) {
+        int step = pitch;
+        if (grid && nvis > 0) {
+            step = (body.h - 1) / (nvis / across);
+        } else if (!s_fixed_rows && s_shown < nvis) {
             step = (body.h - 1) / s_shown;
             if (step > 8) step = 8;
             if (step < (s_header?6:ROW_STEP)) step = s_header?6:ROW_STEP;
         }
-        for (int i = 0; i < nvis && s_top + i < s_shown; i++)
-            draw_row(sf, tui_rect_make(body.x, body.y + i * step,
-                                       body.w, step + 1),
+        for (int i = 0; i < nvis && s_top + i < s_shown; i++) {
+            int w = body.w / across;
+            int x = body.x + (i % across) * (body.w - w);
+            if (across == 2 && !(i % across) && s_top + i + 1 == s_shown) {
+                /* Match the grid to within one cell and keep both margins equal. */
+                w += (body.w - w) & 1;
+                x = body.x + (body.w - w) / 2;
+            }
+            draw_row(sf, tui_rect_make(x, body.y + (i / across) * step, w, step + 1),
                      i, s_top + i, (s_top + i) == s_cur);
+            if (grid) s_hit_row[i].h = step;  /* the shared border belongs to the next row */
+        }
     }
 
     /* Paging exists for the thumb. The arrow keys are the same gesture for
@@ -734,8 +1198,12 @@ void ls_picker_draw(tui_surface *sf, tui_rect area)
         snprintf(pos, sizeof(pos), ls_tr(" %d-%d of %d "), s_top + 1, last, s_shown);
         const int pn = (int)strlen(pos);
         /* Right end of the top border, clear of the title on the left. */
-        if (area.w - 2 - pn > (int)strlen(s_title) + 4)
-            tui_put_str(sf, area, area.x + area.w - 2 - pn, area.y, pos,
+        int end = area.x + area.w;
+        tui_rect hole;
+        if (ls_tui_cutout(&hole) && area.y >= hole.y && area.y < hole.y+hole.h &&
+            hole.x > area.x + area.w/2 && hole.x < end) end=hole.x;
+        if (end - area.x - 2 - pn > (int)strlen(s_title) + 4)
+            tui_put_str(sf, area, end - 2 - pn, area.y, pos,
                         A(TUI_CYAN, TUI_BLACK));
     }
     /* Named for what they do. PAGE UP and PAGE DN move a page, and a button
@@ -750,14 +1218,12 @@ void ls_picker_draw(tui_surface *sf, tui_rect area)
         names[n] = "PAGE DN"; hits[n++] = &s_hit_next;
     }
     names[n] = "CLOSE"; hits[n++] = &s_hit_close;
-    const int bw = area.w - 2, each = bw / n;
-    for (int i = 0; i < n; i++) {
-        const int x = area.x + 1 + i * each;
-        const int w = i == n - 1 ? area.x + 1 + bw - x : each - 1;
-        draw_button(sf, tui_rect_make(x, btn_y, w, btn_h), names[i],
-                    hits[i] == &s_hit_back, hits[i]);
-    }
+    const tui_rect bar = tui_rect_make(area.x+1, btn_y, area.w-2, btn_h);
+    for (int i = 0; i < n; i++)
+        draw_button(sf, bar, n, i, names[i], hits[i] == &s_hit_back, hits[i]);
 }
+
+#endif
 
 /* ----------------------------------------------------------------- input -- */
 
@@ -765,6 +1231,7 @@ static void move(int dz)
 {
     if (s_shown <= 0) return;
     s_free = false;
+    tray.follow = tray.cursor = true;
     s_cur += dz;
     if (s_cur < 0) s_cur = 0;
     if (s_cur >= s_shown) s_cur = s_shown - 1;
@@ -775,6 +1242,7 @@ static void move(int dz)
 static void page(int dir)
 {
     if (s_shown <= 0) return;
+    if (tray.panel) { ls_picker_swipe(-dir,0); return; }
     const int n = s_nvis > 1 ? s_nvis : 1;
 
     /* The WINDOW moves, and the cursor comes with it to the top of the new
@@ -794,9 +1262,10 @@ static void page(int dir)
 
 bool ls_picker_key(ls_tk_t key, char ch)
 {
-    if (s_open && s_form && ls_tui_compact()) return s_form->key(key, ch);
+    if (s_open && s_form) return s_form->key(key, ch);
     if (!s_open) return false;
 
+    if (s_ink && (key == LS_TK_MENU || (key == LS_TK_CHAR && !s_flen && (ch == 'x' || ch == 'X')))) return false;
     if (key == LS_TK_CHAR) {
         /* Typing filters. This is the search a text field would have
            given, on the one input device that can spell - and it costs
@@ -836,18 +1305,38 @@ static bool in(tui_rect r, int col, int row)
 
 bool ls_picker_touch(int col, int row)
 {
-    if (s_open && s_form && ls_tui_compact()) return s_form->touch(col, row);
+    if (s_open && s_form) return s_form->touch(col, row);
     if (!s_open) return false;
 
-    if (in(s_hit_close, col, row)) { ls_picker_close(); return true; }
-    if (in(s_hit_back, col, row))  { go_back(); return true; }
+    if (tray.panel && (tray.dragging || tray.settling)) return true;
+    int cw=10, ch=17;
+    ls_tui_geometry(NULL,NULL,&cw,&ch);
+    if (cw<=0) cw=10;
+    if (ch<=0) ch=17;
+    int x=col*cw+cw/2,y=row*ch+ch/2,x0=x,y0=y;
+    ls_tui_touch_tap_px(&x0,&y0,&x,&y);
+    if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
+    if (in(s_hit_back,col,row) &&
+        (!tray.panel || (ls_tray_face_hit(s_hit_back,s_hit_back_split,x0,y0,cw,ch) &&
+                         ls_tray_face_hit(s_hit_back,s_hit_back_split,x,y,cw,ch)))) {
+        go_back();
+        return true;
+    }
     if (in(s_hit_prev, col, row))  { page(-1); return true; }
     if (in(s_hit_next, col, row))  { page(1);  return true; }
+    if ((tray.panel && row<s_hit_close.y) || in(s_hit_close,col,row) ||
+        (tray.panel && y>=(s_hit_close.y+tray.height)*ch-8)) {
+        ls_picker_close();
+        return true;
+    }
 
-    /* The lift at the end of a drag is not a choice. */
-    if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
     for (int i = 0; i < s_hit_rows; i++) {
-        if (!in(s_hit_row[i], col, row)) continue;
+        if (!in(s_hit_row[i],col,row)) continue;
+        if (tray.panel) {
+            const tui_rect r=s_hit_row[i];
+            if (!ls_tray_face_hit(r,s_hit_split[i],x0,y0,cw,ch) ||
+                !ls_tray_face_hit(r,s_hit_split[i],x,y,cw,ch)) continue;
+        }
         /* A level's arrows step it and leave the list up. */
         const int dir = in(s_hit_dec[i], col, row) ? -1
                       : in(s_hit_inc[i], col, row) ? 1 : 0;
@@ -863,7 +1352,23 @@ bool ls_picker_touch(int col, int row)
            thumb. The cursor moves too, so a keyboard user's idea of where
            they are does not jump behind their back. */
         s_cur = s_hit_row_at[i];
+        if (tray.panel) {
+            int idx = s_order[s_cur];
+            if (tray.groups && group_count(tray.group[idx]) > 1) {
+                tray.inside = tray.group[idx];
+                s_top = tray.page = 0;
+                tray.follow = true;
+                s_free = false;
+                if (tray.selected>=0 && tray.selected<s_n && same_group(tray.selected,tray.inside))
+                    ls_picker_select(tray.selected);
+                s_hit_rows = 0;
+                return true;
+            }
+            if (s_off[idx]) return true;
+            tapped = true;
+        }
         accept();
+        tapped = false;
         return true;
     }
 

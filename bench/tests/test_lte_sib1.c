@@ -5,6 +5,7 @@
 #endif
 #include "lte_sib1.h"
 #include "lte_resample.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -121,6 +122,30 @@ LS_CASE(recorded_10_mhz_cell_gives_its_identity)
     LS_CHECK(find(&c,c.sync.pci,&r,NULL,NULL));
     check_local_cell(&r);LS_EQ_INT(r.sfn%2,0);
     free(c.raw);
+}
+LS_CASE(only_the_appointed_even_subframe_is_available)
+{
+    cell_t c; lte_sib1_result_t result;
+    LS_CHECK(load("pc-739-10ms-80ms.cu8",10000000,&c));
+    void *ws=malloc(lte_sib1_workspace_size());
+    bool got=false;
+    for(int k=0;k<7 && !got;k++){
+        lte_mib_result_t m=c.mib;
+        m.sfn=(m.sfn+1024+k-m.first_frame)%1024;
+        m.first_frame=0;
+        double at=c.start+100000*k+50000;
+        size_t begin=(size_t)at-118;
+        if(begin+10237>c.samples || (m.sfn&1))continue;
+        const uint8_t *look=c.raw+2*begin;
+        float pilot;
+        LS_CHECK(!lte_sib1_subframe(look,9999,c.rate,&c.sync,&m,at-begin,ws,NULL,1,&result,&pilot,NULL,NULL));
+        LS_CHECK(isnan(pilot));
+        got=lte_sib1_subframe(look,10237,c.rate,&c.sync,&m,at-begin,ws,NULL,1,&result,&pilot,NULL,NULL);
+        if(got)LS_CHECK(isfinite(pilot));
+    }
+    LS_CHECK(got);
+    if(got)check_local_cell(&result);
+    free(ws);free(c.raw);
 }
 /* 8 MS/s holds 8 of the 9 MHz this cell uses. */
 LS_CASE(board_capture_narrower_than_the_channel_still_gives_it)

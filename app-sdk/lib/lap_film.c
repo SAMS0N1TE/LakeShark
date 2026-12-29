@@ -43,8 +43,9 @@ void lap_film_add(lap_film_t *f, const float *db, int n, uint32_t now_ms)
     const int s = (int)(f->ms / f->slot_ms);
     f->used = s + 1;
     uint8_t *d = f->v + (size_t)s * f->bins;
-    for (int k = 0; k < f->bins; k++) {
-        const int a = (int)((int64_t)k * n / f->bins), b = (int)((int64_t)(k + 1) * n / f->bins);
+    for (int k = 0, b = 0; k < f->bins; k++) {
+        const int a = b;
+        b = n == f->bins ? k + 1 : (int)((int64_t)(k + 1) * n / f->bins);
         float v = db[a];
         for (int i = a + 1; i < b; i++) if (db[i] > v) v = db[i];
         v -= f->bottom;
@@ -95,17 +96,21 @@ void lap_film_draw(const lap_film_t *f, int x, int y, int w, int h, float lit, f
 {
     if (!f->v || !f->used || w < 1 || h < 1) return;
     const int k = group(f, h);
+    const uint32_t bins = (uint32_t)f->bins, all = (uint32_t)w * 2;
     const float lq = lit - f->bottom + 1;
-    for (int cy = 0; cy < h; cy++)
+    for (int cy = 0; cy < h; cy++) {
+        int first[4];                           /* the slots of these four rows of dots, below 0 for none */
+        for (int r = 0; r < 4; r++) { int s1; row_slots(f, k, cy * 4 + r, &first[r], &s1); }
         for (int cx = 0; cx < w; cx++) {
             uint8_t dots = 0, top = 0;
             for (int s = 0; s < 2; s++) {
-                const int d = cx * 2 + s, b0 = (int)((int64_t)d * f->bins / (w * 2));
-                int b1 = (int)((int64_t)(d + 1) * f->bins / (w * 2)), s0, s1;
+                const uint32_t d = (uint32_t)(cx * 2 + s);
+                const int b0 = (int)(d * bins / all);
+                int b1 = (int)((d + 1) * bins / all);
                 if (b1 <= b0) b1 = b0 + 1;
                 for (int r = 0; r < 4; r++) {
-                    if (!row_slots(f, k, cy * 4 + r, &s0, &s1)) continue;
-                    const uint8_t q = most(f, s0, s1, b0, b1);
+                    if (first[r] < 0) continue;
+                    const uint8_t q = most(f, first[r], first[r] + k, b0, b1);
                     if (q > top) top = q;
                     if ((float)q >= lq) dots |= BIT[s][r];
                 }
@@ -113,6 +118,7 @@ void lap_film_draw(const lap_film_t *f, int x, int y, int w, int h, float lit, f
             if (dots) lap_put_cell(x + cx, y + cy, LAP_BRAILLE(dots), lap_plot_heat(0.25f + 0.75f * (level(f, top) - lit) / (hot > lit ? hot - lit : 1)));
             else if (top) lap_put_cell(x + cx, y + cy, LAP_BRAILLE(0x04), LAP_ATTR(LAP_BLACK | LAP_BRIGHT, LAP_BLACK));
         }
+    }
 }
 uint64_t lap_film_row_ms(const lap_film_t *f, int h, int row)
 {

@@ -26,7 +26,8 @@ extern "C" {
 size_t ls_psram_make_room(size_t bytes);
 /* The same for an app about to open: nothing at all while LS_PSRAM_OPEN is free.
    close_ms: how long to wait for a map that was just left to be closed. When
-   it is not by then the others keep theirs, unless LS_PSRAM_LAST is not there. */
+   it is not by then the others keep theirs, unless LS_PSRAM_LAST is not there.
+   Zero requests cleanup without waiting for any keeper. */
 void ls_psram_open(int close_ms);
 /* For a page that is open and short of memory: asks the closed apps, and with radio_too
    TIME MACHINE as well, and comes back at once. What they give is there a moment later,

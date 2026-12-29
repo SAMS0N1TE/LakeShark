@@ -367,7 +367,10 @@ static void build(dk_menu_t *m)
     case M_BT: {
         int up = 0;
         const int bonded = dk_sys_bt(&up);
-        info(m, "Keyboards: %d paired, %d connected", bonded < 0 ? 0 : bonded, up);
+        if (dk_bt_off()) {
+            info(m, "Bluetooth is off: no keyboard connects");
+            add(m, "Turn Bluetooth on", MI_ITEM, A_BT_ON, 0);
+        } else info(m, "Keyboards: %d paired, %d connected", bonded < 0 ? 0 : bonded, up);
         add(m, "Keyboards...", MI_ITEM, A_CPL, DK_CPL_INPUT);
         break;
     }

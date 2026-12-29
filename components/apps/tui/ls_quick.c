@@ -1,5 +1,7 @@
 /* See ls_quick.h for what a control is and why it is a description. */
 #include "ls_quick.h"
+#include "ls_key_face.h"
+#include "ls_i18n.h"
 #include "ls_slide.h"
 
 #include <stdio.h>
@@ -570,8 +572,22 @@ int ls_quick_draw_posture(tui_surface *sf, tui_rect area, bool wide,
         const int step = (area.w - 1) / here;
         if (step < 4) break;
 
+        bool grid=bh>=4 && !ls_tui_keyboard_mode() && items[0].min_rows>=5;
+        for (int j=0; grid && j<here; j++) {
+            const ls_quick_t *key=&items[i+j];
+            grid=!two_way(key) && key->kind==LS_QUICK_ACTION && !key->value &&
+                (int)strlen(ls_tr(key->label))<ls_key_slot(area,here,j).w;
+        }
         for (int placed = 0; placed < here && i < n; placed++, i++) {
             const bool have = (action_index(items[i].action) >= 0);
+            if (grid) {
+                tui_rect key=ls_key_slot(tui_rect_make(area.x,y,area.w,bh),here,placed);
+                ls_key_paint(sf,key,ls_tr(items[i].label),NULL,
+                             !have ? TUI_WHITE : items[i].danger ? TUI_RED : TUI_CYAN,
+                             s_flash_target==i*2+1 && s_flash_ttl>0,"card",ls_key_split(area.w,here,placed));
+                hit_add(i*2+1,key.x,y,key.x+key.w-1,y+bh-1);
+                continue;
+            }
             const uint8_t face = have ? lab : dim;
             const uint8_t frame = have ? edge : dim;
 

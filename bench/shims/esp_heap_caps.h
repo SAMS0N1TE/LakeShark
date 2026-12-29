@@ -38,6 +38,7 @@ void heap_caps_get_info(multi_heap_info_t *info, unsigned caps);
 /* Host-test controls for allocation capability and cleanup contracts. */
 void ls_shim_heap_reset(void);
 void ls_shim_heap_fail_from(unsigned call_index);
+void ls_shim_psram_largest(size_t bytes);
 unsigned ls_shim_heap_call_count(void);
 unsigned ls_shim_heap_call_caps(unsigned call_index);
 size_t ls_shim_heap_call_size(unsigned call_index);

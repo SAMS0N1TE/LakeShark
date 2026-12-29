@@ -45,7 +45,12 @@ int ls_store_host_installed(const char *id, char *have, int cap);   /* bench shi
 static const char *const CAT_URL[SRC_N] = {"https://terminalbay.com/apps/catalog.json",
                                            "https://apps.terminalbay.com/catalog.json"};
 static const char *const BASE[SRC_N] = {"https://terminalbay.com/", "https://apps.terminalbay.com/"};
-#define KEEP_DIR "/sdcard/lakeshark/store"
+#ifdef ESP_PLATFORM
+#define CARD_HOME "/sdcard/lakeshark"
+#else
+#define CARD_HOME "build/lssim_sdcard/lakeshark"
+#endif
+#define KEEP_DIR CARD_HOME "/store"
 #define DL_TMP "/sdcard/apps/.store-dl"     /* ls_fetch writes under /sdcard only */
 #define CAT_CAP (256u * 1024u)
 #define JOBS 8
@@ -393,7 +398,7 @@ static void do_refresh(void)
     const bool online = net_up();
     int live = 0, kept = 0;
     for (int src = 0; src < SRC_N; src++) {
-        char path[48];
+        char path[sizeof KEEP_DIR + 20];
         uint32_t len = 0;
         keep_path(src, path, sizeof(path));
         const ls_fetch_req_t q = {.url = CAT_URL[src], .buf = buf, .cap = CAT_CAP, .max_bytes = CAT_CAP - 1,
@@ -407,7 +412,7 @@ static void do_refresh(void)
             parse(buf, len, src);
             if (S.sn > before) {
                 live++;
-                mkdir("/sdcard/lakeshark", 0777);
+                mkdir(CARD_HOME, 0777);
                 mkdir(KEEP_DIR, 0777);
                 keep_write(path, buf, len);
                 continue;

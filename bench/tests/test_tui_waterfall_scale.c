@@ -95,6 +95,73 @@ static void feed(int n, int rows, int carrier_bin)
 
 static tui_cell g_back[64 * 24], g_front[64 * 24];
 
+LS_CASE(live_header_keeps_the_dial_when_the_visible_band_moves)
+{
+    tui_surface sf;
+    tui_surface_setup(&sf, g_back, g_front, 64, 24);
+    ls_wf_claim(LS_WF_OWNER_NONE, NULL);
+    ls_wf_claim(LS_WF_OWNER_USER, "APP");
+    ls_wf_feed_t f = FEED;
+    f.center_hz = 2456700000u;
+    float bins[64];
+    band(bins, 64, 32);
+    const ls_wf_header_t header = {
+        .dial_hz = 2456700010u, .mode = "TEST", .level_pct = 75, .level_colour = TUI_GREEN,
+    };
+    for (int frame = 0; frame < 2; ++frame) {
+        ls_wf_preview(LS_WF_OWNER_USER, bins, 64, &f);
+        tui_frame_begin(&sf);
+        tui_rect plot = ls_wf_draw_live(&sf, tui_rect_make(0, 0, 64, 24), &header, false);
+        LS_EQ_INT(1, plot.y);
+        LS_EQ_INT(23, plot.h);
+        LS_EQ_UINT(header.dial_hz, ls_wf_header_frequency());
+        char line[65];
+        for (int x = 0; x < 64; ++x) line[x] = (char)g_back[x].ch;
+        line[64] = '\0';
+        LS_CHECK(strstr(line, "2456.700010 TEST |||||||..") != NULL);
+        LS_CHECK(strstr(line, frame ? "2456.900" : "2456.580") != NULL);
+        LS_CHECK(strstr(line, frame ? "2457.140" : "2456.820") != NULL);
+        f.center_hz += 320000;
+    }
+    ls_wf_claim(LS_WF_OWNER_NONE, NULL);
+}
+
+LS_CASE(app_history_tracks_a_fixed_carrier_across_a_tune_and_back)
+{
+    tui_surface sf;
+    tui_surface_setup(&sf, g_back, g_front, 64, 24);
+    ls_wf_cfg_t saved = *ls_wf_cfg(), cfg = saved;
+    cfg.split_pct = 0;
+    cfg.grain = LS_WF_GRAIN_SHADE;
+    cfg.avg = 4;
+    cfg.decim = 1;
+    cfg.paused = false;
+    ls_wf_cfg_set(&cfg);
+    ls_wf_claim(LS_WF_OWNER_NONE, NULL);
+    ls_wf_claim(LS_WF_OWNER_USER, "APP");
+    ls_wf_feed_t f = FEED;
+    f.scaled = true;
+    for (int step = 0; step < 3; step++) {
+        /* A quarter of the span is 16 columns. */
+        f.center_hz = FEED.center_hz + (step == 1 ? FEED.span_hz/4 : 0);
+        const int at = step == 1 ? 24 : 40;
+        float bins[64] = {0};
+        bins[at] = 1;
+        for (int i = 0; i < 8; i++) ls_wf_push(LS_WF_OWNER_USER, bins, 64, &f);
+        tui_frame_begin(&sf);
+        ls_wf_draw_mini(&sf, tui_rect_make(0, 0, 64, 24));
+        ls_wf_stats_t st;
+        ls_wf_stats(&st);
+        LS_EQ_INT(64, st.bins);
+        for (int y = 0; y < 8*(step+1); y++) {
+            LS_CHECK(g_back[y*64+at].ch != ' ');
+            LS_CHECK(g_back[y*64+64-at].ch == ' ');
+        }
+    }
+    ls_wf_cfg_set(&saved);
+    ls_wf_claim(LS_WF_OWNER_NONE, NULL);
+}
+
 LS_CASE(slow_sweep_uses_unfilled_history_space_for_the_graph)
 {
     tui_surface sf;
@@ -508,4 +575,44 @@ LS_CASE(back_exits_with_an_automatic_marker_and_m_clears_it)
     LS_CHECK(!ls_wf_key(LS_TK_ESC,0));
     LS_CHECK(ls_wf_key(LS_TK_CHAR,'m'));
     LS_EQ_UINT(0,ls_wf_marker_hz());
+}
+
+LS_CASE(a_falls_key_cannot_change_contrast_after_an_empty_receiver_frame)
+{
+    tui_surface sf;
+    tui_surface_setup(&sf, g_back, g_front, 64, 24);
+    const tui_rect area = tui_rect_make(0, 0, 64, 24);
+    ls_wf_cfg_t saved = *ls_wf_cfg(), cfg = saved;
+    cfg.paused = false;
+    ls_wf_cfg_set(&cfg);
+    ls_wf_claim(LS_WF_OWNER_NONE, NULL);
+    ls_wf_claim(LS_WF_OWNER_FM, "FALLS");
+    feed(64, 2, 32);
+    tui_frame_begin(&sf);
+    ls_wf_draw_falls(&sf, area, NULL);
+
+    int x = -1, y = -1;
+    for (int row = 0; row < sf.h; row++) {
+        for (int col = 0; col + 5 < sf.w; col++) {
+            const tui_cell *c = &g_back[row*sf.w+col];
+            if (c[0].ch == 'C' && c[1].ch == 'N' && c[2].ch == 'T' &&
+                c[3].ch == 'R' && c[4].ch == 'S' && c[5].ch == 'T') {
+                x = col + 2;
+                y = row;
+            }
+        }
+    }
+    LS_CHECK(x >= 0);
+    if (x >= 0) {
+        LS_CHECK(ls_wf_touch(x, y));
+        const ls_wf_cfg_t before = *ls_wf_cfg();
+        ls_wf_claim(LS_WF_OWNER_NONE, NULL);
+        ls_wf_claim(LS_WF_OWNER_FM, "RECEIVER");
+        tui_frame_begin(&sf);
+        ls_wf_draw_mini(&sf, area);
+        LS_CHECK(!ls_wf_touch(x, y));
+        LS_CHECK(before.ref == ls_wf_cfg()->ref && before.range == ls_wf_cfg()->range);
+    }
+    ls_wf_cfg_set(&saved);
+    ls_wf_claim(LS_WF_OWNER_NONE, NULL);
 }

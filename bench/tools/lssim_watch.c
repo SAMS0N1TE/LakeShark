@@ -446,6 +446,19 @@ bool ls_tui_touch_input_px(int *x,int *y,int *x0,int *y0,int64_t *since)
 void ls_tui_touch_client(int col,int row,int x,int y,bool down)
 {(void)col;(void)row;(void)x;(void)y;(void)down;}
 void ls_tui_touch_client_clear(void) {}
+unsigned ls_tui_touch_pair(int xy[4]) { (void)xy; return 0; }
+void ls_tui_touch_claim(void) {}
+void ls_tui_touch_tray(bool enabled) { (void)enabled; }
+void ls_tui_touch_changed(void) {}
+bool ls_tui_touch_blocked(void) { return false; }
+int ls_tui_touch_velocity(void) { return 0; }
+int ls_tui_touch_excursion(void) { return 0; }
+bool ls_tui_touch_tap_px(int *x0, int *y0, int *x, int *y)
+{
+    (void)x0; (void)y0; (void)x; (void)y;
+    return false;
+}
+void ls_tui_touch_limit(int row) { (void)row; }
 uint32_t ls_tui_touch_drags(int *a,int *b,int *c,int *d)
 {(void)a;(void)b;(void)c;(void)d;return 0;}
 void ls_tui_pointer_set(int col,int row) {(void)col;(void)row;}

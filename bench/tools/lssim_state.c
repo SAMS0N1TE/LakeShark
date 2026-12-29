@@ -68,8 +68,9 @@ bool settings_get_antenna_external(void) { return s_ant_ext; }
 void settings_set_antenna_external(bool v) { s_ant_ext = v; }
 void settings_set_antenna_mmcx_tx(bool tx) { (void)tx; }
 bool settings_get_antenna_mmcx_tx(void) { return false; }
-static bool s_ble_boot = true, s_wifi_boot = true;
-bool settings_get_ble_at_boot(void)  { return s_ble_boot; }
+static int s_ble_boot = -1;
+static bool s_wifi_boot = true;
+bool settings_get_ble_at_boot(void) { return s_ble_boot < 0 ? !getenv("LSSIM_BT_OFF") : s_ble_boot; }
 void settings_set_ble_at_boot(bool v)  { s_ble_boot = v; }
 bool settings_get_wifi_at_boot(void) { return s_wifi_boot; }
 void settings_set_wifi_at_boot(bool v) { s_wifi_boot = v; }
@@ -276,6 +277,7 @@ void p25_get_receiver_status(ls_iq_control_status_t *out)
    treats FM as a spectrum. Streaming, like P25 above, because the simulator
    draws the busy branch; the fixture's FM is in LISTEN, so it still is not
    a sweep and AUTO still picks P25. */
+static uint32_t pan_hz, pan_dial;
 void fm_get_receiver_status(ls_iq_control_status_t *out)
 {
     if (out) {
@@ -283,7 +285,7 @@ void fm_get_receiver_status(ls_iq_control_status_t *out)
         out->receiver_streaming = FM.iq_bytes_sec > 0;
         out->effective_center_known = true;
         out->tune_state = LS_IQ_RESULT_EFFECTIVE;
-        out->effective_center_hz = FM.freq_hz;
+        out->effective_center_hz = pan_hz && pan_dial==FM.freq_hz ? pan_hz : FM.freq_hz;
     }
 }
 void p25_request_gain(int tenths) { P25.rtl_gain_tenths = tenths; }
@@ -296,7 +298,21 @@ uint8_t p25_lr_gain_step(void) { return s_lr_gain; }
 void p25_lr_choose_gain(uint8_t step) { s_lr_gain = step > 13 ? 13 : step; }
 bool p25_running(void) { return true; }
 
-void lakeshark_fm_set_freq(uint32_t hz) { FM.freq_hz = hz; }
+static uint32_t sim_applied_hz;
+bool lakeshark_fm_set_freq(uint32_t hz)
+{
+    if (hz < 500000 || (FM.mode == FM_MODE_AIS && hz != FM.freq_hz)) return false;
+    FM.freq_hz = sim_applied_hz = hz;
+    return true;
+}
+void lssim_print_receiver(void)
+{
+    extern bool lakeshark_fm_frequency_locked(void);
+    ls_iq_control_status_t st;
+    fm_get_receiver_status(&st);
+    printf("FM dial=%u applied=%u effective=%u locked=%u\n", (unsigned)FM.freq_hz,
+           (unsigned)sim_applied_hz, (unsigned)st.effective_center_hz, lakeshark_fm_frequency_locked());
+}
 static bool s_fm_frequency_locked;
 static uint32_t s_fm_frequency_lock_hz;
 void lakeshark_fm_frequency_lock(bool on)
@@ -551,8 +567,8 @@ void lssim_seed_hf(const char *demod)
 void lssim_seed_state(void)
 {
     memset(&FM, 0, sizeof(FM));
-    FM.freq_hz = 162550000u;
-    FM.gain_tenths = 280;
+    FM.freq_hz = getenv("LSSIM_LAND_BAND") ? 151000000u : 162550000u;
+    FM.gain_tenths = getenv("LSSIM_SAVED_GAIN") ? 120 : 280;
     FM.squelch_tenths = 12;
     FM.squelch_open = true;
     FM.iq_level = 0.42f;
@@ -577,7 +593,7 @@ void lssim_seed_state(void)
     P25.dsd_has_sync = true;
     P25.iq_level = 0.61f;
     P25.iq_bytes_sec = 480000;
-    P25.rtl_gain_tenths = 280;
+    P25.rtl_gain_tenths = getenv("LSSIM_SAVED_GAIN") ? 200 : 280;
     /* Keep the static fixture inside a decoded call. */
     P25.voice_active_until_us = esp_timer_get_time() + 5000000;
     snprintf(P25.dsd_modulation, sizeof(P25.dsd_modulation), "C4FM");
@@ -703,7 +719,14 @@ static bool s_no_radio;
 void lssim_set_empty(bool on)
 {
     s_no_radio = on;
-    if (on) { s_gps.fix = false; s_gps.sats_used = 0; }
+    if (on) {
+        s_gps.fix = false;
+        s_gps.sats_used = 0;
+        /* A seeded stream would keep AUTO waiting for rows that -e disables. */
+        const char *rtl = getenv("LSSIM_RTL");
+        if (rtl && (!strcmp(rtl, "absent") || !strcmp(rtl, "gone")))
+            P25.iq_bytes_sec = FM.iq_bytes_sec = 0;
+    }
 }
 
 /* So the mesh fixture in lssim_mesh.c can honour -e as well. Same
@@ -719,6 +742,14 @@ void fm_spectrum_enable(bool on) { s_fm_spec_on = on; }
    a narrower span around the view, every bin computed for its own offset. */
 static unsigned s_fm_zoom = 1;
 static uint32_t s_fm_view;
+bool fm_pan_request(uint32_t dial, int offset, bool moving)
+{
+    (void)moving;
+    if (FM.mode==FM_MODE_SCAN || dial!=FM.freq_hz) return false;
+    pan_hz = offset ? (uint32_t)((int64_t)dial+offset) : 0;
+    pan_dial = dial;
+    return true;
+}
 bool fm_spectrum_zoom(unsigned f, uint32_t hz)
 {
     if (f != 1 && f != 2 && f != 4 && f != 8 && f != 16 && f != 32) return false;
@@ -731,8 +762,9 @@ bool fm_spectrum_read(float *out, int n, uint32_t now,
                        fm_spectrum_snapshot_t *snap)
 {
     if (!s_fm_spec_on || s_no_radio || !out || n < 1) return false;
+    const uint32_t view = pan_dial==FM.freq_hz && pan_hz ? pan_hz : FM.freq_hz;
     if (s_hf_seeded) {
-        const uint32_t hw = FM.freq_hz + 20000u;
+        const uint32_t hw = view==FM.freq_hz ? FM.freq_hz + 20000u : view;
         int64_t shift = s_fm_view ? (int64_t)s_fm_view - hw : 0;
         const int64_t reach = FM_RTL_RATE / 2 - FM_RTL_RATE / s_fm_zoom / 2;
         if (shift > reach || shift < -reach) shift = 0;
@@ -741,7 +773,7 @@ bool fm_spectrum_read(float *out, int n, uint32_t now,
         static const double sig[][3] = { {-1800, 1600, 0.30}, {7000, 3000, 0.22},
                                          {-9000, 600, 0.35}, {15000, 2500, 0.12} };
         for (int i = 0; i < n; ++i) {
-            const double off = (i - n / 2) * per + 20000.0 + (double)shift;   /* from the dial */
+            const double off = (i - n / 2) * per + (double)hw-FM.freq_hz + (double)shift;   /* from the dial */
             float v = 0.30f + 0.02f * (float)((i * 37) % 5) / 4.0f;
             for (int k = 0; k < 4; ++k) {
                 const double d = (off - sig[k][0]) / sig[k][1];
@@ -756,14 +788,14 @@ bool fm_spectrum_read(float *out, int n, uint32_t now,
        carrier with speech on it, a steady neighbour, one that keys up now and
        then and a weak one - so the scope and its history have something to say. */
     if (getenv("LSSIM_BAND")) {
-        const double per = (double)FM_RTL_RATE / n;
+        const double per = (double)FM_RTL_RATE / s_fm_zoom / n;
         const uint32_t seq = now / 30 + 1;
         const bool key = (seq / 45) % 3 == 1;
         const double sig[][3] = { {0, 5200 + 2600 * ((seq * 7) % 5) / 4.0, 0.52}, {-62500, 5200, 0.33},
                                   {50000, 6200, key ? 0.42 : 0.0}, {87500, 4200, 0.15} };
         uint32_t r = seq * 2654435761u;
         for (int i = 0; i < n; ++i) {
-            const double off = (i - n / 2) * per;
+            const double off = (i - n / 2) * per + (double)view-FM.freq_hz;
             r = r * 1664525u + 1013904223u;
             float v = 0.22f + 0.055f * (float)(r >> 24) / 255.0f;
             for (int k = 0; k < 4; ++k) {
@@ -772,16 +804,16 @@ bool fm_spectrum_read(float *out, int n, uint32_t now,
             }
             out[i] = v;
         }
-        *snap = (fm_spectrum_snapshot_t){FM.freq_hz, FM_RTL_RATE, now, seq};
+        *snap = (fm_spectrum_snapshot_t){view, FM_RTL_RATE/s_fm_zoom, now, seq};
         return true;
     }
     /* A made-up band that stays put when the dial moves: a noise floor, the
        station on the dial, and others 25 kHz apart that come and go. */
     {
-        int64_t shift = s_fm_view ? (int64_t)s_fm_view - FM.freq_hz : 0;
+        int64_t shift = s_fm_view && view==FM.freq_hz ? (int64_t)s_fm_view - FM.freq_hz : 0;
         const int64_t reach = FM_RTL_RATE / 2 - FM_RTL_RATE / s_fm_zoom / 2;
         if (shift > reach || shift < -reach) shift = 0;
-        const uint32_t centre = (uint32_t)(FM.freq_hz + shift), span = FM_RTL_RATE / s_fm_zoom;
+        const uint32_t centre = (uint32_t)(view + shift), span = FM_RTL_RATE / s_fm_zoom;
         const double per = (double)span / n, wide = FM.mode == FM_MODE_WFM ? 90000 : 5500;
         for (int i = 0; i < n; ++i) {
             const double hz = centre + (i - n / 2) * per;
@@ -795,7 +827,6 @@ bool fm_spectrum_read(float *out, int n, uint32_t now,
                 v += (float)((0.16 + 0.05 * (double)((h >> 20) % 6)) * (1.0 - d * d));
             out[i] = v > 1.0f ? 1.0f : v;
         }
-        if (n > 0) out[n / 2] = s_fm_zoom == 1 ? 0.8f : out[n / 2];
         *snap = (fm_spectrum_snapshot_t){centre, span, now, now / 100 + 1};
         return true;
     }
@@ -1022,3 +1053,15 @@ esp_err_t esp_vfs_fat_info(const char *path, uint64_t *total, uint64_t *free_byt
     *total = 31914983424ull; *free_bytes = 13314398617ull;     /* the square board's 32 GB card */
     return ESP_OK;
 }
+
+#include "ls_rf_panel.h"
+#include "radio/rx_gain.h"
+#include "radio/hackrf_gain.h"
+static int capture[4];
+int *ls_find_gain(int radio) { return &capture[radio==LS_RSEL_SDR_HACKRF]; }
+int *ls_drone_gain(void) { return &capture[2]; }
+int *rec_catch_gain(void) { return &capture[3]; }
+static int sim_gain[RX_GAIN_APPS];
+int rx_lr_choice(int app) { return sim_gain[app]; }
+void rx_lr_choose(int app, int step, bool save) { (void)save; sim_gain[app] = step; }
+#include "../fixtures/gain.h"

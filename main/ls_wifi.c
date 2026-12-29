@@ -1,5 +1,6 @@
 #include "core/ls_mem_plain.h"
 #include "ls_wifi.h"
+#include "c6_sdr.h"
 #include "ls_board_hw.h"
 #include "rec_state.h"   /* rec_dir() */
 #include "rec_watch.h"
@@ -1388,6 +1389,10 @@ static int dispatch_operation(void *context)
 {
     if (s_c6_update) return ESP_ERR_INVALID_STATE;
     const wifi_operation_request_t *r = context;
+    /* The coprocessor's radio records for an app: everything that would tune
+       it away is refused, as when another job holds it. */
+    if (ls_c6_sdr_pausing() && (r->kind == WIFI_OP_AP_START || r->kind == WIFI_OP_JOIN || r->kind == WIFI_OP_JOIN_SAVED ||
+                                r->kind == WIFI_OP_AUTOJOIN || r->kind == WIFI_OP_SCAN)) return ESP_ERR_INVALID_STATE;
     /* Read-only updates never perform a deferred credential write. GOT_IP's
      * existing deferred worker owns it; mutating commands drain it before
      * replacing the successful join's credentials. */
@@ -1593,6 +1598,14 @@ void ls_wifi_monitor_hold(bool hold)
     s_reconnect_ms = ls_wifi_backoff_reset(LS_WIFI_BACKOFF_MIN_MS);
     esp_timer_stop(s_reconnect_timer);
     esp_timer_start_once(s_reconnect_timer, 200000ULL);
+}
+
+bool ls_wifi_sdr_hold(bool hold)
+{
+    if (hold && !ls_wifi_operation_try(&s_operation)) return false;
+    ls_wifi_monitor_hold(hold);
+    if (!hold) ls_wifi_operation_end(&s_operation);
+    return true;
 }
 
 esp_err_t ls_wifi_c6_quiesce(void)

@@ -6,12 +6,14 @@
 #include "ls_tui_screen.h"
 #include "ls_font.h"
 #include "ls_panel.h"
+#include "ls_pull.h"
 #include "p25_state.h"
 #include "ls_waterfall.h"
 #include "ls_tui_ui.h"
 #include "ls_sweep_ui.h"
 #include "ls_sweep_app.h"
 #include "ls_sweep_scope.h"
+#include "apps/fm/fm_state.h"
 #include <math.h>
 #include "esp_timer.h"
 
@@ -26,6 +28,17 @@
 void ls_slide_want(int side) { (void)side; }          /* the slide sheets, not linked here */
 static uint16_t g_fb[NATIVE_W * NATIVE_H];
 static bool g_cells_only;
+static uint16_t g_before[NATIVE_W * NATIVE_H];
+static bool g_watch, g_early_write;
+static unsigned g_publishes;
+
+int64_t __real_esp_timer_get_time(void);
+int64_t __wrap_esp_timer_get_time(void)
+{
+    if (g_watch && !g_publishes && memcmp(g_fb, g_before, sizeof(g_fb)))
+        g_early_write = true;
+    return __real_esp_timer_get_time();
+}
 
 bool ls_panel_fb(ls_panel_fb_t *out)
 {
@@ -37,13 +50,28 @@ bool ls_panel_fb(ls_panel_fb_t *out)
     return true;
 }
 void ls_panel_fb_present(void) { }
-void ls_panel_fb_present_rows(int y0, int y1) { (void)y0; (void)y1; }
+void ls_panel_fb_present_rows(int y0, int y1)
+{
+    (void)y0;
+    (void)y1;
+    if (g_watch) g_publishes++;
+}
 
 /* ---------------------------------------------------------------- fakes -- */
 
 p25_state_t P25;
+fm_state_t FM;
 scan_state_t SCAN;
 uint32_t s_tune_freq_hz;
+
+/* Radio actions reached by the shared controls. */
+bool ls_radios_who(const char *owner, const char **app) { (void)owner; (void)app; return false; }
+bool ls_radios_stop(const char *owner, const char **app) { (void)owner; (void)app; return false; }
+void ls_rf_adjust(char id, int dir) { (void)id; (void)dir; }
+void lakeshark_fm_set_gain(int tenths) { FM.gain_tenths = tenths; }
+void lakeshark_fm_set_gain_live(int tenths) { FM.gain_tenths = tenths; }
+void lakeshark_p25_set_gain(int tenths) { P25.rtl_gain_tenths = tenths; }
+int lakeshark_fm_squelch_get(void) { return FM.squelch_tenths; }
 
 void p25_get_receiver_status(ls_iq_control_status_t *out)
 {
@@ -301,7 +329,9 @@ LS_CASE(bottom_controls_do_not_accept_taps_in_rounded_corners)
 int audio_volume_get(void) { return 60; }
 void audio_volume_preview(int v) { (void)v; }
 void audio_volume_set(int v) { (void)v; }
-bool audio_is_muted(void) { return false; }
+static bool s_muted;
+bool audio_is_muted(void) { return s_muted; }
+void audio_toggle_mute(void) { s_muted = !s_muted; }
 /* A slider drag on P25's GAIN moves the receiver through this. */
 void p25_request_gain(int tenths) { (void)tenths; }
 
@@ -430,10 +460,8 @@ LS_CASE(sweep_category_rows_history_and_hunt_heat_in_both_orientations) {
    panel moves what it shows, so a frame pushes the new rows' cells and the
    chrome that changed, a fraction of the 1701 the cells cost.
 
-   While the picture fills, the trace above it is up to half as tall again and
-   costs that much more, under the same limit. The few frames that hand rows
-   from the trace to the picture lay the page out afresh, about 2000 cells
-   each, so those are counted and not measured. */
+   The receiver layout keeps the trace and waterfall at a fixed height
+   while history fills. Check all frames after the page opens. */
 static void pixels_from_empty(int row_ms, uint32_t period_ms)
 {
     enum { FRAME_MS = 40 };
@@ -463,7 +491,7 @@ static void pixels_from_empty(int row_ms, uint32_t period_ms)
         LS_CHECK(ls_tui_image_now(NULL, &src, NULL, NULL, i == 10 ? &serial0 : &serial));
         if (i < 10) continue;                   /* the page opening */
         if (layout) layouts++;
-        else if (after < 2) filling = cells > filling ? cells : filling;
+        if (after < 2) filling = cells > filling ? cells : filling;
         else settled = cells > settled ? cells : settled;
     }
     printf("    landscape signal page in pixels, a row in %d ms: worst %d cells a frame filling (%d layouts), %d settled\n",
@@ -471,7 +499,7 @@ static void pixels_from_empty(int row_ms, uint32_t period_ms)
     LS_CHECK_MSG(serial != serial0, "the pixel history did not move");
     LS_CHECK_MSG(settled > 0 && settled < 600, "pushed %d cells a frame", settled);
     LS_CHECK_MSG(filling > 0 && filling < 600, "pushed %d cells a frame while filling", filling);
-    LS_CHECK_MSG(layouts > 0 && layouts <= 3, "laid out %d times while filling", layouts);
+    LS_CHECK_MSG(layouts == 0, "waterfall height changed %d times after opening", layouts);
     s_period_ms = 0;
     pin_grain(LS_WF_GRAIN_ASCII);
     ls_scr_p25.key(LS_TK_CHAR, '2'); /* SPECTRUM toggles: put it back */
@@ -481,6 +509,98 @@ LS_CASE(the_landscape_signal_page_in_pixels_pushes_a_fraction)
 {
     pixels_from_empty(40, 0);           /* a receiver's own rows */
     pixels_from_empty(1000, 1000);      /* a sweep's */
+}
+
+LS_CASE(settled_bottom_grip_stays_on_the_glass_during_live_redraw)
+{
+    const int corner = ls_tui_corner_radius();
+    const bool daylight = ls_tui_daylight();
+    ls_tui_set_corner_radius(72);
+    ls_tui_shell_handle(false);
+    LS_CHECK(ls_tui_begin(NATIVE_W, NATIVE_H));
+    tui_surface *sf = ls_tui_surface();
+    tui_frame_begin(sf);
+    ls_tui_present();
+    const size_t bottom = (NATIVE_H - 8u) * NATIVE_W;
+    uint16_t ground[8 * NATIVE_W];
+    memcpy(ground, g_fb + bottom, sizeof(ground));
+
+    ls_tui_shell_handle(true);
+    ls_tui_present();
+    size_t grip = 0;
+    while (grip < sizeof(ground) / sizeof(*ground) && g_fb[bottom + grip] == ground[grip]) grip++;
+    LS_CHECK(grip < sizeof(ground) / sizeof(*ground));
+    uint16_t *pixel = &g_fb[bottom + grip];
+    const uint16_t coloured = *pixel;
+    /* A different pixel exposes any rewrite even if the final grip would
+       otherwise look identical before and after a present. */
+    *pixel ^= 1;
+    const uint16_t probe = *pixel;
+    LS_EQ_INT(ls_tui_present(), 0);
+    LS_EQ_INT(*pixel, probe);
+
+    uint16_t picture[4] = {0xf800, 0xf800, 0xf800, 0xf800};
+    for (uint32_t serial = 1; serial <= 3; serial++) {
+        tui_frame_begin(sf);
+        sf->back[sf->w + 2] = (tui_cell){'A' + serial, 0x17};
+        picture[0] ^= 0x07e0;
+        ls_tui_image(tui_rect_make(2, 3, 2, 2), picture, 2, 2, serial);
+        if (serial == 2) ls_tui_invalidate();
+        LS_CHECK(ls_tui_present() > 0);
+        LS_EQ_INT(*pixel, probe);
+    }
+
+    ls_tui_shell_handle(false);
+    ls_tui_present();
+    LS_CHECK(!memcmp(ground, g_fb + bottom, sizeof(ground)));
+    ls_tui_shell_handle(true);
+    ls_tui_present();
+    LS_EQ_INT(*pixel, coloured);
+    ls_tui_set_daylight(!daylight);
+    ls_tui_present();
+    LS_EQ_INT(*pixel, ls_tui_ink565(ls_slide_bar_colour(TUI_YELLOW, false, true)));
+    ls_tui_shell_handle(false);
+    ls_tui_present();
+    LS_EQ_INT(*pixel, ls_tui_ink565(TUI_BLACK));
+    ls_tui_end();
+    ls_tui_set_corner_radius(corner);
+    ls_tui_set_daylight(daylight);
+}
+
+LS_CASE(open_and_moving_tray_publish_only_completed_frames)
+{
+    LS_CHECK(ls_tui_begin(NATIVE_W, NATIVE_H));
+    tui_surface *sf = ls_tui_surface();
+    tui_frame_begin(sf);
+    ls_tui_present();
+
+    /* Open, start a live redraw beneath the settled tray, move the hem twice,
+       and close. The clock probe sees the compositor between raster and flush. */
+    for (int frame = 0; frame < 5; frame++) {
+        tui_frame_begin(sf);
+        sf->back[sf->w + 2] = (tui_cell){'A' + frame, 0x17};
+        uint16_t picture[4] = {0xf800 + frame, 0x07e0, 0x001f, 0xffff};
+        ls_tui_image(tui_rect_make(2, 3, 2, 2), picture, 2, 2, 1 + frame);
+        if (frame < 4) {
+            const int height = frame < 2 ? 8 : 10 - frame;
+            const int shift = frame < 2 ? 0 : frame;
+            const int finger = frame < 2 ? -1 : NATIVE_W / 2;
+            ls_tui_slide_rows(tui_rect_make(1, sf->h - height, sf->w - 2, height),
+                              shift, finger, frame < 2 ? 0 : 17 * frame, true, 0, 1);
+            ls_tui_tray_note(0);
+        }
+        if (frame == 1) ls_tui_invalidate();
+        memcpy(g_before, g_fb, sizeof(g_fb));
+        g_publishes = 0;
+        g_early_write = false;
+        g_watch = true;
+        ls_tui_present();
+        g_watch = false;
+        LS_CHECK_MSG(!g_early_write, "frame %d wrote to glass before publication", frame);
+        LS_EQ_INT(g_publishes, 1);
+        LS_CHECK(memcmp(g_fb, g_before, sizeof(g_fb)));
+    }
+    ls_tui_end();
 }
 
 /* Virtual geometry remains available without a persistent pixel reservation. */

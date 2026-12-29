@@ -9,6 +9,7 @@
    the use the band plan gives that channel everywhere. Idle, the page offers
    the plans one tap each. */
 #include "fm_air_view.h"
+#include "../../ls_key_face.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -417,7 +418,7 @@ void fm_air_draw(tui_surface *sf, tui_rect area)
     const bool running = p != NULL;
     const int bh = ls_btn_raised_height(area, running ? N_ACT : N_START);
     s_buttons = tui_rect_make(area.x, area.y + area.h - bh, area.w, bh);
-    const tui_rect a = tui_rect_make(area.x, area.y, area.w, area.h - bh);
+    const tui_rect a = ls_clear_side_camera(tui_rect_make(area.x, area.y, area.w, area.h - bh));
     char title[40], buf[96];
     snprintf(title, sizeof(title), "%s / %s", p ? p->band : "AIRBAND", p ? p->name : "CHANNEL SCAN");
     ls_panel_box(sf, a, title, TUI_CYAN);

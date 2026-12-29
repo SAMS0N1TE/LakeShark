@@ -864,6 +864,7 @@ static int bar_buttons(ls_btn_t *b)
         b[n++] = (ls_btn_t){ "NEWER", "", 'j', false, s_scroll == 0, false };
     }
     b[n++] = ls_opt_button(&OPT);
+    if (ls_tui_is_square()) b[n-1].value = "TAPE";
     return n;
 }
 
@@ -1111,10 +1112,9 @@ static void draw(tui_surface *sf, tui_rect a)
         a = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 1);
         bottom = a.y + a.h - 1;
     } else if (wide) {
-        const int kw = a.w * 2 / 5;
-        const int bh = ls_btn_raised_height(tui_rect_make(a.x, a.y, a.w - kw, a.h), nb);
-        ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y + a.h - bh, a.w - kw, bh), b, nb, -1, LS_BTN_SLOT_SCREEN);
-        ls_btn_bar_transport_slot(sf, tui_rect_make(a.x + a.w - kw, a.y + a.h - bh, kw, bh), &key, 1, -1, LS_BTN_SLOT_WATERFALL);
+        b[nb] = key;
+        const int bh = ls_btn_raised_height(a, nb + 1);
+        ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y + a.h - bh, a.w, bh), b, nb+1, -1, LS_BTN_SLOT_SCREEN);
         bottom = a.y + a.h - bh - 1;
     } else {
         /* TIMELINE's five keys do not fit one row: in tall portrait, two
@@ -1126,11 +1126,10 @@ static void draw(tui_surface *sf, tui_rect a)
     }
     if (ls_tui_is_square()) {
         const bool off = !s_have_st || !s_st.enabled;
-        const int ky = a.y + a.h - 4, w0 = a.w / 2, w1 = (a.w - w0) / 2;
+        const int ky = a.y + a.h - 4;
         bottom = ky - 1;
-        s_sq[0] = tui_rect_make(a.x, ky, w0, 4);
-        s_sq[1] = tui_rect_make(a.x + w0, ky, w1, 4);
-        s_sq[2] = tui_rect_make(a.x + w0 + w1, ky, a.w - w0 - w1, 4);
+        for (int k = 0; k < 3; ++k)
+            s_sq[k] = ls_key_slot(tui_rect_make(a.x, ky, a.w, 4), 3, k);
         sq_key(sf, a, s_sq[0], off ? "RECORD" : wants_radio() ? "OPEN RECEIVER" : "WHAT WAS THAT?", off ? "turn it on" : wants_radio() ? "fill the ring" : "keep it", TUI_YELLOW, s_have_st && s_st.saving);
         sq_key(sf, a, s_sq[1], s_view == VIEW_TAPE ? "EVENTS" : "TAPE", "show", TUI_CYAN, false);
         sq_key(sf, a, s_sq[2], "OPTIONS", s_st.recording ? "keeping" : off ? "off" : "idle", TUI_MAGENTA, false);
@@ -1274,9 +1273,15 @@ static bool touch(int col, int row)
         (ls_btn_rect_slot(LS_BTN_SLOT_WATERFALL, 0, &kx, &ky, &kw, &kh) &&
          col >= kx && col < kx + kw && row >= ky && row < ky + kh)) { what_was_that(); return true; }
     const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
+    ls_btn_t b[6];
+    const int n = bar_buttons(b);
+    if (ls_tui_is_wide() && !ls_tui_compact() &&
+        (i == n || (ls_btn_rect_slot(LS_BTN_SLOT_SCREEN,n,&kx,&ky,&kw,&kh) &&
+                    col >= kx && col < kx+kw && row >= ky && row < ky+kh))) {
+        what_was_that();
+        return true;
+    }
     if (i >= 0) {
-        ls_btn_t b[6];
-        const int n = bar_buttons(b);
         if (i == n - 1) { ls_opt_open(&OPT); return true; }
         return i < n && key(LS_TK_CHAR, b[i].key);
     }

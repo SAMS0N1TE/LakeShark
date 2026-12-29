@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory() as tmp:
         tap = ''
         def replay(scene, select=False, extra=''):
             env = {k:v for k,v in os.environ.items() if not k.startswith('LSSIM_')}
-            env.update(LSSIM_OBSERVATIONS=str(scene), LSSIM_MAP_ZOOM='12', LSSIM_MAP_ENTRY_ZOOM='12',
+            env.update(LSSIM_MAP_CLASSIC='1', LSSIM_OBSERVATIONS=str(scene), LSSIM_MAP_ZOOM='12', LSSIM_MAP_ENTRY_ZOOM='12',
                        LSSIM_MAP_VIEW='0', LSSIM_MAP_AT='40.9047,-73.7567', LSSIM_GRID=grid)
             # names still find their places for a second after the keys go: tap when
             # the picture is the one `where` read, 30 frames on

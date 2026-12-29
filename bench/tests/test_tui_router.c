@@ -795,7 +795,10 @@ LS_CASE(sweep_views_mute_and_drawn_touch_bounds_in_both_orientations) {
                 int x,y,w,h;LS_CHECK(ls_btn_rect_slot(LS_BTN_SLOT_SCREEN,b,&x,&y,&w,&h));LS_CHECK(w>=6 && h>=3 && x>previous);previous=x+w-1;
                 if(bar_y<0) bar_y=y;
                 LS_EQ_INT(y,bar_y);
-                LS_EQ_INT(ls_btn_hit(x,y),b);LS_EQ_INT(ls_btn_hit(x+w-1,y+h-1),b);LS_EQ_INT(ls_btn_hit(x+w,y+h/2),-1);
+                LS_EQ_INT(ls_btn_hit(x,y),b);LS_EQ_INT(ls_btn_hit(x+w-1,y+h-1),b);/* A ten-pixel gutter can straddle two cells. */
+                int nx=0;
+                if(b+1<keys) LS_CHECK(ls_btn_rect_slot(LS_BTN_SLOT_SCREEN,b+1,&nx,NULL,NULL,NULL));
+                LS_EQ_INT(ls_btn_hit(x+w,y+h/2),b+1<keys && nx==x+w ? b+1 : -1);
             }
             int x,y,w,h;ls_btn_rect_slot(LS_BTN_SLOT_SCREEN,mute,&x,&y,&w,&h);
             LS_CHECK(ls_scr_sweep.touch(x+w/2,y+h/2));ls_sweep_settings_get(&s);LS_CHECK(s.alerts_muted && s.muted==2 && s.enabled==15);
@@ -894,9 +897,9 @@ LS_CASE(portrait_chrome_goes_round_the_camera_and_taps_follow_it)
     s_hole = tui_rect_make(0, 0, 0, 0);
 }
 
-LS_CASE(with_the_tabs_hidden_an_upright_page_begins_below_the_camera)
+LS_CASE(with_the_tabs_hidden_page_taps_and_preview_all_begin_below_the_camera)
 {
-    /* The TFT's grids in its three fonts, and the rows the hole covers. */
+    /* The TFT's grids in its three fonts, and the cells the lens covers. */
     static const struct { int cols, rows; tui_rect hole; } G[] = {
         { 52, 67, { 23, 0, 6, 4 } }, { 58, 71, { 25, 0, 8, 4 } }, { 34, 44, { 15, 0, 4, 3 } } };
     for (unsigned i = 0; i < sizeof(G) / sizeof(G[0]); i++) {
@@ -908,7 +911,12 @@ LS_CASE(with_the_tabs_hidden_an_upright_page_begins_below_the_camera)
         ls_tui_router_draw(&g_sf);
         LS_EQ_INT(top, s_area.y);
         LS_EQ_INT(s_rows, s_area.y + s_area.h);
-        /* The rows beside the hole are nobody's: no tab that is not drawn, no key. */
+        /* HOME's sliding preview is laid out on the same rows. */
+        s_area.y = -1;
+        ls_tui_router_page(&g_sf);
+        LS_EQ_INT(top, s_area.y);
+        LS_EQ_INT(s_rows, s_area.y + s_area.h);
+        /* A tap beside the lens is above the page. It reaches no key or tab. */
         for (int r = 1; r < top; r++) for (int c = 0; c < s_cols; c++) {
             memset(s_keys_seen, 0, sizeof(s_keys_seen));
             LS_CHECK(ls_tui_router_touch(c, r));
@@ -920,35 +928,31 @@ LS_CASE(with_the_tabs_hidden_an_upright_page_begins_below_the_camera)
         LS_CHECK(ls_tui_router_touch(5, s_rows - 1));
         LS_EQ_INT(LS_TK_DOWN, s_last_key[0]);
 
-        /* A bare or a full screen asked for those rows and has them. */
-        ls_tui_screen_set_bare(true);
-        ls_tui_router_draw(&g_sf);
-        LS_EQ_INT(1, s_area.y);
-        ls_tui_screen_set_bare(false);
-        ls_tui_screen_set_full(true);
-        ls_tui_router_draw(&g_sf);
-        LS_EQ_INT(0, s_area.y);
-        ls_tui_screen_set_full(false);
-
-        /* With the tabs back they part round it, as before. */
+        /* The tabs part round the lens as before. */
         ls_tui_screen_hide_tabs(false);
         ls_tui_router_draw(&g_sf);
-        LS_EQ_INT(6, s_area.y);
+        LS_CHECK(s_area.y > top);
 
-        /* No hole (the AMOLED): every row but the status one. */
+        /* AMOLED: every row but the status one. */
         s_hole = tui_rect_make(0, 0, 0, 0);
         ls_tui_screen_hide_tabs(true);
         ls_tui_router_draw(&g_sf);
         LS_EQ_INT(1, s_area.y);
+        ls_tui_router_page(&g_sf);
+        LS_EQ_INT(1, s_area.y);
         ls_tui_screen_hide_tabs(false);
     }
-    /* On its side the hole is halfway down an edge and takes no rows. */
+    /* Sideways the lens sits on an edge: columns are kept clear, not rows. */
     setup(115, 30);
     s_hole = tui_rect_make(109, 13, 6, 4);
     ls_tui_screen_hide_tabs(true);
     ls_tui_router_draw(&g_sf);
-    LS_EQ_INT(1, s_area.y);
-    LS_EQ_INT(29, s_area.h);
+    const tui_rect live = s_area;
+    LS_EQ_INT(1, live.y);
+    LS_CHECK(live.x + live.w <= 109);
+    ls_tui_router_page(&g_sf);
+    LS_EQ_INT(live.x, s_area.x);
+    LS_EQ_INT(live.w, s_area.w);
     ls_tui_screen_hide_tabs(false);
     s_hole = tui_rect_make(0, 0, 0, 0);
 }

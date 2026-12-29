@@ -268,7 +268,7 @@ static void ninth(void) {
 }
 int main(void) {
     MKDIR("lap-system-sd");
-    assert(lap_api_version()==0x20015);
+    assert(lap_api_version()==0x20018);
     storage(); notices(); messaging(); rules(); picker(); desktop(); desktop_requests(); ninth(); isolation();
     puts("system API 2.5 contracts PASS"); return 0;
 }

@@ -22,7 +22,10 @@
 #include "esp_timer.h"
 
 #include "apps/fm/fm_state.h"
+#include "apps/fm/fm_bcast.h"
+#include "apps/fm/fm_memory.h"
 #include "apps/fm/fm_hf.h"
+#include "ls_lora.h"
 #include "radio/ls_radio_hf.h"
 #include "lakeshark_backend.h"
 #include "p25_state.h"
@@ -202,13 +205,12 @@ static ls_act_status_t a_map_home(const ls_args_t *in, ls_val_t *out)
     (void)in;
     (void)ls_gps_start();
     ls_picker_open("SET HOME",home_choice);
-    ls_picker_add("Use my GPS position","fresh fix only");
-    float lat=0,lon=0;char saved[48];
-    if(settings_get_home(&lat,&lon)) snprintf(saved,sizeof(saved),"saved %.4f, %.4f",(double)lat,(double)lon);
-    else LS_SNPUTS(t_ls_action_builtin_no_gps_or_map, saved, sizeof(saved), "no GPS or map needed");
-    ls_picker_add(LS_TEXT(t_ls_action_builtin_enter_latitude_longitude, "Enter latitude, longitude"),saved);
-    ls_picker_add(LS_TEXT(t_ls_action_builtin_choose_a_place_on, "Choose a place on the map"),"then SET HOME");
-    ls_picker_add(LS_TEXT(t_ls_action_builtin_save_map_center_as, "Save map center as home"),LS_TEXT(t_ls_action_builtin_pan_map_first_remembered, "pan map first; remembered after restart"));
+    ls_picker_add("Use my GPS position",NULL);
+    float lat,lon;
+    ls_picker_add(LS_TEXT(t_ls_action_builtin_enter_latitude_longitude, "Enter latitude, longitude"),
+                  settings_get_home(&lat,&lon) ? "set" : "none");
+    ls_picker_add(LS_TEXT(t_ls_action_builtin_choose_a_place_on, "Choose a place on the map"),NULL);
+    ls_picker_add(LS_TEXT(t_ls_action_builtin_save_map_center_as, "Save map center as home"),NULL);
     out->kind=LS_VAL_TEXT;out->s="Choose how to set home";
     return LS_ACT_OK;
 }
@@ -440,6 +442,77 @@ static ls_act_status_t a_fm_tune(const ls_args_t *in, ls_val_t *out)
     return LS_ACT_OK;
 }
 
+/* The action broker checks the receive grant before entry. All writes
+   here are temporary. Only the operator saves to shared receiver memory. */
+static ls_act_status_t a_fm_broadcast(const ls_args_t *in, ls_val_t *out)
+{
+    const char *s = in->v[0].s;
+    static char answer[96];
+    if (!s) return LS_ACT_BADARG;
+    fm_wfm_status_t st;
+    fm_wfm_status(&st);
+    fm_band_t scan;
+    fm_band_snapshot(&scan);
+    answer[0] = 0;
+    if (!strcmp(s, "status"))
+        snprintf(answer, sizeof(answer), "%s %d %u %d", scan.running ? "search" :
+                 scan.failed ? "timeout" : st.running ? "live" : "idle",
+                 scan.checked, (unsigned)scan.elapsed_ms, fm_wfm_us());
+    else if (!strncmp(s, "hit", 3) || !strncmp(s, "mem", 3)) {
+        int i = 0;
+        if (!s[3]) return LS_ACT_BADARG;
+        for (const char *p = s + 3; *p; ++p) {
+            if (*p < '0' || *p > '9' || i > 100) return LS_ACT_BADARG;
+            i = i * 10 + *p - '0';
+        }
+        if (*s == 'm') {
+            const fm_memory_t *m = fm_memory_at(i);
+            if (!m) return LS_ACT_BADARG;
+            if (m->hz && m->rx == FM_RX_WFM)
+                snprintf(answer, sizeof(answer), "%u %s", (unsigned)m->hz, m->name);
+        } else {
+            if (i >= FM_BAND_COUNT) return LS_ACT_BADARG;
+            for (int k = 0; k < scan.checked; ++k)
+                if (scan.quality[k] && i-- == 0) {
+                    snprintf(answer, sizeof(answer), "%u %u", FM_BAND_HZ(k), scan.quality[k]);
+                    break;
+                }
+        }
+    } else if (!strcmp(s, "stop")) fm_band_request(false);
+    else if (!strcmp(s, "source"))
+        snprintf(answer, sizeof(answer), "%s", !st.running ||
+            st.hz != FM.freq_hz ? "idle" : FM.lr_iq_active ? "lr" : "usb");
+    else if (!strcmp(s, "lr") || !strcmp(s, "radio")) {
+        bool lr = *s == 'l';
+        if (FM.mode != FM_MODE_WFM || (lr && (ls_lora_chip() != LS_LORA_CHIP_LR20XX ||
+            FM.freq_hz < FM_BAND_HZ(0) || FM.freq_hz > FM_BAND_HZ(FM_BAND_COUNT-1))))
+            return LS_ACT_UNAVAILABLE;
+        if (scan.running || scan_engine_active()) return LS_ACT_BUSY;
+        fm_wfm_prefer_lr(lr);
+    } else if (!st.running || FM.mode != FM_MODE_WFM) return LS_ACT_UNAVAILABLE;
+    else if (!strcmp(s, "search")) {
+        if (lakeshark_fm_frequency_locked() || scan_engine_active() || scan.running) return LS_ACT_BUSY;
+        fm_band_request(true);
+    } else if (!strcmp(s, "50") || !strcmp(s, "75") || !strcmp(s, "default"))
+        fm_wfm_set_us(*s == '5' ? 50 : *s == '7' ? 75 : 0);
+    else if (scan.running || st.hz != FM.freq_hz) return LS_ACT_BUSY;
+    else if (!strcmp(s, "pilot"))
+        snprintf(answer, sizeof(answer), "%d %d", st.pilot, st.stereo);
+    else if (!strcmp(s, "errors"))
+        snprintf(answer, sizeof(answer), "%u %u %u", (unsigned)st.rds.blocks_ok,
+                 (unsigned)st.rds.blocks_fixed, (unsigned)st.rds.blocks_bad);
+    else if (!st.rds.synced) return LS_ACT_UNAVAILABLE;
+    else if (!strcmp(s, "ps")) snprintf(answer, sizeof(answer), "%s", st.rds.ps);
+    else if (!strcmp(s, "text")) snprintf(answer, sizeof(answer), "%s", st.rds.rt);
+    else if (!strcmp(s, "pty"))
+        snprintf(answer, sizeof(answer), "%u %s", st.rds.pty,
+                 rds_pty_name(st.rds.pty, !fm_bcast_opt(FM_BC_PTY_EU)));
+    else return LS_ACT_BADARG;
+    out->kind = LS_VAL_TEXT;
+    out->s = answer;
+    return LS_ACT_OK;
+}
+
 static ls_act_status_t a_fm_submode(const ls_args_t *in, ls_val_t *out)
 {
     static const struct { const char *name; int mode; } modes[] = {
@@ -474,6 +547,15 @@ static ls_act_status_t a_fm_rx(const ls_args_t *in, ls_val_t *out)
     out->kind = LS_VAL_TEXT;
     out->s = fm_rx_label_now(rx);
     return LS_ACT_OK;
+}
+
+extern const char *ls_gain_command(const char *) __attribute__((weak));
+static ls_act_status_t a_rx_gain(const ls_args_t *in, ls_val_t *out)
+{
+    if (!ls_gain_command || !in->v[0].s) return LS_ACT_BADARG;
+    out->kind = LS_VAL_TEXT;
+    out->s = ls_gain_command(in->v[0].s);
+    return out->s ? LS_ACT_OK : LS_ACT_BADARG;
 }
 
 static ls_act_status_t a_fm_gain(const ls_args_t *in, ls_val_t *out)
@@ -623,6 +705,8 @@ void ls_action_register_builtin(void)
     ls_action_register("wf.peak",        "b", LS_CAP_UI,   a_wf_peak,
                        LS_TEXT(t_ls_action_builtin_spectrum_keeps_a_decaying, "spectrum keeps a decaying maximum"));
 
+    ls_action_register("fm.broadcast", "s", LS_CAP_TUNE, a_fm_broadcast,
+                       "search stop status hitN memN ps pty text pilot errors 50 75 source lr radio");
     ls_action_register("fm.freq",        "f", LS_CAP_TUNE, a_fm_freq,
                        "tune FM, MHz");
     ls_action_register("fm.freq_hz",     "i", LS_CAP_TUNE, a_fm_freq_hz,
@@ -637,13 +721,15 @@ void ls_action_register_builtin(void)
                        LS_TEXT(t_ls_action_builtin_open_the_keypad_to, "open the keypad to type a P25 frequency"));
     ls_action_register("fm.tune",        "",  LS_CAP_TUNE, a_fm_tune,
                        LS_TEXT(t_ls_action_builtin_open_the_keypad_to_2, "open the keypad to type an FM frequency"));
+    if (ls_gain_command) ls_action_register("rx.gain", "s", LS_CAP_TUNE, a_rx_gain,
+                                            "receiver gain by step, level and noise");
     ls_action_register("p25.gain",       "f", LS_CAP_TUNE, a_p25_gain,
                        "front end gain, dB");
     ls_action_register("p25.lriq", "i", LS_CAP_TUNE, a_p25_lriq, LS_TEXT(t_ls_action_builtin_lr2021_p25_iq_receive, "LR2021 P25 IQ receive (enabled only)"));
     ls_action_register("fm.gain",        "f", LS_CAP_TUNE, a_fm_gain,
                        "front end gain, dB");
     ls_action_register("fm.sql",         "f", LS_CAP_TUNE, a_fm_sql,
-                       LS_TEXT(t_ls_action_builtin_squelch_threshold_0_100, "squelch threshold, 0..100 percent of IQ level"));
+                       "receiver squelch, 0 open to 100 shut");
     ls_action_register("audio.volume",   "i", LS_CAP_TUNE, a_audio_volume,
                        "volume 0..100");
 

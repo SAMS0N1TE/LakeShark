@@ -2,9 +2,12 @@
    on it reports a fixed set of sample links so the DRONES pages can be drawn
    and checked; off, it reports nothing. LSSIM_DW: a sky without a link, heard
    by no radio at all (none), by Bluetooth alone (rid), by a LoRa radio the
-   four bands share, with Bluetooth (turn), or by every source (all); or one
-   wide signal on 2.4 GHz and nothing beside it (wide). */
+   four bands share, with Bluetooth (turn), or by every source (all); or sweeps
+   with a made-up 10 MHz video link in them and nothing beside it (wide); or
+   the sample links and those sweeps (every); or as turn, once the app that
+   LSSIM_LORA_HOLDER names has let go of the LoRa radio (held), or all but Remote ID (lent). */
 #include "ls_drone_watch.h"
+#include "ls_mesh.h"
 #include "esp_timer.h"
 #include <stdlib.h>
 #include <string.h>
@@ -13,9 +16,17 @@
 static bool s_on, s_alerts = true;
 static uint32_t s_sources = 63;
 static int turn_now(void) { return (int)(esp_timer_get_time() / 2500000 % 4); }
+static bool held(const char *dw)
+{
+    ls_mesh_socket_t so;
+    ls_mesh_socket_get(&so);
+    return !strcmp(dw, "held") && so.held;
+}
 static bool hears(const char *dw, int i)
 {
-    return !strcmp(dw, "all") || !strcmp(dw, "wide") || (i == LS_DW_RID && strcmp(dw, "none")) || (!strcmp(dw, "turn") && i == turn_now());
+    if (!strcmp(dw, "lent")) return i != LS_DW_RID;
+    if (!strcmp(dw, "held")) return i == LS_DW_RID || (!held(dw) && i == turn_now());
+    return !strcmp(dw, "all") || !strcmp(dw, "wide") || !strcmp(dw, "every") || (i == LS_DW_RID && strcmp(dw, "none")) || (!strcmp(dw, "turn") && i == turn_now());
 }
 
 unsigned ls_drone_watch_fake_entries(ls_drone_watch_entry_t *out, unsigned cap)
@@ -25,13 +36,11 @@ unsigned ls_drone_watch_fake_entries(ls_drone_watch_entry_t *out, unsigned cap)
         { LS_DW_ELRS24, 2441, -71, 0.4f, LS_DW_LIKELY, "" },
         { LS_DW_HOPPER900, 915, -83, -3.2f, LS_DW_POSSIBLE, "" },
         { LS_DW_RID, 0, -66, 0.0f, LS_DW_CONFIRMED, "" },
-        { LS_DW_WIDE24, 2434, -62, 0.6f, LS_DW_SEEN, "near 2434 MHz" },     /* alone, LSSIM_DW=wide */
     };
-    static const int WIDE = sizeof(S) / sizeof(S[0]) - 1;
     const char *dw = getenv("LSSIM_DW");
     unsigned n = 0;
-    if (dw && strcmp(dw, "wide")) return 0;
-    for (unsigned i = dw ? WIDE : 0; s_on && i < (dw ? WIDE + 1 : WIDE) && n < cap; i++, n++) {
+    if (dw && strcmp(dw, "every")) return 0;
+    for (unsigned i = 0; s_on && i < sizeof(S) / sizeof(S[0]) && n < cap; i++, n++) {
         ls_drone_watch_entry_t *e = &out[n];
         memset(e, 0, sizeof(*e));
         e->id = 100 + i; e->source = S[i].src; e->centre_hz = (uint64_t)(S[i].mhz * 1e6);
@@ -66,9 +75,10 @@ bool ls_drone_watch_status(ls_drone_watch_status_t *out)
         const char *dw = getenv("LSSIM_DW");
         if (!s_on || !dw) continue;
         out->running[i] = hears(dw, i);
-        snprintf(out->reason[i], sizeof(out->reason[i]), "%s", hears(dw, i) ? "scanning" : i == LS_DW_RID ? "BLE hardware unavailable" :
+        snprintf(out->reason[i], sizeof(out->reason[i]), "%s", hears(dw, i) ? "scanning" : i == LS_DW_RID ? !strcmp(dw, "lent") ? "paused: Wi-Fi chip used as receiver" : "BLE hardware unavailable" :
                  i == LS_DW_ANALOG58 ? "unavailable" :          /* the watch passes on what ls_radio_acquire() says */
-                 !strcmp(dw, "turn") ? "waiting for round-robin slice" : "no LoRa radio fitted");
+                 held(dw) ? "another app holds the radio" :
+                 !strcmp(dw, "turn") || !strcmp(dw, "held") ? "waiting for round-robin slice" : "no LoRa radio fitted");
     }
     return true;
 }
@@ -85,6 +95,18 @@ void ls_drone_watch_cursor(ls_dw_cursor_t out[LS_DW_SOURCES])
     if (dw) return;
     out[LS_DW_ELRS24] = (ls_dw_cursor_t){ 2425, 2426, 1 };
     out[LS_DW_HOPPER900] = (ls_dw_cursor_t){ 902, 928, 1 };
+}
+/* A round of sweeps at every call, the last one two seconds old. */
+unsigned ls_drone_watch_wide(lap_wide_t *w, int64_t *last_us)
+{
+    static unsigned round;
+    const char *dw = getenv("LSSIM_DW");
+    memset(w, 0, sizeof(*w));
+    *last_us = esp_timer_get_time() - 2000000;
+    if (!s_on || !dw || (strcmp(dw, "wide") && strcmp(dw, "every"))) return round;
+    w->bins = 84; w->rows = 36;
+    for (int r = 0; r < 36; r++) for (int i = 0; i < 84; i++) w->dbm[r][i] = i >= 55 && i < 65 && r % 4 ? -62 : -104;
+    return ++round;
 }
 unsigned ls_drone_watch_count(void) { return s_on && !getenv("LSSIM_DW") ? 4 : 0; }
 bool ls_drone_watch_enable(bool on) { s_on = on; return true; }

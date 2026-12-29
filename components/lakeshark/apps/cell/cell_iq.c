@@ -4,12 +4,14 @@
 #include "cell_iq.h"
 #include "../../core/ls_mem_plain.h"
 #include "cell_core.h"
+#include "cell_monitor.h"
 #include "cell_performance.h"
 #include "cell_look.h"
 #include "cell_store.h"
 #include "cell_walk.h"
 #include "ls_sweep.h"
 #include "lte_sync.h"
+#include "../../../../app-sdk/lib/lap_lte.h"
 #include "radio_endpoint.h"
 #include "ls_gps.h"
 #include "ls_sdcard.h"
@@ -58,11 +60,33 @@ static EXT_RAM_BSS_ATTR cell_walk_t walk;
 static EXT_RAM_BSS_ATTR cell_ppm_t clock_seen;     /* the HackRF's own clock error */
 static cell_plan_t ui_plan;static unsigned ui_band;
 static int gain_db=CELL_GAIN_START;
+static bool stopping(void *unused){(void)unused;return __atomic_load_n(&ui_stop,__ATOMIC_ACQUIRE);}
+#if LS_MODULE_BUILD
+#include "../../../apps/tui/ls_mod.h"
+#endif
+static bool claim(void)
+{
+    portENTER_CRITICAL(&status_lock);
+    const bool idle=!__atomic_load_n(&ui_busy,__ATOMIC_RELAXED);
+    if(idle) {
+        __atomic_store_n(&ui_stop,false,__ATOMIC_RELEASE);
+        __atomic_store_n(&ui_busy,true,__ATOMIC_RELEASE);
+    }
+    portEXIT_CRITICAL(&status_lock);
+    return idle;
+}
+static void finished(void)
+{
+    portENTER_CRITICAL(&status_lock);
+    cell_monitor_iq_closing(false);
+    __atomic_store_n(&ui_busy,false,__ATOMIC_RELEASE);
+    portEXIT_CRITICAL(&status_lock);
+}
 static bool sync_yield(void *arg)
 {
     int64_t *last=arg,now=esp_timer_get_time();
     if(now-*last>20000){vTaskDelay(1);*last=now;}
-    return false;
+    return stopping(NULL);
 }
 
 static bool number(const char *s, uint32_t *out)
@@ -95,7 +119,7 @@ static void acquire(uint32_t hz,uint32_t requested_rate,uint32_t ms,bool hackrf)
         .preferred_endpoint_id=endpoint};
     ls_radio_session_t *session=NULL;
     bool stream_started=false;
-    ls_radio_err_t err=ls_radio_acquire("cell-iq",&req,&session);
+    ls_radio_err_t err=stopping(NULL)?LS_RADIO_ERR_STOPPED:ls_radio_acquire("cell-iq",&req,&session);
     if(err!=LS_RADIO_OK) {acquire_result=err;LS_PRINTF(t_cell_iq_celliq_requested_source_s, "CELLIQ requested_source=%s result=%s\n",endpoint,ls_radio_err_name(err));return;}
     free(capture);capture=NULL;captured=0;complete=false;crc=0;duration_us=0;dropped=0;
     timing_rejected=false;
@@ -108,19 +132,19 @@ static void acquire(uint32_t hz,uint32_t requested_rate,uint32_t ms,bool hackrf)
     if(!capture) {err=LS_RADIO_ERR_NO_MEMORY;goto done;}
     ls_radio_iq_config_t cfg={.center_hz=hz,.sample_rate_hz=rate,
         .bandwidth_hz=rate,.gain_mode=LS_RADIO_GAIN_MANUAL,.gain_tenths_db=hackrf?cell_gain_setting(gain_db):297},actual;
-    err=ls_radio_iq_configure(session,&cfg,&actual);
+    err=stopping(NULL)?LS_RADIO_ERR_STOPPED:ls_radio_iq_configure(session,&cfg,&actual);
     if(err!=LS_RADIO_OK) goto done;
     capture_config=actual;capture_config_valid=true;
     if(actual.sample_rate_hz!=requested_rate){err=LS_RADIO_ERR_UNSUPPORTED;goto done;}
     rate=actual.sample_rate_hz;
-    err=ls_radio_iq_start(session);
+    err=stopping(NULL)?LS_RADIO_ERR_STOPPED:ls_radio_iq_start(session);
     if(err!=LS_RADIO_OK) goto done;
     stream_started=true;
     /* Drain the initial tuner/USB window, then measure a fresh capture. */
     size_t discard=0;
     int64_t deadline=esp_timer_get_time()+3000000;
     while(discard<65536 && esp_timer_get_time()<deadline) {
-        size_t n=0;err=ls_radio_iq_read(session,capture,4096,100,&n);
+        size_t n=0;err=ls_radio_iq_read_cancel(session,capture,4096,100,&n,stopping,NULL);
         if(err!=LS_RADIO_OK) break;
         discard+=n;
     }
@@ -131,7 +155,7 @@ static void acquire(uint32_t hz,uint32_t requested_rate,uint32_t ms,bool hackrf)
     int64_t started=esp_timer_get_time();deadline=started+10000000;
     while(captured<wanted && esp_timer_get_time()<deadline) {
         size_t n=0,need=wanted-captured;if(need>16384)need=16384;
-        err=ls_radio_iq_read(session,capture+captured,need,100,&n);
+        err=ls_radio_iq_read_cancel(session,capture+captured,need,100,&n,stopping,NULL);
         if(err!=LS_RADIO_OK) break;
         captured+=n;
     }
@@ -152,7 +176,7 @@ done:
      * HackRF preserves counts on IDLE; they cover startup through stop, not
      * exactly our retained window. Keep them as evidence until the attached
      * firmware's reset/rollback behavior has been validated. */
-    if(hackrf && stream_started && stop_result==LS_RADIO_OK)
+    if(hackrf && stream_started && stop_result==LS_RADIO_OK && !stopping(NULL))
         radio_health_result=ls_radio_iq_get_health(session,&radio_health);
     if(radio_health_result==LS_RADIO_OK &&
        (radio_health.num_shortfalls || radio_health.error || radio_health.active_mode ||
@@ -376,7 +400,7 @@ static void capture_once(void)
     snprintf(result.message,sizeof(result.message),complete?"Capture complete / held in RAM":"Capture failed or incomplete / not saved");
     if(timing_rejected)LS_SNPUTS(t_cell_iq_usb_capture_too_slow, result.message, sizeof(result.message), "USB capture too slow / select a lower rate");
     int64_t dc_sum[2]={0,0};uint64_t squares=0,rails=0;
-    for(unsigned bin=0;bin<64 && complete;bin++) {
+    for(unsigned bin=0;bin<64 && complete && !stopping(NULL);bin++) {
         size_t begin=bin*captured/64,end=(bin+1)*captured/64;
         unsigned peak=0;
         for(size_t i=begin;i<end;i++){
@@ -386,7 +410,7 @@ static void capture_once(void)
         }
         result.envelope[bin]=(uint8_t)peak;
     }
-    if(complete && captured>=2) {
+    if(complete && captured>=2 && !stopping(NULL)) {
         double n=captured/2,mi=dc_sum[0]/n,mq=dc_sum[1]/n;
         double power=squares/n-mi*mi-mq*mq;
         result.raw_stats_valid=true;result.dc_i_codes=(float)mi;result.dc_q_codes=(float)mq;
@@ -394,7 +418,8 @@ static void capture_once(void)
         result.rail_fraction=(float)((double)rails/captured);
     }
     vTaskPrioritySet(NULL,2); /* Analysis and file writes yield to interaction. */
-    analyze(&result);
+    if(!stopping(NULL))analyze(&result);
+    else look.count=0;
     if(look.count) {
         float gain=result.config_valid?result.config.gain_tenths_db/10.f:(float)gain_db;
         result.added=cell_store_look(ui_hz,CELL_BY_HACKRF,gain,&look);
@@ -410,7 +435,7 @@ static void capture_once(void)
         snprintf(result.raw_file,sizeof(result.raw_file),"%s",path+13);
         /* Retain bounded failed captures for replay, with complete=false.
          * The decoder never consumes these as a continuous RF observation. */
-        if(captured && keep_raw && (!ui_auto || cell_session_keep_raw(&session,captured))) {
+        if(captured && keep_raw && (complete || !stopping(NULL)) && (!ui_auto || cell_session_keep_raw(&session,captured))) {
             int64_t save_start=esp_timer_get_time();
             /* Bypass stdio's small, potentially unaligned intermediate
              * buffer. The VFS passes this aligned block directly to FatFs.
@@ -454,51 +479,61 @@ static void capture_once(void)
         !storage_ok?(sd_present?"SD write failed / evidence held in RAM":"SD missing / evidence held in RAM"):result.raw_saved?"IQ + evidence saved on SD":"IQ budget used / evidence saved");
     publish_result(&result);
 }
-static bool stopping(void *unused){(void)unused;return __atomic_load_n(&ui_stop,__ATOMIC_ACQUIRE);}
 /* The channels of one band row: those heard before, those networks commonly
- * use, and whatever stands out of an occupancy pass over it. */
-static void add_band(unsigned band,bool survey)
+ * use, and whatever stands out of an occupancy pass over it. False when the
+ * pass did not run or not all of them fit: the band is then looked at, and
+ * not searched whole. */
+static bool add_band(unsigned band)
 {
     uint32_t point[96];unsigned n=cell_plan_points(band,point,0,96);
     const uint32_t low=cell_bands[band].low,high=cell_bands[band].high;
-    int8_t *level=survey?heap_caps_malloc(CELL_MAX_BINS,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+    bool whole=false;
+    ls_sweep_plan_t plan;
+    /* As many bins as the band is wide: 60 to 194 MHz above the RTL-SDR. */
+    int8_t *level=ls_sweep_plan(low,high,CELL_BIN,8000000,&plan)?heap_caps_malloc(plan.n_bins,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
     if(level) {
-        ls_sweep_plan_t plan;ls_sweep_rails_t rails;cell_plateau_t seen[CELL_PLATEAU_MAX];uint32_t strong[32];
+        ls_sweep_rails_t rails;cell_plateau_t seen[CELL_PLATEAU_MAX];uint32_t strong[48];
         __atomic_store_n(&ui_phase,CELL_IQ_SURVEYING,__ATOMIC_RELEASE);
         __atomic_store_n(&ui_hz,low+(high-low)/2,__ATOMIC_RELEASE);
         /* 64 transforms: what the radio still held of the last tune is thrown
          * away in reads of the same size. */
-        if(ls_sweep_plan(low,high,CELL_BIN,8000000,&plan) && plan.n_bins<=CELL_MAX_BINS &&
-           ls_sweep_run_rails(&plan,cell_gain_setting(walk.gain),64,false,level,NULL,stopping,NULL,LS_RADIO_ENDPOINT_HACKRF_USB,&rails)==LS_RADIO_OK) {
+        if(ls_sweep_run_rails(&plan,cell_gain_setting(walk.gain),64,false,level,NULL,stopping,NULL,LS_RADIO_ENDPOINT_HACKRF_USB,&rails)==LS_RADIO_OK) {
             unsigned found=cell_plateaus(level,plan.n_bins,low,CELL_BIN,seen,CELL_PLATEAU_MAX,NULL);
-            unsigned more=cell_candidates(seen,found,low+700000,high-700000,strong,32);
-            for(unsigned i=0;i<more;i++)cell_walk_add(&walk,strong[i]);
+            unsigned more=cell_candidates(seen,found,low+700000,high-700000,strong,48);
+            whole=!ls_sweep_gaps(&plan,level) && !cell_overloaded(rails.worst_rails,rails.worst_samples) &&
+                  found<CELL_PLATEAU_MAX && more<48;
+            for(unsigned i=0;i<more;i++)whole&=cell_walk_add(&walk,strong[i]);
             LS_PRINTF(fmt_cell_iq_cellwalk_band, "CELLWALK band=%s carriers=%u points=%u rails=%lu/%lu\n",cell_bands[band].name,found,more,
                 (unsigned long)rails.worst_rails,(unsigned long)rails.worst_samples);
         }
         free(level);
     }
-    for(unsigned i=0;i<n;i++)cell_walk_add(&walk,point[i]);
+    for(unsigned i=0;i<n;i++)whole&=cell_walk_add(&walk,point[i]);
+    return whole;
 }
+static uint32_t walk_whole;             /* the rows whose every channel is in the walk */
 static void plan_walk(void)
 {
-    cell_walk_begin(&walk);
+    cell_walk_begin(&walk);walk_whole=0;
     if(ui_plan==CELL_PLAN_CHANNEL){cell_walk_add(&walk,ui_hz);return;}
     if(ui_plan==CELL_PLAN_PRESETS){for(unsigned i=0;i<CELL_HRF_CHANNELS;i++)cell_walk_add(&walk,cell_hrf_centers[i]);return;}
     /* Known channels first, so a second visit fills its list at once. */
     cell_entry_t *known=heap_caps_malloc(CELL_BOOK_MAX*sizeof(*known),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     unsigned n=known?cell_store_list(CELL_ORDER_LEVEL,CELL_SHOW_ALL,known,CELL_BOOK_MAX):0;
+    const uint32_t allowed=ui_plan==CELL_PLAN_ALL?cell_region_rows(cell_region()):1u<<ui_band;
     for(unsigned i=0;i<n && walk.n<48;i++)
-        if(ui_plan==CELL_PLAN_ALL || (known[i].hz>=cell_bands[ui_band].low && known[i].hz<cell_bands[ui_band].high))cell_walk_add(&walk,known[i].hz);
+        if(cell_rows_at(known[i].hz)&allowed)cell_walk_add(&walk,known[i].hz);
     free(known);
-    if(ui_plan==CELL_PLAN_BAND){add_band(ui_band,true);return;}
-    for(unsigned b=0;b<cell_band_total && !stopping(NULL);b++)add_band(b,true);
+    uint8_t row[32]={(uint8_t)ui_band};
+    const unsigned rows=ui_plan==CELL_PLAN_BAND?1:cell_region_walk(cell_region(),CELL_REACH_HACKRF,row);
+    for(unsigned i=0;i<rows && !stopping(NULL);i++)if(add_band(row[i]))walk_whole|=1u<<row[i];
 }
 static void capture_worker(void *unused)
 {
     (void)unused;
     if(ui_auto) {
         cell_store_load();
+        cell_store_region_refresh();
         plan_walk();
     } else {cell_walk_begin(&walk);cell_walk_add(&walk,ui_hz);walk.gain=gain_db;}
     unsigned round=walk.round;
@@ -507,8 +542,9 @@ static void capture_worker(void *unused)
         if(!cell_walk_next(&walk,&hz,&gain_db))break;
         if(walk.round!=round) {
             round=walk.round;
+            const uint32_t covered=cell_walk_covered(&walk,walk_whole);
             for(unsigned b=0;ui_auto && b<cell_band_total;b++)      /* once round: these were searched whole */
-                if(ui_plan==CELL_PLAN_ALL || (ui_plan==CELL_PLAN_BAND && b==ui_band))cell_store_searched(b,CELL_BY_HACKRF);
+                if(covered>>b&1)cell_store_searched(b,CELL_BY_HACKRF);
         }
         __atomic_store_n(&ui_hz,hz,__ATOMIC_RELEASE);
         __atomic_store_n(&ui_phase,CELL_IQ_RECEIVING,__ATOMIC_RELEASE);
@@ -520,28 +556,37 @@ static void capture_worker(void *unused)
         if(!ui_auto || __atomic_load_n(&ui_stop,__ATOMIC_ACQUIRE))break;
         if(ui_plan<CELL_PLAN_PRESETS && complete)continue;
         __atomic_store_n(&ui_phase,CELL_IQ_WAITING,__ATOMIC_RELEASE);
-        for(uint32_t ms=0;ms<session.wait_ms && !__atomic_load_n(&ui_stop,__ATOMIC_ACQUIRE);ms+=100)
-            vTaskDelay(pdMS_TO_TICKS(100));
+        const int64_t retry_at=esp_timer_get_time()+1000LL*session.wait_ms;
+        while(esp_timer_get_time()<retry_at && !stopping(NULL))vTaskDelay(pdMS_TO_TICKS(20));
     } while(!__atomic_load_n(&ui_stop,__ATOMIC_ACQUIRE));
     if(!ui_auto)gain_db=walk.gain;
     cell_store_save(true);
     look_free();
-    __atomic_store_n(&ui_busy,false,__ATOMIC_RELEASE);
+    finished();
+#if LS_MODULE_BUILD
+    ls_mod_task_exit("cell",false);
+#else
     vTaskDelete(NULL);
+#endif
 }
 static bool begin(uint32_t hz,uint32_t sps,uint32_t ms,bool automatic,cell_plan_t plan,unsigned band)
 {
-    if(hz<600000000 || hz>2690000000u || sps<2000000 || sps>20000000 || ms<20 || ms>1000 || (uint64_t)sps*2*ms/1000>4000000)return false;
-    bool expected=false;
-    if(!__atomic_compare_exchange_n(&ui_busy,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return false;
+    if(hz<600000000 || hz>3800000000u || sps<2000000 || sps>20000000 || ms<20 || ms>1000 || (uint64_t)sps*2*ms/1000>4000000)return false;
+    if(cell_monitor_receiver_closing() || !claim())return false;
+#if LS_MODULE_BUILD
+    if(!ls_mod_hold("cell")){finished();return false;}
+#endif
     ui_hz=hz;ui_rate=sps;ui_ms=ms;ui_auto=automatic;ui_plan=plan;ui_band=band;
-    __atomic_store_n(&ui_stop,false,__ATOMIC_RELEASE);
     cell_session_begin(&session,plan!=CELL_PLAN_CHANNEL);
     LS_SNPRINTF(t_cell_iq_sdcard_cell_session_08lx, session_path,sizeof(session_path),"/sdcard/cell/session_%08lx_%012llx.jsonl",
              (unsigned long)time(NULL),(unsigned long long)esp_timer_get_time());
     __atomic_store_n(&ui_phase,CELL_IQ_RECEIVING,__ATOMIC_RELEASE);
     if(xTaskCreatePinnedToCore(capture_worker,"cell_hrf",6144,NULL,8,NULL,0)!=pdPASS) {
-        __atomic_store_n(&ui_busy,false,__ATOMIC_RELEASE);return false;
+        finished();
+#if LS_MODULE_BUILD
+        ls_mod_drop("cell");
+#endif
+        return false;
     }
     return true;
 }
@@ -554,7 +599,24 @@ bool cell_iq_auto_begin(cell_plan_t plan,unsigned band,uint32_t hz)
     if(plan!=CELL_PLAN_CHANNEL)hz=cell_hrf_centers[0];
     return begin(hz,8000000,80,true,plan,band);
 }
-void cell_iq_stop(void) {__atomic_store_n(&ui_stop,true,__ATOMIC_RELEASE);}
+void cell_iq_stop(void)
+{
+    portENTER_CRITICAL(&status_lock);
+    if(__atomic_load_n(&ui_busy,__ATOMIC_RELAXED)) {
+        cell_monitor_iq_closing(true);
+        __atomic_store_n(&ui_stop,true,__ATOMIC_RELEASE);
+    }
+    portEXIT_CRITICAL(&status_lock);
+}
+#if LS_MODULE_BUILD
+bool cell_iq_release(void)
+{
+    if(cell_monitor_busy() || __atomic_load_n(&ui_busy,__ATOMIC_ACQUIRE))return false;
+    free(capture);capture=NULL;captured=0;complete=false;replay_expected=0;
+    look_free();
+    return true;
+}
+#endif
 void cell_iq_get_status(cell_iq_status_t *out)
 {
     if(!out)return;
@@ -592,9 +654,38 @@ static void read_sd(const char *name,bool emit_data)
     if(ok)printf("CFILE END %u %08lx\n",(unsigned)off,(unsigned long)sum);
     else puts("CFILE ERROR read");
 }
+/* Replayed samples never enter the book, clock calibration or visit log. */
+static void replay_looks(void)
+{
+    if(!complete || !capture || !replay || captured!=replay_expected) {
+        puts("CELLIQ looks needs a verified replay");
+        return;
+    }
+    size_t size=lap_lte_workspace_size();
+    void *work=heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    lte_looks_t *result=heap_caps_malloc(sizeof(*result),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    int64_t last=esp_timer_get_time();
+    if(!work || !result)puts("CELLIQ no memory for short looks");
+    else if(!lap_lte_recording(result,capture,captured/2,rate,work,size,sync_yield,&last))
+        puts("CELLIQ short looks need two complete windows");
+    else {
+        unsigned n=0;
+        const lte_looks_cell_t *c;
+        while((c=lte_looks_cell(result,n))) {
+            printf("LTELOOK pci=%d duplex=%s seen=%u cfo_hz=%d sss_dbfs=%.1f mibs=%u rb=%d ports=%d\n",
+                   c->pci,c->tdd?"TDD":"FDD",c->seen,c->cfo_hz,(double)c->sss_dbfs,c->mibs,
+                   c->mibs>=2?c->mib.n_rb:0,c->mibs>=2?c->mib.antenna_ports:0);
+            n++;
+        }
+        printf("CELLIQ REPLAY looks=%u confirmed=%u\n",result->looks,n);
+    }
+    free(result);
+    free(work);
+}
 static int cell_iq_run(int argc,char **argv)
 {
     uint32_t hz,sps,ms;
+    if(argc==2 && !strcmp(argv[1],"looks")){replay_looks();return 0;}
     if(argc==3 && !strcmp(argv[1],"read")){read_sd(argv[2],true);return 0;}
     if(argc==3 && !strcmp(argv[1],"check")){read_sd(argv[2],false);return 0;}
     uint32_t replay_rate=1920000;
@@ -640,10 +731,10 @@ static int cell_iq_run(int argc,char **argv)
         acquire(hz,sps,ms,false);
     else if(argc==5 && !strcmp(argv[1],"hackrf") &&
         number(argv[2],&hz) && number(argv[3],&sps) && number(argv[4],&ms) &&
-        hz>=600000000 && hz<=2690000000u && sps>=2000000 && sps<=20000000 &&
+        hz>=600000000 && hz<=3700000000u && sps>=2000000 && sps<=20000000 &&
         ms>=20 && ms<=1000 && (uint64_t)sps*2*ms/1000<=4000000)
         acquire(hz,sps,ms,true);
-    else LS_PUTS(msg_cell_iq_usage_celliq_capture_hz, "usage: celliq capture <Hz 700M-960M> <rate 225001-2400000> <ms 20-1000> | hackrf <Hz 600M-2690M> <rate 2M-20M> <ms 20-1000, max 4MB> | status | dump | sync | free | replay-begin <bytes> [rate 2M-20M]; receiver must be parked");
+    else LS_PUTS(msg_cell_iq_usage_celliq_capture_hz, "usage: celliq capture <Hz 700M-960M> <rate 225001-2400000> <ms 20-1000> | hackrf <Hz 600M-3700M> <rate 2M-20M> <ms 20-1000, max 4MB> | status | dump | sync | looks | free | replay-begin <bytes> [rate 2M-20M]; receiver must be parked");
     return 0;
 }
 int cell_iq_command(int argc,char **argv)
@@ -678,9 +769,8 @@ int cell_iq_command(int argc,char **argv)
         }
         return 0;
     }
-    bool expected=false;
-    if(!__atomic_compare_exchange_n(&ui_busy,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){puts("CELLIQ capture busy");return 0;}
+    if(!claim()){puts("CELLIQ capture busy");return 0;}
     int result=cell_iq_run(argc,argv);
-    __atomic_store_n(&ui_busy,false,__ATOMIC_RELEASE);
+    finished();
     return result;
 }

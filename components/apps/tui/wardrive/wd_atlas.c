@@ -1302,6 +1302,7 @@ static void tag(int idx, wd_dev_t *e)
 {
     known_t *k = known_find(e->kind, e->addr);
     if (k) {
+        e->flags |= WD_F_KNOWN;
         if (k->drives >= REG_DRIVES) e->tags |= WD_T_REGULAR;
         if (!(k->flags & K_SEEN)) {
             if (k->drives >= REG_DRIVES) L.nreg++;
@@ -2005,7 +2006,7 @@ static bool stem_known(uint32_t h)
 static int import_list(char (*names)[IMP_NAME], int max)
 {
     static EXT_RAM_BSS_ATTR char all[96][WD_STEM];
-    const int m = wd_drives(all, 96);
+    const int m = wd_drives(all, 96, NULL);
     char live[24];
     wd_lock();
     snprintf(live, sizeof(live), "%s", wd_stats()->running ? wd_stats()->stamp : "");

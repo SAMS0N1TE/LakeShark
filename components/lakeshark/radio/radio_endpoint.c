@@ -176,6 +176,9 @@ LS_COLD static endpoint_slot_t *alloc_slot_locked(const char *endpoint_id)
     return reusable;
 }
 
+/* Control calls are the same for a stream and for looks. */
+#define IQ_ANY (LS_RADIO_RX_IQ_U8 | LS_RADIO_RX_IQ_LOOKS)
+
 LS_COLD static bool endpoint_matches(const endpoint_slot_t *slot,
                              const ls_radio_requirements_t *requirements)
 {
@@ -187,9 +190,10 @@ LS_COLD static bool endpoint_matches(const endpoint_slot_t *slot,
                         slot->frequency_ranges,
                         slot->frequency_range_count))
         return false;
-    if ((requirements->required_caps & LS_RADIO_RX_IQ_U8) != 0) {
+    if ((requirements->required_caps & IQ_ANY) != 0) {
         uint32_t format = requirements->iq_format;
-        if (format == 0) format = LS_RADIO_IQ_FORMAT_U8_INTERLEAVED;
+        if (format == 0) format = (requirements->required_caps & LS_RADIO_RX_IQ_LOOKS)
+                             ? LS_RADIO_IQ_FORMAT_S16_INTERLEAVED : LS_RADIO_IQ_FORMAT_U8_INTERLEAVED;
         if ((slot->iq_formats & format) != format)
             return false;
         if (!value_in_ranges(requirements->sample_rate_hz,
@@ -248,7 +252,7 @@ static ls_radio_err_t session_enter(ls_radio_session_t *session,
         error = LS_RADIO_ERR_INVALID;
     else if (!slot->present)
         error = LS_RADIO_ERR_DISCONNECTED;
-    else if ((slot->capabilities & required_cap) != required_cap)
+    else if ((slot->capabilities & required_cap) == 0)     /* any of them */
         error = LS_RADIO_ERR_UNSUPPORTED;
     else if (require_streaming && (slot->paused || !slot->streaming))
         error = LS_RADIO_ERR_STOPPED;
@@ -473,6 +477,15 @@ LS_COLD ls_radio_err_t ls_radio_endpoint_register(const ls_radio_endpoint_t *end
          endpoint->sample_rate_range_count == 0 ||
          !endpoint->ops->iq_configure || !endpoint->ops->iq_set_gain ||
          !endpoint->ops->iq_start || !endpoint->ops->iq_read ||
+         !endpoint->ops->iq_retune || !endpoint->ops->iq_stop ||
+         !endpoint->ops->cancel_read))
+        return LS_RADIO_ERR_INVALID;
+    if ((endpoint->capabilities & LS_RADIO_RX_IQ_LOOKS) != 0 &&
+        ((endpoint->capabilities & LS_RADIO_RX_IQ_U8) != 0 ||      /* one or the other */
+         (endpoint->iq_formats & LS_RADIO_IQ_FORMAT_S16_INTERLEAVED) == 0 ||
+         endpoint->sample_rate_range_count == 0 ||
+         !endpoint->ops->iq_configure || !endpoint->ops->iq_set_gain ||
+         !endpoint->ops->iq_start || !endpoint->ops->iq_read_look ||
          !endpoint->ops->iq_retune || !endpoint->ops->iq_stop ||
          !endpoint->ops->cancel_read))
         return LS_RADIO_ERR_INVALID;
@@ -937,7 +950,7 @@ LS_COLD ls_radio_err_t ls_radio_iq_configure(ls_radio_session_t *session,
          requested->gain_mode != LS_RADIO_GAIN_MANUAL))
         return LS_RADIO_ERR_INVALID;
     endpoint_slot_t *slot;
-    ls_radio_err_t error = session_enter(session, LS_RADIO_RX_IQ_U8,
+    ls_radio_err_t error = session_enter(session, IQ_ANY,
                                          false, &slot);
     if (error != LS_RADIO_OK) return error;
     xSemaphoreTake(slot->control_lock, portMAX_DELAY);
@@ -980,7 +993,7 @@ LS_COLD ls_radio_err_t ls_radio_iq_set_gain(ls_radio_session_t *session,
         (mode != LS_RADIO_GAIN_AUTO && mode != LS_RADIO_GAIN_MANUAL))
         return LS_RADIO_ERR_INVALID;
     endpoint_slot_t *slot;
-    ls_radio_err_t error = session_enter(session, LS_RADIO_RX_IQ_U8,
+    ls_radio_err_t error = session_enter(session, IQ_ANY,
                                          false, &slot);
     if (error != LS_RADIO_OK) return error;
     xSemaphoreTake(slot->control_lock, portMAX_DELAY);
@@ -1032,7 +1045,7 @@ LS_COLD ls_radio_err_t ls_radio_iq_set_ppm(ls_radio_session_t *session, int ppm)
 LS_COLD ls_radio_err_t ls_radio_iq_start(ls_radio_session_t *session)
 {
     endpoint_slot_t *slot;
-    ls_radio_err_t error = session_enter(session, LS_RADIO_RX_IQ_U8,
+    ls_radio_err_t error = session_enter(session, IQ_ANY,
                                          false, &slot);
     if (error != LS_RADIO_OK) return error;
     xSemaphoreTake(slot->control_lock, portMAX_DELAY);
@@ -1153,13 +1166,71 @@ bool ls_radio_iq_receipt_current(ls_radio_session_t *session,
     return current;
 }
 
+ls_radio_err_t ls_radio_iq_read_look(ls_radio_session_t *session, int16_t *iq,
+                                     size_t pairs, uint32_t timeout_ms,
+                                     size_t *got, ls_radio_look_t *look)
+{
+    if (!iq || !pairs || !got || !look) return LS_RADIO_ERR_INVALID;
+    *got = 0;
+    memset(look, 0, sizeof(*look));
+    endpoint_slot_t *slot;
+    ls_radio_err_t error = session_enter(session, LS_RADIO_RX_IQ_LOOKS, true, &slot);
+    if (error != LS_RADIO_OK) return error;
+    error = slot->ops.iq_read_look(slot->driver_ctx, iq, pairs, timeout_ms, got, look);
+    if (error != LS_RADIO_OK) *got = 0;
+    return session_leave(slot, error, true, *got * 2 * sizeof(int16_t), 0);
+}
+
+LS_COLD ls_radio_err_t ls_radio_iq_timing(ls_radio_session_t *session, bool timed, uint32_t first_us,
+                                           uint32_t every_us, uint16_t jitter_us)
+{
+    if ((timed && jitter_us) || (!timed && every_us)) return LS_RADIO_ERR_INVALID;
+    endpoint_slot_t *slot;
+    ls_radio_err_t error = session_enter(session, LS_RADIO_RX_IQ_LOOKS, false, &slot);
+    if (error != LS_RADIO_OK) return error;
+    xSemaphoreTake(slot->control_lock, portMAX_DELAY);
+    error = slot->ops.iq_timing ? slot->ops.iq_timing(slot->driver_ctx, timed, first_us, every_us, jitter_us)
+                                : LS_RADIO_ERR_UNSUPPORTED;
+    error = session_leave_control(slot, error);
+    xSemaphoreGive(slot->control_lock);
+    return error;
+}
+
+LS_COLD ls_radio_err_t ls_radio_iq_sweep(ls_radio_session_t *session, uint64_t start_hz,
+                                 uint32_t step_hz, uint16_t steps)
+{
+    if (!steps || !start_hz || (steps > 1 && !step_hz)) return LS_RADIO_ERR_INVALID;
+    endpoint_slot_t *slot;
+    ls_radio_err_t error = session_enter(session, LS_RADIO_RX_IQ_LOOKS, false, &slot);
+    if (error != LS_RADIO_OK) return error;
+    xSemaphoreTake(slot->control_lock, portMAX_DELAY);
+    xSemaphoreTake(s_registry_lock, portMAX_DELAY);
+    if (!slot->present)
+        error = LS_RADIO_ERR_DISCONNECTED;
+    else if (!slot->ops.iq_sweep ||
+             !span_in_ranges(start_hz, start_hz + (uint64_t)step_hz * (steps - 1u),
+                             slot->frequency_ranges, slot->frequency_range_count))
+        error = LS_RADIO_ERR_UNSUPPORTED;
+    xSemaphoreGive(s_registry_lock);
+    if (error == LS_RADIO_OK)
+        error = slot->ops.iq_sweep(slot->driver_ctx, start_hz, step_hz, steps);
+    if (error == LS_RADIO_OK) {
+        xSemaphoreTake(s_registry_lock, portMAX_DELAY);
+        if (slot->present) slot->actual_iq.center_hz = start_hz;
+        xSemaphoreGive(s_registry_lock);
+    }
+    error = session_leave_control(slot, error);
+    xSemaphoreGive(slot->control_lock);
+    return error;
+}
+
 LS_COLD ls_radio_err_t ls_radio_iq_retune(ls_radio_session_t *session,
                                   uint64_t center_hz, bool fast,
                                   uint64_t *actual_hz)
 {
     if (!actual_hz) return LS_RADIO_ERR_INVALID;
     endpoint_slot_t *slot;
-    ls_radio_err_t error = session_enter(session, LS_RADIO_RX_IQ_U8,
+    ls_radio_err_t error = session_enter(session, IQ_ANY,
                                          false, &slot);
     if (error != LS_RADIO_OK) return error;
     xSemaphoreTake(slot->control_lock, portMAX_DELAY);
@@ -1213,7 +1284,7 @@ LS_COLD ls_radio_err_t ls_radio_iq_get_health(ls_radio_session_t *session,
 LS_COLD ls_radio_err_t ls_radio_iq_stop(ls_radio_session_t *session)
 {
     endpoint_slot_t *slot;
-    ls_radio_err_t error = session_enter(session, LS_RADIO_RX_IQ_U8,
+    ls_radio_err_t error = session_enter(session, IQ_ANY,
                                          false, &slot);
     if (error != LS_RADIO_OK) return error;
     xSemaphoreTake(slot->control_lock, portMAX_DELAY);

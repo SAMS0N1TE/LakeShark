@@ -1,0 +1,9 @@
+How words are said (speech_words_data.h, app-sdk/voice/spoken_words.tsv and own_words.tsv, and the files
+words.lsw and names.lsg that go on the card).
+
+- The readings come from us_gold.json and us_silver.json of misaki, Apache-2.0, copyright hexgrad and the
+  misaki contributors (LICENSE.misaki.txt). Changed here: entries a rule derives from another entry are left
+  out, words of our own are added (own_words.tsv), and the result is packed by app-sdk/voice/make_words.py.
+- names.lsg is the net for unknown words of sanoTTS (github.com/Ampixa/sanoTTS), GPL-3.0-or-later, reduced to
+  8 bits by app-sdk/voice/make_guess.py. Its own file says it was taught by PeterReid/graphemes_to_phonemes_en_us
+  (Apache-2.0), which in turn learned from misaki's lists. speech_guess.c is our own reader for it.

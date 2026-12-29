@@ -113,6 +113,7 @@ static volatile uint32_t s_tts_yielded = 0;
    the player ever resets the ring itself. */
 static volatile uint32_t s_wr_bytes    = 0;
 static volatile uint32_t s_rd_bytes    = 0;
+static _Atomic uint32_t s_live_end, s_squelch_cut;
 static volatile uint32_t s_speech_end  = 0;
 static volatile uint32_t s_skip_to     = 0;
 static volatile bool     s_speech_stop = false;
@@ -240,13 +241,26 @@ static inline size_t ring_send_speech_locked(const void *p, size_t want)
 static void (*volatile s_tap)(const int16_t *samples, int n);
 void audio_out_set_tap(void (*tap)(const int16_t *samples, int n)) { s_tap = tap; }
 
+void audio_out_squelch_close(void)
+{
+    /* Ring positions are even byte counts. Bit zero flags a pending cut,
+       including a cut right at counter wrap. Never wait on the RX task. */
+    if (s_ready && !s_muted && !s_media_request)
+        atomic_store(&s_squelch_cut, atomic_load(&s_live_end) | 1u);
+}
+
 void audio_write_mono(const int16_t *samples, int n)
 {
-    if (s_media_request) return;
+    (void)audio_write_live(samples, n);
+}
+
+int audio_write_live(const int16_t *samples, int n)
+{
+    if (s_media_request) return 0;
     /* Before mute and volume: an app hears the receiver even when the speaker is off. */
     void (*tap)(const int16_t *, int) = s_tap;
     if (tap && samples && n > 0) tap(samples, n);
-    if (!s_ready || s_muted || n <= 0 || !s_ring) return;
+    if (!s_ready || s_muted || n <= 0 || !s_ring) return 0;
 
     /* Live radio audio claims the speaker. */
     s_live_tick = AUDIO_NOW_TICK();
@@ -254,7 +268,7 @@ void audio_write_mono(const int16_t *samples, int n)
 
     if (xSemaphoreTake(s_push_lock, 0) != pdTRUE) {
         s_audio_drops++;
-        return;
+        return 0;
     }
     /* Speech not yet played would make this transmission wait behind it. */
     if ((int32_t)(s_speech_end - s_rd_bytes) > 0 &&
@@ -264,9 +278,11 @@ void audio_write_mono(const int16_t *samples, int n)
     }
     const size_t want = (size_t)n * sizeof(int16_t);
     const size_t sent = ring_send_locked(samples, want);
+    if (sent) atomic_store(&s_live_end, s_wr_bytes);
     xSemaphoreGive(s_push_lock);
 
     if (sent < want) s_audio_drops++;
+    return sent / sizeof(int16_t);
 }
 
 void audio_write_cue(const int16_t *samples, int n)
@@ -475,6 +491,16 @@ static void __attribute__((noinline)) player_write(const void *buf, size_t bytes
     }
 }
 
+static void player_fade(int16_t *stereo, int16_t last)
+{
+    for (int i = 0; i < CHUNK_FRAMES; i++) {
+        const int16_t v = i < DECLICK_FRAMES
+            ? (int16_t)(last * (DECLICK_FRAMES - i) / DECLICK_FRAMES) : 0;
+        stereo[i * 2] = stereo[i * 2 + 1] = v;
+    }
+    player_write(stereo, CHUNK_FRAMES * 2 * sizeof(int16_t));
+}
+
 /* Nothing to play: write silence, or once idle for PARK_IDLE_US, park the
    clocks and wait without writing. */
 static void __attribute__((noinline)) player_idle(const int16_t *silence, int64_t *idle_since)
@@ -559,6 +585,16 @@ static void audio_player_task(void *arg)
             playing = false;
             waiting_since = -1;
         }
+        const uint32_t cut = atomic_exchange(&s_squelch_cut, 0);
+        const uint32_t end = cut & ~1u;
+        if (cut && (int32_t)(end - s_rd_bytes) >= 0) {
+            if ((int32_t)(end - s_rd_bytes) > 0 && (int32_t)(end - s_skip_to) > 0)
+                s_skip_to = end;
+            if (playing && last_out) player_fade(stereo, last_out);
+            last_out = 0;
+            ramp_in = true;
+            audio_eq_reset_state();
+        }
         if (!playing) {
             size_t avail = xStreamBufferBytesAvailable(s_ring);
 
@@ -619,14 +655,8 @@ static void audio_player_task(void *arg)
                 s_underruns++;
                 s_cut_run++;
                 if (last_out) {
-                    /* The ring ran dry mid-sound: ramp down from where it was. */
-                    for (int i = 0; i < CHUNK_FRAMES; i++) {
-                        const int16_t v = i < DECLICK_FRAMES
-                            ? (int16_t)(last_out * (DECLICK_FRAMES - i) / DECLICK_FRAMES) : 0;
-                        stereo[i * 2] = v; stereo[i * 2 + 1] = v;
-                    }
+                    player_fade(stereo, last_out);
                     last_out = 0;
-                    player_write(stereo, CHUNK_FRAMES * 2 * sizeof(int16_t));
                 } else {
                     player_write(silence, CHUNK_FRAMES * 2 * sizeof(int16_t));
                 }

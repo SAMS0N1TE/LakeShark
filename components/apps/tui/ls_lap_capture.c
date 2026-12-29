@@ -69,6 +69,7 @@ typedef struct {
 } cap_t;
 
 static LS_LAP_POOL cap_t caps[2];
+#define FIRMWARE 255u                               /* an owner that is no app's context */
 
 static cap_t *cap_of(int h) { return h == LAP_CAPTURE_WIFI || h == LAP_CAPTURE_BLE ? &caps[h - 1] : NULL; }
 static bool take(cap_t *c) { return !atomic_exchange(&c->lock, true); }
@@ -162,6 +163,7 @@ static void release(void)
     if (hop.held && !hop.want) { hop.held = false; ls_wifi_monitor_hold(false); }
 }
 
+static int no_monitor(esp_err_t e) { return e == ESP_ERR_NOT_SUPPORTED ? LAP_CAPTURE_NO_TRANSPORT : LAP_CAPTURE_NO_RADIO; }
 static void hopper(void *arg)
 {
     (void)arg;
@@ -176,7 +178,7 @@ static void hopper(void *arg)
                 if (e != ESP_OK) {
                     ESP_LOGW("lap_hop", "monitor mode: %s", esp_err_to_name(e));
                     hop.want = hop.run = false;
-                    if (c->open) c->reason = LAP_CAPTURE_NO_RADIO;
+                    if (c->open) c->reason = no_monitor(e);
                     release();
                     continue;
                 }
@@ -249,11 +251,12 @@ static int wifi_open(cap_t *c, const lap_wifi_capture_config_t *cfg)
                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
         hop.task = NULL;
     /* The first time it is asked here, because an app must be told when the C6
-       has no monitor firmware. From then on the task does it. */
-    if (!hop.task || !hop.proven) {
+       has no monitor firmware. From then on the task does it. A page of the
+       firmware draws on the screen's task: it is told by ls_lap_capture_own_state(). */
+    if (!hop.task || (!hop.proven && c->owner != FIRMWARE)) {
         const esp_err_t e = monitor_on();
         if (e != ESP_OK) {
-            c->reason = e == ESP_ERR_NOT_SUPPORTED ? LAP_CAPTURE_NO_TRANSPORT : LAP_CAPTURE_NO_RADIO;
+            c->reason = no_monitor(e);
             return LAP_IO_ENOTSUP;
         }
     } else hop.refilter = true;
@@ -507,20 +510,20 @@ static const char *why(int reason)
     }
 }
 
-static int start(int source, uint8_t filter, uint32_t snap, const lap_wifi_capture_config_t *wifi)
+static void stop(cap_t *c);
+static int start(unsigned owner, int source, uint8_t filter, uint32_t snap, const lap_wifi_capture_config_t *wifi)
 {
     cap_t *c = cap_of(source);
-    if (!(ls_lap_granted() & LAP_CAP_RADIO_RX)) return LAP_IO_EACCES;
+    if (owner != FIRMWARE && !(ls_lap_granted() & LAP_CAP_RADIO_RX)) return LAP_IO_EACCES;
     if (c->open) {
-        if (c->owner != ls_lap_context_index()) return LAP_IO_EBUSY;
-        lap_capture_stop(source);
-        if (c->open) return LAP_IO_EBUSY;
+        if (c->owner != owner) return LAP_IO_EBUSY;
+        stop(c);
     }
     const bool held = atomic_load(&c->lock);
     memset(c, 0, sizeof(*c));
     atomic_store(&c->lock, held);
     c->source = (uint8_t)source; c->filter = filter; c->snap = snap;
-    c->owner = ls_lap_context_index();
+    c->owner = owner;
     c->reason = LAP_CAPTURE_STOPPED;
     if (wifi) {
         c->count = wifi->channel_count;
@@ -555,22 +558,18 @@ int lap_wifi_capture_start(const lap_wifi_capture_config_t *cfg)
         const unsigned ch = cfg->channels[i];
         if (!((ch >= 1 && ch <= 14) || (ch >= 36 && ch <= 177))) return LAP_IO_EINVAL;
     }
-    return start(LAP_CAPTURE_WIFI, cfg->types ? cfg->types : 7, cfg->snap_bytes ? cfg->snap_bytes : 512, cfg);
+    return start(ls_lap_context_index(), LAP_CAPTURE_WIFI, cfg->types ? cfg->types : 7, cfg->snap_bytes ? cfg->snap_bytes : 512, cfg);
 }
 int lap_ble_capture_start(const lap_ble_capture_config_t *cfg)
 {
     if (!ls_lap_api_inside() || !ls_lap_api_readable(cfg, sizeof(*cfg)) || cfg->size != sizeof(*cfg) ||
         cfg->version != 1 || cfg->flags)
         return LAP_IO_EINVAL;
-    return start(LAP_CAPTURE_BLE, cfg->pdu_types ? cfg->pdu_types : 0xFF, CAP_BLE_BYTES, NULL);
+    return start(ls_lap_context_index(), LAP_CAPTURE_BLE, cfg->pdu_types ? cfg->pdu_types : 0xFF, CAP_BLE_BYTES, NULL);
 }
-int lap_capture_read(int h, void *data, size_t cap, lap_capture_meta_t *meta)
+static int next_frame(unsigned owner, cap_t *c, void *data, size_t cap, lap_capture_meta_t *meta)
 {
-    cap_t *c = cap_of(h);
-    if (!ls_lap_api_inside() || !c || !ls_lap_api_readable(meta, sizeof(*meta)) ||
-        (cap && !ls_lap_api_readable(data, cap)))
-        return LAP_IO_EINVAL;
-    if (!c->open || c->owner != ls_lap_context_index()) return LAP_IO_ECLOSED;
+    if (!c->open || c->owner != owner) return LAP_IO_ECLOSED;
     service(c);
     if (!take(c)) return LAP_IO_EAGAIN;
     int r = LAP_IO_EAGAIN;
@@ -584,6 +583,33 @@ int lap_capture_read(int h, void *data, size_t cap, lap_capture_meta_t *meta)
     }
     give(c);
     return r;
+}
+int lap_capture_read(int h, void *data, size_t cap, lap_capture_meta_t *meta)
+{
+    cap_t *c = cap_of(h);
+    if (!ls_lap_api_inside() || !c || !ls_lap_api_readable(meta, sizeof(*meta)) ||
+        (cap && !ls_lap_api_readable(data, cap)))
+        return LAP_IO_EINVAL;
+    return next_frame(ls_lap_context_index(), c, data, cap, meta);
+}
+int ls_lap_capture_own(int channel)
+{
+    const lap_wifi_capture_config_t cfg = {.channel_count = channel > 0, .channels = {(uint8_t)channel}};
+    if (channel >= 0) return start(FIRMWARE, LAP_CAPTURE_WIFI, LAP_WIFI_MGMT, 512, &cfg);
+    if (caps[0].owner == FIRMWARE) stop(&caps[0]);
+    return 0;
+}
+int ls_lap_capture_own_read(void *data, size_t cap, int *rssi)
+{
+    lap_capture_meta_t m = {0};
+    const int n = next_frame(FIRMWARE, &caps[0], data, cap, &m);
+    *rssi = m.rssi;
+    return n;
+}
+int ls_lap_capture_own_state(int *channel)
+{
+    *channel = caps[0].channel;
+    return caps[0].owner == FIRMWARE ? caps[0].reason : caps[0].open ? LAP_CAPTURE_BUSY : LAP_CAPTURE_STOPPED;
 }
 int lap_capture_status(int h, lap_capture_status_t *out)
 {

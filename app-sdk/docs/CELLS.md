@@ -15,7 +15,7 @@ anything about a phone.
 | Call | Does |
 |---|---|
 | `lap_cell_bands(out, max)` | the bands the search covers: number, range, EARFCNs, region. Its index goes into `lap_cell_start` |
-| `lap_cell_start(band, hz, flags)` | searches one band or `LAP_CELL_ALL_BANDS`, once or with `LAP_CELL_KEEP_GOING`; with `hz`, follows that one channel |
+| `lap_cell_start(band, hz, flags)` | searches one band, or with `LAP_CELL_ALL_BANDS` those of the region set in CELL WATCH, once or with `LAP_CELL_KEEP_GOING`; with `hz`, follows that one channel |
 | `lap_cell_stop()` | stops this app's search |
 | `lap_cell_status(&st)` | what it is doing, how far, how many cells, and how this app's last search ended |
 | `lap_cell_serial()` | steps on every change to the list |
@@ -100,3 +100,52 @@ and `*.gpx`. What the watchers hear live is in `lap_seen_*`.
 `lssim` answers with eight made-up cells on six channels, one look every
 400 ms, whose levels swing with `heading=`. `cellrx=0` unplugs the dongle.
 Nothing is received.
+
+## Regions and survey files
+
+`lap_cell_start(LAP_CELL_ALL_BANDS, 0, 0)` follows the profile selected in
+CELL WATCH. The app API uses the windows common to both receivers. The first
+eleven indices stay fixed and index 11 adds B29. A profile skips a narrower
+window if a wider window already covers it. An app can still request a single
+window by index.
+
+## CSV rows for an app log
+
+Include `lib/lap_cell_csv.h` to write rows from `lap_cells` to an app file.
+Pass a null cell to write the column names. Each row ends in CRLF. A short
+buffer returns zero. This example takes an open file and a snapshot the app
+already holds.
+
+```c
+static bool write_cells(int fd, const lap_cell_t *cells, int count)
+{
+    char line[192];
+    for (int i = -1; i < count; i++) {
+        size_t n = lap_cell_csv_row(line, sizeof(line), i < 0 ? NULL : &cells[i]);
+        if (!n || lap_file_write(fd, line, n) != (int)n) return false;
+    }
+    return true;
+}
+```
+
+Rows omit coordinates. Broadcast identifiers can still reveal an approximate
+location. The app list includes older cells. Use the CELL WATCH survey files
+for visit boundaries and band coverage.
+
+## Offline LTE analysis with the source tree
+
+`lib/lap_lte.h` declares a source library. Link the C files `lap_lte`,
+`lte_looks`, `lte_sync`, `lte_resample`, `lte_fft`, `lte_mib` and `lte_code`
+in `components/lakeshark/apps/cell` with the math library. The CELL module
+and host tests use these sources. This interface needs the full source tree.
+
+Allocate `lap_lte_workspace_size()` bytes and a separate `lte_looks_t`.
+Call `lap_lte_recording(&result, iq, pairs, rate, workspace, bytes, cancel, arg)`
+on one complete, channel-centred CU8 recording at 1.92 or 2 to 20 MS/s.
+A false return means invalid input or cancellation. On success, read
+`lte_looks_cell(&result, i)` for successive indices starting at zero until
+it returns NULL. Require `mibs >= 2` before using bandwidth or antenna ports.
+For isolated 1.92 MS/s bursts, call `lte_looks_begin` once per channel and
+`lte_looks_add` for each independent burst in timestamp order.
+
+See [short LTE recordings](LIBRARIES.md#short-lte-recordings) for offline analysis.

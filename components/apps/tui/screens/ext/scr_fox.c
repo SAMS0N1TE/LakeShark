@@ -12,6 +12,8 @@
    or from the pretend fox of ls_rfsim. Bearings, the fix and the card log
    are ls_fox_run's. Nothing here waits on a radio or the card. */
 
+#include "../../ls_rf_panel.h"
+static const char gain_owner;
 #include "../../../../lakeshark/core/ls_mem_plain.h"
 #include "../../ls_tui_screen.h"
 
@@ -213,7 +215,7 @@ static void radio_sim(int row)
 
 static void open_radio(void)
 {
-    static const ls_rsel_extra_t X[] = { { "SIMULATED FOX", "a pretend TX (console: rfsim)" } };
+    static const ls_rsel_extra_t X[] = { { "SIMULATED FOX", "test TX" } };
     ls_rsel_open_with(LS_RSEL_FIND, radio_done, X, 1, radio_sim);
 }
 
@@ -939,8 +941,7 @@ static void open_mark(void)
 #define KEYS 5
 static int page_keys(ls_btn_t b[KEYS], const ls_fox_hunt_t *h)
 {
-    static char freq[16], src[16];
-    snprintf(freq, sizeof(freq), "%.3f", s_hz / 1e6);
+    static char src[16];
     snprintf(src, sizeof(src), "%.10s", src_name());
     const bool aimed = s_fit.valid || s_est.valid, crossed = h->n > 1;
     ls_fox_fix_t f;
@@ -950,7 +951,7 @@ static int page_keys(ls_btn_t b[KEYS], const ls_fox_hunt_t *h)
     if (s_page == PG_TURN) {
         b[n++] = take_k;
         b[n++] = (ls_btn_t){ "RADIO", src, 'r', s_on, false, false };
-        b[n++] = (ls_btn_t){ "TUNE", freq, 't', false, s_src == SIM_SOURCE, false };
+        b[n++] = (ls_btn_t){ "TUNE", "MHz", 't', false, s_src == SIM_SOURCE, false };
         b[n++] = snd;
     } else if (s_page == PG_HUNT) {
         b[n++] = (ls_btn_t){ "MAP", "show it", 'm', false, false, crossed };
@@ -1077,7 +1078,15 @@ static void desk_fill(int menu, ls_dui_menu_t *m)
 static const ls_dab_t DAB = { DESK_MENUS, 3, desk_fill, key, NULL, TUI_RED };
 #endif
 
+static void draw_content(tui_surface *sf, tui_rect area);
 static void draw(tui_surface *sf, tui_rect area)
+{
+    tui_rect body=ls_rf_aux_begin(area,LS_GAIN_FOX,&gain_owner);
+    draw_content(sf,body);
+    ls_rf_aux_draw(sf,area);
+}
+
+static void draw_content(tui_surface *sf, tui_rect area)
 {
     const int64_t now = esp_timer_get_time();
     read_heading(now);
@@ -1111,18 +1120,19 @@ static void draw(tui_surface *sf, tui_rect area)
     ls_safe_line(sf, area, area.y + area.h - kh - 1, say_now, at);
     uint8_t hues[KEYS];
     for (int i = 0; i < nb; i++) hues[i] = i == nb - 1 ? TUI_CYAN : TAB[s_page].hue;
-    if (kh) ls_btn_bar_grid_slot(sf, tui_rect_make(area.x, area.y + area.h - kh, area.w, kh), b, nb, -1, 0, 1, hues);
+    if (kh) ls_btn_bar_radio(sf, tui_rect_make(area.x, area.y + area.h - kh, area.w, kh), b, nb, -1, 0,
+                             LS_BTN_RADIO_RAISED, 1, hues);
     else ls_btn_bar_raised_slot(sf, tui_rect_make(area.x, area.y, area.w, 0), b, nb, -1, LS_BTN_SLOT_SCREEN);
 }
 
 static bool key(ls_tk_t k, char ch)
 {
+    if (ls_rf_aux_key(&gain_owner,k,ch)) return true;
 #if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
     if (k == LS_TK_TAB || k == LS_TK_RIGHT) { s_page = (s_page + 1) % PG_N; return true; }
     if (k == LS_TK_LEFT) { s_page = (s_page + PG_N - 1) % PG_N; return true; }
-    if (k == LS_TK_ESC && s_page != PG_TURN) { s_page = PG_TURN; return true; }
     if (k == LS_TK_ENTER) { take(); return true; }
     if (k != LS_TK_CHAR) return false;
     if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
@@ -1152,6 +1162,7 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+    if (ls_rf_aux_touch(&gain_owner,col,row)) return true;
 #if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && ls_dab_touch(&DAB, col, row)) return true;
 #endif

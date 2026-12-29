@@ -52,7 +52,8 @@ print("PASS LORA LABS: every lab in every shape, and no row of keys")
 
 # BEARING uncalibrated names the way to calibrate, both orientations.
 for shape in ([], ["-l"]):
-    t = has(grid("labs", *shape, "-k", "4"), "NOT CALIBRATED: OPTIONS or K")
+    t = has(grid("labs", *shape, "-k", "4"), "NOT CALIBRATED: OPTIONS or K", "EXPAND", "COMPASS")
+    assert t.index("NOT CALIBRATED: OPTIONS or K") < t.index("EXPAND"), t
     assert "CALIBRATION REQUIRED" not in t, t
 print("PASS BEARING says where calibration is")
 

@@ -401,10 +401,13 @@ void ls_calls_leave(void) {
 #endif
   /* An unopened CALLS view owns no audio buffers to reset or release. */
   if (!opened && !replay) return;
-  if (stop(false)) {
-    opened = false;
-    ls_audio_view_close();
-  }
+#if defined(ESP_PLATFORM) || defined(LS_CALLS_HOST_AUDIO)
+  if (replay) ls_music_close_request();
+#endif
+  replay = opened = false;
+  playing_path[0] = 0;
+  playing_index = -1;
+  ls_audio_view_close();
 }
 static void cancel_delete(void) {}
 static void confirm_delete(int index) {

@@ -47,10 +47,10 @@ static void release(void) {
     ls_lora_configure(&saved);if(saved_rx)ls_lora_receive();
     held=false;ls_mesh_radio_hold_bg(false);
 }
+static const unsigned sf[]={6,6,7,8,9};
 static bool tune(void) {
     ls_lora_cfg_t cfg={0};
     cfg.freq_hz=channel_hz(channel);
-    static const uint8_t sf[]={6,6,7,8,9};
     cfg.sf=sf[profile];cfg.bw_hz=500000;cfg.cr=profile==1?8:7;cfg.preamble=cfg.sf<8?8:10;
     cfg.implicit_rx_bytes=profile==1?13:8;
     cfg.sync_word=0x12;cfg.power_dbm=0;
@@ -100,7 +100,7 @@ void ls_dronelink_tick(bool enabled,int64_t now) {
 #ifndef ESP_PLATFORM
         if(ls_drone_watch_lora900)
 #endif
-        ls_drone_watch_lora900(channel<40?915:868,channel<40?channel:channel-40,rssi,now);
+        ls_drone_watch_lora900(channel<40?915:868,channel<40?channel:channel-40,sf[profile],rssi,now);
     }
     if(now>=hop_at) {
         if(++channel==53) {channel=0;profile=(profile+1)%5;}

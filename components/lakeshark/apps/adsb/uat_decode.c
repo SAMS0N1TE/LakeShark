@@ -200,11 +200,14 @@ bool uat_frame_decode(const uint8_t *f, int n, uat_fix_t *fix, int *corrected)
     memset(fix, 0, sizeof(*fix));
     fix->type = copy[0] >> 3;
     fix->qualifier = copy[0] & 7;
+    fix->raw_n = n == 30 ? 18 : 34;
+    memcpy(fix->raw, copy, fix->raw_n);
     fix->address = ((uint32_t)copy[1] << 16) | ((uint32_t)copy[2] << 8) | copy[3];
     if (!fix->address || fix->address == 0xFFFFFF) return false;
     uint32_t lat = ((uint32_t)copy[4] << 15) | ((uint32_t)copy[5] << 7) | (copy[6] >> 1);
     uint32_t lon = ((uint32_t)(copy[6] & 1) << 23) | ((uint32_t)copy[7] << 15) | ((uint32_t)copy[8] << 7) |
                    (copy[9] >> 1);
+    fix->nic = copy[11] & 15;
     fix->position = fix->type <= 10 && ((copy[11] & 15) || lat || lon);
     fix->lat = lat * (360.0 / 16777216.0);
     if (fix->lat > 90) fix->lat -= 180;

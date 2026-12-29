@@ -210,7 +210,9 @@ lap_save
 lap_save_read
 lap_save_write
 lap_say
+lap_say_ranked
 lap_say_stop
+lap_say_voice
 lap_screen_open
 lap_sd_list
 lap_sd_mkdir
@@ -250,6 +252,7 @@ lap_ui_frequency
 lap_ui_history
 lap_ui_key_find
 lap_ui_key_hit
+lap_ui_face
 lap_ui_keys
 lap_ui_keys_rows
 lap_ui_levels
@@ -526,6 +529,14 @@ lap_burst_stop
 lap_burst_spectrum
 lap_tx_bits
 lap_tx_bits_result
+lap_nfm_write
+lap_nfm_arm
+lap_nfm_auto
+lap_p25
+lap_mic_open_voice
+lap_voice_play
+lap_voice_prepare
+lap_voice_read
 
 # API 2.13 one node table
 lap_node_put
@@ -632,3 +643,10 @@ lap_range_stop
 lap_range_status
 lap_range_read
 lap_wifi_on
+lap_c6_start
+lap_c6_read
+lap_c6_stop
+lap_c6_tx
+lap_c6_result
+lap_aircraft_heard
+lap_air_picture

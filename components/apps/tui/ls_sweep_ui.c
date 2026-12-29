@@ -86,7 +86,7 @@ static void set(const ls_opt_t *o,int v) {
     ls_sweep_settings_set(&s);
 }
 static void reload(const ls_opt_t *o) {(void)o;ls_sweep_reload_request();}
-static const char *receive_only(const ls_opt_t *o) {(void)o;return "SWEEP always listens passively; no transmissions";}
+static const char *receive_only(const ls_opt_t *o) {(void)o;return "always on";}
 static const ls_opt_t cats[]={
     {.label="CAMERA",.kind=LS_OPT_CYCLE,.arg=0,.names=modes,.n=3,.get=get,.set=set},
     {.label="BODYCAM",.kind=LS_OPT_CYCLE,.arg=1,.names=modes,.n=3,.get=get,.set=set},
@@ -104,7 +104,15 @@ static const ls_opt_t display[]={
     {.label="FILTER",.kind=LS_OPT_CYCLE,.arg=7,.names=filters,.n=6,.get=get,.set=set}
 };
 static const ls_opt_ctx_t display_ctx={.name="DISPLAY",.job=-1,.radio=LS_RSEL_NONE,LS_OPT_ROWS(display)};
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+#define WIDE_OWNER C6_SWEEP
+#include "ls_c6_wide.inc"
+#endif
 static const ls_opt_t opts[]={
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+    WIDE_OPT,
+#endif
+
     {.label="CATEGORIES / MUTE",.kind=LS_OPT_MENU,.sub=&cats_ctx},
     {.label="PRIVACY / LOGGING",.kind=LS_OPT_MENU,.sub=&privacy_ctx},
     {.label="DISPLAY / FILTER",.kind=LS_OPT_MENU,.sub=&display_ctx},
@@ -821,7 +829,9 @@ static void draw_hunt(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_
         int y0=y+(avail-gh)/3;
         hero=tui_rect_make(c->x,y0,lw,hh);
         hist=tui_rect_make(c->x+lw+1,y0,c->w-lw-1,6);
-        facts=tui_rect_make(hist.x,y0+7,hist.w,hh-7>fh?hh-7:fh);
+        /* Spend the gap on target details before clipping a warning. */
+        int offset=hist.h+(avail>=hist.h+1+fh);
+        facts=tui_rect_make(hist.x,y0+offset,hist.w,hh-offset>fh?hh-offset:fh);
         if(facts.y+facts.h>bottom) facts.h=bottom-facts.y;
     } else {
         int hh=5*sy+12,gh=hh+1+6+1+fh;
@@ -879,7 +889,9 @@ static void draw_hunt(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_
     }
     if(facts.h<4) return;
     panel(sf,a,facts," TARGET ",NULL,0);
-    int fx=facts.x+3,fw=facts.w-5,fy=facts.y+2,fb=facts.y+facts.h-1;
+    int fx=facts.x+3,fw=facts.w-5,fy=facts.y+1+(facts.h>=fh),fb=facts.y+facts.h-1;
+    /* Reserve the warning row if both a saved name and a maker are known. */
+    if(near) --fb;
     char own[LS_BLE_NAMES_LEN],mk[LS_BLE_NAMES_LEN];
     const bool has_mk=maker(d,mk,sizeof(mk));
     const char *v=*d->match.vendor?d->match.vendor:has_mk?mk:ls_sweep_category(d->match.category);
@@ -896,7 +908,8 @@ static void draw_hunt(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_
     if(fy<fb) fact(sf,a,fx,fw,fy++,"HEARD",t);
     /* The averaging row is the FAST/SLOW control; a tap toggles it. */
     if(fy<fb) {fact(sf,a,fx,fw,fy,"AVERAGE",slow?"SLOW 8 s":"FAST 2 s");mode_row=fy++;}
-    if(near && fy<fb) {
+    if(near) {
+        ++fb;
         const char *w="! owner-nearby: address may change";
         str(sf,a,fx,fy,fw,w,VALUE);tui_put_char(sf,a,fx,fy,'!',INK(TUI_RED|TUI_BRIGHT));fy++;
     }
@@ -1441,6 +1454,10 @@ static void sq_draw(tui_surface *sf,tui_rect a,const ls_sweep_settings_t *s,cons
 
 static bool key(ls_tk_t k,char c);
 static bool swipe(int dx,int dy,int col,int row) {
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+    if(wide_active)return true;
+#endif
+
     (void)dy;(void)col;(void)row;
     if(!dx || screen_view!=VIEW_HUNT || !selected) return false;
     return key(LS_TK_CHAR,dx<0?']':'[');
@@ -1538,6 +1555,13 @@ static void desk_draw(tui_surface *sf,tui_rect a,const ls_sweep_settings_t *s,co
 /* --------------------------------------------------------------- draw -- */
 
 static void draw(tui_surface *sf,tui_rect a) {
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+#if defined(LSSIM_AIR)
+    if(!wide_active && getenv("LSSIM_C6_WIDE"))wide_choose(1);
+#endif
+    if(wide_active){wide_draw(sf,a);return;}
+#endif
+
     int64_t now=esp_timer_get_time();ls_sweep_settings_t s;ls_sweep_status_t st;
     ls_sweep_settings_get(&s);ls_sweep_status(&st,now);
     count=ls_sweep_snapshot(view,LS_SWEEP_CAP,now);
@@ -1559,7 +1583,7 @@ static void draw(tui_surface *sf,tui_rect a) {
     if(ls_tui_is_square()) {sq_draw(sf,a,&s,&st,now);return;}
     /* Sideways with the keyboard on, its keys do it and the page has the rows. */
     const bool typed=ls_tui_is_wide() && !ls_tui_compact() && ls_tui_keyboard_mode(),checking=screen_view==VIEW_ROOM;
-    int bh=typed?0:ls_tui_compact()?1:ls_tui_is_wide()?3:5;
+    int bh=typed?0:ls_tui_compact()?1:ls_tui_is_wide()?4:5;
     /* A tap on a row selects it, so there is no key for that but on the desk. */
     ls_btn_t b[6];int nb=0;
 #define KEY(...) b[nb++]=(ls_btn_t){__VA_ARGS__}
@@ -1591,14 +1615,32 @@ static void draw(tui_surface *sf,tui_rect a) {
         /* portrait: the keys share the whole width, thumb wide, not
            each only as wide as its word */
         tui_rect bar=tui_rect_make(a.x,a.y+a.h-bh,a.w,bh);
-        if((again_key=checking && room_done() && room_pass<ROOM_PASSES && !typed)) {
-            const ls_btn_t more={"AGAIN","FROM OTHER SPOTS",'a',true,false,false};const int half=a.w/2;
-            ls_btn_bar_grid_slot(sf,tui_rect_make(bar.x,bar.y,half,bh),&more,1,-1,LS_BTN_SLOT_WATERFALL,1,NULL);
-            bar.x+=half;bar.w-=half;
+        again_key=checking && room_done() && room_pass<ROOM_PASSES && !typed;
+        const int regular_width=9*nb;
+        const int width_needed=regular_width+(again_key?18:0);
+        int corner=ls_tui_corner_pad(bar.y+bar.h-1);
+        if(!ls_tui_is_wide() && bar.w>=width_needed && bar.w-2*corner<width_needed) {
+            /* Only lift the keys if they fit nearby. A fixed inset must
+               never push the bar through the status line and list. */
+            for(int up=1;up<=bh && a.h-up>=18;up++) {
+                int pad=ls_tui_corner_pad(bar.y+bar.h-1-up);
+                if(bar.w-2*pad>=width_needed) {
+                    bar.y-=up;
+                    corner=pad;
+                    break;
+                }
+            }
+        }
+        if(again_key) {
+            const ls_btn_t more={"AGAIN","FROM OTHER SPOTS",'a',true,false,false};
+            const int again_w=!ls_tui_is_wide() && bar.w-2*corner>=width_needed?
+                              bar.w-corner-regular_width:bar.w/2;
+            ls_btn_bar_grid_slot(sf,tui_rect_make(bar.x,bar.y,again_w,bh),&more,1,-1,LS_BTN_SLOT_WATERFALL,1,NULL);
+            bar.x+=again_w;bar.w-=again_w;
         }
         if(ls_tui_is_wide()) ls_btn_bar_raised_row(sf,bar,b,typed?0:nb,-1);
         else ls_btn_bar_grid_slot(sf,bar,b,nb,-1,LS_BTN_SLOT_SCREEN,1,NULL);
-        str(sf,a,a.x+1,a.y+a.h-bh-1,a.w-2,now<note_until?note:st.status[0]?st.status:"Wi-Fi cached / no scan",VALUE);a.h-=bh+1;
+        str(sf,a,a.x+1,bar.y-1,a.w-2,now<note_until?note:st.status[0]?st.status:"Wi-Fi cached / no scan",VALUE);a.h=bar.y-a.y-1;
     }
     ls_gps_state_t gps;ls_gps_get(&gps);bool fix=gps.fix && now-gps.last_fix_us<5000000;
     cols_t c=layout(a);
@@ -1637,6 +1679,10 @@ static bool picked(void) {
     select_next();return false;
 }
 static bool key(ls_tk_t k,char c) {
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+    if(wide_active)return wide_key(k,c);
+#endif
+
 #if LS_TUI_HAS_COMPACT
     if(ls_df_on(&DESK) && ls_df_key(k,c)) return true;
 #endif
@@ -1672,6 +1718,10 @@ static bool key(ls_tk_t k,char c) {
     return false;
 }
 static bool touch(int x,int y) {
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+    if(wide_active)return wide_touch(x,y);
+#endif
+
 #if LS_TUI_HAS_COMPACT
     if(ls_df_on(&DESK) && ls_df_touch(x,y)) return true;
     if(ls_df_on(&DESK)) goto body;
@@ -1698,4 +1748,8 @@ static bool touch(int x,int y) {
         else {owner_selected=false;pick=row_device[row];choose();}return true;
     }return false;
 }
-const ls_tui_screen_t ls_scr_sweep={.name="SWEEP",.hint="S Start/stop  Up/Down H Select  V List/Hunt  F Find  R Room  A Again  M Mute  B Fast/Slow  O Options",.draw=draw,.key=key,.touch=touch,.swipe=swipe};
+const ls_tui_screen_t ls_scr_sweep={
+#if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
+    .leave=wide_end,
+#endif
+    .name="SWEEP",.hint="S Start/stop  Up/Down H Select  V List/Hunt  F Find  R Room  A Again  M Mute  B Fast/Slow  O Options",.draw=draw,.key=key,.touch=touch,.swipe=swipe};

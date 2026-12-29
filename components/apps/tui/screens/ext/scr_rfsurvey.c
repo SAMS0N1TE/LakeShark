@@ -13,6 +13,8 @@
    file are worked on the direction-finding task. Reading saved surveys is a
    short task of this app's own. */
 
+#include "../../ls_rf_panel.h"
+static const char gain_owner;
 #include "../../ls_tui_screen.h"
 #include "../../../../lakeshark/core/ls_mem_plain.h"
 
@@ -160,16 +162,15 @@ static void open_band(void)
     char detail[96];
     for (int i = 0; i < ls_rfs_preset_count(); i++) {
         ls_rfs_plan_t p; ls_rfs_preset(i, &p);
-        LS_SNPRINTF(t_scr_rfsurvey_d_s_3f_3f, detail, sizeof(detail), "%d %s, %.3f-%.3f MHz", p.n, p.range ? "cells" : "channels",
-                 (p.ch[0].hz - p.ch[0].bw_hz / 2) / 1e6, (p.ch[p.n - 1].hz + p.ch[p.n - 1].bw_hz / 2) / 1e6);
+        snprintf(detail, sizeof(detail), "%d %s", p.n, p.range ? "cells" : "ch");
         ls_picker_add(p.name, detail);
     }
     const int nc = card_count();
     for (int i = 0; i < nc; i++) {
-        LS_SNPRINTF(t_scr_rfsurvey_card_plans_json_d, detail, sizeof(detail), "card plans.json, %d %s", s_card[i].n, s_card[i].range ? "cells" : "channels");
+        snprintf(detail, sizeof(detail), "%d %s", s_card[i].n, s_card[i].range ? "cells" : "ch");
         ls_picker_add(s_card[i].name, detail);
     }
-    LS_SNPRINTF(t_scr_rfsurvey_3f_3f_mhz_in, detail, sizeof(detail), "%.3f-%.3f MHz in %d cells (OPTIONS > BAND)", s_lo_mhz, s_hi_mhz, (int)s_cells);
+    snprintf(detail, sizeof(detail), "%d cells", (int)s_cells);
     ls_picker_add("CUSTOM", detail);
     if (!nc && ls_rfs_card_plans_why()) {
         char note[96]; snprintf(note, sizeof(note), "Card plans: %s", ls_rfs_card_plans_why());
@@ -1369,7 +1370,15 @@ static void desk_fill(int menu, ls_dui_menu_t *m)
 static const ls_dab_t DAB = { DESK_MENUS, 3, desk_fill, key, NULL, TUI_MAGENTA };
 #endif
 
+static void draw_content(tui_surface *sf, tui_rect area);
 static void draw(tui_surface *sf, tui_rect area)
+{
+    tui_rect body=ls_rf_aux_begin(area,s_v.running && s_v.src==LS_RFS_SRC_LR_IQ ? LS_GAIN_SURVEY_LR : LS_GAIN_SURVEY,&gain_owner);
+    draw_content(sf,body);
+    ls_rf_aux_draw(sf,area);
+}
+
+static void draw_content(tui_surface *sf, tui_rect area)
 {
     settings_ready();
     ls_rfs_view(&s_v);
@@ -1399,7 +1408,8 @@ static void draw(tui_surface *sf, tui_rect area)
     ls_safe_line(sf, area, area.y + area.h - kh - 1, say_now, at);
     uint8_t hues[KEYS];
     for (int i = 0; i < nb; i++) hues[i] = i == nb - 1 ? TUI_CYAN : b[i].key == 's' ? live() ? TUI_RED : TUI_GREEN : TAB[s_page].hue;
-    if (kh) ls_btn_bar_grid_slot(sf, tui_rect_make(area.x, area.y + area.h - kh, area.w, kh), b, nb, -1, 0, 1, hues);
+    if (kh) ls_btn_bar_radio(sf, tui_rect_make(area.x, area.y + area.h - kh, area.w, kh), b, nb, -1, 0,
+                             LS_BTN_RADIO_RAISED, 1, hues);
     else ls_btn_bar_raised_slot(sf, tui_rect_make(area.x, area.y, area.w, 0), b, nb, -1, LS_BTN_SLOT_SCREEN);
 }
 
@@ -1460,12 +1470,12 @@ static void step_channel(int d)
 
 static bool key(ls_tk_t k, char ch)
 {
+    if (ls_rf_aux_key(&gain_owner,k,ch)) return true;
 #if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
     if (k == LS_TK_TAB || k == LS_TK_RIGHT) { s_page = (s_page + 1) % PG_N; return true; }
     if (k == LS_TK_LEFT) { s_page = (s_page + PG_N - 1) % PG_N; return true; }
-    if (k == LS_TK_ESC && s_page != PG_HEAT) { s_page = PG_HEAT; return true; }
     if (k == LS_TK_UP || k == LS_TK_DOWN) {
         const int d = k == LS_TK_DOWN ? 1 : -1;
         if (s_page != PG_SAVED) step_channel(d);
@@ -1496,6 +1506,7 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+    if (ls_rf_aux_touch(&gain_owner,col,row)) return true;
 #if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && ls_dab_touch(&DAB, col, row)) return true;
 #endif

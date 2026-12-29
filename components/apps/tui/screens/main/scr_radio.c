@@ -18,6 +18,8 @@
    plugin state on the receive task, so nothing here touches it. */
 #if defined(CONFIG_LS_RX_HEAD) && CONFIG_LS_RX_HEAD
 
+#include "../../ls_rf_panel.h"
+static const char gain_owner;
 #include "../../ls_tui_screen.h"
 #include "../../ls_slide.h"
 #include "../../ls_tui_ui.h"
@@ -230,7 +232,15 @@ static ls_sq_key_t s_sq_key[4];
 static int s_sq_n;
 static tui_rect s_sq_bar, s_sq_pick, s_scope;
 static void draw_inner(tui_surface *sf, tui_rect area);
+static void draw_content(tui_surface *sf, tui_rect area);
 static void draw(tui_surface *sf, tui_rect area)
+{
+    tui_rect body=ls_rf_aux_begin(area,LS_RSEL_FM,&gain_owner);
+    draw_content(sf,body);
+    ls_rf_aux_draw(sf,area);
+}
+
+static void draw_content(tui_surface *sf, tui_rect area)
 {
 #if LS_TUI_HAS_COMPACT
     s_desk = ls_dui_desk() && area.w >= 60 && area.h >= 18 && !ls_calls_active();
@@ -280,9 +290,9 @@ static void draw_inner(tui_surface *sf, tui_rect area)
        glass (a VFD), the spectrum on black glass, the decoders a tab strip. */
     const bool desk = ls_tui_compact();
 #if LS_TUI_HAS_COMPACT
-    const int deck_h = s_desk ? 0 : desk ? 1 : wide ? 3 : 5;
+    const int deck_h = s_desk ? 0 : desk ? 1 : wide ? 4 : 5;
 #else
-    const int deck_h = desk ? 1 : wide ? 3 : 5;
+    const int deck_h = desk ? 1 : wide ? 4 : 5;
 #endif
     if (square) {
         /* The bottom keys: what is received, then its decoders. The deck is
@@ -377,11 +387,12 @@ static void draw_inner(tui_surface *sf, tui_rect area)
         const ls_rx_panel_t *pn = ls_rx_panel_for(h->slot[i].p);
         tabs[i] = (ls_btn_t){ pn->tab ? pn->tab : h->slot[i].p->name, NULL, (char)('1' + i), i == s_focus };
     }
-    const int tab_h = desk ? 1 : 3;
+    const int tab_h = desk ? 1 : 4;
     s_tabs = tui_rect_make(body.x, body.y, body.w, tab_h);
     if (n > 1) {
         if (desk) ls_btn_tabs_flat_slot(sf, s_tabs, tabs, n, -1, SLOT_TABS);
-        else ls_btn_bar_slot(sf, s_tabs, tabs, n, -1, SLOT_TABS);
+        else ls_btn_bar_radio(sf, s_tabs, tabs, n, -1, SLOT_TABS,
+                              LS_BTN_RADIO_BAR, 0, NULL);
         body.y += tab_h; body.h -= tab_h;
     } else s_tabs = tui_rect_make(0, -1, 0, 0);
 
@@ -396,7 +407,8 @@ static void draw_inner(tui_surface *sf, tui_rect area)
         tui_put_str(sf, body, body.x + 2, body.y + 2, ls_tr(ls_tui_is_square() ? "no decoder running" : "no decoder running: MODE picks one"), LS_ATTR_DIM);
     }
 deck:
-    if (deck_h > 0) ls_btn_bar_slot(sf, s_deck, deck, N_DECK, -1, SLOT_DECK);
+    if (deck_h > 0) ls_btn_bar_radio(sf, s_deck, deck, N_DECK, -1, SLOT_DECK,
+                                     LS_BTN_RADIO_BAR, 0, NULL);
 }
 
 static bool deck_action(int i)
@@ -413,6 +425,7 @@ static bool deck_action(int i)
 
 static bool key(ls_tk_t k, char ch)
 {
+    if (ls_rf_aux_key(&gain_owner,k,ch)) return true;
     if (ls_calls_active()) return ls_calls_key(k, ch);
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK) && ls_df_key(k, ch)) return true;
@@ -455,6 +468,7 @@ static bool swipe(int dx, int dy, int col, int row)
 
 static bool touch(int col, int row)
 {
+    if (ls_rf_aux_touch(&gain_owner,col,row)) return true;
     if (ls_calls_active()) return ls_calls_touch(col, row);
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK) && ls_df_touch(col, row)) return true;

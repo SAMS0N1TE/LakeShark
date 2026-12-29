@@ -28,7 +28,7 @@ def replay(grid, z, look, saturated=None):
                 env.update(LSSIM_CTILE=shutil.copy(mini, tmp), LSSIM_CARTO_DIR=tmp)
                 args = ["desk", "-x", "!map,~35,Kc:f11,Uc,~60"]
         if grid == "118x31":
-            args += ["-x", "~20,+x,~20"]    # with the keys up two of the aircraft lie off the ten rows left
+            args += ["-x", "~40"]
         if saturated:
             env.update(LSSIM_STICKY_FULL="1", LSSIM_SQUAWK=saturated)
             args += ["-x", "~30,+]],~30"]

@@ -63,6 +63,13 @@ int  lap_ui_keys_rows(int n);
 /* Draw n keys (up to LAP_KEYS_MAX) in x, y, w, h; focus is the key the
    keyboard is on, -1 for none, or LAP_KEYS_FILL for an evenly filled row. */
 void lap_ui_keys(int x, int y, int w, int h, const lap_btn_t *keys, int n, int focus);
+#ifdef LAP_API_224
+/* Draw one of count equal keys across the given rectangle. The index
+   starts at zero. Pass 1 and 0 for a single key. The app handles taps.
+   This leaves lap_ui_key_hit and the desktop toolbar alone.
+   Allow four rows for two lines. Use a LAP colour for hue. */
+void lap_ui_face(int x, int y, int w, int h, int count, int index, const char *name, const char *value, uint8_t hue, bool active);
+#endif
 /* Which key of the last lap_ui_keys a tap at col, row landed on, or -1 (a
    dim key is a miss). Which key has letter ch, or -1. */
 int  lap_ui_key_hit(int col, int row);

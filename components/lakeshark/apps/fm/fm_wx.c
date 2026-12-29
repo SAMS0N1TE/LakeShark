@@ -110,12 +110,17 @@ void fm_wx_poll(void)
 void fm_wx_audio(fm_dsp_t *dsp, int demod_samples, const int16_t *pcm, int n)
 {
     const int mode = fm_bcast_wx_audio();
-    if (mode == FM_WX_AUDIO_OFF) return;
+    if (mode == FM_WX_AUDIO_OFF) {
+        if (FM.squelch_open) audio_out_squelch_close();
+        FM.squelch_open = false;
+        return;
+    }
     if (!s_unmuted) { audio_out_ensure_unmuted(); s_unmuted = true; }
     const bool alert = s_alert_until && esp_timer_get_time() < s_alert_until;
     const bool open = mode == FM_WX_AUDIO_ALERTS ? alert
                     : fm_nfm_squelch(dsp, FM.squelch_tenths, demod_samples) != 0;
     FM.noise = dsp->demod_noise;
+    if (FM.squelch_open && !open) audio_out_squelch_close();
     FM.squelch_open = open;
     if (open && pcm && n > 0 && scan_engine_audio_open()) audio_write_mono(pcm, n);
 }

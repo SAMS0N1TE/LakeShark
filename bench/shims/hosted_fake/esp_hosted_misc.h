@@ -1,0 +1,1 @@
+/* Declared by the test that uses it. */

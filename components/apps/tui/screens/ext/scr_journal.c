@@ -772,11 +772,10 @@ const char *ls_scr_journal_radio(void)
    the next one will carry. */
 static tui_rect s_key[2];
 static char s_key_do[2];
-static void sq_foot(tui_surface *sf, tui_rect a, int i, int x, int w, char what, const char *label, const char *value, uint8_t hue, bool on)
+static void sq_foot(tui_surface *sf, tui_rect a, int i, int count, char what, const char *label, const char *value, uint8_t hue, bool on)
 {
-    s_key[i] = tui_rect_make(a.x + x, a.y + a.h - 4, w, 4);
     s_key_do[i] = what;
-    sq_key(sf, a, s_key[i], label, value, hue, on);
+    s_key[i] = sq_footer_key(sf, a, i, count, label, value, hue, on);
 }
 static int sq_fact(tui_surface *sf, tui_rect r, int y, const char *name, const char *value, uint8_t hue)
 {
@@ -941,8 +940,8 @@ static void draw_square(tui_surface *sf, tui_rect a)
         const bool place = s_entry.sample.gps_valid;
         ls_map_preview_leave();
         snprintf(t, sizeof(t), "%d letters", (int)strlen(s_entry.text));
-        sq_foot(sf, a, 0, 1, place ? 25 : a.w - 2, 'e', "EDIT", t, TUI_CYAN, false);
-        if (place) sq_foot(sf, a, 1, 27, a.w - 28, 'g', "MAP", "where it was", TUI_GREEN, false);
+        sq_foot(sf, a, 0, place ? 2 : 1, 'e', "EDIT", t, TUI_CYAN, false);
+        if (place) sq_foot(sf, a, 1, 2, 'g', "MAP", "where it was", TUI_GREEN, false);
         tui_put_str(sf, in, in.x + 1, a.y, s_entry.title, SQ_BRIGHT(TUI_CYAN));
         sq_when(&s_entry.sample, when, sizeof(when));
         tui_put_str(sf, in, in.x + 1, a.y + 1, when, LS_ATTR_DIM);
@@ -954,11 +953,11 @@ static void draw_square(tui_surface *sf, tui_rect a)
         return;
     }
     s_detail = false;
-    sq_foot(sf, a, 0, 1, 25, 'n', "KEEP THIS", "title and a note", TUI_GREEN, false);
+    sq_foot(sf, a, 0, 2, 'n', "KEEP THIS", "title and a note", TUI_GREEN, false);
     if (s.record_errors) snprintf(t, sizeof(t), "write failed");
     else if (s.recording) snprintf(t, sizeof(t), "%lu rows", (unsigned long)s.record_rows);
     else snprintf(t, sizeof(t), "off");
-    sq_foot(sf, a, 1, 27, a.w - 28, 'c', s.recording ? "STOP" : "RECORD", t, s.record_errors ? TUI_RED : s.recording ? TUI_YELLOW : TUI_CYAN, s.recording);
+    sq_foot(sf, a, 1, 2, 'c', s.recording ? "STOP" : "RECORD", t, s.record_errors ? TUI_RED : s.recording ? TUI_YELLOW : TUI_CYAN, s.recording);
     fact_t fact[FACTS];
     int known = facts_of(&s.sample, fact);
     /* A short list leaves room for the entry chosen: what it was kept with

@@ -96,6 +96,18 @@ class Stack(unittest.TestCase):
         self.assertNotIn("newer", r.output)
         self.assertIn("sscanf", [c[0] for c in use(r).chain])
 
+    def test_stopping_capture_counts_the_wifi_rpc_path(self):
+        # The universal image can format an RPC diagnostic as it stops capture.
+        self.assertGreaterEqual(stackuse.board()["calls"]["lap_capture_stop"], 1872)
+        body = ('static void draw(void) { volatile char t[%d]; '
+                'lap_capture_stop(LAP_CAPTURE_WIFI); t[lap_millis() %% sizeof t] = 1; }')
+        small = build(body % 32)
+        self.assertTrue(small.ok, small.output)
+        self.assertIn("lap_capture_stop", [call[0] for call in use(small).chain])
+        big = build(body % (stackuse.room("draw") - 1872 + 64))
+        self.assertFalse(big.ok, big.output)
+        self.assertIn("stack overflow", big.output)
+
     def test_the_table_knows_every_call(self):
         b = stackuse.board()
         names = set(re.findall(r"^(\w+)", (SDK / "exports.txt").read_text(encoding="utf-8"), re.M))

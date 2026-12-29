@@ -26,6 +26,7 @@ enum {
     FM_BC_MONO       = 1u << 1,   /* force mono on a stereo station        */
     FM_BC_PTY_EU     = 1u << 2,   /* European RDS PTY names, not RBDS       */
     FM_BC_CLOCK_OFF  = 1u << 3,   /* never set the clock from RDS CT        */
+    FM_BC_DE50       = 1u << 4,   /* 50 us instead of 75 us */
     FM_BC_GUARD_OFF  = 1u << 6,   /* airband: no 121.5 guard watch          */
     FM_BC_SSTV       = 1u << 7,   /* SSTV decoder on LISTEN / AM audio      */
 };
@@ -40,11 +41,34 @@ int fm_bcast_wx_audio(void);
 void fm_bcast_set_wx_audio(int mode);
 /* Load from settings (boot, FM init). */
 void fm_bcast_load(void);
+/* Session override for apps. Zero returns control to the saved setting. */
+void fm_wfm_set_us(int us);
+int fm_wfm_us(void);
+/* Temporary preference, independent of the operator's saved RADIO. */
+void fm_wfm_prefer_lr(bool on);
+bool fm_wfm_lr_preferred(void);
+
+/* One visit per 100 kHz centre. Zero quality means no candidate. */
+#define FM_BAND_COUNT 206
+#define FM_BAND_HZ(i) (87500000u + 100000u * (unsigned)(i))
+typedef struct {
+    uint32_t elapsed_ms;
+    int checked;
+    bool running, failed;
+    uint8_t quality[FM_BAND_COUNT];
+} fm_band_t;
+void fm_band_request(bool start);
+bool fm_band_busy(void);
+void fm_band_measure(uint32_t hz, const int16_t *disc, int n, float noise, bool lr);
+/* RX task only. Returns a transient tune request, zero to stay put. */
+uint32_t fm_band_poll(uint32_t dial, uint32_t ms, bool allowed);
+void fm_band_snapshot(fm_band_t *out);
 
 /* ---- WFM --------------------------------------------------------------- */
 
 typedef struct {
     uint32_t pubs;           /* moves on every publish (set by publish)    */
+    uint32_t hz;
     bool  running;           /* WFM mode is demodulating                   */
     bool  pilot, stereo;
     float pilot_level;       /* pilot injection, full deviation = 1        */

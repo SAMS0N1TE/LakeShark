@@ -6,6 +6,9 @@
 
 bool lr_wf_wide_on(void) { return false; }
 void lr_wf_wide_get(lr_wf_wide_status *out) { memset(out, 0, sizeof(*out)); }
+esp_err_t lr_wf_retune(uint32_t hz) { (void)hz; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t lr_wf_start_broadcast(uint32_t hz, lr_wf_consumer_t consume)
+{ (void)hz; (void)consume; return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t lr_wf_start_consumer(uint32_t hz, lr_wf_consumer_t consume, void *ctx)
 {
     (void)hz; (void)consume; (void)ctx; return ESP_ERR_NOT_SUPPORTED;

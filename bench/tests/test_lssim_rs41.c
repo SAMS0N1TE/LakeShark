@@ -88,7 +88,12 @@ LS_CASE(touch_picks_another_sonde_in_both_postures)
 LS_CASE(layered_frequency_uses_ten_khz_steps)
 {
     for (int wide = 0; wide < 2; ++wide) {
-        run("experiments","-k o -x @enter,@right",wide); LS_CHECK(strstr(output,"403.010")); LS_CHECK(strstr(output,"CUSTOM"));
+        run("experiments","-k o -x @enter,@right",wide);
+        LS_CHECK(strstr(output,"PRESET MHZ"));
+        const char *frequency = strstr(output,"403.010");
+        const char *preset = frequency ? strstr(frequency,"custom") : NULL;
+        const char *end = frequency ? strchr(frequency,'\n') : NULL;
+        LS_CHECK(preset && end && preset < end);
         run("experiments","-k o -x @enter,@right,@left",wide); LS_CHECK(strstr(output,"403.000"));
         run("experiments","-k o -x @down,@enter,@right",wide); LS_CHECK(strstr(output,"KEEP HOURS")); LS_CHECK(strstr(output,"7 h"));
     }

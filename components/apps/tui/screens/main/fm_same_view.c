@@ -22,6 +22,10 @@ static int selected;
 static bool detail;
 static tui_rect list, buttons, masts;
 static int start;
+#ifdef ESP_PLATFORM
+#include "audio/speech.h"
+static int minutes_left(const same_alert_t *a);
+#endif
 static bool probe(ls_notice_t *out)
 {
     if (!same_store_notice(&notice)) return false;
@@ -32,6 +36,17 @@ static bool probe(ls_notice_t *out)
     out->screen = ls_tui_screen_index_of(&ls_scr_fm);
     out->quiet = notice.test; out->haptic_only = true;
     out->notify_visible = true;
+#ifdef ESP_PLATFORM
+    if (!notice.test && speech_alert_enabled(SPEAK_WEATHER)) {
+        const int left = minutes_left(&notice);
+        if (left > 0) {
+            char text[144];
+            snprintf(text, sizeof(text), "Weather alert. %s. %d minutes left.",
+                     same_event_name(notice.event), left);
+            speech_alert(SPEAK_WEATHER, SPEAK_URGENT, text);
+        }
+    }
+#endif
     return true;
 }
 void fm_same_enter(void) { ls_notify_add_probe(probe); }
@@ -100,9 +115,10 @@ static const ls_opt_t options[] = {
     { .label = "WEATHER SPEAKER", .kind = LS_OPT_CYCLE, .names = WX_SPEAKER, .n = 3,
       .get = wx_speaker_get, .set = wx_speaker_set },
 };
-const ls_opt_ctx_t fm_same_options = {
+static const ls_opt_ctx_t fm_same_options = {
     .name = "SAME", .job = LS_RSEL_FM, LS_OPT_ROWS(options)
 };
+const ls_opt_ctx_t *fm_same_settings(void) { return &fm_same_options; }
 static void move(int step)
 {
     selected += step;

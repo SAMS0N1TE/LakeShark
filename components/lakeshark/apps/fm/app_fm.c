@@ -1,3 +1,5 @@
+#include "rx_gain.h"
+#pragma weak rx_lr_bind
 #include "call_archive.h"
 #include "../../core/ls_mem_plain.h"
 #include "fm_app.h"
@@ -27,6 +29,8 @@ bool ls_mesh_radio_wanted(void);
 #include "ls_rx_front.h"
 #include "acars.h"
 #include "fm_spectrum.h"
+#define FM_PAN_WORKER 1
+#include "fm_pan.h"
 #include "fm_wfm.h"
 #include "fm_bcast.h"
 #include "fm_air.h"
@@ -84,7 +88,28 @@ static fm_mode_handoff_t s_mode_handoff = FM_MODE_HANDOFF_INITIALIZER;
    built-in default? POCSAG entry only overrides the latter. */
 static volatile bool     s_gain_chosen  = false;
 static volatile int      s_baud_req      = -1;
-static volatile int      s_squelch_req   = -1;
+/* Controls address the requested family even during a mode handoff. The
+   worker reads the active family's latest value, never clears a pending write. */
+enum { SQL_NFM, SQL_WFM, SQL_AM };
+static int s_sql[] = { 30, 0, 0 };
+static int s_sql_target;
+
+static int sql_family(int mode)
+{
+    return mode == FM_MODE_AM ? SQL_AM : mode == FM_MODE_WFM ? SQL_WFM : SQL_NFM;
+}
+
+static void fm_apply_squelch(void)
+{
+    FM.squelch_tenths = __atomic_load_n(&s_sql[sql_family(FM.mode)], __ATOMIC_RELAXED);
+}
+
+static void fm_gate(bool open)
+{
+    if (FM.squelch_open && !open) audio_out_squelch_close();
+    FM.squelch_open = open;
+}
+
 static volatile bool     s_tune_peak_req = false;
 static volatile bool     s_scan_restart  = false;
 
@@ -330,6 +355,7 @@ static bool fm_head_records(void)
 static void fm_head_gate(void *user, bool open)
 {
     (void)user;
+    if (s_head_gate && !open) audio_out_squelch_close();
     s_head_gate = open;
     call_archive_gate(CALL_FM, FM.freq_hz, open && fm_head_records());
 }
@@ -485,6 +511,47 @@ static void fm_apply_gain(int tenths)
 static inline bool fm_fast_hopping(void)
 {
     return scan_engine_sweeping() || FM.mode == FM_MODE_SCAN || fm_air_running();
+}
+
+/* A single latest-value mailbox. Ignore requests belonging to an old
+   dial. A hidden or closed picture stops refreshing the lease. */
+static uint32_t pan_dial, pan_center, pan_ms, pan_last;
+static uint32_t pan_applied;
+static fm_rotor_t pan_rotor;
+
+bool fm_pan_request(uint32_t dial, int offset, bool moving)
+{
+    if (!dial || dial != FM.freq_hz || (FM.mode != FM_MODE_LISTEN &&
+        FM.mode != FM_MODE_WFM && FM.mode != FM_MODE_AM) || fm_fast_hopping()) return false;
+    uint32_t now = esp_timer_get_time()/1000;
+    if (moving && now-pan_last < (FM.lr_iq_active ? 210u : 85u)) return true;
+    int64_t hz = (int64_t)dial + offset;
+    uint32_t low = FM.lr_iq_active ? 84000000u :
+                   dial < LS_RTL_TUNER_MIN_HZ ? LS_HF_MIN_HZ : LS_RTL_TUNER_MIN_HZ;
+    const bool broadcast = FM.lr_iq_active && FM.mode == FM_MODE_WFM;
+    if (broadcast) low = 87500000u;
+    const int64_t high = broadcast ? 108000000 : 1766000000;
+    if (hz < low) hz = low;
+    if (hz > high) hz = high;
+    uint32_t target = offset ? (uint32_t)hz : 0;
+    if (target != pan_center) pan_last = now;
+    portENTER_CRITICAL(&s_observation_mux);
+    pan_center = target;
+    pan_dial = dial;
+    pan_ms = now;
+    portEXIT_CRITICAL(&s_observation_mux);
+    return true;
+}
+
+static uint32_t pan_target(void)
+{
+    uint32_t now = esp_timer_get_time()/1000;
+    portENTER_CRITICAL(&s_observation_mux);
+    uint32_t target = pan_dial == FM.freq_hz && now-pan_ms < 1500 &&
+        !s_plan_request_pending && (!s_coverage || !s_coverage->status.active) ? pan_center : 0;
+    portEXIT_CRITICAL(&s_observation_mux);
+    return (FM.mode == FM_MODE_LISTEN || FM.mode == FM_MODE_WFM || FM.mode == FM_MODE_AM)
+           && !fm_fast_hopping() ? target : 0;
 }
 
 LS_COLD static void fm_tune_hw(uint32_t hz)
@@ -712,6 +779,7 @@ static void scan_step(const uint8_t *iq, int len)
 static void fm_receiver_lost(ls_radio_err_t error)
 {
     fm_rx_plan_lost();
+    if (FM.mode == FM_MODE_WFM && !s_lr_session) fm_wfm_idle();
     fm_observation_boundary(error == LS_RADIO_ERR_STOPPED
         ? LS_IQ_OBS_STOPPED : LS_IQ_OBS_RECEIVER_ERROR);
     ls_rx_head_reset(&s_head, LS_RX_RESET_GAP);
@@ -720,7 +788,7 @@ static void fm_receiver_lost(ls_radio_err_t error)
     FM.iq_level = 0.0f;
     FM.audio_level = 0.0f;
     FM.noise = 1.0f;
-    FM.squelch_open = false;
+    fm_gate(false);
     FM.tone_detected = (fm_tone_result_t){0};
     FM.pocsag_sync = false;
     FM.flex_sync = false;
@@ -760,6 +828,7 @@ static ls_radio_err_t fm_radio_open(void)
         return error;
     }
 
+    pan_applied = 0;
     s_session_endpoint = requirements.preferred_endpoint_id;
     const ls_radio_iq_config_t requested = {
         .center_hz = center_hz,
@@ -781,9 +850,16 @@ static ls_radio_err_t fm_radio_open(void)
         return error;
     }
     ls_iq_control_set_streaming(&s_radio_control, false, LS_RADIO_OK);
+    fm_dsp_init(&s_dsp);
     s_observation_rate = actual.sample_rate_hz;
     s_observation_center = actual.center_hz;
     s_observation_config_valid = actual.sample_rate_hz != 0;
+    /* A radio change can reopen USB on the same dial without a tune
+       request. Do not carry pilot lock or RDS across the sample gap. */
+    if (FM.mode == FM_MODE_WFM) {
+        fm_dsp_init(&s_dsp);
+        fm_wfm_reset();
+    }
     fm_observation_boundary(FM.mode == FM_MODE_SCAN
         ? LS_IQ_OBS_UNSUPPORTED : LS_IQ_OBS_TUNE);
     s_hf_on = hf;
@@ -810,13 +886,14 @@ static void fm_lr_reset_chain(void)
     fm_lr_hf_reset();
     fm_dsp_init(&s_dsp);
     ls_rx_head_reset(&s_head, LS_RX_RESET_GAP);
-    FM.squelch_open = false;
+    fm_gate(false);
     FM.iq_level = 0; FM.noise = 1;
 }
 /* Each run of the shared session is narrow or wide; the first block after a
    stream end says which, and narrow gets the DC blocker for the LO leakage
    it carries at 0 Hz (fm_lr_dsp.h). */
 static bool s_lr_dc_pending;
+static uint32_t s_lr_feed_hz; /* confirmed by the first checked block of a run */
 #define FM_LR_LATE_KEEP 64
 static int s_lr_late_run;
 static bool fm_lr_keeps_late(int mode, bool spare)
@@ -828,11 +905,39 @@ static bool fm_lr_keeps_late(int mode, bool spare)
 static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spare)
 {
     (void)ctx;
-    if (!data) { fm_lr_reset_chain(); s_lr_dc_pending = true; return; }
+    static fm_rotor_t lr_rotor;
+    if (!data) {
+        lr_rotor = (fm_rotor_t){0};
+        fm_lr_reset_chain();
+        if (FM.mode == FM_MODE_WFM) fm_wfm_reset();
+        s_lr_dc_pending = true;
+        return;
+    }
     if (s_lr_dc_pending) {
         lr_wf_wide_status w; lr_wf_wide_get(&w);
+        s_lr_feed_hz = w.channel_hz;
         fm_lr_set_dc_block(&s_lr_dsp, !w.wide);
         s_lr_dc_pending = false;
+    }
+    static EXT_RAM_BSS_ATTR uint8_t translated[320*4];
+    /* A broadcast block is signed IQ8 at 250 kS/s. For other modes the
+       consumer receives 16-bit pairs after decimation. Never apply a new
+       tuning request to samples still queued at the old centre. */
+    const int mode = FM.mode;
+    const bool broadcast = mode == FM_MODE_WFM;
+    const unsigned rate = broadcast ? 250000u : 125000u;
+    const uint32_t dial = FM.freq_hz;
+    const uint32_t actual = broadcast ? s_lr_feed_hz : s_lr_hz;
+    if (broadcast && (!actual || (actual != dial && (fm_band_busy() || actual != pan_target())))) return;
+    const int64_t diff = dial && actual ? (int64_t)dial - actual : 0;
+    if (!fm_in_band(diff,rate) || bytes > sizeof(translated)) {
+        fm_gate(false);
+        FM.audio_level = 0;
+        return;
+    }
+    if (diff) {
+        fm_translate_block(&lr_rotor,translated,data,bytes,(int)diff,rate,!broadcast,broadcast);
+        data = translated;
     }
     s_lr_bytes += bytes;
     int64_t now = esp_timer_get_time();
@@ -840,10 +945,30 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
         FM.iq_bytes_sec = (uint32_t)((uint64_t)s_lr_bytes * 1000000 / (now-s_lr_stats_us));
         s_lr_bytes = 0; s_lr_stats_us = now;
     }
-    /* At most 320 pairs per checked block, 83 demod samples. PSRAM state;
+    /* At most 512 WFM pairs or 320 pairs at 125 kS/s. PSRAM state;
        bounded stack scratch. Catch up by dropping audio, never waiting. */
     int16_t pcm[44];
-    const int mode = FM.mode;
+    fm_apply_squelch();
+    if (broadcast) {
+        int na = fm_wfm_block(&s_dsp, true, dial, data, (int)bytes, pcm, 44);
+        FM.hf_active = false;
+        FM.iq_level = s_dsp.iq_peak;
+        FM.noise = s_dsp.demod_noise;
+        fm_gate(!fm_band_busy() && fm_wfm_squelch(&s_dsp, FM.squelch_tenths, na));
+        float ss = 0;
+        for (int i = 0; i < na; ++i) ss += (float)pcm[i] * pcm[i];
+        FM.audio_level = na ? sqrtf(ss / na) / 8000.0f : 0;
+        if (na && FM.squelch_open && scan_engine_audio_open()) {
+            if (spare) {
+                uint32_t before = audio_drops_get();
+                audio_write_mono(pcm, na);
+                FM.lr_audio_drops += audio_drops_get() - before;
+            } else FM.lr_audio_drops++;
+        }
+        ls_iq_control_set_streaming(&s_radio_control, true, LS_RADIO_OK);
+        ls_iq_control_note_tune_result(&s_radio_control, s_lr_feed_hz, LS_RADIO_OK, s_lr_feed_hz);
+        return;
+    }
     if (fm_head_mode(mode)) {
         /* The receive task sets the preset before a capture starts; this
            only catches a caller that feeds without one. */
@@ -878,8 +1003,7 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
         FM.hf_sam_hz = hf_demod_sam_offset_hz(&s_hf_lr);
         FM.hf_blanked = hf_demod_blanked(&s_hf_lr);
         FM.iq_level = fm_hf_meter(FM.hf_level_db) * 0.1f;
-        FM.squelch_open = FM.squelch_tenths == 0 ||
-                          (FM.iq_level * 1000.0f) >= (float)FM.squelch_tenths;
+        fm_gate(fm_level_squelch(FM.iq_level, FM.squelch_tenths));
         float ss = 0.0f;
         for (int i = 0; i < na; ++i) ss += (float)hpcm[i] * hpcm[i];
         FM.audio_level = na > 0 ? sqrtf(ss / na) / 8000.0f : 0.0f;
@@ -903,7 +1027,7 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
         /* AM voice: envelope, levelled, gated on carrier level like the SDR path. */
         int na = fm_lr_demod_am(&s_lr_dsp, &s_dsp, data, bytes, pcm, 44);
         FM.iq_level = s_dsp.iq_peak;
-        FM.squelch_open = (FM.iq_level * 1000.0f) >= (float)FM.squelch_tenths;
+        fm_gate(fm_level_squelch(FM.iq_level, FM.squelch_tenths));
         float ss = 0.0f;
         for (int i = 0; i < na; ++i) ss += (float)pcm[i] * pcm[i];
         FM.audio_level = na > 0 ? sqrtf(ss / na) / 8000.0f : 0.0f;
@@ -927,6 +1051,7 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
 static bool s_lr_lease;   /* this task is a background holder of the mesh radio */
 static void fm_lr_release(void)
 {
+    if (s_lr_lease && rx_lr_bind) rx_lr_bind(RX_FM, false);
     FM.lr_iq_active = false;
     if (s_lr_lease) { ls_mesh_radio_hold_bg(false); s_lr_lease = false; }
 }
@@ -948,10 +1073,11 @@ static bool fm_lr_wanted(void)
 {
     const ls_rsel_job_t job = fm_radio_job();
     /* The whole AM family included: plain AM on fm_lr_demod_am, the rest on
-       hf_demod (fm_lr_hf_demod). Below 84 MHz the LR2021 hears nothing. */
+       hf_demod (fm_lr_hf_demod). */
     return fm_lr_supported(FM.freq_hz, FM.mode) &&
         ls_lora_chip() == LS_LORA_CHIP_LR20XX &&
-        (ls_rsel_saved(job) == LS_RSEL_LORA || !ls_rsel_sdr_endpoint(job));
+        ((FM.mode == FM_MODE_WFM && fm_wfm_lr_preferred()) ||
+         ls_rsel_saved(job) == LS_RSEL_LORA || !ls_rsel_sdr_endpoint(job));
 }
 static void fm_lr_step(void)
 {
@@ -966,11 +1092,20 @@ static void fm_lr_step(void)
        a filter change never restarts the capture. */
     if (FM.mode == FM_MODE_AM && !fm_lr_hf_wanted())
         channel = fm_rx_filter_hz(FM_RX_AM) <= 6000 ? 12500 : 25000;
+    if (FM.mode == FM_MODE_WFM) channel = 192000;
+    const uint32_t pan = pan_target();
+    const uint32_t center = pan ? pan : FM.freq_hz;
     if (s_lr_session) {
         lr_wf_stats st; lr_wf_get_stats(&st);
         FM.lr_lost_pairs = s_lr_lost + st.lost_pairs;
         FM.lr_gaps = s_lr_gaps + st.gaps;
-        if (st.done || s_lr_hz != FM.freq_hz || s_lr_channel != channel || ls_mesh_radio_wanted()) {
+        /* Reuse the checked queue and the waterfall filter between
+           centres. The consumer sees a gap before the new run. */
+        const uint32_t target = center;
+        if (FM.mode == FM_MODE_WFM && !st.done && s_lr_channel == channel &&
+            s_lr_hz != target && !ls_mesh_radio_wanted() && lr_wf_retune(target) == ESP_OK)
+            s_lr_hz = target;
+        if (st.done || s_lr_hz != center || s_lr_channel != channel || ls_mesh_radio_wanted()) {
             fm_lr_stop_capture(!st.done && !ls_mesh_radio_wanted());
             if (st.done) { FM.read_errors++; vTaskDelay(pdMS_TO_TICKS(100)); }
         }
@@ -987,7 +1122,7 @@ static void fm_lr_step(void)
         if (!ls_mesh_radio_hold_bg(true)) {
             fm_receiver_lost(LS_RADIO_ERR_BUSY); vTaskDelay(pdMS_TO_TICKS(100)); return;
         }
-        s_lr_hz = FM.freq_hz; s_lr_channel = channel;
+        s_lr_hz = center; s_lr_channel = channel;
         s_lr_bytes = 0; s_lr_stats_us = esp_timer_get_time();
         s_lr_lost = FM.lr_lost_pairs; s_lr_gaps = FM.lr_gaps;
         fm_lr_init(&s_lr_dsp, s_lr_channel);
@@ -995,14 +1130,18 @@ static void fm_lr_step(void)
         fm_head_sync(true);
         fm_lr_reset_chain();
         /* Mark ownership before launch so the waterfall never creates a second capture. */
+        if (rx_lr_bind) rx_lr_bind(RX_FM, true);
         FM.lr_iq_active = true;
-        if (lr_wf_start_consumer(s_lr_hz, fm_lr_consume, NULL) != ESP_OK) {
+        if (FM.mode == FM_MODE_WFM) fm_wfm_reset();
+        esp_err_t started = FM.mode == FM_MODE_WFM ?
+            lr_wf_start_broadcast(s_lr_hz, fm_lr_consume) :
+            lr_wf_start_consumer(s_lr_hz, fm_lr_consume, NULL);
+        if (started != ESP_OK) {
             fm_lr_release();
             fm_receiver_lost(LS_RADIO_ERR_BUSY); vTaskDelay(pdMS_TO_TICKS(100)); return;
         }
         s_lr_session = true;
     }
-    if (s_squelch_req >= 0) { FM.squelch_tenths = s_squelch_req; s_squelch_req = -1; }
     ls_iq_control_request_t request;
     (void)ls_iq_control_take(&s_radio_control, &request);
     vTaskDelay(1);
@@ -1039,9 +1178,18 @@ static void fm_rx_run_once(void)
     radio_open_retry_reset(&open_retry);
     while (fm_lifecycle_active()) {
         fm_rx_plan_poll();
+        if (FM.mode == FM_MODE_WFM) {
+            uint32_t next = fm_band_poll(FM.freq_hz, esp_timer_get_time() / 1000,
+                                         !s_frequency_locked && !scan_engine_active());
+            if (next) lakeshark_fm_tune_transient(next);
+        }
 
         fm_mode_t requested_mode;
         if (fm_mode_handoff_take(&s_mode_handoff, &requested_mode)) {
+            if (FM.mode == FM_MODE_WFM) {
+                uint32_t original = fm_band_poll(FM.freq_hz, esp_timer_get_time() / 1000, false);
+                if (original) FM.freq_hz = original;
+            }
             fm_observation_boundary(LS_IQ_OBS_MODE);
             fm_lr_stop();
             if (requested_mode != FM_MODE_AM) fm_air_stop(true);
@@ -1054,7 +1202,9 @@ static void fm_rx_run_once(void)
             const uint32_t scan_tune = FM.mode == FM_MODE_SCAN ? s_scan_tune_hz : 0;
             s_scan_tune_hz = 0;
             const ls_rsel_job_t previous_job = fm_radio_job();
+            fm_gate(false);
             FM.mode = (fm_mode_t)m;
+            fm_apply_squelch();
             if (FM.mode != FM_MODE_SCAN) settings_set_fm_mode((uint32_t)FM.mode);
             if (previous_job != fm_radio_job()) radio_open_retry_reset(&open_retry);
             if (fm_receive_switch(&s_session, s_session_endpoint,
@@ -1066,7 +1216,7 @@ static void fm_rx_run_once(void)
             }
             fm_dsp_init(&s_dsp);
             if (FM.mode == FM_MODE_WFM) fm_wfm_reset();
-            else fm_wfm_idle();
+            else { fm_wfm_prefer_lr(false); fm_wfm_set_us(0); fm_wfm_idle(); }
             fm_sstv_reset();
             if (FM.mode == FM_MODE_SCAN) {
                 scan_begin(true);
@@ -1140,12 +1290,13 @@ static void fm_rx_run_once(void)
                 s_observation_config_valid = false;
                 call_archive_end(CALL_FM, false);
                 fm_spectrum_invalidate();
-                FM.squelch_open = false;
+                fm_gate(false);
                 FM.iq_level = 0;
                 fm_dsp_init(&s_dsp);
                 ls_rx_head_retune(&s_head, radio_request.center_hz);
                 if (FM.mode == FM_MODE_WFM) fm_wfm_reset();
                 fm_sstv_reset();
+                pan_applied = 0;
                 ls_iq_control_request_t applied = radio_request;
                 const bool hf = FM.mode != FM_MODE_SCAN &&
                                 fm_hf_wanted(radio_request.center_hz);
@@ -1171,13 +1322,35 @@ static void fm_rx_run_once(void)
                              ls_radio_err_name(error));
             }
         }
+        /* A pan never passes through the channel setter, scan engine or
+           saved settings. Leave the decoder at the station frequency. */
+        const uint32_t view = pan_target();
+        if (view != pan_applied && !fm_fast_hopping()) {
+            uint32_t center = view ? view : FM.freq_hz;
+            if (!view && s_hf_on) center = fm_hf_hw_center(center, &s_hf_tune_hz);
+            fm_tune_hw(center);
+            if (!s_radio_control.effective_center_known) {
+                fm_gate(false);
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
+            pan_applied = view;
+            pan_rotor = (fm_rotor_t){0};
+            if (s_hf_on) {
+                int64_t off = (int64_t)FM.freq_hz - s_radio_control.effective_center_hz;
+                if (fm_in_band(off,FM_RTL_RATE)) {
+                    s_hf_tune_hz = (int32_t)off;
+                    fm_hf_configure();
+                }
+            }
+        }
         if (s_baud_req >= 0) {
             int b = s_baud_req; s_baud_req = -1;
             if (b == 0) FM.pocsag_auto = true;
             else { FM.pocsag_auto = false; FM.pocsag_baud = b; }
             ls_rx_head_reset(&s_head, LS_RX_RESET_USER);
         }
-        if (s_squelch_req >= 0) { FM.squelch_tenths = s_squelch_req; s_squelch_req = -1; }
+        fm_apply_squelch();
         if (s_scan_restart) { s_scan_restart = false; if (FM.mode == FM_MODE_SCAN) scan_begin(true); }
         if (s_tune_peak_req) {
             s_tune_peak_req = false;
@@ -1224,7 +1397,15 @@ static void fm_rx_run_once(void)
            is off, or `rx` and the HOME box kept the last SSB reading after
            the receiver had moved on to NFM, WFM, AIS or a sweep. */
         bool hf_block = false;
-        if (FM.mode == FM_MODE_SCAN) {
+        const int64_t off = (int64_t)FM.freq_hz - (int64_t)s_radio_control.effective_center_hz;
+        const bool outside = pan_applied && !fm_in_band(off,FM_RTL_RATE);
+        if (pan_applied && !outside && !s_hf_on && off)
+            fm_translate(&pan_rotor,iq,iq,FM_IQ_BLOCK_BYTES,(int)off,FM_RTL_RATE,false);
+        if (outside) {
+            fm_gate(false);
+            FM.audio_level = FM.iq_level = 0;
+            call_archive_gate(CALL_FM, FM.freq_hz, false);
+        } else if (FM.mode == FM_MODE_SCAN) {
             scan_step(iq, FM_IQ_BLOCK_BYTES);
             FM.iq_level = fm_iq_rms(iq, FM_IQ_BLOCK_BYTES);
         } else if (FM.mode == FM_MODE_SAME && (fm_wx_poll(), fm_wx_finding())) {
@@ -1238,14 +1419,14 @@ static void fm_rx_run_once(void)
             int na = fm_air_block(&s_dsp, iq, FM_IQ_BLOCK_BYTES, pcm, 600);
             FM.hf_active = false;
             FM.iq_level = s_dsp.iq_peak;
-            FM.squelch_open = na > 0;
+            fm_gate(na > 0 && fm_level_squelch(FM.iq_level, FM.squelch_tenths));
             float ss = 0.0f;
             for (int i = 0; i < na; ++i) ss += (float)pcm[i] * pcm[i];
             FM.audio_level = na > 0 ? sqrtf(ss / na) / 8000.0f : 0.0f;
             const uint32_t heard = fm_air_listen_hz();
             if (na > 0 && heard) call_archive_audio(CALL_FM, heard, 0, 0, true, pcm, (unsigned)na);
             call_archive_gate(CALL_FM, heard, na > 0 && heard);
-            if (na > 0) audio_write_mono(pcm, na);
+            if (FM.squelch_open) audio_write_mono(pcm, na);
         } else if (s_hf_on) {
             int na = hf_demod_u8(&s_hf, iq, FM_IQ_BLOCK_BYTES, pcm, 600);
             hf_block = true;
@@ -1258,8 +1439,7 @@ static void fm_rx_run_once(void)
                tenths of it) but read through the HF meter's dB travel, so the
                shared meter and its squelch gate need nothing of their own. */
             FM.iq_level = fm_hf_meter(FM.hf_level_db) * 0.1f;
-            FM.squelch_open = FM.squelch_tenths == 0 ||
-                              (FM.iq_level * 1000.0f) >= (float)FM.squelch_tenths;
+            fm_gate(fm_level_squelch(FM.iq_level, FM.squelch_tenths));
             float ss = 0.0f;
             for (int i = 0; i < na; ++i) ss += (float)pcm[i] * pcm[i];
             FM.audio_level = na > 0 ? sqrtf(ss / na) / 8000.0f : 0.0f;
@@ -1291,7 +1471,7 @@ static void fm_rx_run_once(void)
                against a reachable scale: the same receiver reads 3% on dead
                air and 5% on a strong signal, so the control is read in tenths
                of a percent rather than whole percent. */
-            FM.squelch_open = (FM.iq_level * 1000.0f) >= (float)FM.squelch_tenths;
+            fm_gate(fm_level_squelch(FM.iq_level, FM.squelch_tenths));
             float ss = 0.0f;
             for (int i = 0; i < na; ++i) ss += (float)pcm[i] * pcm[i];
             FM.audio_level = na > 0 ? sqrtf(ss / na) / 8000.0f : 0.0f;
@@ -1302,15 +1482,13 @@ static void fm_rx_run_once(void)
             if (na > 0 && FM.squelch_open) audio_write_mono(pcm, na);
         } else if (FM.mode == FM_MODE_WFM) {
 
-            int na = fm_wfm_block(&s_dsp, iq, FM_IQ_BLOCK_BYTES, pcm, 600);
+            int na = fm_wfm_block(&s_dsp, false, s_observation_center, iq, FM_IQ_BLOCK_BYTES, pcm, 600);
             FM.iq_level = s_dsp.iq_peak;
-            /* WFM's noise reading (fm_demod_disc): the meter and the
-               screen's carrier read it. There is no squelch, so the audio is
-               always open. */
+            /* Stereo and RDS always consume the multiplex. Gate only PCM. */
             FM.noise = s_dsp.demod_noise;
-            FM.squelch_open = true;
+            fm_gate(!fm_band_busy() && fm_wfm_squelch(&s_dsp, FM.squelch_tenths, na));
             if (na > 0) {
-                audio_write_mono(pcm, na);
+                if (FM.squelch_open) audio_write_mono(pcm, na);
                 float ss = 0.0f;
                 for (int i = 0; i < na; i++) ss += (float)pcm[i] * (float)pcm[i];
                 FM.audio_level = sqrtf(ss / na) / 8000.0f;
@@ -1407,6 +1585,10 @@ static void fm_rx_run_once(void)
         (void)ls_radio_iq_stop(s_session);
     }
     call_archive_end(CALL_FM, false);
+    uint32_t original = fm_band_poll(FM.freq_hz, esp_timer_get_time() / 1000, false);
+    if (original) FM.freq_hz = original;
+    fm_wfm_prefer_lr(false);
+    fm_wfm_set_us(0);
     fm_wfm_idle();
     fm_air_stop(false);
     heap_caps_free(iq);
@@ -1503,20 +1685,6 @@ static void fm_hf_changed(void)
     FM.lr_channel_hz = h->nfm_narrow ? 12500 : 25000;
 }
 
-/* Each family keeps its own squelch, in RAM: NFM's gates on discriminator
-   noise, the AM family's on the dB meter, so one number means two different
-   things. The AM family starts open, which is how HF is listened to. */
-static int s_sql_am = 0, s_sql_fm = 30;
-
-static void fm_squelch_family(int from_mode, int to_mode)
-{
-    const bool from_am = from_mode == FM_MODE_AM, to_am = to_mode == FM_MODE_AM;
-    if (from_am == to_am) return;
-    const int now = s_squelch_req >= 0 ? s_squelch_req : FM.squelch_tenths;
-    if (from_am) s_sql_am = now; else s_sql_fm = now;
-    s_squelch_req = to_am ? s_sql_am : s_sql_fm;
-}
-
 static esp_err_t fm_read_saved_gain(void *ctx)
 {
     *(int *)ctx = settings_get_gain(&FM_APP);
@@ -1551,9 +1719,6 @@ static void fm_defaults_once(void)
     FM.mode           = FM_MODE_LISTEN;
     FM.freq_hz        = FM_DEFAULT_FREQ;
     FM.gain_tenths    = FM_DEFAULT_GAIN;
-    /* 30 puts the NFM noise gate at 0.70, between a measured broadcast at
-       0.28..0.59 and measured dead air at 0.81..0.97. */
-    FM.squelch_tenths = 30;
     FM.tone_show = true;
     FM.pocsag_baud    = 1200;
     FM.pocsag_lock_baud = 0;
@@ -1569,7 +1734,8 @@ static void fm_defaults_once(void)
         s_mode_freq[FM.mode] = settings_get_freq_mode(&FM_APP, FM.mode, fm_mode_default_freq(FM.mode));
         FM.freq_hz = FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : FM.mode == FM_MODE_APRS ? aprs_frequency() : s_mode_freq[FM.mode];
     }
-    if (FM.mode == FM_MODE_AM) FM.squelch_tenths = s_sql_am;
+    s_sql_target = sql_family(FM.mode);
+    fm_apply_squelch();
 }
 
 LS_COLD static void fm_on_enter(void)
@@ -1588,13 +1754,11 @@ LS_COLD static void fm_on_enter(void)
 
     fm_defaults_once();
 
-    static bool gain_loaded = false;
-    if (!gain_loaded) {
+    {
         int saved_gain = FM_DEFAULT_GAIN;
         if (ls_nvs_call(fm_read_saved_gain, &saved_gain, 0) == ESP_OK) {
             FM.gain_tenths = saved_gain;
             s_gain_chosen = saved_gain != 0;
-            gain_loaded = true;
         }
     }
 
@@ -1606,6 +1770,7 @@ LS_COLD static void fm_on_enter(void)
        frequency. With no request, retaining FM.mode preserves manual entry. */
     FM.mode = fm_mode_handoff_resolve_entry(&s_mode_handoff, FM.mode,
                                              FM_MODE_LISTEN);
+    fm_apply_squelch();
     const uint32_t entry_explicit_hz = fm_mode_handoff_take_tune(&s_mode_handoff);
 
     fm_dsp_init(&s_dsp);
@@ -1709,7 +1874,7 @@ LS_COLD void lakeshark_fm_set_mode(int mode)
        that owner here so GUI, console and control-head selection all reach the
        same decoder. LISTEN remains composable with the scanner. */
     if (mode != FM_MODE_LISTEN && scan_engine_active()) scan_engine_stop();
-    fm_squelch_family((int)FM.mode, mode);
+    __atomic_store_n(&s_sql_target, sql_family(mode), __ATOMIC_RELAXED);
     fm_mode_handoff_request(&s_mode_handoff, (fm_mode_t)mode);
     /* With no receiver open nothing takes the request until one is, and the
        screen - and a pager on the LoRa chip, which needs no receiver at all -
@@ -1720,6 +1885,7 @@ LS_COLD void lakeshark_fm_set_mode(int mode)
         const uint32_t scan_tune = FM.mode == FM_MODE_SCAN ? s_scan_tune_hz : 0;
         s_scan_tune_hz = 0;
         FM.mode = (fm_mode_t)mode;
+        fm_apply_squelch();
         settings_set_fm_mode((uint32_t)FM.mode);
         FM.freq_hz = fm_mode_landing_freq(0, scan_tune);
     }
@@ -2049,7 +2215,7 @@ bool fm_rx_plan_context(fm_rx_plan_context_t *out)
     memset(out,0,sizeof(*out));
     portENTER_CRITICAL(&s_observation_mux);
     out->frequency_hz=FM.freq_hz;out->mode=(int)FM.mode;out->gain_tenths_db=FM.gain_tenths;
-    out->squelch_tenths=s_squelch_req>=0?s_squelch_req:FM.squelch_tenths;
+    out->squelch_tenths=__atomic_load_n(&s_sql[sql_family(FM.mode)], __ATOMIC_RELAXED);
     out->fm_active=fm_lifecycle_active();out->plan_active=s_rx_plan&&s_rx_plan->status.active;
     portEXIT_CRITICAL(&s_observation_mux);
     out->calls_fm_enabled=call_archive_option(CALL_OPT_FM)!=0;
@@ -2201,28 +2367,30 @@ LS_COLD void lakeshark_fm_set_baud(int baud)
 }
 int  lakeshark_fm_get_baud(void)     { return FM.pocsag_baud; }
 
+static int *fm_sql_control(void)
+{
+    return &s_sql[__atomic_load_n(&s_sql_target, __ATOMIC_RELAXED)];
+}
+
 LS_COLD void lakeshark_fm_squelch_delta(int d)
 {
     fm_rx_plan_publish_begin();
-    int base = (s_squelch_req >= 0) ? s_squelch_req : FM.squelch_tenths;
-    int v = base + d;
-    if (v < 0) v = 0;
-    if (v > 100) v = 100;
-    s_squelch_req = v;
+    int *sql = fm_sql_control();
+    int v = __atomic_load_n(sql, __ATOMIC_RELAXED) + d;
+    __atomic_store_n(sql, v < 0 ? 0 : v > 100 ? 100 : v, __ATOMIC_RELAXED);
     fm_rx_plan_publish_end();
 }
+
 LS_COLD void lakeshark_fm_set_squelch(int v)
 {
     fm_rx_plan_publish_begin();
-    if (v < 0) v = 0;
-    if (v > 100) v = 100;
-    s_squelch_req = v;
+    __atomic_store_n(fm_sql_control(), v < 0 ? 0 : v > 100 ? 100 : v, __ATOMIC_RELAXED);
     fm_rx_plan_publish_end();
 }
-int  lakeshark_fm_squelch_get(void)
+
+int lakeshark_fm_squelch_get(void)
 {
-    int pending = s_squelch_req;
-    return (pending >= 0) ? pending : FM.squelch_tenths;
+    return __atomic_load_n(fm_sql_control(), __ATOMIC_RELAXED);
 }
 
 LS_COLD void lakeshark_fm_scan_restart(void) { fm_rx_plan_publish_begin(); s_scan_restart = true; fm_rx_plan_publish_end(); }
@@ -2231,6 +2399,7 @@ LS_COLD void lakeshark_fm_tune_to_peak(void)
     fm_rx_plan_publish_begin();
     if (FM.scan_peak_hz) {
         lakeshark_fm_set_freq(FM.scan_peak_hz);
+        __atomic_store_n(&s_sql_target, SQL_NFM, __ATOMIC_RELAXED);
         fm_mode_handoff_request(&s_mode_handoff, FM_MODE_LISTEN);
     }
     fm_rx_plan_publish_end();

@@ -1,8 +1,14 @@
 /* SD -> ESP-Hosted OTA. No UART, host reset or bootloader writes. */
+#include "sdkconfig.h"
 #include "ls_c6_update.h"
 #include "ls_c6_core.h"
+#if CONFIG_LS_C6_SDR
+#include "c6_sdr.h"
+#endif
 #include "ls_ota.h"
 #include "ls_board.h"
+#include "ls_board_hw.h"
+#include "ls_caps.h"
 #include "ls_gauge.h"
 #include "ls_wifi.h"
 #include "ls_fetch.h"
@@ -55,6 +61,9 @@ static BaseType_t create_file_worker(TaskFunction_t fn, const char *name, uint32
 }
 
 static bool s_busy, s_latched, s_auto, s_restart_after;
+#if LS_HAS_C6_HOST_REJOIN
+static bool s_trial;
+#endif
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 EXT_RAM_BSS_ATTR static ls_c6_result_t s_result;
 static bool s_probe;
@@ -190,6 +199,17 @@ static void reconnect_worker(void *arg)
 
 static int wait_boot(void *ctx, unsigned timeout_ms, char out[32])
 {
+#if LS_HAS_C6_HOST_REJOIN
+    if (s_trial) {
+        /* OTA end validated the inactive slot and activate acknowledged
+           the switch. Let the new P4 session consume the first SDIO init
+           event. The version alone cannot verify a same-version trial. */
+        puts("c6: activation accepted, restarting P4 only. Verify the trial with c6 ver and c6 sdr");
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        ls_board_hw_c6_restart_host();
+    }
+#endif
     uint64_t until = millis(ctx) + timeout_ms;
     /* Let the slave's two-second activation timer expire before rebuilding
      * the link. This does not reset/restart P4 or resume any radio users. */
@@ -296,8 +316,9 @@ done:
    `mem`: an image already checked against its manifest, in PSRAM; on
    LS_ACT_OK the worker owns it, otherwise the caller still does. */
 static ls_act_status_t start_image(const char *path, uint8_t *mem, size_t mem_len,
-                                   bool force, bool probe, bool restart)
+                                   bool force, bool probe, bool restart, bool trial)
 {
+    (void)trial;
 #if !LS_HAS_C6_OTA
     (void)path; (void)mem; (void)mem_len; (void)force; (void)probe; (void)restart;
     preflight_failure("C6 OTA requires provisioned T-Display-P4");
@@ -331,9 +352,20 @@ static ls_act_status_t start_image(const char *path, uint8_t *mem, size_t mem_le
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         return LS_ACT_BUSY;
     }
+#if CONFIG_LS_C6_SDR
+    /* The shared updater gate now prevents another receiver start. */
+    if (ls_c6_sdr_pausing()) {
+        ls_ota_c6_release();
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
+        return LS_ACT_BUSY;
+    }
+#endif
     s_force = force;
     s_probe = probe;
     s_restart_after = restart;
+#if LS_HAS_C6_HOST_REJOIN
+    s_trial = trial;
+#endif
     ls_c6_result_t r = {.stage = LS_C6_VALIDATE};
     snprintf(r.message, sizeof(r.message), "%s", mem ? "Validating the downloaded image before C6 writes"
                                                      : "Reading SD image; validating before C6 writes");
@@ -351,7 +383,7 @@ static ls_act_status_t start_image(const char *path, uint8_t *mem, size_t mem_le
 }
 static ls_act_status_t start(const char *path, bool force, bool probe, bool restart)
 {
-    return start_image(path, NULL, 0, force, probe, restart);
+    return start_image(path, NULL, 0, force, probe, restart, false);
 }
 
 /* ---- Automatic update: no cable, no manual SD copy ------------------------
@@ -512,7 +544,7 @@ static void auto_worker(void *arg)
         }
     }
     /* Image is whole and verified, on the card or in PSRAM. Hand over to the install. */
-    ls_act_status_t rc = img ? start_image(NULL, img, size, force, false, true)
+    ls_act_status_t rc = img ? start_image(NULL, img, size, force, false, true, false)
                              : start(have_sd ? img_path : LS_C6_DEFAULT_PATH, force, false, true);
     if (rc == LS_ACT_OK) {
         img = NULL;                 /* the worker owns it now */
@@ -634,6 +666,13 @@ static void boot_worker(void *arg)
     if (version(NULL, run)) { ESP_LOGW("c6", "boot check: C6 version unreadable; left alone"); goto out; }
     tries_io_t t = {0};
     ls_nvs_run(tries_nvs, &t, 3072);
+#if CONFIG_LS_C6_SDR
+    /* Both trial images already include our monitor forwarder. Never
+       overwrite the return slot on a missed ping during the trial. */
+    ls_c6_sdr_status_t sdr;
+    ls_c6_sdr_status(&sdr);
+    if (sdr.answers || sdr.running) goto out;
+#endif
     if (forwarder_answers()) {
         if (t.tries) { t.tries = 0; t.write = true; ls_nvs_run(tries_nvs, &t, 3072); }
 #if CONFIG_LS_C6_IMAGE_IN_STORAGE
@@ -666,6 +705,10 @@ out:
 }
 static void boot_check_start(void)
 {
+#if LS_HAS_C6_HOST_REJOIN
+    /* A failed trial handshake must never launch another install. */
+    if (ls_board_hw_c6_rejoining()) return;
+#endif
     ls_notify_add_probe(c6_notice);
     if (create_file_worker(boot_worker, "c6_boot", 6144, 2) != pdPASS)
         ESP_LOGW("c6", "boot check: no memory for its task");
@@ -804,6 +847,23 @@ static int cop_flash(const char *path)
 
 int ls_c6_update_command(int argc, char **argv)
 {
+#if LS_HAS_C6_HOST_REJOIN
+    if (argc == 2 && !strcmp(argv[1], "rejoin")) {
+        if (!ls_board_hw_c6_rejoining() || ls_ota_working() || ls_c6_sdr_pausing()) {
+            puts("c6: rejoin requires an idle trial session");
+            return 1;
+        }
+        puts("c6: restarting P4 only to check automatic return");
+        fflush(stdout);
+        ls_board_hw_c6_restart_host();
+        return 0;
+    }
+    if (argc == 5 && !strcmp(argv[1], "update") && !strcmp(argv[3], "force") && !strcmp(argv[4], "trial")) {
+        ls_act_status_t rc = start_image(argv[2], NULL, 0, true, false, false, true);
+        printf("c6: %s\n", rc == LS_ACT_OK ? "trial queued; c6 status shows progress" : ls_act_status_str(rc));
+        return rc == LS_ACT_OK ? 0 : 1;
+    }
+#endif
     if (argc == 3 && !strcmp(argv[1], "flash")) return cop_flash(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "status")) {
         ls_c6_result_t r;

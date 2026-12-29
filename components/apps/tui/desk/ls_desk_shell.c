@@ -11,6 +11,7 @@
 #include "../ls_braille.h"
 #include "../ls_rterm.h"
 #include "../ls_tui_ui.h"
+#include "../ls_wireless.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
 
@@ -21,6 +22,9 @@ extern uint32_t hid_scan_start(unsigned) __attribute__((weak));
 extern uint32_t hid_pair(uint32_t, bool) __attribute__((weak));
 extern bool hid_events_next(uint32_t *, hid_event_t *) __attribute__((weak));
 extern bool ls_rterm_phone_url(char *, size_t) __attribute__((weak));
+extern bool settings_get_ble_at_boot(void) __attribute__((weak));
+extern void settings_set_ble_at_boot(bool) __attribute__((weak));
+extern bool ls_wireless_request(ls_wireless_op_t, const char *, const char *) __attribute__((weak));
 
 enum { KB_PAGE = 4, KB_MAX = HID_CANDIDATES + HID_BONDS, KB_FIRST = 5 };
 EXT_RAM_BSS_ATTR static hid_device_t s_keys[KB_MAX];
@@ -31,10 +35,20 @@ static int s_nearby_scroll, s_nearby_limit;
 static char s_key_test[40];
 static char s_kb_status[40];
 static int64_t s_search_until;
+static bool s_bt_start;        /* the phone link still has to be asked for */
+
+bool dk_bt_off(void) { return settings_get_ble_at_boot && !settings_get_ble_at_boot(); }
+void dk_bt_on(void)
+{
+    if (settings_set_ble_at_boot) settings_set_ble_at_boot(true);
+    dk_keyboard_open(true);
+    s_bt_start = true;
+}
 
 void dk_keyboard_open(bool scan)
 {
     if (dk_open_shell(DK_SHELL_KEYBOARD, "BLUETOOTH KEYBOARD", 42, 21) < 0) return;
+    if (dk_bt_off()) { s_kb_status[0] = 0; s_search_until = 0; return; }
     if (scan && hid_scan_start) {
         s_search_until = hid_scan_start(1200) ? esp_timer_get_time() + 1200000000LL : 0;
         snprintf(s_kb_status, sizeof(s_kb_status), "%s",
@@ -45,9 +59,28 @@ void dk_keyboard_open(bool scan)
 
 void dk_keyboard_poll(bool active)
 {
-    if (hid_keyboard_observe) hid_keyboard_observe(active);
+    /* Looking for new keyboards starts Bluetooth, so not with it switched off.
+       LINK looks for keyboards too: let go once, not in every frame. */
+    static bool s_looking;
+    const bool off = dk_bt_off();
+    const bool look = active && !off;
+    if (off) {
+        s_bt_start = false;
+        s_search_until = 0;
+    }
+    if (hid_keyboard_observe && (look || s_looking)) hid_keyboard_observe(look);
+    s_looking = look;
+    if (s_bt_start && (!ls_wireless_request || ls_wireless_request(LS_WIRELESS_BT_START, NULL, NULL))) s_bt_start = false;
     if (!active || !hid_list_desktop_devices) return;
     s_key_count = (int)hid_list_desktop_devices(s_keys, KB_MAX);
+    /* LINK may still publish recent candidates or disconnected bonds. Keep
+       a live keyboard usable, but never offer pairing while switched off. */
+    if (off) {
+        int live = 0;
+        for (int i = 0; i < s_key_count; i++)
+            if (s_keys[i].saved && s_keys[i].state == HID_READY) s_keys[live++] = s_keys[i];
+        s_key_count = live;
+    }
     if (s_search_until && esp_timer_get_time() >= s_search_until) {
         s_search_until = 0;
         if (!s_key_count && !s_kb_operation)
@@ -219,6 +252,8 @@ void dk_keyboard_draw(tui_surface *sf, tui_rect c, tui_rect clip)
     dk_text(sf, glass, glass.x + 1, c.y + 3, " '--------------------'   '---'", art);
 
     const char *status = !hid_list_desktop_devices ? "Bluetooth host unavailable" : s_kb_status;
+    const bool off = dk_bt_off();
+    if (off) status = s_key_count ? "Bluetooth off at next restart" : "Bluetooth is off: no keyboard connects";
     if (!status[0]) status = s_key_count ? "Tap a device to pair" : "Put your device in pairing mode";
     dk_text(sf, clip, c.x + 1, c.y + 4, status, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
 
@@ -248,20 +283,22 @@ void dk_keyboard_draw(tui_surface *sf, tui_rect c, tui_rect clip)
             dk_text(sf, visible, row.x + 1, row.y + 1, line, dk_well_hue(hue));
         }
     }
-    kb_nearby(sf, layout.nearby, clip, s_search_until != 0);
+    if (off) dk_fill(sf, tui_rect_intersect(clip, layout.nearby), dk_attr(R_WELL));
+    else kb_nearby(sf, layout.nearby, clip, s_search_until != 0);
     const tui_rect field = layout.field;
     dk_fill(sf, tui_rect_intersect(clip, field), keys);
     dk_text(sf, tui_rect_intersect(clip, field), field.x + 1, field.y,
             s_key_test[0] ? s_key_test : "Keyboard test after pairing", keys);
     tui_rect scan, more;
     kb_actions(c, layout.page, &scan, &more);
-    kb_button(sf, clip, scan, "SCAN [S]", TUI_CYAN);
+    if (off) kb_button(sf, clip, scan, "TURN BLUETOOTH ON [B]", TUI_GREEN);
+    else kb_button(sf, clip, scan, "SCAN [S]", TUI_CYAN);
     if (more.w) kb_button(sf, clip, more, "MORE [M]", TUI_MAGENTA);
 }
 
 static bool kb_pair(int i)
 {
-    if (i >= s_key_count || s_keys[i].saved || s_kb_operation || !hid_pair) return false;
+    if (dk_bt_off() || i >= s_key_count || s_keys[i].saved || s_kb_operation || !hid_pair) return false;
     s_kb_operation = hid_pair(s_keys[i].id, kb_mouse(&s_keys[i]));
     snprintf(s_kb_status, sizeof(s_kb_status), "%s",
              s_kb_operation ? "Pairing. Keep the device awake." : "Bluetooth is busy. Try again.");
@@ -277,7 +314,10 @@ bool dk_keyboard_tap(tui_rect c, int col, int row)
     kb_actions(c, layout.page, &scan, &more);
     if (tui_rect_contains(more, col, row))
         s_key_anchor = layout.first + layout.page < s_key_count ? layout.first + layout.page : 0;
-    if (tui_rect_contains(scan, col, row)) dk_keyboard_open(true);
+    if (tui_rect_contains(scan, col, row)) {
+        if (dk_bt_off()) dk_bt_on();
+        else dk_keyboard_open(true);
+    }
     return true;
 }
 
@@ -293,6 +333,7 @@ bool dk_keyboard_key(tui_rect c, ls_tk_t key, char ch)
         if (key == LS_TK_WHEEL_UP && s_nearby_scroll > 0) s_nearby_scroll--;
         return true;
     }
+    if (dk_bt_off() && !s_key_count && (key == LS_TK_ENTER || (key == LS_TK_CHAR && (ch == 'b' || ch == 'B')))) { dk_bt_on(); return true; }
     const size_t len = strlen(s_key_test);
     bool ready = false;
     for (int i = 0; i < s_key_count; i++) ready |= s_keys[i].keyboard && s_keys[i].saved && s_keys[i].state == HID_READY;

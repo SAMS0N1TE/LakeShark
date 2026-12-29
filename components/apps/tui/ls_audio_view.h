@@ -26,5 +26,7 @@ typedef struct {
 } ls_audio_wf_opts_t;
 void ls_audio_view_waterfall(const ls_audio_wf_opts_t *opts);
 /* Samples per waterfall pixel column at SPAN step 0..2. */
-unsigned ls_audio_view_hop(int span);
+static inline unsigned ls_audio_view_hop(int span) {
+  return 512u << ((span % 3 + 3) % 3);
+}
 #endif

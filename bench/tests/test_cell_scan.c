@@ -19,6 +19,10 @@ LS_CASE(known_earfcns_convert_to_their_published_downlink_frequencies)
         {14,5330,763000000},{17,5780,739000000},{20,6300,806000000},{8,3750,955000000},
         {26,8690,859000000},{71,68586,617000000},{2,900,1960000000},{4,2175,2132500000},
         {25,8040,1930000000},{66,66436,2110000000},
+        /* each row added since, at a carrier in its middle */
+        {1,300,2140000000},{3,1575,1842500000},{7,3100,2655000000},{30,9820,2355000000},{38,38000,2595000000},
+        {40,39150,2350000000},{41,40620,2593000000},{48,55990,3625000000u},{29,9715,722500000},{70,68461,2007500000},
+        {34,36275,2017500000},{39,38450,1900000000},{42,42590,3500000000u},
     };
     for(unsigned i=0;i<sizeof(known)/sizeof(known[0]);i++) {
         int b=band_index(known[i].band);LS_CHECK(b>=0);
@@ -51,15 +55,13 @@ LS_CASE(every_band_round_trips_and_its_edges_are_exact)
     unsigned n;
     LS_CHECK(!cell_hz_to_earfcn(cell_band_total,880000000,&n));
 }
-LS_CASE(the_us_eu_and_apt_set_is_there_and_the_rtl_ones_come_first)
+LS_CASE(the_us_eu_and_apt_set_is_there_and_every_row_says_who_reaches_it)
 {
     static const unsigned want[]={2,4,5,8,12,13,14,17,20,25,26,28,66,71};
     for(unsigned i=0;i<sizeof(want)/sizeof(want[0]);i++) LS_CHECK(band_index(want[i])>=0);
-    LS_EQ_UINT(cell_band_total,15);
-    LS_EQ_UINT(cell_band_count,11);
+    LS_CHECK(cell_band_total>=15 && cell_band_total<=32);
     for(unsigned b=0;b<cell_band_total;b++) {
-        bool rtl=cell_bands[b].high<1766000000u;
-        LS_CHECK((b<cell_band_count)==rtl);
+        LS_CHECK(cell_row_rtl(b)==(cell_bands[b].high<1766000000u));
         LS_CHECK(cell_bands[b].name && strstr(cell_bands[b].name,"/ B"));
     }
     /* Saved baselines name a window by position: none of the nine that
@@ -81,8 +83,8 @@ LS_CASE(the_us_eu_and_apt_set_is_there_and_the_rtl_ones_come_first)
 }
 LS_CASE(no_band_needs_more_bins_than_a_baseline_holds)
 {
-    for(unsigned b=0;b<cell_band_count;b++)
-        LS_CHECK((cell_bands[b].high-cell_bands[b].low)/CELL_BIN<=CELL_MAX_BINS);
+    for(unsigned b=0;b<cell_band_total;b++)
+        if(cell_row_rtl(b))LS_CHECK((cell_bands[b].high-cell_bands[b].low)/CELL_BIN<=CELL_MAX_BINS);
     /* Which is why B28's 45 MHz is two windows: as one it would not fit. */
     LS_CHECK((803000000u-758000000u)/CELL_BIN>CELL_MAX_BINS);
     LS_EQ_UINT((uint32_t)CELL_MAX_BINS*CELL_BIN,35000000);
@@ -91,7 +93,7 @@ LS_CASE(no_band_needs_more_bins_than_a_baseline_holds)
 /* ---- band 28: APT 700, TS 36.101 table 5.7.3-1: F_DL = 758 + 0.1 (N - 9210) ---- */
 static int b28(bool high)
 {
-    for(unsigned i=0;i<cell_band_count;i++)
+    for(unsigned i=0;i<cell_band_total;i++)
         if(cell_bands[i].band==28 && (cell_bands[i].low==778000000)==high) return (int)i;
     return -1;
 }

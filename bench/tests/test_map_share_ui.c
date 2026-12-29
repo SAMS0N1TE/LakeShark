@@ -2,6 +2,12 @@
 #include "../../components/apps/tui/ls_mapkit.h"
 #define ls_kit() ((const ls_mapkit *)0)   /* MAP without its module */
 #include "../../components/apps/tui/screens/ext/scr_map.c"
+const ls_overlay *ls_geo_overlay;
+const ls_overlay *ls_wx_layer(void) { return NULL; }
+static ls_route_t route;
+const ls_route_t *ls_route_live(void) { return &route; }
+static bool home_set;
+bool settings_get_home(float *lat, float *lon) { *lat=0; *lon=0; return home_set; }
 static bool armed;
 static int sends;
 static char picker_note[96];
@@ -32,6 +38,8 @@ int ls_tui_screen_index_of(const ls_tui_screen_t *s) { (void)s;return 5; }
 void ls_picker_open(const char *s,ls_picker_done_t cb) { (void)s;(void)cb;picker_open=true; }
 bool ls_picker_add(const char *a,const char *b) { (void)a;(void)b;return true; }
 void ls_picker_back(void (*cb)(void)) { (void)cb; }
+void ls_picker_group(const char *name) { (void)name; }
+void ls_picker_options(int depth, bool settings) { (void)depth; (void)settings; }
 void ls_picker_navigation(void (*cb)(int,int)) { (void)cb; }
 void ls_picker_note(const char *s) { snprintf(picker_note,sizeof(picker_note),"%s",s); }
 void ls_picker_keep_open(void) {}
@@ -48,6 +56,40 @@ static void reset(void) {
     select_none();ls_sketch_cancel();picker_note[0]=0;picker_open=false;
     sends=0;s_send_part=0;armed=false;memset(&last_notice,0,sizeof(last_notice));
 }
+static const char *option_named(const char *name, char *buf)
+{
+    for (unsigned i=0; i<sizeof(OPTIONS)/sizeof(*OPTIONS); ++i)
+        if (!strcmp(OPTIONS[i].name,name)) return option_value(i,buf,16);
+    return "missing";
+}
+
+LS_CASE(map_options_follow_current_state) {
+    reset();
+    const uint32_t saved=s_layers;
+    const int palette=s_palette;
+    const map_source_t source=s_source;
+    char buf[16];
+    s_layers=L_AIR|L_RINGS|L_MARKS|L_TRAILS|L_MESH|L_RF_HIDE|L_FOX_HIDE|L_DRONE_HIDE;
+    LS_EQ_STR(option_named("Layers",buf),"5 on");
+    s_layers^=L_FOX_HIDE|L_CLASSIC;
+    LS_EQ_STR(option_named("Layers",buf),"6 on");
+    LS_EQ_STR(option_named("Layout",buf),"classic");
+    s_palette=STYLE_NIGHT;
+    LS_EQ_STR(option_named("Style",buf),"NIGHT");
+    s_source=SRC_LOCAL;
+    LS_EQ_STR(option_named("Source",buf),"card");
+    LS_EQ_STR(option_named("Set home",buf),"none");
+    home_set=true;
+    LS_EQ_STR(option_named("Set home",buf),"set");
+    LS_CHECK(!option_named("Draw line",buf));
+    LS_EQ_STR(option_named("Clear all markers",buf),"0");
+    ls_marks_add(0,0,0,"A");
+    ls_marks_add(1,1,0,"B");
+    LS_EQ_STR(option_named("Clear all markers",buf),"2");
+    home_set=false;s_layers=saved;s_palette=palette;s_source=source;
+    reset();
+}
+
 LS_CASE(map_send_requires_destination_and_rechecks_disarm_between_parts) {
     reset();int i=ls_marks_add(28.21895,-81.29397,0,"Camp");select_mark(SEL_MARK,i);
     send_selected();LS_EQ_INT(s_send_part,0);LS_EQ_INT(sends,0);
@@ -136,6 +178,7 @@ LS_CASE(three_part_route_queues_in_order_and_received_route_opens_start) {
 void ls_keyboard_open(const char *title,const char *initial,int max,void (*done)(const char *)) {
     (void)title;(void)initial;(void)max;(void)done;
 }
+bool adsb_state_replay(void) { return false; }
 const adsb_aircraft_t *adsb_state_get(int slot) { (void)slot;return NULL; }
 static void command(const char *cmd) {
     ls_args_t args={.n=1,.v={{.kind=LS_VAL_TEXT,.s=cmd}}};ls_val_t out={0};
@@ -169,8 +212,12 @@ LS_CASE(context_bar_tracks_selection_draw_and_received_states) {
     reset();
 }
 
+/* The fixture supplies one finger and no release velocity. */
 static bool finger;
 static int finger_sc,finger_sr,finger_c,finger_r,panned_x,panned_y;
+void ls_tui_touch_changed(void) {}
+void ls_tui_touch_claim(void) {}
+int ls_tui_touch_velocity(void) { return 0; }
 bool ls_tui_touch_held(int *sc,int *sr,int *c,int *r) {
     if(!finger) return false;
     *sc=finger_sc;*sr=finger_sr;*c=finger_c;*r=finger_r;return true;
@@ -180,6 +227,7 @@ bool ls_tui_touch_px(int *x,int *y,int *x0,int *y0,int64_t *since) {
     *x0=finger_sc*10+5;*y0=finger_sr*17+8;*since=1;return finger;
 }
 int ls_map_tile_px(void) { return 256; }
+unsigned ls_tui_touch_pair(int xy[4]) { return 0; }
 uint32_t ls_tui_touch_drags(int *a,int *b,int *c,int *d) { if(a)*a=0;if(b)*b=0;if(c)*c=0;if(d)*d=0;return 0; }
 void ls_map_pan(double dx,double dy) { panned_x+=dx;panned_y+=dy; }
 void ls_tui_geometry(int *cols,int *rows,int *cw,int *ch) {
@@ -187,6 +235,17 @@ void ls_tui_geometry(int *cols,int *rows,int *cw,int *ch) {
     if(rows) *rows=67;
     if(cw) *cw=10;
     if(ch) *ch=17;
+}
+int ls_tui_turned(int *w, int *h) {
+    int cols, rows, cw, ch;
+    ls_tui_geometry(&cols, &rows, &cw, &ch);
+    if (w) *w = cols * cw;
+    if (h) *h = rows * ch;
+    return 0;
+}
+void ls_tui_inset(int *ox, int *oy) {
+    if (ox) *ox = 0;
+    if (oy) *oy = 0;
 }
 LS_CASE(map_drag_pans_with_the_finger_and_never_selects) {
     reset();s_map_cells=(tui_rect){0,10,52,36};panned_x=panned_y=0;

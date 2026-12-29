@@ -16,6 +16,8 @@ extern "C" {
 #define LS_SDCARD_MOUNT "/sdcard"
 
 esp_err_t ls_sdcard_mount(void);
+/* First mount only. Progress means a completed data transfer. */
+esp_err_t ls_sdcard_mount_boot(void (*progress)(void));
 void      ls_sdcard_unmount(void);
 
 bool ls_sdcard_mounted(void);

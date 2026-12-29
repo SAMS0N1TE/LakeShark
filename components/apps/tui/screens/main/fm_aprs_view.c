@@ -1,4 +1,5 @@
 #include "fm_aprs_view.h"
+#include "../../ls_key_face.h"
 #include "apps/fm/aprs_store.h"
 #include "apps/fm/fm_state.h"
 #include "lakeshark_backend.h"
@@ -100,6 +101,7 @@ static const ls_opt_t rows_options[] = {
     { .label = "SHOW ON MAP", .kind = LS_OPT_TOGGLE, .arg = 2, .get = option_get, .set = option_set }
 };
 const ls_opt_ctx_t fm_aprs_options = { .name = "APRS", .job = LS_RSEL_FM, LS_OPT_ROWS(rows_options) };
+const ls_opt_ctx_t *fm_aprs_settings(void) { return &fm_aprs_options; }
 static void move(int step)
 {
     if (detail && step) {
@@ -429,6 +431,7 @@ void fm_aprs_draw(tui_surface *sf, tui_rect a)
     const int h = ls_btn_raised_height(a, 4);
     buttons = tui_rect_make(a.x, a.y + a.h - h, a.w, h);
     ls_btn_bar_raised_slot(sf, buttons, controls, 4, -1, LS_BTN_SLOT_WATERFALL);
+    a = ls_clear_side_camera(a);
     const int room = a.h - h;
     const bool wide = a.w >= 76;
     const int cw = wide ? a.w * 11 / 20 : a.w, least = detail ? 24 : 6 + 2 * (row_count > 4 ? row_count : 4);

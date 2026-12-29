@@ -299,9 +299,12 @@ static void swap(tui_surface *sf, tui_rect c, int x, int y, int w, int h, int r,
         const bool can = j < 0 || v->jobs[j].can || v->pin == j;
         const bool on = (j < 0 && v->pin < 0) || (j >= 0 && v->pin == j);
         const int x0 = i * (w + gap) / n, x1 = (i + 1) * (w + gap) / n - gap;
-        const tui_rect b = tui_rect_make(x + x0, y, x1 - x0, h);
-        if (ls_tui_is_square())
-            square_key(sf, b, j < 0 ? "AUTO" : wd_radio_job_name(j), NULL, !can ? TUI_BLACK : j < 0 ? TUI_WHITE : job_hue(j), on);
+        tui_rect b = tui_rect_make(x + x0, y, x1 - x0, h);
+        if (ls_tui_is_square()) {
+            b=ls_key_slot(tui_rect_make(0,y,sf->w,h),n,i);
+            ls_key_paint(sf,b,j<0 ? "AUTO" : wd_radio_job_name(j),NULL,
+                         !can || j<0 ? TUI_WHITE : job_hue(j)|TUI_BRIGHT,on,"page",ls_key_split(sf->w,n,i));
+        }
         else ls_plate_key(sf, c, b, j < 0 ? "AUTO" : wd_radio_job_name(j), j < 0 ? TUI_WHITE : job_hue(j), on, can);
         if (focus && on && b.w > 2 && !ls_tui_is_square()) putc_(sf, c, b.x + 1, b.y + (b.h - 1) / 2, '>', TUI_ATTR(TUI_BLACK, (j < 0 ? TUI_WHITE : job_hue(j)) | TUI_BRIGHT));
         if (s_nhit < (int)(sizeof(s_hit) / sizeof(s_hit[0])))
@@ -334,7 +337,7 @@ static void panel(tui_surface *sf, tui_rect a, int r, uint32_t now)
         return;
     }
     /* from the bottom up: SWAP, NEXT; then what fits between */
-    const int key_h = bottom - y >= (ls_tui_is_square() ? 11 : 13) ? 3 : 1;
+    const int key_h = ls_tui_is_square() ? 4 : bottom - y >= 13 ? 3 : 1;
     const int keys_y = bottom - key_h;
     if (!ls_tui_is_square() || keys_y - 2 >= y) next_line(sf, c, x, keys_y - 2, v);
     int njobs = 0, nlast = 0;
@@ -381,7 +384,7 @@ static void sq_draw(tui_surface *sf, tui_rect a, uint32_t now)
         b[r] = (square_btn_t){ r == WD_RJ_LORA ? "LORA CHIP" : "USB SDR", there ? V.r[r].name : "not fitted",
                                !there ? TUI_BLACK : r == WD_RJ_LORA ? TUI_MAGENTA : TUI_CYAN, 1, (char)('0' + r), s_sel == r };
     }
-    square_bar(sf, tui_rect_make(a.x, a.y + a.h - 4, a.w, 4), b, WD_RJ_N, &s_sq_bar);
+    square_grid(sf, tui_rect_make(a.x, a.y + a.h - 4, a.w, 4), b, WD_RJ_N, &s_sq_bar);
     a.h -= 4;
     if (!V.r[s_sel].present) {          /* it says so, and the other one has the rest */
         panel(sf, tui_rect_make(a.x, a.y + 11, a.w, a.h - 11), s_sel ^ 1, now);

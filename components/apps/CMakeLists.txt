@@ -37,6 +37,13 @@ endif()
 # are not compiled into the image; build_modules.py builds them below.
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ls_modules.cmake)
 ls_modules_filter(APPS_C_SRCS "components/apps/")
+# The native P4 TX worker and the optional RX module both use the framer.
+if(CONFIG_LS_TDP4_UNIVERSAL)
+    list(APPEND APPS_C_SRCS "${CMAKE_CURRENT_LIST_DIR}/modules/star_dmr/star_dmr.c")
+    list(REMOVE_DUPLICATES APPS_C_SRCS)
+else()
+    list(FILTER APPS_C_SRCS EXCLUDE REGEX "/star_dmr/star_dmr_(encoder|voice|ambe)[.]c$")
+endif()
 
 # Glyph bitmaps packed where the zstd decoder is linked: these four are
 # compiled from a generated copy (below) instead of as they are.
@@ -53,10 +60,16 @@ list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/ls_textbuf.c
 # The pure half of app-sdk/lib/lap_ids (file format, UUIDs, name lines): the
 # firmware's Bluetooth names (tui/ls_ble_names.c) read the files the apps do.
 list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_ids_fmt.c)
+# The Drone Watch lays its 2.4 GHz sweeps over each other with it, on every board; the DRONES module reads them.
+list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_wide_sweep.c)
+
+# MAP and DRONES share the Remote ID reader.
+list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_rid.c)
 
 # What DRONES, SWEEP, WARDRIVE, SUB-GHZ and CELL WATCH take from app-sdk/lib: in the image where those screens are, which is
 # every board without modules and the CoreP4X (LS_APP_MODULES_SMALL). Elsewhere it goes into their modules.
 set(LS_SCREEN_LIB ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_sky.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_wide.c
     ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_room.c
     ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_spot.c
     ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_press.c
@@ -146,6 +159,20 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND (CONFIG_LS_BOARD_T_DISPLAY_P4 OR CONFIG_L
     target_sources(${COMPONENT_LIB} PRIVATE ${LS_FONT_GEN_OUT})
     set_source_files_properties(${LS_FONT_GEN_OUT} PROPERTIES
         INCLUDE_DIRECTORIES ${CMAKE_CURRENT_LIST_DIR}/tui)
+
+    if(CONFIG_LS_TDP4_UNIVERSAL AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
+        set(LS_ICON_HEADER ${CMAKE_CURRENT_LIST_DIR}/tui/ls_icons.h)
+        set(LS_ICON_ART ${CMAKE_CURRENT_LIST_DIR}/tui/ls_icons_px.inc)
+        set(LS_ICON_PACK ${LS_FONT_OUT}/ls_icons_px_packed.inc)
+        add_custom_command(OUTPUT ${LS_ICON_PACK}
+            COMMAND ${LS_I18N_PY} ${LS_I18N_GEN} icons ${LS_ICON_HEADER} ${LS_ICON_ART} ${LS_ICON_PACK}
+            DEPENDS ${LS_I18N_GEN} ${LS_TEXT_DIR}/gen/lszstd.py ${LS_ICON_HEADER} ${LS_ICON_ART}
+            COMMENT "Packing the built-in pixel icons"
+            VERBATIM)
+        set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/tui/ls_icons.c PROPERTIES
+            COMPILE_DEFINITIONS LS_ICON_PX_PACKED=1 INCLUDE_DIRECTORIES ${LS_FONT_OUT}
+            OBJECT_DEPENDS ${LS_ICON_PACK})
+    endif()
 endif()
 
 # The translator's 144 KB of words, packed the same way, where the image holds every app.
@@ -232,6 +259,26 @@ if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
         list(APPEND LS_HOT_TUI ${CMAKE_CURRENT_LIST_DIR}/tui/${f})
     endforeach()
     set_source_files_properties(${LS_HOT_TUI} PROPERTIES COMPILE_OPTIONS "-O2;-mno-save-restore")
+    if(CONFIG_LS_TDP4_UNIVERSAL)
+        # Keep the renderer at -O2. Simple block layout avoids copying tails
+        # between branches. Skip the first scheduling pass to reduce spills.
+        set_property(SOURCE ${LS_HOT_TUI} APPEND PROPERTY COMPILE_OPTIONS
+            -freorder-blocks-algorithm=simple -fno-schedule-insns)
+        # Share register save/restore sequences in the surrounding UI code.
+        set_property(SOURCE tui/ls_audio_overview.c tui/ls_audio_tools.c
+            tui/ls_globe.c tui/ls_lap_api.c tui/ls_radio_panel.c tui/ls_slide_ui.c
+            tui/ls_tui_screen.c tui/ls_tui_ui.c APPEND PROPERTY COMPILE_OPTIONS
+            -msave-restore)
+    endif()
+endif()
+
+# Keep both DMR transports and the complete native voice API in the image
+# budget even while the card app only exposes receive. No LAP exports here.
+if(CONFIG_LS_TDP4_UNIVERSAL)
+    target_link_options(${COMPONENT_LIB} INTERFACE
+        -Wl,-u,ls_dmr_voice_run -Wl,-u,star_dmr_voice_init
+        -Wl,-u,star_dmr_voice_write -Wl,-u,star_dmr_voice_finish
+        -Wl,-u,star_dmr_voice_abort -Wl,-u,star_dmr_voice_fault)
 endif()
 
 # Recursive APPS_C_SRCS includes lap3d; keep its public SDK header independent

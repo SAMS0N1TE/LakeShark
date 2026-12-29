@@ -1,3 +1,4 @@
+#include "../../ls_rf_panel.h"
 #include "esp_attr.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
@@ -12,11 +13,15 @@
 #include "../../ls_value.h"
 #include "../../ls_action.h"
 #include "cell_monitor.h"
+#if CONFIG_LS_C6_SDR
+#include "c6_sdr.h"
+#endif
 #include "cell_lr.h"
 #include "cell_report.h"
 #include "cell_performance.h"
 #include "cell_iq.h"
 #include "cell_store.h"
+#include "cell_paper_save.h"
 #include "scr_cell_list.h"
 #include "ls_mesh.h"
 #include "ls_gps.h"
@@ -35,11 +40,12 @@
 #include "../../ls_map.h"
 #include "../../ls_slide.h"
 #include "scr_sq_kit.h"
+#include "../../ls_key_face.h"
 
 static unsigned band;
 static int focus=-1,slot;
 EXT_RAM_BSS_ATTR static cell_status_t status;
-static bool opened;
+static bool opened, paper_place;
 static char mode_hint[128];
 static bool manual_site;
 static char report_peers[LS_MESH_MAX_PEERS][17];
@@ -79,10 +85,43 @@ static void report_choose(int i)
     bool saved=cell_report_target(i?report_peers[i-1]:"");
     snprintf(control_message,sizeof(control_message),saved?"Report selection saved":"Report changed in RAM; SD save failed");
 }
-static void choose(int i) {if(i>=0 && (unsigned)i<cell_band_count) band=(unsigned)i;}
+/* What a picker of bands lists: the region's rows the receiver reaches, in its
+ * order, then for the power survey the others too, since a saved baseline may
+ * belong to any of them. */
+static uint8_t pick_row[32];
+static int picker_columns;
+static unsigned pick_rows(unsigned reach,bool every)
+{
+    unsigned n=0;
+    const uint32_t mine=cell_region_rows(cell_region());
+    uint8_t first[32];
+    const unsigned walk=cell_region_walk(cell_region(),reach,first);
+    const uint32_t wide=cell_rows_mask(first,walk);
+    for(unsigned i=0;i<walk;i++)pick_row[n++]=first[i];
+    for(int pass=0;pass<(every?2:1);pass++)for(unsigned b=0;b<cell_band_total;b++)
+        if((cell_row_reach(b)&reach) && !(wide>>b&1) && (mine>>b&1)==!pass)pick_row[n++]=(uint8_t)b;
+    return n;
+}
+static void pick_add(unsigned n)
+{
+    char text[48];unsigned first,last;
+    for(unsigned i=0;i<n;i++) {
+        const cell_band_t *b=&cell_bands[pick_row[i]];
+        cell_band_earfcns(pick_row[i],&first,&last);
+        LS_SNPRINTF(t_scr_cell_0f_0f_mhz_earfcn, text,sizeof(text),"%.0f-%.0f MHz EARFCN %u-%u",b->low/1e6,b->high/1e6,first,last);
+        /* The two frames and the picker margins take eight columns.
+           Keep both channel numbers when the 540-pixel grid has only 49. */
+        if(!ls_tui_is_square() && (int)(strlen(text)+strlen(b->name))+8>picker_columns)snprintf(text,sizeof(text),"%.0f-%.0f MHz CH %u-%u",b->low/1e6,b->high/1e6,first,last);
+        ls_picker_add(b->name,text);
+        ls_picker_group(b->low < 1000000000u ? "< 1 GHz" :
+                        b->low < 2200000000u ? "1-2.2 GHz" : "2.2+ GHz");
+    }
+}
+static unsigned pick_n;
+static void choose(int i) {if(i>=0 && (unsigned)i<pick_n) band=pick_row[i];}
 /* What a search is on, or would be. */
 static bool on_lr(void){return status.busy && status.lte?status.lr:cell_monitor_receiver()==CELL_RX_LR;}
-static const char *radio_name(void){return on_lr()?"LR2021":"RTL-SDR";}
+static const char *radio_name(void){return status.c6?"C6":on_lr()?"LR2021":"RTL-SDR";}
 static void hint(void)
 {
     /* Live detail; the keys are in [?] (ls_doc_cell). */
@@ -92,15 +131,20 @@ static void hint(void)
     if(status.rows)n+=snprintf(mode_hint+n,sizeof(mode_hint)-(size_t)n,"  PEAK %.3f MHz %d dBFS",status.row[0].hz/1e6,status.row[0].power);
     if(status.compared)snprintf(mode_hint+n,sizeof(mode_hint)-(size_t)n,"  CHANGES %u",status.changed);
 }
-static void enter(void) {opened=true;cell_lr_front(true);cell_list_enter();hint();cell_monitor_init();cell_report_init();ls_tui_radio_want(NULL);ls_gps_start();ls_imu_start();}
+static void enter(void) {paper_place=false;opened=true;cell_lr_front(true);cell_list_enter();hint();cell_monitor_init();ls_tui_radio_want(NULL);ls_gps_start();ls_imu_start();}
 static void leave(void) {
 #if LS_TUI_HAS_COMPACT
     ls_dab_close();
 #endif
-    opened=false;cell_iq_stop();cell_monitor_wait_stopped();cell_lr_front(false);}
+    opened=false;
+    ls_opt_close();
+    cell_iq_stop();
+    cell_monitor_stop();
+    cell_lr_front(false);
+}
 static bool request(int cmd)
 {
-    if(!opened) return false;
+    if(!opened || cell_monitor_receiver_closing()) return false;
     control_message[0]=0;
     /* Indoors, or before the first fix, START used to answer "GPS NO FIX:
        wait or select SITE: LOCAL" and do nothing - in the field a press that
@@ -154,11 +198,16 @@ static const char *o_freqs_why(const ls_opt_t *o)
     return status.frequency ? NULL : "Run a pass first";
 }
 static void o_band(const ls_opt_t *o) { (void)o; action(1); }
+static void all_text(char *out,size_t n)
+{
+    if(cell_region()==CELL_REGION_ALL)snprintf(out,n,"all bands");
+    else snprintf(out,n,"%s bands",cell_region_name(cell_region()));
+}
 static void o_band_show(const ls_opt_t *o,char *out,size_t n)
 {
     (void)o;
-    if(search_all && !survey_view)snprintf(out,n,"all bands");
-    else snprintf(out,n,"%s",band<cell_band_count?cell_bands[band].name:"none");
+    if(search_all && !survey_view)all_text(out,n);
+    else snprintf(out,n,"%s",cell_bands[band].name);
 }
 static const char *const SITE[]={"GPS","LOCAL"};
 static int o_site(const ls_opt_t *o){(void)o;return manual_site;}
@@ -222,7 +271,7 @@ static void o_ppm_show(const ls_opt_t *o,char *out,size_t n)
     (void)o;
     cell_status_t s;cell_monitor_get(&s);
     if(!s.ppm_known)snprintf(out,n,"unknown");
-    else LS_SNPRINTF(t_scr_cell_1f_tuner_d_clear, out,n,"%+.1f / tuner %+d: CLEAR",(double)s.ppm,s.ppm_value);
+    else snprintf(out,n,"%+.1f/%+d",(double)s.ppm,s.ppm_value);
 }
 static void o_drive(const ls_opt_t *o){(void)o;ls_app_open_id("wardrive");}
 static void o_reads(const ls_opt_t *o){(void)o;survey_view=false;cell_list_reads_set(true);}
@@ -231,6 +280,33 @@ static int o_order(const ls_opt_t *o){(void)o;return cell_list_order();}
 static void o_set_order(const ls_opt_t *o,int v){(void)o;cell_list_set_order(v);}
 static void o_checked(const ls_opt_t *o){(void)o;cell_store_seen(0,0);}
 static void o_checked_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,"%u",cell_store_counts(0).why);}
+/* REGION: which bands a search takes, and what an overlap is called. */
+static const char *REGION[CELL_REGIONS];
+static int o_region(const ls_opt_t *o)
+{
+    (void)o;
+    for(unsigned r=0;r<CELL_REGIONS;r++)REGION[r]=cell_region_name(r);
+    return (int)cell_store_region();
+}
+static void o_set_region(const ls_opt_t *o,int v)
+{
+    (void)o;
+    if(v<0 || v>=CELL_REGIONS)return;
+    cell_store_set_region((unsigned)v);
+    /* A single band from the previous profile may no longer be in the
+       picker. SEARCH must agree with the new selection. */
+    if(!(cell_region_rows(cell_region())>>band&1)) {
+        uint8_t rows[32];
+        if(cell_region_walk(cell_region(),CELL_REACH_RTL,rows))band=rows[0];
+        search_all=true;
+        if(hrf_plan==CELL_PLAN_BAND)hrf_plan=CELL_PLAN_ALL;
+    }
+}
+static void o_region_show(const ls_opt_t *o,char *out,size_t n)
+{
+    (void)o;
+    snprintf(out,n,"%s",cell_region_name(cell_store_region()));
+}
 static void clear_choose(int i){if(i==1)cell_store_clear();}
 static void o_clear(const ls_opt_t *o)
 {
@@ -240,6 +316,15 @@ static void o_clear(const ls_opt_t *o)
     ls_picker_add("Clear the list",LS_TEXT(t_scr_cell_clear_also_sd, "The saved list too"));
 }
 static void o_clear_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,"%u cells",cell_store_counts(0).total);}
+/* SURVEY REPORT: this visit as a file to hand on, a text and the same as a
+   table. Where it was goes in only when switched on, and is off after a start. */
+static uint8_t paper_by(void)
+{return cell_performance_active()?CELL_BY_HACKRF:cell_monitor_receiver()==CELL_RX_LR?CELL_BY_LR:CELL_BY_RTL;}
+static void o_paper(const ls_opt_t *o){(void)o;cell_paper_start(paper_by(),paper_place);}
+static void o_paper_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,ls_sdcard_mounted()?"to SD":"SD missing");}
+static const char *const PLACE[]={"LEFT OUT","IN IT"};
+static int o_place(const ls_opt_t *o){(void)o;return paper_place;}
+static void o_set_place(const ls_opt_t *o,int v){(void)o;paper_place=v!=0;}
 static void o_report_test(const ls_opt_t *o)
 {
     (void)o;
@@ -252,24 +337,56 @@ static const char *o_lte_why(const ls_opt_t *o){(void)o;cell_monitor_get(&status
 static void o_lte_show(const ls_opt_t *o,char *out,size_t n){(void)o;cell_monitor_get(&status);snprintf(out,n,"%s",status.lte?"searched":"run one");}
 static void o_load_show(const ls_opt_t *o,char *out,size_t n){(void)o;cell_monitor_get(&status);snprintf(out,n,"%s",status.baseline?(status.baseline_saved?"on SD":"in RAM"):"none");}
 static void o_radio_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,"%s",ls_rsel_button(LS_RSEL_CELL).value);}
+#if CONFIG_LS_C6_SDR
+static void c6_choose(int i)
+{
+    static const uint32_t hz[]={0,0,0,1981200000u,1992500000u,2150000000u};
+    if(!opened || i<1 || i>5)return;
+    control_message[0]=0;
+    ls_tui_radio_want(NULL);
+    survey_view=false;
+    if(!cell_monitor_c6_foreground(i==2,hz[i]))snprintf(control_message,sizeof(control_message),"C6 search unavailable");
+}
+static void c6_pick(const ls_opt_t *o)
+{
+    (void)o;
+    ls_picker_open("C6 / WI-FI + BT PAUSE",c6_choose);
+    ls_picker_add("CANCEL","Keep listening");
+    ls_picker_add("LTE / HIGH BANDS","Remote ID and network pause");
+    ls_picker_add("5G NR / SS BLOCKS","Remote ID and network pause");
+    ls_picker_add("LTE / 1981.2 MHz","One channel / Remote ID pauses");
+    ls_picker_add("LTE / 1992.5 MHz","One channel / Remote ID pauses");
+    ls_picker_add("LTE / 2150 MHz","One channel / Remote ID pauses");
+}
+static void c6_picked(int row)
+{
+    if (!row && !o_cell_busy(NULL)) c6_pick(NULL);
+}
+#endif
 static const ls_opt_t OPT_CELL[]={
     {.label="BAND",.kind=LS_OPT_ACTION,.act=o_band,.show=o_band_show,.why_not=o_cell_busy},
+    {.label="REGION",.kind=LS_OPT_CYCLE,.names=REGION,.n=CELL_REGIONS,.get=o_region,.set=o_set_region,.show=o_region_show,.why_not=o_cell_busy},
     {.label="CELL SEARCH",.kind=LS_OPT_ACTION,.arg=7,.act=o_act,.show=o_lte_show,.leaves=true,.why_not=o_lte_why},
+    {.label="LTE SCAN",.kind=LS_OPT_TOGGLE,.names=SCAN,.get=o_scan,.set=o_set_scan,.why_not=o_cell_busy},
+    {.label="RADIO",.kind=LS_OPT_ACTION,.arg=9,.act=o_act,.show=o_radio_show,.leaves=true},
+    {.label="RTL GAIN",.kind=LS_OPT_CYCLE,.names=GAIN,.n=CELL_GAINS,.get=o_gain,.set=o_set_gain,.show=o_gain_show,.why_not=o_rtl_why},
+    {.label="SITE",.kind=LS_OPT_TOGGLE,.names=SITE,.get=o_site,.set=o_set_site,.why_not=o_cell_busy},
+    {.label="LIST ORDER",.kind=LS_OPT_CYCLE,.names=ORDER,.n=3,.get=o_order,.set=o_set_order},
+#if CONFIG_LS_C6_SDR
+    {.label="C6 HIGH BANDS",.kind=LS_OPT_ACTION,.act=c6_pick,.leaves=true,.why_not=o_cell_busy},
+#endif
     {.label="HIGH RATE",.kind=LS_OPT_ACTION,.arg=8,.act=o_act,.leaves=true,.why_not=o_cell_busy},
     {.label="WHAT EACH RADIO READS",.kind=LS_OPT_ACTION,.act=o_reads,.leaves=true},
-    {.label="LIST ORDER",.kind=LS_OPT_CYCLE,.names=ORDER,.n=3,.get=o_order,.set=o_set_order},
     {.label="ALL CHECKED",.kind=LS_OPT_ACTION,.act=o_checked,.show=o_checked_show},
     {.label="CLEAR CELLS",.kind=LS_OPT_ACTION,.act=o_clear,.show=o_clear_show,.why_not=o_cell_busy},
     {.label="LOAD BASELINE",.kind=LS_OPT_ACTION,.arg=3,.act=o_act,.show=o_load_show,.why_not=o_cell_busy},
-    {.label="SITE",.kind=LS_OPT_TOGGLE,.names=SITE,.get=o_site,.set=o_set_site,.why_not=o_cell_busy},
-    {.label="RTL GAIN",.kind=LS_OPT_CYCLE,.names=GAIN,.n=CELL_GAINS,.get=o_gain,.set=o_set_gain,.show=o_gain_show,.why_not=o_rtl_why},
-    {.label="LTE SCAN",.kind=LS_OPT_TOGGLE,.names=SCAN,.get=o_scan,.set=o_set_scan,.why_not=o_cell_busy},
     {.label="DONGLE PPM",.kind=LS_OPT_ACTION,.act=o_ppm,.show=o_ppm_show,.why_not=o_rtl_why},
     {.label="LOG IN WARDRIVE",.kind=LS_OPT_ACTION,.act=o_drive,.leaves=true,.why_not=o_cell_busy},
+    {.label="SURVEY REPORT",.kind=LS_OPT_ACTION,.act=o_paper,.show=o_paper_show,.leaves=true},
+    {.label="PLACE IN REPORT",.kind=LS_OPT_TOGGLE,.names=PLACE,.get=o_place,.set=o_set_place},
     {.label="LORA REPORTS",.kind=LS_OPT_ACTION,.act=o_report,.show=o_report_show},
     {.label="RECENT SD LTE",.kind=LS_OPT_ACTION,.act=o_history},
     {.label="REPORT TEST / HEALTH",.kind=LS_OPT_ACTION,.act=o_report_test,.show=o_report_show},
-    {.label="RADIO",.kind=LS_OPT_ACTION,.arg=9,.act=o_act,.show=o_radio_show,.leaves=true},
     {.label="SAVE TO FREQS",.kind=LS_OPT_ACTION,.act=o_freqs,.show=o_freqs_show,.why_not=o_freqs_why},
 };
 static const ls_opt_ctx_t CTX_CELL={.name="CELL",.job=LS_RSEL_CELL,.radio=LS_RSEL_NONE,LS_OPT_ROWS(OPT_CELL),.tag="RTL-SDR"};
@@ -288,10 +405,11 @@ static const char *o_hrf_busy(const ls_opt_t *o)
 static void where_open(void);
 static void where_text(char *out,size_t n)
 {
+    char all[24];all_text(all,sizeof(all));
     if(cell_performance_active()) {
         if(hrf_plan==CELL_PLAN_CHANNEL)snprintf(out,n,"%.3f",hrf_frequency/1e6);
-        else snprintf(out,n,"%s",hrf_plan==CELL_PLAN_ALL?"all bands":hrf_plan==CELL_PLAN_PRESETS?"9 presets":cell_bands[band].name);
-    } else snprintf(out,n,"%s",search_all?"all bands":cell_bands[band].name);
+        else snprintf(out,n,"%s",hrf_plan==CELL_PLAN_ALL?all:hrf_plan==CELL_PLAN_PRESETS?"9 presets":cell_bands[band].name);
+    } else snprintf(out,n,"%s",search_all?all:cell_bands[band].name);
 }
 static void o_plan(const ls_opt_t *o){(void)o;where_open();}
 static void o_plan_show(const ls_opt_t *o,char *out,size_t n){(void)o;where_text(out,n);}
@@ -314,14 +432,17 @@ static void o_set_length(const ls_opt_t *o,int v){(void)o;hrf_choose_duration(v)
 static void o_rate_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,"%.1f MS/s%s",hrf_rate/1e6,hrf_rate==8000000?"":" EXPERIMENTAL");}
 static const ls_opt_t OPT_HRF[]={
     {.label="SEARCH WHERE",.kind=LS_OPT_ACTION,.act=o_plan,.show=o_plan_show,.why_not=o_hrf_busy},
-    {.label="WHAT EACH RADIO READS",.kind=LS_OPT_ACTION,.act=o_reads,.leaves=true},
-    {.label="LIST ORDER",.kind=LS_OPT_CYCLE,.names=ORDER,.n=3,.get=o_order,.set=o_set_order},
-    {.label="ALL CHECKED",.kind=LS_OPT_ACTION,.act=o_checked,.show=o_checked_show},
-    {.label="CLEAR CELLS",.kind=LS_OPT_ACTION,.act=o_clear,.show=o_clear_show,.why_not=o_hrf_busy},
+    {.label="REGION",.kind=LS_OPT_CYCLE,.names=REGION,.n=CELL_REGIONS,.get=o_region,.set=o_set_region,.show=o_region_show,.why_not=o_hrf_busy},
     {.label="ONCE: CHANNEL",.kind=LS_OPT_CYCLE,.names=HRF_CH,.n=CELL_HRF_CHANNELS,.get=o_hrf_ch,.set=o_set_hrf_ch,.show=o_hrf_ch_show,.why_not=o_hrf_busy},
     {.label="ONCE: SAMPLE RATE",.kind=LS_OPT_CYCLE,.names=RATE,.n=4,.get=o_rate,.set=o_set_rate,.show=o_rate_show,.why_not=o_hrf_busy},
     {.label="ONCE: LENGTH",.kind=LS_OPT_CYCLE,.names=LENGTH,.n=3,.get=o_length,.set=o_set_length,.why_not=o_hrf_busy},
+    {.label="LIST ORDER",.kind=LS_OPT_CYCLE,.names=ORDER,.n=3,.get=o_order,.set=o_set_order},
     {.label="DISPLAY",.kind=LS_OPT_ACTION,.arg=3,.act=o_act,.leaves=true},
+    {.label="SURVEY REPORT",.kind=LS_OPT_ACTION,.act=o_paper,.show=o_paper_show,.leaves=true},
+    {.label="WHAT EACH RADIO READS",.kind=LS_OPT_ACTION,.act=o_reads,.leaves=true},
+    {.label="ALL CHECKED",.kind=LS_OPT_ACTION,.act=o_checked,.show=o_checked_show},
+    {.label="CLEAR CELLS",.kind=LS_OPT_ACTION,.act=o_clear,.show=o_clear_show,.why_not=o_hrf_busy},
+    {.label="PLACE IN REPORT",.kind=LS_OPT_TOGGLE,.names=PLACE,.get=o_place,.set=o_set_place},
     {.label="EXIT TO NORMAL OS",.kind=LS_OPT_ACTION,.arg=5,.act=o_act,.leaves=true,.why_not=o_hrf_busy},
 };
 static const ls_opt_ctx_t CTX_HRF={.name="HIGH RATE",.job=-1,.radio=LS_RSEL_SDR_HACKRF,LS_OPT_ROWS(OPT_HRF),.tag="CAPTURE"};
@@ -331,10 +452,10 @@ static const ls_opt_ctx_t CTX_HRF={.name="HIGH RATE",.job=-1,.radio=LS_RSEL_SDR_
 static void where_choose(int i)
 {
     const bool high=cell_performance_active();
-    const int bands=(int)(high?cell_band_total:cell_monitor_bands());
+    const int bands=(int)pick_n;
     if(i<0)return;
     if(i==0){search_all=true;hrf_plan=CELL_PLAN_ALL;return;}
-    if(i<=bands){band=(unsigned)(i-1);search_all=false;hrf_plan=CELL_PLAN_BAND;return;}
+    if(i<=bands){band=pick_row[i-1];search_all=false;hrf_plan=CELL_PLAN_BAND;return;}
     if(!high)return;
     if(i==bands+1){hrf_plan=CELL_PLAN_PRESETS;return;}
     hrf_plan=CELL_PLAN_CHANNEL;hrf_choose_frequency(i-bands-2);
@@ -342,23 +463,36 @@ static void where_choose(int i)
 static void where_open(void)
 {
     const bool high=cell_performance_active();
-    const unsigned bands=high?cell_band_total:cell_monitor_bands();
+    const unsigned bands=pick_n=pick_rows(high?CELL_REACH_HACKRF:cell_monitor_reach(),false);
     char text[48],label[32];
-    ls_picker_open("SEARCH WHERE",where_choose);
-    ls_picker_add("All bands",high?"600 to 2200 MHz":"600 to 960 MHz");
-    for(unsigned b=0;b<bands;b++) {
-        unsigned first,last;cell_band_earfcns(b,&first,&last);
-        LS_SNPRINTF(t_scr_cell_0f_0f_mhz_earfcn, text,sizeof(text),"%.0f-%.0f MHz EARFCN %u-%u",cell_bands[b].low/1e6,cell_bands[b].high/1e6,first,last);
-        ls_picker_add(cell_bands[b].name,text);
+    unsigned at=0;uint32_t low=UINT32_MAX,top=0;
+    for(unsigned i=0;i<bands;i++) {
+        const cell_band_t *b=&cell_bands[pick_row[i]];
+        if(pick_row[i]==band)at=i;
+        if(b->low<low)low=b->low;
+        if(b->high>top)top=b->high;
     }
+    ls_picker_open("SEARCH WHERE",where_choose);
+    all_text(label,sizeof(label));label[0]=(char)toupper((unsigned char)label[0]);
+    snprintf(text,sizeof(text),"%.0f to %.0f MHz",low/1e6,top/1e6);
+    ls_picker_add(label,text);
+    ls_picker_group("REGION");
+    pick_add(bands);
     if(high) {
         ls_picker_add("9 presets",LS_TEXT(t_scr_cell_raw_samples_on_sd, "raw samples on SD"));
+        ls_picker_group("PRESETS");
         for(int n=0;n<CELL_HRF_CHANNELS;n++) {
             snprintf(text,sizeof(text),"%.3f MHz",cell_hrf_centers[n]/1e6);
             band_label(cell_hrf_centers[n],label,sizeof(label));ls_picker_add(text,label);
+            ls_picker_group("CHANNELS");
         }
     }
-    ls_picker_select(high?hrf_plan==CELL_PLAN_ALL?0:hrf_plan==CELL_PLAN_BAND?(int)band+1:(int)bands+1:search_all?0:(int)band+1);
+    int selected = search_all ? 0 : (int)at+1;
+    if (high) {
+        selected = hrf_plan==CELL_PLAN_ALL ? 0 : hrf_plan==CELL_PLAN_BAND ? (int)at+1 : (int)bands+1;
+        if (hrf_plan==CELL_PLAN_CHANNEL) selected += 1 + o_hrf_ch(NULL);
+    }
+    ls_picker_select(selected);
 }
 static void action(int i)
 {
@@ -383,11 +517,9 @@ static void action(int i)
     else if(i==1 && !status.busy && !survey_view)where_open();
     else if(i==1 && !status.busy) {
         ls_picker_open(LS_TEXT(t_scr_cell_cellular_downlink_band, "CELLULAR DOWNLINK BAND"),choose);
-        for(unsigned b=0;b<cell_band_count;b++) {
-            char text[48];unsigned first,last;cell_band_earfcns(b,&first,&last);
-            LS_SNPRINTF(t_scr_cell_0f_0f_mhz_earfcn, text,sizeof(text),"%.0f-%.0f MHz EARFCN %u-%u",cell_bands[b].low/1e6,cell_bands[b].high/1e6,first,last);
-            ls_picker_add(cell_bands[b].name,text);
-        }
+        pick_n=pick_rows(CELL_REACH_RTL,true);
+        pick_add(pick_n);
+        for(unsigned k=0;k<pick_n;++k) if(pick_row[k]==band)ls_picker_select((int)k);
     } else if(i==2 && !status.busy) request(CELL_LEARN);
     else if(i==3 && !status.busy) request(CELL_LOAD);
     else if(i==4 && !status.busy) manual_site=!manual_site;
@@ -406,7 +538,14 @@ static void action(int i)
     else if(i==8 && !status.busy)performance_picker();
     /* The list every app has: a search runs on either, the power survey on
        the RTL-SDR. */
-    else if(i==9)ls_rsel_open(LS_RSEL_CELL,NULL);
+    else if(i==9) {
+#if CONFIG_LS_C6_SDR
+        static const ls_rsel_extra_t c6 = {"C6 / HIGH BANDS", "LTE and 5G NR"};
+        ls_rsel_open_with(LS_RSEL_CELL, NULL, &c6, 1, c6_picked);
+#else
+        ls_rsel_open(LS_RSEL_CELL,NULL);
+#endif
+    }
     else if(i==10)ls_opt_open(&CTX_CELL);
     else if(i==11){survey_view=!survey_view;hint();}
 }
@@ -434,12 +573,14 @@ static void draw_cell_bar(tui_surface *sf,tui_rect bar)
         {"MAP",!placed?"no fix":tower?"tower":"best spot",'G',false,!placed || cell_performance_active()},
         {"CHECKED","seen it",'K',false,false},
     };
-    ls_btn_bar_raised(sf,bar,b,e->why?4:3,focus);
+    ls_btn_bar_radio(sf, bar, b, e->why?4:3, focus, LS_BTN_SLOT_SCREEN,
+                     LS_BTN_RADIO_APP, 0, NULL);
 }
 static int bar_height(tui_rect area)
 {
     if(ls_dui_desk())return 0;          /* a desk window: the keys are its toolbar */
-    int h=ls_btn_raised_height(area,4);
+    if(ls_tui_is_square())return 4;
+    int h=ls_btn_raised_height(area,survey_view ? (area.w<=52 && area.h>=48 ? 6 : 5) : 4);
     return ls_tui_is_wide() && area.h>=24 && h<5?5:h;
 }
 static bool gps_fix(void)
@@ -464,6 +605,11 @@ static void draw_high_rate(tui_surface *sf,tui_rect area)
         .phase=iq.stopping?"Stopping after this look":PHASE[iq.busy && iq.phase<=CELL_IQ_SURVEYING?iq.phase:0],
         .hz=iq.busy?iq.active_hz:0,.gain_db=iq.attempts?iq.gain_db:0,.at=iq.stops?iq.at+1:0,.stops=iq.stops,.round=iq.round,
         .here=iq.cells,.named=iq.named};
+    if (!iq.busy && hrf_plan<=CELL_PLAN_BAND) {
+        uint8_t walk[32];
+        const unsigned n=cell_region_walk(cell_region(),CELL_REACH_HACKRF,walk);
+        now.bands=hrf_plan==CELL_PLAN_ALL ? cell_rows_mask(walk,n) : 1u<<band;
+    }
     cell_list_draw(sf,body,&now);
     if(cell_list_open()){draw_cell_bar(sf,bar);return;}
     char where[24],once[16];where_text(where,sizeof(where));snprintf(once,sizeof(once),"%.3f",hrf_frequency/1e6);
@@ -472,20 +618,34 @@ static void draw_high_rate(tui_surface *sf,tui_rect area)
         {"ONCE",once,'C',false,iq.busy},
         {"WHERE",where,'B',false,iq.busy},
         ls_opt_button(&CTX_HRF)};
-    ls_btn_bar_raised(sf,bar,buttons,4,focus);
+    ls_btn_bar_radio(sf, bar, buttons, 4, focus, LS_BTN_SLOT_SCREEN,
+                     LS_BTN_RADIO_APP, 0, NULL);
+}
+static uint32_t walk_mask(void)
+{
+    uint8_t row[32];
+    return cell_rows_mask(row,cell_region_walk(cell_region(),cell_monitor_reach(),row));
 }
 /* The RTL-SDR's or the LR2021's search over the same list. */
 static void draw_search(tui_surface *sf,tui_rect area)
 {
     static const char *const PHASE[]={"Ready","Measuring which carriers are on air","Finding cells","Reading the broadcast"};
     int controls=bar_height(area);
-    const tui_rect body=tui_rect_make(area.x,area.y,area.w,area.h-controls),bar=tui_rect_make(area.x,area.y+area.h-controls,area.w,controls);
+    /* Allow one row for the gain grip between the filters and the key. */
+    const int grip=controls==4 && ls_rf_aux_swipe(cell_monitor_gain_owner(),area.y+area.h-1);
+    const tui_rect body=tui_rect_make(area.x,area.y,area.w,area.h-controls-grip),bar=tui_rect_make(area.x,area.y+area.h-controls,area.w,controls);
     const bool lte=status.lte,lr=on_lr();
-    char note[96]="";
+    char note[96]="",name_phase[40];
+    const bool reading_name=status.busy && status.phase==CELL_PH_NAMES;
+    if(reading_name)snprintf(name_phase,sizeof(name_phase),"READING NAME %u of %u",status.name_at,status.name_total);
     bool bad=false;
     radios_key=tui_rect_make(0,-1,0,0);
     if(control_message[0])snprintf(note,sizeof(note),"%s",control_message);
-    else if(status.receiver_missing && !lr){LS_SNPUTS(t_scr_cell_no_rtl, note,sizeof(note),"No RTL-SDR on the USB port");bad=true;}
+    else if(status.c6 && (status.busy || status.failed || status.stopped)){
+        snprintf(note,sizeof(note),"%s",status.busy?"C6 looks / Wi-Fi + BT paused":status.message);
+        bad=status.failed;
+    }
+    else if(status.receiver_missing && !lr && !status.c6){LS_SNPUTS(t_scr_cell_no_rtl, note,sizeof(note),"No RTL-SDR on the USB port");bad=true;}
     else if(!status.busy && status.lr && strstr(status.message,": busy")){LS_SNPUTS(t_scr_cell_lr_held, note,sizeof(note),"The LR2021 is in use: tap here or X");bad=true;}
     else if(!status.busy && strstr(status.message,": busy")) {
         char who[24]="";
@@ -502,12 +662,16 @@ static void draw_search(tui_surface *sf,tui_rect area)
         bad=true;
     }
     else if(lte && !status.busy && !strncmp(status.message,"LTE receiver",12)){snprintf(note,sizeof(note),"%s",status.message);bad=true;}
-    cell_now_t now={.busy=status.busy && lte,.radio=radio_name(),.fix=gps_fix(),.note=note,.bad=bad,
-        .phase=status.lr_waiting?"Waiting for the LR2021":status.busy?lte?PHASE[status.phase<4?status.phase:0]:"The power survey is running":!lte?"Ready":status.stopped?"Search stopped":status.searched?"Search done":"Ready",
-        .hz=status.busy && lte?status.frequency:0,.at=lte?status.tune:0,.stops=lte?status.tunes:0,
-        .here=lte?status.lte_sure:0,
-        .bands=(1u<<cell_band_count)-1,.done=status.band_done,.missed=status.band_missed,.since=status.search_at,
-        .reading=status.busy && lte?1u<<status.band:0};
+    else if(lte && !status.busy && !status.stopped && status.name_weak)
+        snprintf(note,sizeof(note),"TOO WEAK FOR A NAME (%+.1f dB)",status.name_margin10/10.);
+    else if(lte && !status.busy && !status.stopped && !strncmp(status.message,"RTL names",9))
+        snprintf(note,sizeof(note),"%s",status.message);
+    cell_now_t now={.busy=status.busy && lte,.names=status.c6 || !lr,.reading_name=reading_name,.radio=radio_name(),.fix=gps_fix(),.note=note,.bad=bad,
+        .phase=reading_name?name_phase:status.lr_waiting?"Waiting for the LR2021":status.busy?lte?PHASE[status.phase<4?status.phase:0]:"The power survey is running":!lte?"Ready":status.stopped?"Search stopped":status.searched?"Search done":"Ready",
+        .hz=status.busy && lte?status.frequency:0,.at=reading_name?status.name_at:lte?status.tune:0,.stops=reading_name?status.name_total:lte?status.tunes:0,
+        .here=lte?(status.c6?status.lte_count:status.lte_sure):0,.named=status.lte_named,
+        .bands=status.search_at?status.band_plan:walk_mask(),.done=status.band_done,.missed=status.band_missed,.since=status.search_at,
+        .reading=status.busy && lte && !reading_name?1u<<status.band:0};
 #if LS_TUI_HAS_COMPACT
     if(ls_dui_desk()){cell_list_desk(sf,body,&now);return;}
 #endif
@@ -516,11 +680,12 @@ static void draw_search(tui_surface *sf,tui_rect area)
     if(bad && ls_radios_open && strstr(note,"tap here"))radios_key=tui_rect_make(body.x,cell_list_note_row()-2,body.w,4);
     char where[24];where_text(where,sizeof(where));
     ls_btn_t buttons[]={
-        {status.busy?"STOP":"SEARCH",status.busy?"keep all":"cells",'S',status.busy,false},
+        {status.busy?"STOP":"SEARCH",status.busy?"keep all":status.c6?(lr?"LR2021":"RTL-SDR"):"cells",'S',status.busy,false},
         {"BAND",where,'B',false,status.busy},
         {"SURVEY","power",'V',false,false},
         options_button()};
-    ls_btn_bar_raised(sf,bar,buttons,4,focus);
+    ls_btn_bar_radio(sf, bar, buttons, 4, focus, LS_BTN_SLOT_SCREEN,
+                     LS_BTN_RADIO_APP, 0, NULL);
 }
 /* The LTE search's cells, strongest first: the list is the worker's, copied
  * here once a frame into PSRAM (only the TUI task draws). */
@@ -856,13 +1021,14 @@ static void draw_square(tui_surface *sf,tui_rect a,bool lte,bool same)
         tui_put_str(sf,a,a.x+17,y+i,t,SQ_INK(TUI_CYAN));
         if(status.compared){snprintf(t,sizeof(t),"%+d dB",status.row[i].delta);tui_put_str(sf,a,a.x+a.w-1-(int)strlen(t),y+i,t,SQ_BRIGHT(status.row[i].delta>0?TUI_YELLOW:TUI_GREEN));}
     }
-    const int third=a.w/3;
-    for(int i=0;i<3;i++)sq_hit[i]=tui_rect_make(a.x+i*third,keys,i<2?third:a.w-2*third,4);
-    if(gone)sq_key(sf,a,sq_hit[0],"PICK RADIO",ls_rsel_sdr_need(false),TUI_GREEN,true);
-    else sq_key(sf,a,sq_hit[0],status.busy?"STOP":"START",status.busy && lte?"search":"survey",status.busy?TUI_RED:TUI_GREEN,status.busy);
-    sq_key(sf,a,sq_hit[1],"BAND",cell_bands[band].name,TUI_CYAN,false);
-    if(gone)sq_key(sf,a,sq_hit[2],"FOUND",lte?"cells":"none yet",TUI_MAGENTA,false);
-    else sq_key(sf,a,sq_hit[2],"LEARN","3 passes",TUI_YELLOW,false);
+    for(int i=0;i<3;i++)sq_hit[i]=ls_key_slot(tui_rect_make(a.x,keys,a.w,4),3,i);
+    char number[8];
+    snprintf(number,sizeof(number),"B%u",cell_bands[band].band);
+    ls_key_face(sf,sq_hit[0],ls_tr(gone?"PICK RADIO":status.busy?"STOP":"START"),gone?ls_rsel_sdr_need(false):status.busy && lte?"search":"survey",
+                (status.busy?TUI_RED:TUI_GREEN)|TUI_BRIGHT,status.busy,"app");
+    ls_key_face(sf,sq_hit[1],ls_tr("BAND"),number,TUI_CYAN|TUI_BRIGHT,false,"app");
+    ls_key_face(sf,sq_hit[2],ls_tr(gone?"FOUND":"LEARN"),gone?(lte?"cells":"none yet"):"3 passes",
+                (gone?TUI_MAGENTA:TUI_YELLOW)|TUI_BRIGHT,false,"app");
     ls_btn_t b[]={{status.busy?"STOP":"START",status.busy && lte?"search":"survey",'S',status.busy,gone},
                   {"BAND","range",'B',false,status.busy},{"LEARN","3 passes",'L',false,status.busy || gone},ls_opt_button(&CTX_CELL)};
     ls_btn_bar_raised(sf,tui_rect_make(a.x,a.y,a.w,0),b,4,-1);
@@ -926,13 +1092,19 @@ static tui_rect desk_frame(tui_surface *sf,tui_rect a)
 }
 #endif
 static void draw_page(tui_surface *sf,tui_rect area);
-static void draw(tui_surface *sf,tui_rect area)
+static void draw_cell(tui_surface *sf,tui_rect area)
 {
+    area=ls_tui_below_camera(area);
+    picker_columns=area.w;
+    /* A cell read or loaded since may say which country this is. */
+    static uint32_t revision;
+    if(revision!=cell_store_revision()){revision=cell_store_revision();cell_store_region_refresh();}
+    (void)cell_paper_news(control_message,sizeof(control_message));
     hint();
     if(cell_performance_active()){draw_high_rate(sf,area);return;}
     cell_monitor_get(&status);
     /* The bands above the RTL-SDR's tuner go with the LR2021 or HIGH RATE. */
-    if(!status.busy && band>=(survey_view?cell_band_count:cell_monitor_bands()))band=0;
+    if(!status.busy && !(cell_row_reach(band)&(survey_view?CELL_REACH_RTL:cell_monitor_reach())))band=0;
 #if LS_TUI_HAS_COMPACT
     if(ls_dui_desk()) {
         const tui_rect all=area;
@@ -977,19 +1149,19 @@ static void draw_page(tui_surface *sf,tui_rect area)
        nothing: another app had the RTL-SDR. Say who, and the key to RADIOS. */
     radios_key=tui_rect_make(0,-1,0,0);
     if(!status.busy && !control_message[0] && strstr(status.message,": busy") && ls_radios_open) {
-        char who[24]="",k[40];
+        char who[24]="",detail[32];
         if(ls_radios_holder && ls_radios_holder(LS_RADIO_ENDPOINT_RTL_USB,who,sizeof(who)) && strcmp(who,"CELL"))
-            snprintf(k,sizeof(k)," RADIOS: STOP %.12s  x ",who);
-        else snprintf(k,sizeof(k)," RADIOS: who has the RTL  x ");
+            snprintf(detail,sizeof(detail),"STOP %.12s  x",who);
+        else snprintf(detail,sizeof(detail),"who has the RTL  x");
         if(!wide && body.h>=46) {
-            /* Portrait has the rows: a thumb-sized key, not a line. */
-            radios_key=tui_rect_make(left.x+1,y,(int)strlen(k)+2,3);
-            tui_box(sf,radios_key,NULL,TUI_ATTR(TUI_YELLOW,TUI_BLACK));
-            tui_put_str(sf,radios_key,left.x+2,y+1,k,TUI_ATTR(TUI_BLACK,TUI_YELLOW|TUI_BRIGHT));
-            y+=3;
+            radios_key=tui_rect_make(left.x,y,left.w,4);
+            ls_key_face(sf,radios_key,"RADIOS",detail,TUI_YELLOW|TUI_BRIGHT,false,"app");
+            y+=4;
         } else {
+            char k[48];
+            snprintf(k,sizeof(k)," RADIOS: %s ",detail);
             radios_key=tui_rect_make(left.x+1,y,(int)strlen(k),1);
-            tui_put_str(sf,left,left.x+1,y++,k,TUI_ATTR(TUI_BLACK,TUI_YELLOW|TUI_BRIGHT));
+            tui_put_str(sf,left,left.x+1,y++,k,TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK));
         }
     }
     if(lte) {
@@ -1037,7 +1209,7 @@ static void draw_page(tui_surface *sf,tui_rect area)
         }
         if(shown_n)top=draw_cells(sf,wide?right:left,top,last);
         else {table_area=tui_rect_make(0,0,0,0);ls_safe_line(sf,wide?right:left,top++,LS_TEXT(t_scr_cell_waiting_for_repeated_cell, "No cell on this band yet"),faint);}
-        if(top<=last+1)ls_safe_line(sf,wide?right:left,top++,LS_TEXT(t_scr_cell_pci_power_bandwidth_only, "Operator and cell number need HIGH RATE."),white);
+        if(top<=last+1 && status.lr)ls_safe_line(sf,wide?right:left,top++,LS_TEXT(t_scr_cell_pci_power_bandwidth_only, "Operator and cell number need HIGH RATE."),white);
     } else {
         table_area=tui_rect_make(0,0,0,0);
         snprintf(text,sizeof(text),"%s | %s | %s",status.baseline && same_setup?(status.baseline_saved?"SD BASELINE":"RAM BASELINE"):"BASELINE NEEDED",manual_site?"LOCAL":fix?"GPS FIX":"GPS NO FIX",status.busy?(status.quiet?"IMU QUIET":"MOTION/IMU STALE"):"READY");
@@ -1066,7 +1238,8 @@ static void draw_page(tui_surface *sf,tui_rect area)
         {"CELLS","list",'N',false,false},
         options_button(),
     };
-    if(!ls_dui_desk())ls_btn_bar_raised(sf,tui_rect_make(area.x,area.y+area.h-controls,area.w,controls),buttons,5,focus);
+    if(!ls_dui_desk())ls_btn_bar_radio(sf, tui_rect_make(area.x,area.y+area.h-controls,area.w,controls), buttons, 5, focus, LS_BTN_SLOT_SCREEN,
+                                       LS_BTN_RADIO_APP, 0, NULL);
 }
 static const int HRF_ACT[4]={0,1,2,4};
 static void bar_action(int i)
@@ -1076,8 +1249,30 @@ static void bar_action(int i)
     else if(survey_view){if(i<5)action(BAR_ACT[i]);}
     else if(i<4)action(LIST_ACT[i]);
 }
+static void draw(tui_surface *sf,tui_rect area)
+{
+    if (cell_monitor_receiver_closing()) {
+        (void)ls_rf_aux_begin(area,-1,cell_monitor_gain_owner());
+        ls_panel_box(sf,area,"CELL WATCH",TUI_CYAN);
+        ls_safe_line(sf,area,area.y+2,"Receiver closing",TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK));
+        return;
+    }
+    tui_rect body=ls_rf_aux_begin(area,cell_performance_active() || status.busy || on_lr() ? -1 : LS_RSEL_CELL,cell_monitor_gain_owner());
+    draw_cell(sf,body);
+    ls_rf_aux_draw(sf,area);
+}
+
 static bool key(ls_tk_t k,char ch)
 {
+    if(k==LS_TK_ESC) {
+        if(ls_rf_aux_key(cell_monitor_gain_owner(),k,ch))return true;
+#if LS_TUI_HAS_COMPACT
+        if(ls_tui_compact() && s_dab.d==&DAB && s_dab.menu.pop.open){ls_dab_close();return true;}
+#endif
+        return cell_list_close_reads();  /* otherwise the router leaves the app */
+    }
+    if(cell_monitor_receiver_closing())return false;
+    if (ls_rf_aux_key(cell_monitor_gain_owner(),k,ch)) return true;
     const bool high=cell_performance_active(),list=high || !survey_view;
 #if LS_TUI_HAS_COMPACT
     if(!high && ls_tui_compact()) {
@@ -1090,7 +1285,6 @@ static bool key(ls_tk_t k,char ch)
 #endif
     if(k==LS_TK_ENTER && focus>=0 && ls_btn_enabled(slot,focus)) {bar_action(focus);return true;}
     if(list && cell_list_key(k,ch)){focus=-1;return true;}
-    if(k==LS_TK_ESC) {action(5);return true;}
     if(ls_btn_navigate(k,&slot,&focus,false)) return true;
     if(k!=LS_TK_CHAR)return false;
     if(ch>='A' && ch<='Z')ch+='a'-'A';
@@ -1114,6 +1308,8 @@ static bool key(ls_tk_t k,char ch)
 }
 static bool touch(int col,int row)
 {
+    if(cell_monitor_receiver_closing())return false;
+    if (ls_rf_aux_touch(cell_monitor_gain_owner(),col,row)) return true;
     const bool high=cell_performance_active(),list=high || !survey_view;
 #if LS_TUI_HAS_COMPACT
     if(!high && ls_tui_compact())return ls_dab_touch(&DAB,col,row) || (list && cell_list_desk_touch(col,row));
@@ -1130,11 +1326,11 @@ static bool touch(int col,int row)
     if(table_area.h && tui_rect_contains(table_area,col,row)){action(11);return true;}
     return false;
 }
-static bool value_busy(ls_val_t *out)
+bool ls_cell_value_busy(ls_val_t *out)
 {out->kind=LS_VAL_BOOL;if(cell_performance_active()){static EXT_RAM_BSS_ATTR cell_iq_status_t iq;cell_iq_get_status(&iq);out->i=iq.busy;}else {cell_status_t s;cell_monitor_get(&s);out->i=s.busy;}return true;}
-static bool value_changed(ls_val_t *out)
+bool ls_cell_value_changed(ls_val_t *out)
 {if(cell_performance_active())return false;cell_status_t s;cell_monitor_get(&s);if(!s.compared)return false;out->kind=LS_VAL_INT;out->i=s.changed;return true;}
-static bool value_frequency(ls_val_t *out)
+bool ls_cell_value_frequency(ls_val_t *out)
 {if(cell_performance_active()){static EXT_RAM_BSS_ATTR cell_iq_status_t iq;cell_iq_get_status(&iq);if(!iq.busy || !iq.active_hz)return false;out->kind=LS_VAL_FLOAT;out->f=iq.active_hz/1e6f;return true;}cell_status_t s;cell_monitor_get(&s);if(!s.busy || !s.frequency)return false;out->kind=LS_VAL_FLOAT;out->f=s.frequency/1e6f;return true;}
 /* The square glass: the next sheet of a cell, the next tab of the list. */
 static bool swipe(int dx,int dy,int col,int row)
@@ -1144,19 +1340,21 @@ static bool swipe(int dx,int dy,int col,int row)
     focus=-1;
     return cell_list_turn(dx<0?1:-1);
 }
-static ls_act_status_t start(const ls_args_t *in,ls_val_t *out)
-{(void)in;(void)out;if(!opened)return LS_ACT_BUSY;return (cell_performance_active()?cell_iq_auto_begin(hrf_plan,band,hrf_frequency):request(survey_view?CELL_WATCH:search_all?CELL_LTE_ALL:CELL_LTE))?LS_ACT_OK:LS_ACT_BUSY;}
-static ls_act_status_t stop(const ls_args_t *in,ls_val_t *out)
+ls_act_status_t ls_cell_action_start(const ls_args_t *in,ls_val_t *out)
+{(void)in;(void)out;if(!opened || cell_monitor_receiver_closing())return LS_ACT_BUSY;return (cell_performance_active()?cell_iq_auto_begin(hrf_plan,band,hrf_frequency):request(survey_view?CELL_WATCH:search_all?CELL_LTE_ALL:CELL_LTE))?LS_ACT_OK:LS_ACT_BUSY;}
+ls_act_status_t ls_cell_action_stop(const ls_args_t *in,ls_val_t *out)
 {(void)in;(void)out;cell_iq_stop();cell_monitor_stop();return LS_ACT_OK;}
+#if !LS_MODULE_BUILD
 void ls_cell_publish(void)
 {
-    ls_value_publish("cell.busy","",value_busy);
-    ls_value_publish("cell.changed_bins","bins",value_changed);
-    ls_value_publish("cell.frequency","MHz",value_frequency);
-    ls_action_register("cell.start","",LS_CAP_TUNE,start,LS_TEXT(t_scr_cell_start_visible_cell_mode, "start visible CELL mode; open CELL first"));
-    ls_action_register("cell.stop","",LS_CAP_TUNE,stop,LS_TEXT(t_scr_cell_stop_all_cell_workers, "stop all CELL workers"));
+    ls_value_publish("cell.busy","",ls_cell_value_busy);
+    ls_value_publish("cell.changed_bins","bins",ls_cell_value_changed);
+    ls_value_publish("cell.frequency","MHz",ls_cell_value_frequency);
+    ls_action_register("cell.start","",LS_CAP_TUNE,ls_cell_action_start,LS_TEXT(t_scr_cell_start_visible_cell_mode, "start visible CELL mode; open CELL first"));
+    ls_action_register("cell.stop","",LS_CAP_TUNE,ls_cell_action_stop,LS_TEXT(t_scr_cell_stop_all_cell_workers, "stop all CELL workers"));
 }
+#endif
 const ls_tui_screen_t ls_scr_cell={
     .name="CELL WATCH",.hint=mode_hint,
-    .enter=enter,.leave=leave,.draw=draw,.key=key,.touch=touch,.swipe=swipe,
+    .enter=enter,.leave=leave,.draw=draw,.key=key,.touch=touch,.swipe=swipe,.diff_switch=true,
 };

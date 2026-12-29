@@ -485,6 +485,16 @@ menu "LakeShark"
             Requires compatible ESP-Hosted firmware on the ESP32-C6.
             Disable when the co-processor uses a different protocol.
 
+    config LS_C6_SDR
+        bool "Wi-Fi coprocessor snapshots and short test bursts (experimental)"
+        default y if LS_BOARD_T_DISPLAY_P4 || LS_BOARD_M5_COREP4X
+        default n
+        depends on LS_C6_LINK && ESP_HOSTED_ENABLE_PEER_DATA_TRANSFER
+        help
+            Short I/Q recordings and finite 2.4 GHz test bursts. Each
+            requires support in the coprocessor image. Wi-Fi and Bluetooth
+            listening pause while the coprocessor lends its radio.
+
     config LS_RTERM_WEB
         bool "Web screen (the board's screen in a browser over WiFi)"
         default y

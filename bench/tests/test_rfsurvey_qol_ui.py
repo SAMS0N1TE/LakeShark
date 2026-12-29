@@ -35,8 +35,14 @@ for f in CARD.glob("rfs_*"):              # a card with nothing on it
     f.unlink()
 # Portrait: a key's name and its value each on a row of its own.
 rows = grid()
-assert any(" RADIO " in rows[i] and "SX1262" in rows[i + 1] and " BAND " in rows[i] and "PAGERS" in rows[i + 1]
-           for i in range(len(rows) - 1)), "\n".join(rows[-14:])
+for i, row in enumerate(rows[:-1]):
+    keys = [cell.strip() for cell in row.split("||")]
+    if "RADIO" in keys and "BAND" in keys:
+        values = [cell.strip() for cell in rows[i + 1].split("||")]
+        assert values[keys.index("RADIO")] == "SX1262" and values[keys.index("BAND")] == "PAGERS", rows[i:i+2]
+        break
+else:
+    raise AssertionError("\n".join(rows[-14:]))
 has(rows, "HEAT", "CHANNELS", "SAVED", "no surveys saved", "8 CHANNELS TO LISTEN TO", "152.0075", "busy is 10 dB over")
 print("PASS the keys say what they are set to")
 

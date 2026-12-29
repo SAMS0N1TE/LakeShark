@@ -31,6 +31,9 @@ void ls_btn_bar_raised_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, 
                                             i == n - 1 ? bar.w - i * (bar.w / n) : bar.w / n, bar.h);
     }
 }
+void ls_btn_bar_app_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n, int focus, int slot) {
+    ls_btn_bar_raised_slot(sf, bar, btn, n, focus, slot);
+}
 int ls_btn_hit_slot(int col, int row, int slot) {
     (void)slot;
     for (int i = 0; i < lap_kit_seen.n; i++)

@@ -1,6 +1,9 @@
 /* The globe: see ls_globe.h. */
 #include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_globe.h"
+#ifdef ESP_PLATFORM
+#include "ls_board.h"
+#endif
 
 #include "esp_attr.h"
 #include <math.h>
@@ -303,7 +306,7 @@ static int64_t s_retry_us;
 
 /* The world this image carries, for a card without the file: the same outlines
    as steps (bench/maps/pack_outlines.py). NULL where the image has none. */
-#if defined(ESP_PLATFORM) && defined(CONFIG_LS_BOARD_M5_COREP4X)
+#if defined(ESP_PLATFORM) && LS_HAS_EMBEDDED_COAST
 extern const uint8_t coast_start[] asm("_binary_coast_lsp_start"), coast_end[] asm("_binary_coast_lsp_end");
 static const uint8_t *packed(size_t *n) { *n = (size_t)(coast_end - coast_start); return coast_start; }
 #elif !defined(ESP_PLATFORM)

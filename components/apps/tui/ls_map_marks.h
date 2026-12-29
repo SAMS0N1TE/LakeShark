@@ -55,6 +55,7 @@ typedef struct {
     ls_mark_origin_t origin;
     int     n;
     double  lat[LS_SKETCH_PTS], lon[LS_SKETCH_PTS];
+    bool fence;
     uint8_t hue;               /* TUI colour, without the bright bit */
     char    name[LS_MARK_NAME];
 } ls_sketch_t;
@@ -101,11 +102,12 @@ int ls_sketch_import(const double *lat,const double *lon,int n,const char *name)
 
 /* The line being drawn, which is not in the list until it is finished. */
 void               ls_sketch_begin(void);
+void               ls_fence_begin(void);
 bool               ls_sketch_drawing(void);
 bool               ls_sketch_add_point(double lat, double lon);
 bool               ls_sketch_undo(void);
 const ls_sketch_t *ls_sketch_open(void);
-/* Returns its index, -1 for too few points, -2 for a full list.
+/* Returns its index, -1 for too few points, -2 for a full list, -3 for a fence without an area.
    Failed finishes keep the drawing open. */
 int                ls_sketch_finish(void);
 void               ls_sketch_cancel(void);

@@ -193,6 +193,7 @@ static void bt_show(char *b, size_t n)
     int up = 0;
     const int bonded = dk_sys_bt(&up);
     if (bonded < 0) snprintf(b, n, "no Bluetooth in this build");
+    else if (dk_bt_off()) snprintf(b, n, "Bluetooth is off");
     else snprintf(b, n, "%d paired, %d connected", bonded, up);
 }
 static bool no_bt(void) { return dk_sys_bt(NULL) < 0; }

@@ -1,6 +1,8 @@
 #include "ls_square_tune.h"
+#include "ls_box.h"
 #include "scan_engine.h"
 #include "ls_wf_drag.h"
+#include "ls_wf_source.h"
 #include "ls_options.h"
 #include "ls_tui_touch.h"
 #include "ls_braille.h"
@@ -13,7 +15,9 @@
 #include "ls_slide.h"
 #include "ls_i18n.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include "ls_rf_panel_impl.h"
 
 void ls_sq_tune_draw(ls_radio_tune_t *t, tui_surface *sf, tui_rect r)
 {
@@ -92,18 +96,10 @@ int64_t ls_sq_falls_drag(const ls_sq_falls_t *f, uint32_t dial_hz, int dx, uint3
     return (int64_t)dial_hz + ls_wf_drag_hz(span, f->plot.w, dx, step);
 }
 
-void ls_sq_falls_draw(ls_sq_falls_t *f, tui_surface *sf, tui_rect a, const ls_sq_key_t *mine, int n,
-                      uint32_t dial_hz, uint32_t step)
+void ls_sq_scope_keys(ls_sq_falls_t *f, tui_surface *sf, tui_rect bar, const ls_sq_key_t *mine, int n)
 {
     static char zoom[8], mark[12];
-    int sc, sr, c, r;
-    int64_t to = 0;
-    if (dial_hz && ls_tui_touch_held(&sc, &sr, &c, &r) && tui_rect_contains(f->plot, sc, sr) && (c - sc > 3 || sc - c > 3))
-        to = ls_sq_falls_drag(f, dial_hz, c - sc, step);
-    /* The instrument keeps its last three rows for its own keys. */
-    ls_wf_draw(sf, tui_rect_make(a.x, a.y, a.w, a.h - 1));
-    f->plot = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h - 6);
-    f->bar = tui_rect_make(a.x, a.y + a.h - LS_SQ_KEY_H, a.w, LS_SQ_KEY_H);
+    f->bar = bar;
     const uint32_t hz = ls_wf_marker_hz();
     const ls_wf_cfg_t *cfg = ls_wf_cfg();
     const char *color = NULL;
@@ -111,11 +107,12 @@ void ls_sq_falls_draw(ls_sq_falls_t *f, tui_surface *sf, tui_rect a, const ls_sq
     for (int i = 0; o && i < o->n && !color; i++)
         if (o->opt[i].names && !strcmp(o->opt[i].label, "COLOR") && cfg->palette < o->opt[i].n) color = o->opt[i].names[cfg->palette];
     snprintf(zoom, sizeof(zoom), "%ux", ls_wf_zoom());
-    if (hz) snprintf(mark, sizeof(mark), "%.3f", hz / 1e6);
+    if (hz) snprintf(mark, sizeof(mark), "%u.%04u", (unsigned)(hz/1000000), (unsigned)(hz%1000000/100));
     else snprintf(mark, sizeof(mark), "no mark");
     const ls_sq_key_t own[4] = {
         { "ZOOM", TUI_CYAN, ls_wf_zoom() > 1, 'z', zoom }, { "HOLD", TUI_RED, cfg->paused, 'h', cfg->paused ? "held" : "live" },
-        { "COLOR", TUI_MAGENTA, false, 'p', color }, { "TUNE", TUI_YELLOW, false, 'y', mark },
+        { "COLOR", TUI_MAGENTA, false, 'p', color },
+        { "TUNE", TUI_YELLOW, false, 'y', hz && hz == ls_wf_header_frequency() ? NULL : mark },
     };
     f->n = 0;
     for (int i = 0; i < (n ? n : 4) && i < 5; i++) {
@@ -123,11 +120,39 @@ void ls_sq_falls_draw(ls_sq_falls_t *f, tui_surface *sf, tui_rect a, const ls_sq
         for (int j = 0; n && !k.now && j < 4; j++) if (own[j].id == k.id) k = own[j];
         f->k[f->n++] = k;
     }
-    tui_fill(sf, tui_rect_make(a.x, f->bar.y, a.w, LS_SQ_KEY_H), ' ', LS_ATTR_DIM);
+    tui_fill(sf, bar, ' ', LS_ATTR_DIM);
+#ifdef LSSIM_AIR
+    if (getenv("LSSIM_LAYOUT")) {
+        int oy,ch;
+        ls_tui_geometry(NULL,NULL,NULL,&ch);
+        ls_tui_inset(NULL,&oy);
+        printf("layout-erase %d,%d\n",oy+f->bar.y*ch,f->bar.h*ch);
+    }
+#endif
     ls_sq_keys_draw(sf, f->bar, f->k, f->n);
+}
+
+void ls_sq_falls_draw(ls_sq_falls_t *f, tui_surface *sf, tui_rect a, const ls_sq_key_t *mine, int n,
+                      uint32_t dial_hz, uint32_t step)
+{
+    int sc, sr, c, r;
+    int64_t to = 0;
+    if (step && dial_hz && ls_tui_touch_held(&sc, &sr, &c, &r) && tui_rect_contains(f->plot, sc, sr) && (c - sc > 3 || sc - c > 3))
+        to = ls_sq_falls_drag(f, dial_hz, c - sc, step);
+    f->bar = tui_rect_make(a.x, a.y + a.h - LS_SQ_KEY_H, a.w, LS_SQ_KEY_H);
+    if (n) {
+        char face_keys[6] = {0};
+        for (int i = 0; i < n && i < 5; i++) face_keys[i] = mine[i].id;
+        f->plot = ls_wf_draw_falls(sf, tui_rect_make(a.x, a.y, a.w, a.h - LS_SQ_KEY_H), face_keys);
+    } else {
+        ls_wf_draw(sf, tui_rect_make(a.x, a.y, a.w, a.h - 1));
+        f->plot = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h - 6);
+    }
+    ls_sq_scope_keys(f,sf,f->bar,mine,n);
     if (!to) return;
     char t[40];
-    const tui_rect say = tui_rect_make(a.x + 1, f->bar.y - 1, a.w - 2, 1);
+    const int readout = n ? f->plot.y + f->plot.h + 1 : f->bar.y - 1;
+    const tui_rect say = tui_rect_make(a.x + 1, readout, a.w - 2, 1);
     snprintf(t, sizeof(t), "%s %.4f MHz", ls_tr("TO"), to / 1e6);
     tui_fill(sf, say, ' ', LS_ATTR_DIM);
     tui_put_str(sf, say, say.x, say.y, t, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));

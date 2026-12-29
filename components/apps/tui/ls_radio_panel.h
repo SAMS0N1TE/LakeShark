@@ -28,7 +28,7 @@ typedef struct {
     float gate;
     bool  squelch_open;
     bool  has_squelch;
-    /* A reading with no squelch behind it (FM's WFM and decoders): the
+    /* A reading with no squelch behind it (data decoders): the
        meter and the trace still show it. */
     bool  has_signal;
     uint16_t tone_required;
@@ -141,7 +141,7 @@ float ls_radio_vfo_card_bar_frac(tui_rect bar, int col);
 typedef struct {
     int8_t   sel;                       /* the level that has the slider */
     bool     seen;
-    char     was[LS_LEVELS_MAX][12];    /* values last drawn */
+    float    was[LS_LEVELS_MAX];        /* slider positions last drawn */
     tui_rect name[LS_LEVELS_MAX];
 } ls_levels_t;
 /* The rows it wants in a pane this wide; more are welcome upright (cards). */

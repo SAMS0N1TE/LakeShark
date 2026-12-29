@@ -38,6 +38,12 @@ bool lte_mib_confirm(const uint8_t *iq, size_t samples, int pci, int frame_start
 bool lte_mib_combine(const uint8_t *iq, size_t samples, int pci, int frame_start,
                      int cfo_hz, void *workspace, lte_mib_result_t *out, bool *certain,
                      lte_sync_yield_fn yield, void *arg);
+/* One transmission out of one short look, whose frame began at frame_start,
+ * which is usually below 0: samples 960 to 1644 of that frame have to be in
+ * the look. FALSE positives happen, about one in 8000 tries: only the same
+ * answer from a second look makes it sure. first_frame is 0. */
+bool lte_mib_once(const uint8_t *iq, size_t samples, int pci, int frame_start, int cfo_hz,
+                  void *workspace, lte_mib_result_t *out);
 /* RSRP-like level: mean power of the port 0 cell reference signals in the
  * central six resource blocks (slot 1, symbols 0 and 4) over every whole
  * frame in the capture, per resource element, in dB relative to a full-scale

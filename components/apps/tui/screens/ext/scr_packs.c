@@ -682,11 +682,10 @@ static void globe_drag(void)
 static int s_sq_page;
 static tui_rect s_sq_key[2], s_sq_tab[2];
 static char s_sq_do[2];
-static void sq_foot(tui_surface *sf, tui_rect a, int i, int x, int w, char what, const char *label, const char *value, uint8_t hue)
+static void sq_foot(tui_surface *sf, tui_rect a, int i, int count, char what, const char *label, const char *value, uint8_t hue)
 {
-    s_sq_key[i] = tui_rect_make(a.x + x, a.y + a.h - 4, w, 4);
     s_sq_do[i] = what;
-    sq_key(sf, a, s_sq_key[i], label, value, hue, false);
+    s_sq_key[i] = sq_footer_key(sf, a, i, count, label, value, hue, false);
 }
 /* What is in it, in words, each kind in the colour HERE gives it. */
 static void sq_kinds(tui_surface *sf, tui_rect r, int x, int y, uint16_t kinds)
@@ -754,8 +753,8 @@ static void draw_square(tui_surface *sf, tui_rect a, const ls_packs_status_t *st
     else snprintf(t, sizeof(t), "%u on card, %sB", st->installed, b);
     /* the globe is a page once the card has the outlines MAP brings */
     memset(s_sq_tab, 0, sizeof(s_sq_tab));
-    const int th = shapes || gs == LS_GLOBE_LOADING ? 3 : 1;
-    if (th == 3) sq_tabs(sf, a, TAB, 2, s_sq_page, t, s_sq_tab);
+    const int th = shapes || gs == LS_GLOBE_LOADING ? SQ_TAB_ROWS : 1;
+    if (th == SQ_TAB_ROWS) sq_tabs(sf, a, TAB, 2, s_sq_page, t, s_sq_tab);
     else sq_rule(sf, tui_rect_make(a.x + 1, a.y, a.w - 2, 1), a.y, "PACKS", t, HUE);
 
     /* the line over the keys: bytes that arrive, or why none can */
@@ -782,28 +781,28 @@ static void draw_square(tui_surface *sf, tui_rect a, const ls_packs_status_t *st
     int end = keys - 1;
     if (busy) {
         if (st->m) snprintf(t, sizeof(t), "%u of %u", st->n, st->m); else snprintf(t, sizeof(t), "the list");
-        sq_foot(sf, a, 0, 1, a.w - 2, 0, "GETTING", t, TUI_GREEN);
+        sq_foot(sf, a, 0, 1, 0, "GETTING", t, TUI_GREEN);
     } else if (nm || nr) {
         snprintf(t, sizeof(t), nm == 1 ? "%d pack" : "%d packs", nm);
-        if (nm && !gone) sq_foot(sf, a, 0, 1, 25, off ? 'w' : 'i', off ? "WI-FI" : "GET THESE", off ? "join a network" : t, off ? TUI_YELLOW : TUI_GREEN);
-        else if (nm) sq_foot(sf, a, 0, 1, 25, 'c', "UNMARK", t, TUI_CYAN);
+        if (nm && !gone) sq_foot(sf, a, 0, 2, off ? 'w' : 'i', off ? "WI-FI" : "GET THESE", off ? "join a network" : t, off ? TUI_YELLOW : TUI_GREEN);
+        else if (nm) sq_foot(sf, a, 0, nr ? 2 : 1, 'c', "UNMARK", t, TUI_CYAN);
         snprintf(t, sizeof(t), nr == 1 ? "%d pack" : "%d packs", nr);
-        if (nr) sq_foot(sf, a, 1, nm ? 27 : 1, nm ? a.w - 28 : a.w - 2, 'x', "REMOVE", t, TUI_RED);
-        else if (!gone) sq_foot(sf, a, 1, 27, a.w - 28, 'c', "UNMARK", "all of them", TUI_CYAN);
-    } else if (off && link_app() >= 0) sq_foot(sf, a, 0, 1, a.w - 2, 'w', "WI-FI", "join a network", TUI_YELLOW);
+        if (nr) sq_foot(sf, a, 1, nm ? 2 : 1, 'x', "REMOVE", t, TUI_RED);
+        else if (!gone) sq_foot(sf, a, 1, 2, 'c', "UNMARK", "all of them", TUI_CYAN);
+    } else if (off && link_app() >= 0) sq_foot(sf, a, 0, 1, 'w', "WI-FI", "join a network", TUI_YELLOW);
     else if (gone) end = a.y + a.h - 1;
-    else if (!s_nu) sq_foot(sf, a, 0, 1, a.w - 2, 'r', "GET THE LIST", "60 KB of names", TUI_GREEN);
+    else if (!s_nu) sq_foot(sf, a, 0, 1, 'r', "GET THE LIST", "60 KB of names", TUI_GREEN);
     else if (st->updatable) {
         snprintf(t, sizeof(t), st->updatable == 1 ? "%u pack" : "%u packs", st->updatable);
-        sq_foot(sf, a, 0, 1, 25, 'u', "UPDATE", t, TUI_YELLOW);
-        sq_foot(sf, a, 1, 27, a.w - 28, 'a', "MY AREA", radius_text(b, sizeof(b)), TUI_GREEN);
+        sq_foot(sf, a, 0, 2, 'u', "UPDATE", t, TUI_YELLOW);
+        sq_foot(sf, a, 1, 2, 'a', "MY AREA", radius_text(b, sizeof(b)), TUI_GREEN);
     } else if (ls_location_here(&la, &lo) == LS_LOC_SRC_NONE) {      /* no radius round nowhere */
-        if (th == 3) sq_foot(sf, a, 0, 1, a.w - 2, 'p', list ? "THE GLOBE" : "THE LIST", "tap a place to mark it", TUI_GREEN);
+        if (th == SQ_TAB_ROWS) sq_foot(sf, a, 0, 1, 'p', list ? "THE GLOBE" : "THE LIST", "tap a place to mark it", TUI_GREEN);
         else end = a.y + a.h - 1;
     } else {
         snprintf(t, sizeof(t), "within %s", radius_text(b, sizeof(b)));
-        sq_foot(sf, a, 0, 1, 25, 'a', "GET MY AREA", t, TUI_GREEN);
-        sq_foot(sf, a, 1, 27, a.w - 28, 'k', "RADIUS", radius_text(b, sizeof(b)), TUI_CYAN);
+        sq_foot(sf, a, 0, 2, 'a', "GET MY AREA", t, TUI_GREEN);
+        sq_foot(sf, a, 1, 2, 'k', "RADIUS", radius_text(b, sizeof(b)), TUI_CYAN);
     }
     if (gone) {     /* nothing under it: the line goes to the foot */
         if (end > keys) { tui_fill(sf, tui_rect_make(in.x, ly, in.w, 1), ' ', TUI_DEFAULT_ATTR);

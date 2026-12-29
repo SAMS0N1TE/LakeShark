@@ -22,6 +22,6 @@ cell_who_t cell_who(const cell_entry_t *rows, unsigned n, const cell_entry_t *e)
 
 /* The best cell of each carrier among those with now[i] set, the strongest
    carrier first. `nameless` counts the cells no name was found for. */
-typedef struct { const char *name; const cell_entry_t *best; unsigned cells; bool sure; } cell_carrier_t;
+typedef struct { const char *name; const cell_entry_t *best; unsigned cells; bool sure, by_frequency; } cell_carrier_t;
 unsigned cell_carriers(const cell_entry_t *rows, const bool *now, unsigned n, cell_carrier_t *out, unsigned max, unsigned *nameless);
 #endif

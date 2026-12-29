@@ -39,10 +39,11 @@ static void draw(void) {
     poll(); lap_clear(LAP_ATTR(LAP_WHITE,LAP_BLACK));
     lap_put_str(1,1,"SCOPED FILES",LAP_ATTR(LAP_CYAN|LAP_BRIGHT,LAP_BLACK));
     lap_put_str(1,2,status,LAP_ATTR(LAP_YELLOW,LAP_BLACK));
-    for(int i=0;i<count&&i<lap_rows()-6;i++) {
+    for(int i=0;i<count&&i<lap_rows()-7;i++) {
         lap_put_str(1,4+i,rows[i].name,LAP_ATTR(i==selected?LAP_BLACK:LAP_WHITE,i==selected?LAP_CYAN:LAP_BLACK));
     }
-    lap_put_str(1,lap_rows()-2,"P file F folder N next H home W mode S write C cancel",LAP_ATTR(LAP_WHITE,LAP_BLACK));
+    lap_put_str(1,lap_rows()-3,"P file F folder N next H home",LAP_ATTR(LAP_WHITE,LAP_BLACK));
+    lap_put_str(1,lap_rows()-2,"W mode S write C cancel",LAP_ATTR(LAP_WHITE,LAP_BLACK));
 }
 static bool key(lap_key_t k,char ch) {
     if(ch=='c'||ch=='C') { if(job>0) lap_storage_cancel(job); return true; }

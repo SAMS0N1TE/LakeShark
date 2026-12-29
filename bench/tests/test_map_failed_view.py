@@ -13,13 +13,17 @@ def run(script):
         p=subprocess.run([str(exe),'map','-d','-f','10','-o',str(Path(tmp)/'out.bmp'),'-x',script],
                          cwd=root/'bench',env=env,text=True,capture_output=True,check=True)
     return seen(p.stdout+p.stderr)
+
+zoom_out = 'S25:69>25:47,19:55,32:67'  # Open the tray, ZOOM-, HIDE.
+zoom_in = 'S25:69>25:47,6:55,32:67'
 # z14 draws; ZOOM- to z13, which never does. Over 50 s: one line on the console
 # (it was one every 5 s for as long as MAP stayed open) and a notice over the
 # old picture, which used to sit there frozen and unexplained.
-text=run('47:60,=3000,~4,=20000,~4,=27000,~4')
+text=run(zoom_out+',=3000,~4,=20000,~4,=27000,~4')
 assert text.count('carto MAP: failed step=picture')==1,text
+assert ' z13 ' in next(line for line in text.splitlines() if 'failed step=picture' in line),text
 assert 'TOO MUCH MAP TO DRAW AT THIS ZOOM: ZOOM IN' in text,text
 # zooming back in is a new request: it draws and the notice goes
-text=run('47:60,=3000,~4,47:55,=3000,~6')
-assert 'TOO MUCH MAP' not in text,text
+text=run(zoom_out+',=3000,~4,'+zoom_in+',=3000,~6')
+assert text.count('carto MAP: failed step=picture')==1 and 'TOO MUCH MAP' not in text,text
 print('PASS: a failed view is reported once, explained on screen and cleared by the next view')

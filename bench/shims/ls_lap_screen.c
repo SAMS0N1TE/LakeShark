@@ -303,6 +303,12 @@ static double worked_us(void)
 }
 
 static uint32_t clock_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+/* DRONES replays a capture without any app open: the clock an app starts with, and a Wi-Fi radio when a capture is named. */
+static void __attribute__((constructor)) capture_without_an_app(void)
+{
+    ls_lap_api_host_clock = clock_ms;
+    if (getenv("LAPSIM_CAPTURE") || getenv("LAPSIM_CAPTURE_NO_TRANSPORT")) ls_lap_sys_host()->hardware |= LAP_HW_WIFI;
+}
 
 /* Live Studio input, in displayed screen axes: +x drags right, +y down.
    Update the same host sample lap_motion reads for linked and DLL apps.
@@ -647,6 +653,7 @@ void ls_lap_sim_tile(ls_app_t *tile)
     for (int i = 0; want && i < lapsim_app_count; i++) {
         if (strcmp(want, lapsim_apps[i].id)) continue;
         const lap_app_t *a = lapsim_apps[i].main();
+        if (getenv("LSSIM_STORE_FRESH")) tile->id = lapsim_apps[i].id;
         tile->name = a->name;
         tile->sub = a->sub;
         tile->hue = a->color;
@@ -847,7 +854,11 @@ static bool touch(int col, int row)
     return used;
 }
 
-static void draw_tracked(tui_surface *sf, tui_rect area) { last_area = area; draw(sf, area); }
+static void draw_tracked(tui_surface *sf, tui_rect area)
+{
+    last_area = ls_tui_below_camera(area);
+    draw(sf, last_area);
+}
 
 const ls_tui_screen_t ls_lap_screen = {.name = "APP", .hint = "ESC  HOME", .enter = enter, .leave = leave,
                                        .draw = draw_tracked, .key = key, .touch = touch};

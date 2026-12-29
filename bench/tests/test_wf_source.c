@@ -4,6 +4,8 @@
 #include "ls_field.h"
 #include "ls_radio_select.h"
 #include "lr_iq_spectrum.h"
+#include "lr_chip_wf.h"
+#include "../../app-sdk/include/lakeshark_fft_window.h"
 #include "lr_wf_session.h"
 
 #include <string.h>
@@ -25,7 +27,8 @@
 
 /* ---- the widget ------------------------------------------------------- */
 
-uint32_t ls_wf_marker_hz(void) { return 0; }
+static uint32_t g_marker;
+uint32_t ls_wf_marker_hz(void) { return g_marker; }
 static ls_wf_owner_t g_owner;
 static int           g_claims_none;
 /* Every change of owner, which on the real widget throws the history away. */
@@ -74,10 +77,11 @@ static int      g_looks = 1, g_look;
 
 bool ls_field_owned(void) { return false; }
 
-bool ls_lora_present(void)  { return true; }
+static bool g_parked;
+bool ls_lora_present(void)  { return !g_parked; }
 /* An SX1262 unless a case says otherwise. */
 static uint32_t g_caps;
-uint32_t ls_lora_caps(void) { return g_caps; }
+uint32_t ls_lora_caps(void) { return g_parked ? 0 : g_caps; }
 /* An FSK session on the chip, and whether a background receiver (P25 or
    ADS-B) holds it. */
 static bool g_fsk, g_bg;
@@ -104,6 +108,7 @@ esp_err_t ls_lora_scan_begin(uint32_t lo, uint32_t hi)
 static bool g_wide_chip, g_wide_asked, g_quiet;
 void lr20xx_scan_wide(bool on) { g_wide_asked = on; }
 bool lr20xx_scan_is_wide(void) { return g_wide_chip && g_wide_asked && g_scanning; }
+uint32_t lr20xx_scan_wide_passes(void) { return 3; }
 uint32_t lr20xx_scan_wide_gap_ms(void) { return 34; }
 
 int ls_lora_scan_pass(float *dbm, int n, bool *row_done)
@@ -238,9 +243,28 @@ ls_rsel_radio_t ls_rsel_effective(ls_rsel_job_t job)
 { return job == LS_RSEL_P25 ? g_p25_radio : g_fm_radio; }
 static int g_iq_starts, g_iq_stops;
 static uint32_t g_iq_hz;
+static uint32_t g_chip_hz, g_chip_sequence;
+static esp_err_t g_chip_result;
+esp_err_t lr_chip_wf_start(uint32_t hz)
+{
+    if (!ls_lora_packet_rx_hz_ok(g_caps, hz)) return ESP_ERR_INVALID_ARG;
+    if (g_chip_hz == hz) return g_chip_result;
+    g_chip_hz = hz; g_chip_sequence++;
+    return ESP_OK;
+}
+void lr_chip_wf_stop(void) { g_chip_hz = 0; }
+bool lr_chip_wf_failed(void) { return false; }
+bool lr_chip_wf_read(float *bins, lr_spec_line *line, uint32_t now)
+{
+    if (!g_chip_hz) return false;
+    memset(bins, 0, LR_SPEC_BINS * sizeof(*bins));
+    *line = (lr_spec_line){ .center_hz = g_chip_hz, .sequence = g_chip_sequence, .captured_ms = now };
+    return true;
+}
 void ls_rsel_hw(ls_rsel_hw_t *out)
 {
     memset(out, 0, sizeof(*out)); out->present[LS_RSEL_LORA] = true;
+    out->lora_caps = g_caps;
     out->lora_lr20xx = g_lr; out->present[LS_RSEL_SDR_RTL] = g_rtl;
 }
 const ls_lora_cfg_t *ls_lora_cfg(void)
@@ -267,6 +291,10 @@ bool lr_wf_stop_if(lr_wf_consumer_t consume, void *ctx)
 static void fresh(void)
 {
     ls_wf_source_release();
+    g_parked = false;
+    ls_wf_source_lr_chip(false);
+    g_chip_result = ESP_OK;
+    g_marker = 0;
     lr_spec_end(); g_lr = g_rtl = g_stream_active = false; g_iq_starts = g_iq_stops = 0; g_iq_hz = 0;
     P25.lr_iq_active = false;
     g_p25_radio = g_fm_radio = LS_RSEL_SDR_RTL;
@@ -561,12 +589,16 @@ LS_CASE(an_lr2021_takes_the_band_whole_and_says_what_it_can_miss)
 {
     fresh();
     g_wide_chip = g_quiet = true;
+    uint32_t last_ms;
+    uint32_t base = ls_wf_source_visits(&last_ms);
     ls_wf_source_select(LS_WF_SRC_LORA);
     for (int i = 0; i < 40; i++) { ls_shim_time_set(5000000 + i * 90000); ls_wf_source_pump(); }
     LS_EQ_INT(LS_WF_OWNER_LORA, g_owner);
     LS_EQ_INT(256, g_row_n);
     LS_CHECK(g_feed.over_floor && g_feed.span_hz == 26000000u);
     LS_EQ_STR(g_feed.note, "FFT; bursts under 40 ms can be missed");
+    LS_EQ_UINT(120, ls_wf_source_visits(&last_ms) - base);
+    LS_EQ_UINT(8510, last_ms);
     LS_CHECK(g_row[128] < 0.25f);
     g_quiet = false;
     ls_wf_source_pump();
@@ -1003,6 +1035,133 @@ LS_CASE(lr_narrow_band_is_iq_wide_band_is_sweep)
     LS_EQ_INT(1, g_iq_stops); LS_EQ_INT(1, g_begins);
     LS_EQ_STR("LR SWEEP", ls_wf_source_name());
 }
+
+LS_CASE(lr_chip_bad_upload_releases_radio_and_waits_for_retry)
+{
+    fresh(); g_lr = true;
+    ls_wf_source_select(LS_WF_SRC_LORA);
+    ls_wf_source_lr_chip(true);
+    ls_wf_source_view(915000000);
+    ls_wf_source_pump();
+    LS_EQ_UINT(915000000, g_chip_hz);
+    const uint32_t first = g_chip_sequence;
+    g_chip_result = ESP_ERR_INVALID_CRC;
+    for (int i = 0; i < 5; ++i) ls_wf_source_pump();
+    LS_EQ_INT(LS_WF_IDLE_CHIP_FAILED, ls_wf_source_idle());
+    LS_EQ_UINT(0, g_chip_hz);
+    LS_CHECK(!g_hold_asked);
+    LS_EQ_UINT(first, g_chip_sequence);
+    LS_EQ_INT(0, g_iq_starts);
+    LS_CHECK(ls_wf_source_lr_chip_get());
+    g_chip_result = ESP_OK;
+    LS_CHECK(ls_wf_source_start(LS_WF_SRC_LORA));
+    ls_wf_source_pump();
+    LS_EQ_UINT(first + 1, g_chip_sequence);
+    LS_EQ_STR("LR CHIP", ls_wf_source_name());
+    g_chip_result = ESP_ERR_INVALID_CRC;
+    ls_wf_source_pump();
+    ls_wf_source_release();
+    g_chip_result = ESP_OK;
+    ls_wf_source_view(915000000);
+    ls_wf_source_pump();
+    LS_EQ_UINT(first + 2, g_chip_sequence);
+    ls_wf_source_release();
+}
+
+LS_CASE(parked_radio_keeps_its_bands_but_a_missing_chip_stays_blocked)
+{
+    fresh();
+    g_parked = g_lr = true;
+    g_caps = 0;
+    LS_CHECK(!ls_wf_source_start(LS_WF_SRC_LORA));
+    g_caps = LS_LORA_CAP_LORA | LS_LORA_CAP_RX_WIDE | LS_LORA_CAP_BAND_1G5_2G5;
+    LS_CHECK(ls_wf_source_start(LS_WF_SRC_LORA));
+    LS_CHECK(ls_wf_preset_apply(LS_WF_SRC_LORA, 8));
+    LS_EQ_INT(0, g_begins);
+    ls_wf_source_pump();
+    LS_EQ_INT(1, g_begins);
+    LS_EQ_UINT(1570000000u, g_scan_lo);
+    LS_CHECK(g_hold_asked);
+}
+
+LS_CASE(chip_overlap_keeps_both_halves_and_recovers_after_a_missed_picture)
+{
+    lap_fft_window_t w = {0};
+    float lut[256], sum[256];
+    uint8_t bins[256];
+    for (int k = 0; k < 256; ++k) lut[k] = k + 1;
+    for (int frame = 0; frame <= 40; ++frame) {
+        for (int k = 0; k < 256; ++k) bins[k] = (k + frame) % 256;
+        bool ready = lap_fft_feed(&w, bins, lut, 5000LL * frame, LR_CHIP_WF_HOP_MS * 1000);
+        LS_EQ_INT(frame >= 20 && frame % 10 == 0, ready);
+        if (!ready) continue;
+        const int n = lap_fft_sum(&w, frame == 30 ? NULL : sum);
+        LS_EQ_INT(frame == 20 ? 21 : 20, n);
+        if (frame == 30) continue;
+        lap_fft_levels(sum, n, 2, 100);
+        for (int k = 0; k < 256; ++k) {
+            float power = 0;
+            for (int j = frame - n + 1; j <= frame; ++j) power += lut[(k + 128 + j) % 256];
+            LS_NEAR(sum[k], log10f(power / (2 * n)) / 10, 1e-6);
+        }
+    }
+}
+
+LS_CASE(lr_chip_marker_retunes_the_owned_view_on_the_next_pump)
+{
+    fresh(); g_lr = true;
+    g_caps = LS_LORA_CAP_RX_EXT | LS_LORA_CAP_RX_WIDE | LS_LORA_CAP_BAND_1G5_2G5;
+    ls_wf_source_select(LS_WF_SRC_LORA);
+    ls_wf_source_lr_chip(true);
+    ls_wf_source_view(1200000000);
+    g_marker = 1200025000;
+    ls_wf_source_pump();
+    LS_EQ_STR("LR CHIP", ls_wf_source_name());
+    LS_EQ_UINT(1200000000, g_feed.center_hz);
+    LS_EQ_UINT(LR_CHIP_WF_HOP_MS, g_feed.period_ms);
+    LS_CHECK(test_tuner && test_tuner(LS_WF_OWNER_LORA, g_marker));
+    LS_EQ_UINT(1200000000, g_chip_hz);
+    ls_wf_source_pump();
+    LS_EQ_UINT(g_marker, g_feed.center_hz);
+    LS_EQ_INT(0, g_iq_starts);
+
+    LS_CHECK(!test_tuner(LS_WF_OWNER_LORA, LS_LORA_RX_EXT_MIN_HZ - 1));
+    LS_CHECK(!test_tuner(LS_WF_OWNER_LORA, LS_LORA_RX_EXT_MAX_HZ + 1));
+    ls_wf_source_pump();
+    LS_EQ_UINT(g_marker, g_chip_hz);
+    LS_CHECK(test_tuner(LS_WF_OWNER_LORA, LS_LORA_RX_EXT_MIN_HZ));
+    ls_wf_source_pump();
+    LS_EQ_UINT(LS_LORA_RX_EXT_MIN_HZ, g_feed.center_hz);
+    LS_CHECK(test_tuner(LS_WF_OWNER_LORA, LS_LORA_RX_EXT_MAX_HZ));
+    ls_wf_source_pump();
+    LS_EQ_UINT(LS_LORA_RX_EXT_MAX_HZ, g_feed.center_hz);
+
+    ls_wf_source_lora_band(433000000, 434000000);
+    ls_wf_source_pump();
+    LS_EQ_UINT(0, g_chip_hz);
+    LS_EQ_INT(1, g_begins);
+    ls_wf_source_release();
+}
+
+LS_CASE(lr_chip_tune_yields_to_a_decoder_before_the_next_pump)
+{
+    fresh(); g_lr = true;
+    ls_wf_source_select(LS_WF_SRC_LORA);
+    ls_wf_source_lr_chip(true);
+    ls_wf_source_view(433920000);
+    ls_wf_source_pump();
+    LS_CHECK(test_tuner && test_tuner(LS_WF_OWNER_LORA, 433945000));
+    P25.lr_iq_active = true;
+    LS_CHECK(!test_tuner(LS_WF_OWNER_LORA, 433950000));
+    lr_spec_begin(929000000);
+    ls_wf_source_pump();
+    LS_EQ_UINT(0, g_chip_hz);
+    LS_EQ_INT(0, g_iq_starts);
+    LS_CHECK(!test_tuner(LS_WF_OWNER_LORA, 929025000));
+    ls_wf_source_release();
+    LS_EQ_INT(0, g_iq_stops);
+    LS_EQ_UINT(929000000, lr_spec_center());
+}
 /* A live I/Q capture holds the LR2021's SPI lock for its whole run: a band
    sweep started then would block the UI task on it. It waits instead. */
 LS_CASE(lr_band_sweep_waits_while_a_live_iq_capture_holds_the_chip)
@@ -1024,6 +1183,7 @@ LS_CASE(lr_session_tap_never_starts_or_stops_decoder_capture)
     ls_shim_time_set(5240000); ls_wf_source_pump();
     LS_EQ_INT(1, g_pushes); LS_EQ_UINT(125000, g_feed.span_hz);
     LS_EQ_UINT(929000000, g_feed.center_hz); LS_EQ_STR("LR IQ", ls_wf_source_name());
+    LS_CHECK(test_tuner && !test_tuner(LS_WF_OWNER_LORA, 929025000));
     ls_wf_source_pump(); LS_EQ_INT(1, g_pushes);
     ls_wf_source_release(); LS_EQ_INT(0, g_iq_stops); LS_EQ_UINT(929000000, lr_spec_center());
 }

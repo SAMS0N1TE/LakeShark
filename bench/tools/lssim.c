@@ -9,6 +9,7 @@ extern const ls_tui_screen_t ls_scr_meters;
 #include "ls_rid_ui.h"
 #include "ls_rid.h"
 #include "ls_splash.h"
+#include "ls_tui_ui.h"
 #include "ls_rec_replay.h"
 #include "ls_calls.h"
 #include "call_archive.h"
@@ -41,6 +42,8 @@ extern const ls_tui_screen_t ls_scr_meters;
 #include "ls_tui.h"
 #include "ls_tui_idle.h"
 #include "ls_tui_touch.h"
+#include "ls_touch.h"
+#include "esp_heap_caps.h"
 #include "ls_slide_ui.h"
 #include "ls_slide_big.h"
 #include "ls_tui_screen.h"
@@ -78,6 +81,13 @@ bool ls_rterm_phone_url(char *url, size_t cap)
     return true;
 }
 
+/* LSSIM_BT_OFF=1: a board with Bluetooth whose switch in RADIOS is off. */
+int dk_sys_bt(int *connected)
+{
+    if (connected) *connected = 0;
+    return getenv("LSSIM_BT_OFF") ? 0 : -1;
+}
+
 /* An injected display event exercises the same desktop drawing code as the board. */
 uint32_t hid_pairing_passkey(uint32_t *passkey)
 {
@@ -98,8 +108,11 @@ uint32_t hid_pairing_passkey(uint32_t *passkey)
 #include "ls_panel.h"
 #include "ls_waterfall.h"
 #include "ls_wf_source.h"
+#include "lr_chip_wf.h"
+#include "../../app-sdk/include/lakeshark_fft_window.h"
 #include "lr_iq_spectrum.h"
 #include "ls_map.h"
+#include "settings.h"
 #include "ls_map_marks.h"
 #include "ls_extnodes.h"
 #include "ls_nodes.h"
@@ -142,6 +155,7 @@ static bool s_tft;
 static bool s_tab5;
 /* --corep4x: M5Stack CoreP4X 480x480. */
 static bool s_corep4x;
+extern bool lssim_rsel_m5;
 /* LSSIM_CLIPPED=1: every string that ran out of its box or off the grid. */
 void __real_tui_put_str(tui_surface *sf, tui_rect clip, int x, int y, const char *str, uint8_t attr);
 void __wrap_tui_put_str(tui_surface *sf, tui_rect clip, int x, int y, const char *str, uint8_t attr)
@@ -161,6 +175,15 @@ void __wrap_tui_put_str(tui_surface *sf, tui_rect clip, int x, int y, const char
 }
 
 static bool s_slide_held;      /* a finger rests half way: no more frames */
+static int s_finger_x, s_finger_y;
+static bool s_finger_down;
+static bool finger_sample(int *x, int *y, bool *down)
+{
+    *x = s_finger_x;
+    *y = s_finger_y;
+    *down = s_finger_down;
+    return true;
+}
 static int s_slide_steps;      /* `=N: the next slide a frame starts is caught after N moves */
 static uint16_t g_fb[384 * 15 * 112 * 26];     /* the biggest LSSIM_GRID, 384x112; the T-Display is 568 x 1232 */
 
@@ -173,14 +196,37 @@ bool ls_panel_fb(ls_panel_fb_t *out)
     out->height = NATIVE_H;
     return true;
 }
-void ls_panel_fb_present(void) { }
-void ls_panel_fb_present_rows(int y0, int y1) { (void)y0; (void)y1; }
+static unsigned s_panel_sample;
+
+/* Capture what a panel transfer would publish, including transfers before
+   the router returns. A bitmap taken at end of draw cannot see those. */
+static void panel_trace(const uint16_t *pixels, int y0, int y1)
+{
+    static FILE *trace;
+    static bool asked;
+    if (!asked) {
+        asked=true;
+        const char *path=getenv("LSSIM_PANEL_TRACE");
+        if (path) trace=fopen(path,"wb");
+    }
+    if (!trace || y1<=y0 || y0<0 || y1>NATIVE_H) return;
+    const uint32_t record[]={s_panel_sample,NATIVE_W,NATIVE_H,y0,y1};
+    fwrite(record,sizeof(record),1,trace);
+    fwrite(pixels+(size_t)y0*NATIVE_W,sizeof(*pixels),(size_t)(y1-y0)*NATIVE_W,trace);
+}
+
+void ls_panel_fb_present(void) { panel_trace(g_fb,0,NATIVE_H); }
+void ls_panel_fb_present_rows(int y0, int y1) { panel_trace(g_fb,y0,y1); }
 #if defined(LS_SWIPE_TRIAL)
 /* The board has two frames and scans the one it was last shown. */
 static uint16_t g_spare[568 * 1232];
 static const uint16_t *s_scan = g_fb;
 uint16_t *ls_panel_fb_spare(void) { return (size_t)NATIVE_W * NATIVE_H <= sizeof(g_spare) / 2 ? g_spare : NULL; }
-void ls_panel_fb_show(int which) { s_scan = which ? g_fb : g_spare; }
+void ls_panel_fb_show(int which)
+{
+    s_scan=which?g_fb:g_spare;
+    panel_trace(s_scan,0,NATIVE_H);
+}
 #else
 #define s_scan g_fb
 #endif
@@ -331,7 +377,7 @@ static void dump_grid(FILE *f)
     for (int y = 0; y < sf->h; y++) {
         fprintf(f, "%3d ", y);
         for (int x = 0; x < sf->w; x++) {
-            const int16_t cp=sf->back[y*sf->w+x].ch;
+            const int16_t cp=ls_tui_caption_byte(sf->back[y*sf->w+x].ch);
             const char c=cp>=0x2800 && cp<=0x28ff ? '#' : cp>=0x2000 && ls_box_is(cp) ? ls_box_ascii(cp) : (char)cp;
             /* The shade and block characters are outside ASCII and print as
                mojibake; they are the ones a layout question is usually
@@ -600,10 +646,95 @@ static void seed_tmach(void)
                                   (unsigned long)st.tick_count, (unsigned long)st.tl_count, st.note);
 }
 
-/* The two screens nobody has ever seen work. */
+/* LSSIM_LR_CHIP supplies rows only. FALLS still owns the session and the
+   source pump has to restart it to move the simulated receiver. */
+static uint32_t chip_center, chip_seq;
+/* Timed replay feeds the same power window as the device. A synthetic
+   two-segment frame arrives every 5 ms, independently of UI draws. */
+static struct {
+    lap_fft_window_t window;
+    float lut[256], last[256];
+    uint32_t start, elapsed, frames, per_row, stamp, rows;
+} replay;
+
+static bool chip_replay(float *bins, lr_spec_line *line, uint32_t now, bool baseline)
+{
+    if (!replay.frames) {
+        replay.start = now;
+        for (int k = 0; k < 256; k++) replay.lut[k] = powf(10.f, k / 20.f);
+    }
+    replay.elapsed = now - replay.start;
+    while (replay.frames * 5 <= replay.elapsed) {
+        uint8_t codes[256];
+        for (int k = 0; k < 256; ++k) codes[k] = 40 + (k + replay.frames) % 7;
+        if (replay.frames >= 200) {
+            codes[41] = 142;
+            codes[43] = 126;
+        }
+        uint32_t ms = replay.frames++ * 5;
+        if (baseline) {
+            for (int k = 0; k < 256; ++k) replay.window.power[0][k] += replay.lut[codes[k]];
+            ++replay.window.count[0];
+            if (ms - replay.stamp < LR_SPEC_PERIOD_MS) continue;
+            memcpy(replay.last, replay.window.power[0], sizeof(replay.last));
+            replay.per_row = replay.window.count[0];
+            memset(&replay.window, 0, sizeof(replay.window));
+        } else {
+            if (!lap_fft_feed(&replay.window, codes, replay.lut, ms * 1000LL, LR_CHIP_WF_HOP_MS * 1000)) continue;
+            replay.per_row = lap_fft_sum(&replay.window, replay.last);
+        }
+        lap_fft_levels(replay.last, replay.per_row, 2, 106.36447f);
+        replay.stamp = ms;
+        ++replay.rows;
+        ++chip_seq;
+    }
+    if (!replay.rows) return false;
+    memcpy(bins, replay.last, sizeof(replay.last));
+    *line = (lr_spec_line){.center_hz=chip_center, .sequence=chip_seq, .captured_ms=replay.start+replay.stamp};
+    return true;
+}
+
+esp_err_t lr_chip_wf_start(uint32_t hz)
+{
+    if (!getenv("LSSIM_LR_CHIP")) return ESP_ERR_NOT_SUPPORTED;
+    static bool failed_once;
+    if (chip_center == hz && !failed_once && getenv("LSSIM_LR_CHIP_CRC")) {
+        failed_once = true;
+        return ESP_ERR_INVALID_CRC;
+    }
+    if (chip_center != hz) printf("lssim: LR chip center %u\n", (unsigned)hz);
+    if (chip_center != hz) memset(&replay, 0, sizeof(replay));
+    chip_center = hz;
+    return ESP_OK;
+}
+void lr_chip_wf_stop(void) { chip_center = 0; }
+bool lr_chip_wf_failed(void) { return false; }
+bool lr_chip_wf_read(float *bins, lr_spec_line *line, uint32_t now)
+{
+    if (!chip_center) return false;
+    const char *mode = getenv("LSSIM_LR_CHIP");
+    if (mode && (!strcmp(mode, "baseline") || !strcmp(mode, "timed")))
+        return chip_replay(bins, line, now, !strcmp(mode, "baseline"));
+    for (int i = 0; i < LR_SPEC_BINS; i++) {
+        double hz = (double)chip_center + LR_CHIP_WF_SPAN_HZ * ((double)i / LR_SPEC_BINS - 0.5);
+        const bool burst = chip_seq % 16 >= 4 && fabs(hz - 433960000) < 3000;
+        bins[i] = burst ? 0.43f : 0.12f;
+    }
+    *line = (lr_spec_line){ .center_hz = chip_center, .sequence = ++chip_seq, .captured_ms = now };
+    return true;
+}
 
 static void feed_waterfall(void)
 {
+    if (getenv("LSSIM_W16_SWEEP") && ls_wf_source_w16()) {
+        ls_rsel_set(LS_RSEL_WATERFALL, LS_RSEL_LORA);
+        ls_wf_source_select(LS_WF_SRC_LORA);
+    }
+    if (getenv("LSSIM_LR_CHIP")) {
+        ls_rsel_set(LS_RSEL_WATERFALL, LS_RSEL_LORA);
+        ls_wf_source_select(LS_WF_SRC_LORA);
+        ls_wf_source_view(433920000);
+    }
     if (getenv("LSSIM_LR_IQ")) {
         /* Synthetic IQ passes through the real FFT and source, including a gap. */
         uint8_t raw[1280]; uint64_t pair = 0; uint32_t noise = 1;
@@ -632,6 +763,12 @@ static void feed_waterfall(void)
             }
             ls_wf_source_lr_span(true); lr_span_enable(true);
         }
+        const char *path=getenv("LSSIM_TRAY_IQ");
+        FILE *recording=path && !span ? fopen(path,"rb") : NULL;
+        if (path && !recording && !span) {
+            fprintf(stderr,"Cannot open the tray IQ fixture\n");
+            exit(2);
+        }
         for (int row = 0; row < 100; ++row) {
             if (span) {
                 for (int block = 0; block < 45; ++block) {
@@ -658,7 +795,16 @@ static void feed_waterfall(void)
             }
             if (row == 75) pair += 2000;
             for (int block = 0; block < 45; ++block) {
-                for (int k = 0; k < 320; ++k) {
+                if (recording) {
+                    if (fread(raw,1,sizeof(raw),recording)!=sizeof(raw)) {
+                        rewind(recording);
+                        if (fread(raw,1,sizeof(raw),recording)!=sizeof(raw)) {
+                            fclose(recording);
+                            fprintf(stderr,"Tray IQ fixture is shorter than one block\n");
+                            exit(2);
+                        }
+                    }
+                } else for (int k = 0; k < 320; ++k) {
                     noise = noise * 1664525u + 1013904223u;
                     double a = 6.283185307179586 * (40 + row/5) * (double)(pair+k)/512;
                     int16_t i = (int16_t)(12000*cos(a) + (int)(noise & 255)-128);
@@ -671,6 +817,10 @@ static void feed_waterfall(void)
                 pair += 320; ls_shim_time_advance(3000);
             }
             ls_wf_source_pump();
+        }
+        if (recording) {
+            fclose(recording);
+            puts("tray IQ: 100 rows from the recorded fixture");
         }
         return;
     }
@@ -1223,7 +1373,7 @@ static void feed_nyc_adsb(void)
     adsb_state_init();
     const int64_t now = esp_timer_get_time();
     const int count = sizeof(flights) / sizeof(*flights);
-    for (int i = count - ADSB_MAX_TRACKED; i < count; i++) {
+    for (int i = count > ADSB_MAX_TRACKED ? count - ADSB_MAX_TRACKED : 0; i < count; i++) {
         adsb_aircraft_t *a = adsb_state_find_or_create(0xc00100u + i);
         assert(a);
         snprintf(a->callsign, sizeof(a->callsign), "%s", flights[i].name);
@@ -1274,8 +1424,11 @@ static void feed_adsb(void)
         { 0xA4C5D6u, 4, 1 },
     };
     adsb_state_init();
+    float home_lat, home_lon;
+    if (settings_get_home(&home_lat, &home_lon)) adsb_state_set_here(true, home_lat, home_lon);   /* the receive task's part */
     const int64_t now = esp_timer_get_time();
     for (unsigned i = 0; i < sizeof(SEED) / sizeof(SEED[0]); i++) {
+        if (getenv("LSSIM_AIR_PICTURE") && i >= 2) break;
         adsb_aircraft_t *a = adsb_state_find_or_create(SEED[i].icao);
         if (!a) continue;
         snprintf(a->callsign, sizeof(a->callsign), "%s", SEED[i].callsign);
@@ -1293,6 +1446,13 @@ static void feed_adsb(void)
         a->sources        = 1;                 /* heard on 1090, like a real track */
         a->source_seen_us[0] = a->last_seen_us;
         a->pos_ts_us      = a->pos_valid ? a->last_seen_us : 0;
+        if (getenv("LSSIM_AIR_PICTURE")) {
+            a->lat = 1.017; a->lon = i ? 2.027 : 1.973;
+            a->pos_valid = true; a->sources = 1u << i; a->pos_from = i;
+            a->last_seen_us = a->pos_ts_us = now - (i+1)*3000000;
+            a->source_seen_us[0] = 0; a->source_seen_us[i] = a->pos_ts_us;
+            snprintf(a->callsign,sizeof(a->callsign),"TEST%u",(unsigned)i+1);
+        }
         a->first_seen_us  = a->last_seen_us - 120 * 1000000LL;
         a->altitude_valid = a->velocity_valid = a->heading_valid = a->vert_rate_valid = true;
         a->heading_is_track = true;
@@ -1824,6 +1984,157 @@ static void frame(int n)
 }
 
 
+
+#include "ls_rf_panel.h"
+#include "ls_picker.h"
+static const ls_rf_panel_t *receiver_panel;
+void lssim_tray(const ls_rf_panel_t *p) { receiver_panel=p; }
+static int map_open,map_depth,map_height,map_bottom;
+void lssim_map_tray(int open,int depth,int height,int bottom)
+{
+    map_open=open; map_depth=depth; map_height=height; map_bottom=bottom;
+}
+
+static bool sample_lost;
+bool ls_touch_cancel_take(void) { bool lost=sample_lost; sample_lost=false; return lost; }
+
+static int poll_sample(int x,int y,int down)
+{
+    ls_tui_touch_t tap;
+    s_finger_x=x; s_finger_y=y; s_finger_down=down;
+    uint32_t before=ls_tui_touch_drags(NULL,NULL,NULL,NULL);
+    if (ls_tui_touch_poll(&tap)) {
+        ls_tui_router_touch(tap.col,tap.row);
+        return 1;
+    }
+    int a,b,c,d;
+    if (before!=ls_tui_touch_drags(&a,&b,&c,&d)) ls_tui_router_drag(a,b,c,d);
+    return 0;
+}
+
+#include "ls_back_path.h"
+
+/* A replay can keep the screen stopped while the independent recognizer
+   continues to receive samples. This deliberately skips frame-side touch. */
+static void replay_back(FILE *in, int width, int height, int block_ms)
+{
+    ls_back_path_t path = {0};
+    const bool repeat = getenv("LSSIM_BACK_REPEAT") != NULL;
+    const int app = ls_tui_screen_current();
+    bool held = false;
+    int64_t until = 0, pending = 0;
+    int dt, x, y, n;
+    while (fscanf(in, "%d%d%d%d", &dt, &x, &y, &n) == 4) {
+        ls_shim_time_advance(dt);
+        const int64_t now = esp_timer_get_time();
+        const bool down = n > 0, first = down && !held;
+        if (first) until = now + (int64_t)block_ms * 1000;
+        const bool eligible = ls_tui_screen_direct_back() &&
+            (!first || (y >= LS_BACK_EDGE && y < height - LS_BACK_EDGE));
+        const ls_back_result_t result = ls_back_path_sample(&path, first, down,
+            eligible, n < 0 || n > 1, x, y, now);
+        if (result == LS_BACK_ACCEPT && !pending) pending = now;
+        held = down;
+        if (now >= until && pending) {
+            const char *before = ls_tui_screen_name(ls_tui_screen_current());
+            const bool handled = ls_tui_router_key(LS_TK_ESC, 0);
+            const char *after = ls_tui_screen_name(ls_tui_screen_current());
+            printf("back replay %dx%d %s -> %s handled=%d dispatch_us=%lld\n",
+                   width, height, before, after, handled, (long long)(now - pending));
+            pending = 0;
+            if (repeat && ls_tui_screen_current() != app) ls_tui_screen_show(app);
+            frame(1);
+        }
+    }
+}
+
+/* Each record is elapsed us, position on the upright glass and number of
+   contacts. -1 drops the source. Read one record per simulated UI frame. */
+static void replay_fingers(const char *file)
+{
+    extern void ls_touch_frame(const ls_touch_contact_t *,unsigned);
+    FILE *in=fopen(file,"r");
+    if (!in || (!ls_slide_on() && !ls_slide_start())) {
+        fprintf(stderr,"need sample file and slides\n");
+        exit(2);
+    }
+    int w,h,cw,ch,ox,oy,dt,x,y,n,sx=0,sy=0,i=0;
+    int turn=ls_tui_turned(&w,&h);
+    const char *back_block = getenv("LSSIM_BACK_BLOCK_MS");
+    if (back_block) {
+        replay_back(in, w, h, atoi(back_block));
+        fclose(in);
+        return;
+    }
+    ls_tui_geometry(NULL,NULL,&cw,&ch);
+    ls_tui_pixel_to_grid(0,0,&ox,&oy);
+    ox=(turn==1?w-1:0)-ox; oy=(turn==2?h-1:0)-oy;
+    printf("glass %d %d %d %d %d %d\n",w,h,cw,ch,ox,oy);
+    bool sheet=false,held=false,settling=false;
+    int64_t step=s_step_us;
+    s_step_us=0;
+    ls_tui_touch_set_source(finger_sample);
+    const bool live=getenv("LSSIM_TRAY_LIVE")!=NULL;
+    const bool tray_probe=getenv("LSSIM_TRAY_PROBE")!=NULL;
+    if (getenv("LSSIM_TRAY_UNCACHED")) ls_tui_tray_fast(false);
+    while (fscanf(in,"%d%d%d%d",&dt,&x,&y,&n)==4) {
+        s_panel_sample=i+1;
+        const int64_t started=perf_now_us();
+        ls_shim_time_advance(dt);
+        int64_t now=esp_timer_get_time();
+        int tapped=0;
+        int a=turn==1?y:turn==2?h-1-y:x, b=turn==1?w-1-x:turn==2?x:y;
+        ls_touch_contact_t pts[2]={{.id=0,.x=a,.y=b},{.id=1,.x=a+10,.y=b-40}};
+        ls_touch_frame(pts,n>0?n:0);
+        if (n<0) {
+            sample_lost=true;
+            poll_sample(a,b,0);
+        } else {
+            ls_tui_touch_set_source(finger_sample);
+            if (n && !held) { sx=a; sy=b; sheet=ls_slide_down(a,b,now); }
+            else if (sheet) {
+                ls_sg_t res=n?ls_slide_move(a,b,now):ls_slide_up(now);
+                if (res==LS_SG_APP) { sheet=false; poll_sample(sx,sy,1); }
+            }
+            if (!sheet) tapped=poll_sample(a,b,n>0);
+            else if (!n) { settling=ls_slide_step(); sheet=false; }
+        }
+        const bool moving=sheet || settling;
+        if (settling && !n && !held) settling=ls_slide_step();
+        held=n>0;
+        if (live) ls_wf_source_pump();
+        if (moving) {
+            if (s_perf_on) perf_frame(0,perf_now_us()-started);
+            capture_frame();
+        } else {
+            frame(1);
+            if (tray_probe) {
+                const ls_tui_tray_cost_t cost=ls_tui_tray_cost();
+                printf("tray-frame %d %u %u %u\n",i,cost.moving,cost.frozen,cost.rows);
+            }
+        }
+        const ls_rf_panel_t *p=receiver_panel;
+        printf("sample %d %d %d %d %d %d %d %d %d %d %d %d %d\n",i,tapped,
+            sheet || ls_slide_side()>=0,p?p->open:map_open,p?p->depth:map_depth,
+            p?p->height:map_height,p?p->bottom:map_bottom,p?p->first:0,p?p->pages:1,
+            p?p->gain.setting:0,p?p->adjusting:0,p?p->boundary:0,ls_picker_active());
+        if (p && !n && p->open) for (int k=0;k<p->count;k++) {
+            const ls_rf_key_t *key=p->keys+k;
+            tui_rect r=key->box;
+            if (r.h) printf("box %d %d %d %d %d %s %s\n",k,r.x,r.y,r.w,r.h,key->label,key->value);
+        }
+        if (getenv("LSSIM_PULL")) {
+            char path[512];
+            snprintf(path,sizeof path,"%s/%03d.bmp",getenv("LSSIM_PULL"),i);
+            if (write_bmp(path)) exit(2);
+        }
+        i++;
+    }
+    fclose(in);
+    ls_tui_touch_set_source(NULL);
+    s_step_us=step;
+}
+
 #ifdef LSSIM_PROF
 /* Build with -DLSSIM_PROF -finstrument-functions (bench/build-pg): per
    function self time over the timed frames, by address; resolve with nm.
@@ -1892,6 +2203,11 @@ static void prof_dump(int frames)
 #define prof_dump(n) ((void)0)
 #endif
 
+uint64_t lssim_wd_wall_us(void) { return (uint64_t)perf_now_us(); }
+void lssim_wd_measure_begin(void);
+void lssim_wd_measure_frame(bool drawing);
+void lssim_wd_measure_end(void);
+
 static void time_frames(int n, bool moving)
 {
     tui_surface *sf = ls_tui_surface();
@@ -1913,6 +2229,19 @@ static void time_frames(int n, bool moving)
        median and p95 of draw and present (us), cells changed per frame, and
        how many frames changed nothing at all (work the screen could skip). */
     const char *costrow = getenv("LSSIM_COSTROW");
+    const bool wd_timing = getenv("LSSIM_WD_TIMING") != NULL;
+    /* Exercise the entire travel of the grip during a timed batch.
+       Keep the RF fixture and clock identical to the stationary run. */
+    int travel = getenv("LSSIM_TRAY_TRAVEL") ? atoi(getenv("LSSIM_TRAY_TRAVEL")) : 0;
+    int grid_w, grid_h, cell_w, cell_h;
+    ls_tui_geometry(&grid_w, &grid_h, &cell_w, &cell_h);
+    if (travel >= grid_h || travel < 0) travel = 0;
+    int64_t wd_frame_max = 0, wd_worker_max = 0;
+#ifdef LS_CARTOCORE_HOST
+    unsigned wd_picture = 0;
+    uint32_t wd_raster_max = 0, wd_paint_max = 0, wd_read_max = 0, wd_bytes_max = 0;
+#endif
+    if (wd_timing) lssim_wd_measure_begin();
     double *cd = costrow ? calloc((size_t)n, sizeof(double)) : NULL;
     double *cp = costrow ? calloc((size_t)n, sizeof(double)) : NULL;
     double *cc = costrow ? calloc((size_t)n, sizeof(double)) : NULL;
@@ -1924,19 +2253,44 @@ static void time_frames(int n, bool moving)
     for (int i = 0; i < n; i++) {
 
         if (s_step_us) ls_shim_time_advance(s_step_us);
+        if (travel) {
+            const int phase = i % (travel*2);
+            const int row = grid_h - 1 - (phase <= travel ? phase : travel*2-phase);
+            ls_tui_touch_remote(grid_w/2,row,grid_w/2*cell_w+cell_w/2,row*cell_h+cell_h/2,true);
+        }
         if (moving) ls_tui_router_key((i & 1) ? LS_TK_RIGHT : LS_TK_LEFT, 0);
+        const int64_t worker_start = wd_timing ? perf_now_us() : 0;
         lssim_cartocore_pump();
+        if (wd_timing) {
+            const int64_t elapsed = perf_now_us() - worker_start;
+            if (elapsed > wd_worker_max) wd_worker_max = elapsed;
+#ifdef LS_CARTOCORE_HOST
+            unsigned z;
+            uint32_t raster, paint, reads, bytes;
+            const unsigned picture = lssim_carto_picture(&z, &raster, &paint, &reads, &bytes);
+            if (picture && picture != wd_picture) {
+                wd_picture = picture;
+                if (raster > wd_raster_max) wd_raster_max = raster;
+                if (paint > wd_paint_max) wd_paint_max = paint;
+                if (reads > wd_read_max) wd_read_max = reads;
+                if (bytes > wd_bytes_max) wd_bytes_max = bytes;
+            }
+#endif
+        }
         lssim_tick_state();
         ls_lap_poll();
         ls_input_drain();
-        const int64_t q0 = costrow ? perf_now_us() : 0;
+        const int64_t q0 = costrow || wd_timing ? perf_now_us() : 0;
+        if (wd_timing) lssim_wd_measure_frame(true);
         PROF_ON(true);
         tui_frame_begin(sf);
         ls_tui_router_draw(sf);
         PROF_ON(false);
+        if (wd_timing) lssim_wd_measure_frame(false);
         const int64_t q1 = costrow ? perf_now_us() : 0;
         ls_tui_present();
-        const int64_t q2 = costrow ? perf_now_us() : 0;
+        const int64_t q2 = costrow || wd_timing ? perf_now_us() : 0;
+        if (wd_timing && q2 - q0 > wd_frame_max) wd_frame_max = q2 - q0;
         capture_frame();
         if (cprev) {
             const size_t nc = (size_t)sf->w * sf->h;
@@ -1947,6 +2301,14 @@ static void time_frames(int n, bool moving)
             c_all_us += cd[i] + cp[i];
             if (!ch) { c_same++; c_same_us += cd[i] + cp[i]; }
         }
+    }
+    if (wd_timing) {
+        printf("WD frame_max_us=%lld map_worker_turn_max_us=%lld\n", (long long)wd_frame_max, (long long)wd_worker_max);
+#ifdef LS_CARTOCORE_HOST
+        printf("WD map_picture=%u raster_max_us=%u paint_max_us=%u reads_max=%u read_bytes_max=%u\n",
+               wd_picture, wd_raster_max, wd_paint_max, wd_read_max, wd_bytes_max);
+#endif
+        lssim_wd_measure_end();
     }
     prof_dump(n);
     /* LSSIM_IDLE=0|1: the UI loop's pacing over 30 simulated seconds, with the
@@ -2397,6 +2759,7 @@ void lssim_unload_begin(void);
 int lssim_unload_run(void (*frame)(int));
 int main(int argc, char **argv)
 {
+    ls_wf_source_lr_chip(getenv("LSSIM_LR_CHIP") != NULL);
     void ls_lap_sim_loader_check(void);
     ls_lap_sim_loader_check();
     lssim_unload_begin();
@@ -2451,7 +2814,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--ccw")) { landscape = true; clockwise = false; }
         else if (!strcmp(argv[i], "--tft")) s_tft = true;
         else if (!strcmp(argv[i], "--tab5")) { s_tab5 = true; landscape = true; }
-        else if (!strcmp(argv[i], "--corep4x")) s_corep4x = true;
+        else if (!strcmp(argv[i], "--corep4x")) s_corep4x = lssim_rsel_m5 = true;
         else if (!strcmp(argv[i], "--no-tabs")) ls_tui_screen_hide_tabs(true);
         else if (!strcmp(argv[i], "-p")) portrait_forced = true;
         else if (!strcmp(argv[i], "-d")) dump = true;
@@ -2544,7 +2907,8 @@ int main(int argc, char **argv)
         return 1;
     }
 #if defined(LS_SWIPE_TRIAL)
-    if (!getenv("LSSIM_NO_SLIDES") && !ls_slide_start()) { printf("lssim: no slide controls\n"); return 1; }
+    ls_slide_wanted = !getenv("LSSIM_NO_SLIDES");
+    if (ls_slide_wanted && !ls_slide_start()) { printf("lssim: no slide controls\n"); return 1; }
     atexit(say_stray);
 #endif
     if (s_corep4x && !getenv("LSSIM_NO_SLIDES") && !ls_slide_start()) { printf("lssim: no slide controls\n"); return 1; }
@@ -2619,6 +2983,10 @@ int main(int argc, char **argv)
         lssim_seed_hf(getenv("LSSIM_HF"));
     }
     if (getenv("LSSIM_TMACH")) seed_tmach();
+    if (getenv("LSSIM_FM_HZ")) {
+        FM.mode = FM_MODE_LISTEN;
+        FM.freq_hz = (uint32_t)strtoul(getenv("LSSIM_FM_HZ"), NULL, 10);
+    }
     if (getenv("LSSIM_TONE")) {
         unsigned tone = (unsigned)atoi(getenv("LSSIM_TONE"));
         FM.mode = FM_MODE_LISTEN;
@@ -2737,8 +3105,24 @@ int main(int argc, char **argv)
 
     ls_value_publish_builtin();
     ls_action_register_builtin();
+    if (getenv("LSSIM_WFM_ACTIONS")) {
+        extern int lssim_wfm_actions(void);
+        return lssim_wfm_actions();
+    }
     ls_freqs_register();
     void lssim_ota_publish(void);
+    if (getenv("LSSIM_AIR_PICTURE")) {
+        for (int i=0;i<2;i++) {
+            uint8_t mac[6]={2,0,0,0,0,(uint8_t)i}, ad[31]={30,0x16,0xfa,0xff,0x0d,0,2,0x12};
+            snprintf((char *)ad+8,20,"DEMO%u",i+1);
+            int64_t t=esp_timer_get_time()-(i+1)*4000000;
+            ls_rid_advert(mac,i?LS_RID_WIFI:0,-60,ad,sizeof(ad),t);
+            memset(ad+6,0,25);ad[6]=0x12;ad[7]=0x20;
+            put_u32(ad+11,9830000);put_u32(ad+15,i?20270000:19730000);
+            put_u16(ad+23,2050+20*i);
+            ls_rid_advert(mac,i?LS_RID_WIFI:0,-60,ad,sizeof(ad),t);
+        }
+    }
     if (getenv("LSSIM_RID")) {
         for(int i=0;i<5;i++) {
             uint8_t mac[6]={1,2,3,4,5,(uint8_t)i};
@@ -2780,7 +3164,18 @@ int main(int argc, char **argv)
     }
     for (int i = 0; i < N_APPS; i++) {
         ls_app_t app = APPS[i];
-        if (!strcmp(app.id, "lap")) ls_lap_sim_tile(&app);
+        if (!strcmp(app.id, "lap")) {
+            ls_lap_sim_tile(&app);
+            if (getenv("LSSIM_STORE_FRESH")) {
+                extern void ls_store_host_fresh(const ls_app_t *);
+                if (!strcmp(app.id, "lap")) {
+                    fprintf(stderr, "LSSIM_STORE_FRESH needs a compiled LAPSIM app\n");
+                    return 1;
+                }
+                ls_store_host_fresh(&app);
+                continue;
+            }
+        }
         /* LSSIM_SD_GROUP=1..4: the card's app on that HOME tab (LS_APP_GROUP_*). */
         if (app.cat == LS_APP_USER && getenv("LSSIM_SD_GROUP")) app.group = (uint8_t)atoi(getenv("LSSIM_SD_GROUP"));
         int rc = ls_app_register(&app);
@@ -2838,6 +3233,10 @@ int main(int argc, char **argv)
         ls_freqs_set_root(root);
         sim_copy_file("fixtures/freqs_test/cordoba.csv", bank);
     }
+    if (empty && getenv("LSSIM_LR_CHIP")) {
+        ls_rsel_set(LS_RSEL_WATERFALL, LS_RSEL_LORA);
+        ls_wf_source_view(433920000);
+    }
     if (!empty) {
         feed_waterfall();
         feed_map();
@@ -2885,6 +3284,11 @@ int main(int argc, char **argv)
         settings_set_map_layers(bits|(getenv("LSSIM_MAP_CRISP")?1u<<31:0)|(1u<<23)|((uint32_t)(src?atoi(src):0)<<21)|((uint32_t)(look?atoi(look):0)<<28)|
                                 ((uint32_t)(pal?atoi(pal)&15:0)<<24));
     }
+    if (getenv("LSSIM_MAP_CLASSIC")) {
+        extern uint32_t settings_get_map_layers(uint32_t);
+        extern void settings_set_map_layers(uint32_t);
+        settings_set_map_layers(settings_get_map_layers(0x7f73) | (1u << 18));
+    }
     { const char *at=getenv("LSSIM_MAP_AT"); double la,lo; if(at && sscanf(at,"%lf,%lf",&la,&lo)==2) ls_map_center(la,lo); }
     if(mz) ls_map_zoom_by(atoi(mz)-ls_map_zoom());
     if(getenv("LSSIM_MAP_FRAMES")) { extern void ls_map_frames_command(const char *); ls_map_frames_command("on"); }
@@ -2916,7 +3320,8 @@ int main(int argc, char **argv)
         memset(&in, 0, sizeof(in));
         memset(&v, 0, sizeof(v));
         if (sp) { in.n = 1; in.v[0].kind = LS_VAL_TEXT; in.v[0].s = sp + 1; }
-        const ls_act_status_t st = ls_action_call(nm, &in, &v, LS_CAP_READ);
+        const ls_cap_t grant = getenv("LSSIM_TUNE_GRANT") ? LS_CAP_READ|LS_CAP_TUNE : LS_CAP_READ;
+        const ls_act_status_t st = ls_action_call(nm, &in, &v, grant);
         printf("lssim: action %s -> %d %s\n", nm, (int)st, v.kind == LS_VAL_TEXT && v.s ? v.s : "");
     }
     if (route_path && !ls_route_live_load(route_path,false)) {
@@ -3066,9 +3471,10 @@ int main(int argc, char **argv)
            LSSIM_DESK_SIZE=WxH sizes it instead (an app window: the smallest preset
            at least that big), LSSIM_DESK_PRESET=0..3 Small, Medium, Large, Maximized. */
         if (getenv("LSSIM_DESK_OPEN")) {
-            int id = ls_desk_open_app(getenv("LSSIM_DESK_OPEN"));
+            const bool kb = !strcmp(getenv("LSSIM_DESK_OPEN"), "keyboard") && ls_desk_shell_open("keyboard", 0);
+            int id = kb ? -1 : ls_desk_open_app(getenv("LSSIM_DESK_OPEN"));
             /* an SD app: the card-app slot it runs in (see LAPSIM above) */
-            if (id < 0 && getenv("LAPSIM") && !strcmp(getenv("LAPSIM"), getenv("LSSIM_DESK_OPEN")))
+            if (id < 0 && !kb && getenv("LAPSIM") && !strcmp(getenv("LAPSIM"), getenv("LSSIM_DESK_OPEN")))
                 id = ls_desk_open_app("lap");
             int ww = 0, wh = 0;
             ls_shim_time_advance(1000000);              /* the opening zoom has ended by the shot */
@@ -3159,6 +3565,8 @@ int main(int argc, char **argv)
         frame(1);
     }
 
+    if (getenv("LSSIM_FINGERS")) replay_fingers(getenv("LSSIM_FINGERS"));
+
     /* An ordered script, because -K and -k each run as a block and the thing
        worth checking is usually a tap, then some typing, then another tap:
        open the keyboard, write a message, press OK. Two blocks cannot say
@@ -3196,6 +3604,26 @@ int main(int argc, char **argv)
                 if (desk) desk_key_in(k, 0);
                 else ls_tui_router_key(k, 0);
                 frame(1);
+                continue;
+            }
+            /* Fail allocations after the current frame, as when an app took
+               the last large PSRAM block before the finger landed. */
+            if (!strcmp(tok, "#nomem")) { ls_shim_heap_fail_from(ls_shim_heap_call_count() + 1); continue; }
+            if (!strcmp(tok, "#mem")) { ls_shim_heap_fail_from(0); continue; }
+            if (!strncmp(tok, "#psram=", 7)) { ls_shim_psram_largest(strtoul(tok + 7, NULL, 10)); continue; }
+            if (!strcmp(tok, "#slide")) { printf("slide side: %d\n", ls_slide_side()); continue; }
+            if (!strcmp(tok, "#rotate")) {
+                landscape = !landscape;
+                if (!ls_tui_begin(landscape ? NATIVE_H : NATIVE_W, landscape ? NATIVE_W : NATIVE_H)) return 1;
+                frame(1);
+                continue;
+            }
+            if (!strcmp(tok, "#dump")) { ls_tui_dump(); continue; }
+            if (!strcmp(tok, "#layout")) {
+                int cols, rows, cw, ch, ox, oy;
+                ls_tui_geometry(&cols, &rows, &cw, &ch);
+                ls_tui_inset(&ox, &oy);
+                printf("layout: %d %d %d %d %d %d\n", cols, rows, cw, ch, ox, oy);
                 continue;
             }
             if (tok[0] == '#') { perf_label(tok + 1); continue; }   /* LSSIM_PERF: names what follows */
@@ -3285,6 +3713,7 @@ int main(int argc, char **argv)
                `p x:y a tap at that pixel, through the slide layer; `=N
                before it: hold what it sets off after N moves. */
             /* `k names every key on the app's bottom sheet, one to a line. */
+            if (tok[0] == '`' && tok[1] == 'j') { ls_slide_print_controls(); continue; }
             if (tok[0] == '`' && tok[1] == 'k') {
                 const ls_deck_key_t *k;
                 for (int i = 0; (k = ls_btn_deck_at(i)); i++) printf("sheet: %s\n", k->label);
@@ -3322,9 +3751,23 @@ int main(int argc, char **argv)
                     if (strchr(tok, '^')) { up = atoi(strchr(tok, '^') + 1); ey -= up; }
                     if (strchr(tok, '>') && sscanf(strchr(tok, '>') + 1, "%d:%d", &ex, &ey) == 2) up = 1;
                     FINGER(tx, ty);
-                    if (ls_slide_down(tx, ty, 1000)) {
+                    bool to_app = !ls_slide_down(tx, ty, 1000);
+                    if (!to_app) {
                         for (int k = 1; up && k <= 5; k++) { int mx = vx + (ex - vx) * k / 5, my = vy + (ey - vy) * k / 5; FINGER(mx, my); (void)ls_slide_move(mx, my, 1000 + k * 10000); }
-                        (void)ls_slide_up(60000);
+                        to_app = ls_slide_up(60000) == LS_SG_APP;
+                    }
+                    if (to_app) {
+                        ls_tui_touch_t tap;
+                        ls_tui_touch_set_source(finger_sample);
+                        s_finger_x = tx; s_finger_y = ty; s_finger_down = true;
+                        (void)ls_tui_touch_poll(NULL);
+                        FINGER(ex, ey);
+                        s_finger_x = ex; s_finger_y = ey; s_finger_down = false;
+                        if (ls_tui_touch_poll(&tap)) {
+                            if (getenv("LSSIM_TOUCH_TRACE")) printf("app tap: %d:%d\n", tap.col, tap.row);
+                            ls_tui_router_touch(tap.col, tap.row);
+                        }
+                        ls_tui_touch_set_source(NULL);
                     }
                     while (ls_slide_step()) { }
                     frame(1);
@@ -3342,8 +3785,24 @@ int main(int argc, char **argv)
                     while (ls_slide_more()) { }           /* the UI task's, between a finger's moves */
                 }
                 if (tok[2] && !strchr(tok, '^')) { s_slide_held = true; continue; }      /* `l30^ lets go there */
-                (void)ls_slide_up(tok[2] ? 600000 : 120000);      /* stood still first: no flick */
+                const int lift=tok[2] ? 600000 : 120000;
+                /* Exercise the panel touch task's fast release, too. */
+                if (!getenv("LSSIM_EDGE_LIFT") || !ls_slide_lift(lift)) (void)ls_slide_up(lift);
                 while (ls_slide_step()) { }
+                frame(1);
+                continue;
+            }
+            /* Two native contacts, or an empty frame to lift them. */
+            if (!strncmp(tok,"pair:",5)) {
+                extern void ls_touch_frame(const ls_touch_contact_t *,unsigned);
+                ls_touch_contact_t points[2]={{.id=0},{.id=1}};
+                int x,y,x2,y2;
+                unsigned n=0;
+                if (strcmp(tok+5,"up")) {
+                    if (sscanf(tok+5,"%d:%d:%d:%d",&x,&y,&x2,&y2)!=4) return 1;
+                    points[0].x=x;points[0].y=y;points[1].x=x2;points[1].y=y2;n=2;
+                }
+                ls_touch_frame(points,n);
                 frame(1);
                 continue;
             }
@@ -3353,8 +3812,10 @@ int main(int argc, char **argv)
                 int a = -1, b = -1, c = -1, d = -1, cw = 10, chh = 17;
                 if (sscanf(tok + 1, "%d:%d>%d:%d", &a, &b, &c, &d) != 4) { printf("lssim: a swipe wants S c:r>c:r\n"); return 1; }
                 ls_tui_geometry(NULL, NULL, &cw, &chh);
-                for (int k = 0; k <= 4; k++) {
-                    const int col = a + (c - a) * k / 4, row = b + (d - b) * k / 4;
+                int steps = getenv("LSSIM_SWIPE_FRAMES") ? atoi(getenv("LSSIM_SWIPE_FRAMES")) : 4;
+                if (steps < 1 || steps > 120) steps = 4;
+                for (int k = 0; k <= steps; k++) {
+                    const int col = a + (c - a) * k / steps, row = b + (d - b) * k / steps;
                     ls_tui_touch_remote(col, row, col * cw + cw / 2, row * chh + chh / 2, true);
                     frame(1);
                 }
@@ -3454,6 +3915,7 @@ int main(int argc, char **argv)
         const char *at = getenv("LSSIM_SPLASH_FRAME"), *caption = getenv("LSSIM_SPLASH_CAPTION");
         const char *ms = getenv("LSSIM_SPLASH_MS"), *said = getenv("LSSIM_SPLASH_STATUS");
         if (ms) ls_shim_time_advance((int64_t)atoi(ms) * 1000);
+        ls_btn_clear_hits();
         ls_splash_set_status(said);
         ls_splash_set_caption(caption ? caption : "3.6.1-g0000000");
         ls_splash_draw(ls_tui_surface(), cols, rows, at ? atoi(at) : 93, 93);
@@ -3491,6 +3953,7 @@ int main(int argc, char **argv)
         fclose(f);
     }
     if (getenv("LSSIM_FEED_OUT") && write_feed(getenv("LSSIM_FEED_OUT")) != 0) return 1;
+    if (getenv("LSSIM_MAP_TRACE")) ls_map_trace_dump();
     /* LSSIM_MAP_FRAMES=1: MAP's frame trace ('carto frames'), printed at the end. */
     if (getenv("LSSIM_MAP_FRAMES")) { extern void ls_map_frames_command(const char *); ls_map_frames_command(""); }
     if (write_bmp(out) != 0) {
@@ -3542,7 +4005,22 @@ int main(int argc, char **argv)
 
     int cols, rows;
     ls_tui_geometry(&cols, &rows, NULL, NULL);
+    if (getenv("LSSIM_RECEIVER")) {
+        extern void lssim_print_receiver(void);
+        lssim_print_receiver();
+        ls_wf_stats_t wf;
+        ls_wf_stats(&wf);
+        printf("WF rows=%u history=%u pushes=%u pixels=%u mark=%u\n", wf.rows, wf.hist_rows,
+               (unsigned)wf.pushes, (unsigned)wf.pix_lines, (unsigned)ls_wf_pending());
+    }
     if (s_corep4x) printf("on: %s\n", ls_tui_screen_name(ls_tui_screen_current()));
+    if (replay.frames) {
+        ls_wf_stats_t stats;
+        ls_wf_stats(&stats);
+        printf("synthetic ms=%u frames=%u rows=%u accepted=%u per_row=%u bins=%u levels=%.5f,%.5f,%.5f\n",
+               replay.elapsed, replay.frames, replay.rows, stats.pushes, replay.per_row, stats.row_bins,
+               replay.last[169], replay.last[170], replay.last[171]);
+    }
     printf("lssim: %s %s %dx%d cells -> %s\n", want,
            landscape ? "landscape" : "portrait", cols, rows, out);
     return 0;

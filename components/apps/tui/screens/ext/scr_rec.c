@@ -566,9 +566,11 @@ static void draw(tui_surface *sf, tui_rect area)
         ls_tui_split(tui_rect_make(body.x, body.y, body.w, usable),
                      &left, &right);
         draw_facts(sf, left, &st);
-        const int lh = (right.h * 3) / 5;
+        /* LEVEL needs seven rows for the sampled readout. In the shortest
+           two-chart layout, RX RATE has room for its frame and title. */
+        const int lh = right.h >= 10 && right.h <= 11 ? 7 : (right.h * 3) / 5;
         draw_level(sf, tui_rect_make(right.x, right.y, right.w, lh), &st, sampled);
-        if (right.h - lh >= 4)
+        if (right.h - lh >= 3)
             draw_rate(sf, tui_rect_make(right.x, right.y + lh, right.w,
                                         right.h - lh), &st);
     } else {

@@ -492,7 +492,7 @@ static void start_scan(void)
     s_t0 = esp_timer_get_time();
     if (!have_lr()) {
         if (sx_start())
-            say("Listening on %.3f, channel %d of %d", s_ch[s_sx_ch].hz / 1e6, s_sx_ch + 1, s_nch);
+            say("Listening on channel %d of %d", s_sx_ch + 1, s_nch);
         if (s_save && !s_csv) set_save(true);
         return;
     }
@@ -588,6 +588,7 @@ static void head(tui_surface *sf, tui_rect a)
     x += fk_put(sf, a, x, a.y, s_running ? YELLOW : LS_ATTR_DIM, "%s", PLANS[s_plan].name) + 2;
     if (!s_running) x += fk_put(sf, a, x, a.y, LS_ATTR_DIM, "%s", plan_ok(s_plan) ? "stopped" : "needs the LR2021");
     else if (no_lora()) x += fk_put(sf, a, x, a.y, RED, "no radio");
+    else if (s_sx && s_sx_ch < s_chans.h * s_chan_cols) x += fk_put(sf, a, x, a.y, LS_ATTR_DIM, "one channel");
     else if (s_sx) x += fk_put(sf, a, x, a.y, LS_ATTR_DIM, a.w >= 50 ? "one channel, %.3f" : "%.3f", s_ch[s_sx_ch].hz / 1e6);
     else x += fk_put(sf, a, x, a.y, LS_ATTR_DIM, a.w >= 50 ? "%d channels at once" : "%d ch", s_nch);
     put(sf, a, x + 1, a.y, lvl > 170 ? "(((" : lvl > 85 ? "((" : lvl ? "(" : "", GREEN);
@@ -1162,14 +1163,14 @@ void labs_hunt_draw(tui_surface *sf, tui_rect area)
         ls_btn_bar_raised(sf, tui_rect_make(area.x, area.y, area.w, bh), b, nb, -1);
         area.y += bh; area.h -= bh;
         fk_tabs(sf, tui_rect_make(area.x, area.y, area.w, 3), TAB, PG_N, s_page, s_tab);
-        head(sf, tui_rect_make(area.x, area.y + 3, area.w, 1));
         body(sf, tui_rect_make(area.x, area.y + 4, area.w, area.h - 4));
+        head(sf, tui_rect_make(area.x, area.y + 3, area.w, 1));
         ls_tui_status_set(t, NULL);
         return;
     }
     fk_tabs(sf, tui_rect_make(area.x, area.y, area.w, th), TAB, PG_N, s_page, s_tab);
-    head(sf, tui_rect_make(area.x, area.y + th, area.w, 1));
     body(sf, tui_rect_make(area.x, area.y + th + 1, area.w, area.h - th - kh - 2));
+    head(sf, tui_rect_make(area.x, area.y + th, area.w, 1));
     ls_safe_line(sf, area, area.y + area.h - kh - 1, t, at);
     for (int i = 0; i < nb; i++) hues[i] = i == nb - 1 ? TUI_CYAN : !i ? s_running ? TUI_RED : TUI_GREEN : b[i].key == 'w' && s_save ? TUI_RED : TAB[s_page].hue;
     if (kh) ls_btn_bar_grid_slot(sf, tui_rect_make(area.x, area.y + area.h - kh, area.w, kh), b, nb, -1, 0, 1, hues);
@@ -1207,7 +1208,7 @@ static void set_channel(int c)
     if (!s_nch) plan_fill(s_plan);
     if (!s_nch) return;
     s_sx_ch = (c % s_nch + s_nch) % s_nch;
-    if (s_sx && sx_tune()) say("Listening on %.3f, channel %d of %d", s_ch[s_sx_ch].hz / 1e6, s_sx_ch + 1, s_nch);
+    if (s_sx && sx_tune()) say("Listening on channel %d of %d", s_sx_ch + 1, s_nch);
     cfg_save();
 }
 static void node_step(int by)
@@ -1343,7 +1344,7 @@ static void o_ch_show(const ls_opt_t *o, char *out, size_t n)
     (void)o;
     if (!s_nch) plan_fill(s_plan);
     const int c = s_sx_ch < s_nch ? s_sx_ch : 0;
-    snprintf(out, n, "%d  %.3f SF%u", c + 1, s_nch ? s_ch[c].hz / 1e6 : 0.0, s_nch ? s_ch[c].sf : 0);
+    snprintf(out, n, "%d  %.3f", c + 1, s_nch ? s_ch[c].hz / 1e6 : 0.0);
 }
 static const char *o_ch_why(const ls_opt_t *o) { (void)o; return have_lr() ? "the LR2021 hears them all at once" : NULL; }
 static int o_filter(const ls_opt_t *o) { (void)o; return s_filter; }

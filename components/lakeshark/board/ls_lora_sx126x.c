@@ -1173,8 +1173,15 @@ static esp_err_t sx_ook_edges(uint32_t hz,int dbm,const int32_t *edges,size_t co
     return err == ESP_OK ? stopped : err;
 }
 
+#if LS_BOARD_DEVIATION
+#include "sx126x_rssi_discriminator.inc"
+#endif
+
 static void sx_stop(void)
 {
+#if LS_BOARD_DEVIATION
+    __atomic_store_n(&s_slope_active, false, __ATOMIC_RELEASE);
+#endif
     /* Reset invalidates every session and the configuration cached for it. */
     s_cfg_valid = s_fsk_active = s_scanning = false;
     s_rx_mode = s_rearm = s_tx_busy = false;
@@ -1431,6 +1438,10 @@ int ls_lora_sx126x_probe_command(int argc, char **argv)
     free(rows);
     return restore == ESP_OK && err == ESP_OK ? 0 : 1;
 }
+
+#if LS_BOARD_DEVIATION
+#include "sx126x_deviation_packet.inc"
+#endif
 
 const ls_lora_ops_t ls_lora_sx126x_ops = {
     .kind = LS_LORA_CHIP_SX126X,

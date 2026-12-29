@@ -40,6 +40,7 @@ typedef struct {
 } lte_turbo_t;
 /* k bits, the last 24 their CRC24A. Stops as soon as the CRC holds. */
 bool lte_turbo_decode(lte_turbo_t *t, int k, int iterations);
+bool lte_turbo_decode_cancel(lte_turbo_t *t,int k,int iterations,bool (*stop)(void *),void *arg);
 /* Where each position of the circular buffer goes, as 3 * index + stream;
  * 0xffff for a dummy. Returns its length, 3 * 32 * rows. */
 int lte_turbo_map(int k, uint16_t *map);

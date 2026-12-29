@@ -103,3 +103,103 @@ stopped:
     memset(out,0,sizeof(*out));
     return false;
 }
+
+/* Discovery already supplied the cell and oscillator estimate. The name pass
+ * needs only a fresh frame clock, so the centre look starts at that CFO and
+ * skips the wide-channel SIB1 transform. */
+static bool rtl_frame(const uint8_t *iq,size_t samples,int pci,int cfo,bool tdd,
+                      void *workspace,const cell_rtl_name_io_t *io,cell_seen_t *cell)
+{
+    const uint32_t rate=CELL_RTL_NAME_RATE;
+    const size_t limit=rate/1000*48;
+    if(samples>limit)samples=limit;
+    uint8_t *narrow=(uint8_t *)workspace+stage_size();
+    size_t n=lte_resample_u8(iq,samples,rate,narrow,lte_resample_count(samples,rate),workspace,io->stop,io->arg);
+    if(n<38400)return false;
+    const float scale_db=20*log10f(lte_resample_scale(workspace));
+    cell->pci=pci;cell->tdd=tdd;cell->level_dbfs=-200;
+    bool found=false;
+    if(tdd) {
+        lte_sync_seen_t sync[LTE_SYNC_MAX_CELLS];
+        const int count=lte_sync_look(narrow,19200,workspace,sync,LTE_SYNC_MAX_CELLS,io->stop,io->arg,LTE_SYNC_TDD,cfo,0);
+        for(int i=0;i<count;i++)if(sync[i].pci==pci) {
+            cell->frame_start=sync[i].frame_start;
+            while(cell->frame_start<0)cell->frame_start+=19200;
+            cell->cfo_hz=sync[i].cfo_hz;
+            found=true;break;
+        }
+    } else {
+        lte_cell_found_t sync[LTE_CELLS_MAX];
+        for(int pass=0;pass<2 && !found;pass++) {
+            const size_t length=pass?n:38400;
+            int count=lte_cells_find(narrow,length,workspace,sync,LTE_CELLS_MAX,io->stop,io->arg,cfo,pass?5000:0);
+            for(int i=0;i<count;i++)if(sync[i].pci==pci) {
+                cell->frame_start=sync[i].frame_start;cell->cfo_hz=sync[i].cfo_hz;
+                cell->level_dbfs=sync[i].level_dbfs-scale_db;cell->sinr_db=sync[i].sinr_db;
+                found=true;break;
+            }
+        }
+    }
+    if(!found)return false;
+    cell->mib_sure=lte_mib_confirm(narrow,n,pci,cell->frame_start,cell->cfo_hz,workspace,&cell->mib,io->stop,io->arg);
+    if(!cell->mib_sure && !tdd)
+        lte_mib_combine(narrow,n,pci,cell->frame_start,cell->cfo_hz,workspace,&cell->mib,&cell->mib_sure,io->stop,io->arg);
+    cell->mib_read=cell->mib_sure;
+    return cell->mib_sure;
+}
+
+bool cell_look_rtl_name(const cell_rtl_name_io_t *io,uint32_t hz,int pci,int cfo,bool tdd,
+                       void *workspace,cell_look_t *out)
+{
+    const uint32_t rate=CELL_RTL_NAME_RATE;
+    const size_t samples=rate/1000*CELL_RTL_NAME_MS;
+    int64_t stamp;
+    memset(out,0,sizeof(*out));
+    if(io->diag)*io->diag=(cell_rtl_name_diag_t){0};
+    const uint8_t *iq=io->read(io->arg,hz,&stamp);
+    cell_seen_t *cell=&out->cell[0];
+    if(!iq || !rtl_frame(iq,samples,pci,cfo,tdd,workspace,io,cell))return false;
+    out->count=1;
+    double frame_sample=lte_resample_input_position(cell->frame_start,rate);
+    int rb=cell->mib.n_rb;
+    if(rb<=15) {
+        const lte_sync_result_t sync={.pci=pci,.cfo_hz=cell->cfo_hz,.tdd=tdd};
+        cell->sib1_read=lte_sib1_find(iq,samples,rate,&sync,&cell->mib,frame_sample,workspace,&cell->sib1,io->stop,io->arg);
+        if(cell->sib1_read)return true;
+    }
+    /* Up to eleven RBs in the useful part of each 2.4 MS/s capture. A narrow
+     * cell already got its complete read in the centre pass. */
+    int slices=(rb+10)/11;
+    if(slices<=1)return false;
+    const int64_t period=80000;
+    int64_t frame_stamp=stamp+llround(1e6*frame_sample/rate);
+    int base_sfn=(cell->mib.sfn-cell->mib.first_frame+1024)%1024;
+    for(int pass=0;pass<4;pass++) {
+        if(!lte_sib1_slices_begin(workspace,&cell->mib,pci,tdd))return false;
+        int frames=(base_sfn&1)+2*pass;
+        int sfn=(base_sfn+frames)%1024;
+        int64_t target=frame_stamp+10000*frames+5000;
+        bool ready=true;
+        for(int i=0;i<slices;i++) {
+            if(io->stop && io->stop(io->arg))return false;
+            if(io->progress)io->progress(io->arg,(unsigned)i+1,(unsigned)slices,(unsigned)pass+1);
+            int first=12*(i*rb/slices),end=12*((i+1)*rb/slices);
+            int offset=(first+end-12*rb)/2;
+            iq=io->read(io->arg,(uint32_t)((int64_t)hz+offset*15000),&stamp);
+            if(!iq)return false;
+            /* The capture exceeds one SIB1 period, with room to search
+             * either side of its predicted position and still keep a full subframe. */
+            int64_t relative=(target-stamp-3500)%period;
+            if(relative<0)relative+=period;
+            double predicted=(relative+3500)*(rate/1e6);
+            if(!lte_sib1_slice(workspace,iq,samples,rate,predicted,(int)(rate/400),offset,
+                               cell->cfo_hz,first,end,io->stop,io->arg)){ready=false;break;}
+        }
+        if(!ready)continue;
+        bool grant_ok;
+        cell->sib1_read=lte_sib1_slices_end(workspace,sfn,&cell->sib1,&grant_ok,io->stop,io->arg);
+        if(io->diag){io->diag->complete_grids++;io->diag->valid_grants+=grant_ok;}
+        if(cell->sib1_read)return true;
+    }
+    return false;
+}

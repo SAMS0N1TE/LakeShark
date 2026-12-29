@@ -144,6 +144,8 @@ esp_err_t esp_wifi_remote_get_promiscuous_filter(wifi_promiscuous_filter_t *filt
     return ESP_OK;
 }
 
+bool ls_hosted_promisc_on(void) { return s_on; }
+
 esp_err_t esp_wifi_remote_set_promiscuous(bool en)
 {
     if (!en && !s_on) return ESP_OK;

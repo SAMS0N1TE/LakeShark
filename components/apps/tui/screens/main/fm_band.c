@@ -11,7 +11,8 @@
 #include "../../ls_pixel_wf.h"
 #include "../../ls_text.h"
 #include "../../ls_theme.h"
-#include "../../ls_tui_touch.h"
+#include "../../ls_scope.h"
+#include "apps/fm/fm_pan.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_waterfall.h"
 #include "../../ls_wf_source.h"
@@ -47,8 +48,11 @@ static uint32_t s_view, s_span;            /* the middle and width on show */
 enum { H_NONE, H_OTHER, H_BAND, H_LO, H_HI, H_GATE };
 static uint8_t s_held;
 static bool s_moved;
-static int s_from_x, s_now_x;
-static uint32_t s_from_hz;
+static int s_now_x;
+static ls_scope_t scope;
+static tui_rect arrow;
+void fm_band_confirmed(void) { scope.mark = 0; scope.offset = 0; }
+uint32_t fm_band_pending(void) { return scope.mark ? scope.mark : arrow.h ? scope.dial : 0; }
 static int64_t s_lift_us;
 
 static uint32_t ms_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
@@ -79,10 +83,11 @@ static bool read_row(const fm_band_rx_t *rx, uint32_t now, uint32_t *centre, uin
         return true;
     }
     fm_spectrum_enable(true);
-    if (s_asked_div != s_div || (s_div > 1 && s_asked_hz != rx->dial_hz) ||
+    uint32_t zoom_center = scope.offset ? 0 : rx->dial_hz;
+    if (s_asked_div != s_div || (s_div > 1 && s_asked_hz != zoom_center) ||
         fm_spectrum_zoom_factor() != s_div) {
-        fm_spectrum_zoom(s_div, rx->dial_hz);
-        s_asked_div = s_div; s_asked_hz = rx->dial_hz;
+        fm_spectrum_zoom(s_div, zoom_center);
+        s_asked_div = s_div; s_asked_hz = zoom_center;
     }
     fm_spectrum_snapshot_t snap;
     if (!fm_spectrum_read(s_read, BINS, now, &snap) || !snap.span_hz) return false;
@@ -110,6 +115,7 @@ static void rescale(void)
 
 static void take(const fm_band_rx_t *rx)
 {
+    if (ls_wf_cfg()->paused && s_have) return;
     const uint32_t now = ms_now();
     uint32_t centre, span, seq;
     if (!read_row(rx, now, &centre, &span, &seq)) {
@@ -127,7 +133,7 @@ static void take(const fm_band_rx_t *rx)
     s_seq = seq; s_centre = centre; s_full = span; s_seen_ms = now; s_have = true;
     rescale();
     if (first) for (int i = 0; i < 24; i++) rescale();
-    if (!moved && now - s_row_ms < ROW_MS) return;
+    if (!moved && now - s_row_ms < ROW_MS * ls_wf_cfg()->decim) return;
     s_row_ms = now;
     s_head = (s_head + 1) % ROWS;
     if (s_filled < ROWS) s_filled++;
@@ -190,18 +196,23 @@ static void draw_fall(tui_surface *sf, tui_rect r)
     const int h = r.h * ch;
     const bool fresh = !s_pic.img || s_pic.w != r.w * cw || s_pic.h != h;
     if (!ls_tui_has_images() || cw <= 0 || h <= 0 || h > ROWS ||
-        !ls_pwf_size(&s_pic, LS_PWF_DOWN, r.w * cw, h, BINS)) { fall_cells(sf, r); return; }
+        !ls_pwf_size(&s_pic, LS_PWF_DOWN, r.w * cw, h, BINS)) { fall_cells(sf, r);
+        scope_lines(sf, r, scope.dial,s_view,s_span, scope_col(scope.mark,s_view,s_span,r.w));
+        return; }
     if (fresh) {
         if (s_pic.w > BINS) ls_pwf_axis_lerp(&s_pic, 0, BINS - 1);
         else ls_pwf_axis_even(&s_pic, 0, BINS - 1);
     }
     /* The colours follow the band, but only when it has really moved: a new
        table draws the whole picture again. */
-    if (fresh || fabsf(s_lo - s_pic_lo) > 0.02f || fabsf(s_hi - s_pic_hi) > 0.05f) {
+    static uint8_t palette, range;
+    const ls_wf_cfg_t *cfg=ls_wf_cfg();
+    if (fresh || palette!=cfg->palette || range!=cfg->range || fabsf(s_lo - s_pic_lo) > 0.02f || fabsf(s_hi - s_pic_hi) > 0.05f) {
         ls_pwf_stop_t pal[8];
+        palette=cfg->palette; range=cfg->range;
         s_pic_lo = s_lo; s_pic_hi = s_hi;
         ls_pwf_colours(&s_pic, pal, ls_wf_smooth_stops(ls_wf_cfg()->palette, pal),
-                       s_lo * 255.0f, s_hi * 255.0f);
+                       s_lo * 255.0f, (s_lo+(s_hi-s_lo)*range/16.0f)*255.0f);
     }
     uint32_t due = s_total - s_drawn;
     if (fresh || s_pic_centre != s_view || s_pic_span != s_span || due > (uint32_t)h) {
@@ -214,9 +225,18 @@ static void draw_fall(tui_surface *sf, tui_rect r)
         if (line) row_as_seen(line, (s_head - back + ROWS) % ROWS);
     }
     s_drawn = s_total;
-    ls_pwf_mark(&s_pic, s_pic.w / 2 - 1, ls_tui_active_theme()->palette[TUI_WHITE | TUI_BRIGHT]);
+    scope_pixels(&s_pic, scope_col(scope.dial,s_view,s_span,s_pic.w), scope_col(scope.mark,s_view,s_span,s_pic.w));
     ls_pwf_compose(&s_pic, esp_timer_get_time(), 33000);
     ls_pwf_show(&s_pic, sf, r);
+#ifdef LSSIM_AIR
+    if (getenv("LSSIM_LAYOUT")) {
+        int ox,oy,dx,dy;
+        ls_tui_inset(&ox,&oy);
+        ls_tui_geometry(NULL,NULL,&dx,&dy);
+        printf("layout-live %d,%d,%d,%d %u %u %u\n",ox+r.x*dx,oy+r.y*dy,
+               r.w*dx,r.h*dy,scope.dial,s_view,s_span);
+    }
+#endif
 }
 
 static int col_of(double hz) { return s_plot.x + fm_band_col_of(s_view, s_span, s_plot.w, hz); }
@@ -261,7 +281,7 @@ static void draw_hills(tui_surface *sf, tui_rect r, const fm_band_rx_t *rx, int 
 /* The filter on its own row: what is heard, and a grip on an edge that moves. */
 static void draw_filter(tui_surface *sf, tui_rect r, int y, const fm_band_rx_t *rx, int e0, int e1)
 {
-    const int dial = r.x + r.w / 2;
+    const int dial = col_of(rx->dial_hz);
     for (int x = 0; x < r.w; x++) tui_put_char(sf, r, r.x + x, y, '-', LS_ATTR_DIM);
     if (rx->hi > rx->lo) {
         for (int x = e0; x <= e1; x++) tui_put_char(sf, r, x, y, '=', B(rx->hue));
@@ -317,24 +337,30 @@ void fm_band_draw(tui_surface *sf, tui_rect r, const fm_band_rx_t *rx)
         ls_pwf_release(&s_pic);
         return;
     }
+    /* Only a visible band can ask for the tuner. Follow also runs while
+       the spectrum page owns it, to retire an earlier finger contact. */
+    fm_pan_request(rx->dial_hz,scope.offset,scope.dragging);
     take(rx);
     s_span = fm_band_span();
-    s_view = rx->dial_hz;
-    /* Under a finger the band goes with it; the dial follows when it lifts. */
-    if (s_held == H_BAND && s_moved)
-        s_view = fm_band_hz_at(s_from_hz, s_span, r.w, (r.w - 1) / 2.0 - (s_now_x - s_from_x));
+    int64_t view = s_have ? s_centre : rx->dial_hz;
+    if (s_have && s_span>s_full) s_span=s_full;
+    s_view = view < s_span / 2 ? s_span / 2 : (uint32_t)view;
     const int hh = r.h >= 16 ? 6 : r.h >= 11 ? 4 : r.h >= 7 ? 3 : r.h - 2;
     s_plot = r;
     s_hills = tui_rect_make(r.x, r.y, r.w, hh + 1);
     s_fall = tui_rect_make(r.x, r.y + hh + 2, r.w, r.h - hh - 2);
-    int e0 = col_of((double)s_view + rx->lo), e1 = col_of((double)s_view + rx->hi);
+    int e0 = col_of((double)rx->dial_hz + rx->lo), e1 = col_of((double)rx->dial_hz + rx->hi);
     if (e0 < r.x + 2) e0 = r.x + (rx->grip_lo ? 2 : 0);
     if (e1 > r.x + r.w - 3) e1 = r.x + r.w - 1 - (rx->grip_hi ? 2 : 0);
     if (s_have) draw_hills(sf, tui_rect_make(r.x, r.y, r.w, hh), rx, e0, e1);
     else tui_put_str(sf, r, r.x + 1, r.y + hh / 2, ls_tr(rx->lr ? "Waiting for the LR2021" : "Waiting for the radio"), LS_ATTR_DIM);
     draw_filter(sf, r, r.y + hh, rx, e0, e1);
     draw_scale(sf, r, r.y + hh + 1, rx);
+    if (s_have) scope_lines(sf, s_hills, scope.dial,s_view,s_span,
+                            scope_col(scope.mark,s_view,s_span,r.w));
     draw_fall(sf, s_fall);
+    arrow=scope_arrow(sf,s_hills,rx->dial_hz,s_view,s_span,
+                      scope_col(rx->dial_hz,s_centre,s_src_span,2)<0);
 }
 
 /* ------------------------------------------------------------- the history -- */
@@ -422,8 +448,8 @@ static uint8_t hold_of(const fm_band_rx_t *rx, int c, int r)
     if (s_level.h > 0 && tui_rect_contains(s_level, c, r)) return H_GATE;
     if (s_plot.h <= 0 || !tui_rect_contains(s_plot, c, r)) return H_OTHER;
     if (rx->deaf) return H_OTHER;
-    if (rx->hi > rx->lo && tui_rect_contains(s_hills, c, r)) {
-        int e0 = col_of((double)s_view + rx->lo), e1 = col_of((double)s_view + rx->hi);
+    if (rx->hi > rx->lo && r == s_hills.y + s_hills.h - 1) {
+        int e0 = col_of((double)rx->dial_hz + rx->lo), e1 = col_of((double)rx->dial_hz + rx->hi);
         const int d0 = rx->grip_lo ? (c > e0 ? c - e0 : e0 - c) : 99, d1 = rx->grip_hi ? (c > e1 ? c - e1 : e1 - c) : 99;
         if (d0 <= 3 || d1 <= 3) return d0 < d1 ? H_LO : H_HI;
     }
@@ -434,24 +460,31 @@ fm_band_act_t fm_band_follow(const fm_band_rx_t *rx)
 {
     fm_band_act_t a = { FM_BAND_NONE, 0, 0, false };
     int sc, sr, c, r, py = 0;
+    tui_rect hit = s_plot;
+    if (hit.y + hit.h > rx->bottom) hit.h = rx->bottom - hit.y;
+    if (!s_have || rx->deaf) hit.h = 0;
+    if (ls_tui_touch_held(&sc, &sr, &c, &r)) {
+        if (sr>=rx->bottom) { s_held=H_OTHER; hit.h=0; }
+        else if (hold_of(rx, sc, sr) != H_BAND) hit.h = 0;
+    }
+    if (s_held==H_LO || s_held==H_HI || s_held==H_GATE) hit.h=0;
+    const int zoom = scope_follow(&scope, hit, rx->dial_hz, s_span, 1766000000);
+    if (zoom) fm_band_span_step(-zoom);
     if (!ls_tui_touch_held(&sc, &sr, &c, &r)) {
         const uint8_t was = s_held;
         const bool moved = s_moved;
         s_held = H_NONE; s_moved = false;
-        if (!moved || was <= H_OTHER) return a;
+        if (!moved || was <= H_BAND) return a;
         s_lift_us = esp_timer_get_time();
         a.done = true;
-        if (was == H_BAND) {
-            a.did = FM_BAND_TUNE;
-            a.hz = (int32_t)fm_band_snap(fm_band_hz_at(s_from_hz, s_span, s_plot.w, (s_plot.w - 1) / 2.0 - (s_now_x - s_from_x)), rx->snap_hz);
-        } else a.did = was == H_GATE ? FM_BAND_GATE : FM_BAND_EDGE;
+        a.did = was == H_GATE ? FM_BAND_GATE : FM_BAND_EDGE;
         return a;
     }
     if (s_held == H_NONE) {
         s_held = hold_of(rx, sc, sr);
-        s_from_x = s_now_x = sc; s_from_hz = rx->dial_hz; s_moved = false;
+        s_now_x = sc; s_moved = false;
     }
-    if (s_held == H_OTHER) return a;
+    if (s_held <= H_BAND) return a;
     if (s_held == H_GATE) {
         if (r == sr && !s_moved) return a;
         s_moved = true;
@@ -461,7 +494,6 @@ fm_band_act_t fm_band_follow(const fm_band_rx_t *rx)
     }
     if (c == s_now_x) return a;
     s_now_x = c; s_moved = true;
-    if (s_held == H_BAND) return a;
     a.did = FM_BAND_EDGE;
     a.hz = (int32_t)((int64_t)fm_band_hz_at(s_view, s_span, s_plot.w, c - s_plot.x) - (int64_t)rx->dial_hz);
     return a;
@@ -470,6 +502,7 @@ fm_band_act_t fm_band_follow(const fm_band_rx_t *rx)
 fm_band_act_t fm_band_touch(const fm_band_rx_t *rx, int col, int row)
 {
     fm_band_act_t a = { FM_BAND_NONE, 0, 0, true };
+    if (scope_return(&scope,arrow,col,row)) return a;
     /* A drag that ends within a tap's reach of its start also comes up as one. */
     if (s_lift_us && esp_timer_get_time() - s_lift_us < 250000) return a;
     if (s_level.h > 0 && tui_rect_contains(s_level, col, row)) { s_look_s = s_look_s == 120 ? 480 : 120; return a; }
@@ -477,14 +510,16 @@ fm_band_act_t fm_band_touch(const fm_band_rx_t *rx, int col, int row)
     a.did = FM_BAND_TUNE;
     for (int i = 0; i < rx->n_marks; i++) {
         const int d = col_of(rx->marks[i].hz) - col;
-        if (d >= -2 && d <= 2) { a.hz = (int32_t)rx->marks[i].hz; return a; }
+        if (d >= -2 && d <= 2) { a.hz = (int32_t)(scope.mark = rx->marks[i].hz); return a; }
     }
-    a.hz = (int32_t)fm_band_snap(fm_band_hz_at(s_view, s_span, s_plot.w, col - s_plot.x), rx->snap_hz);
+    a.hz = (int32_t)scope_pick(s_view, s_span, s_plot.w, col - s_plot.x, rx->dial_hz, rx->snap_hz);
+    scope.mark = a.hz;
     return a;
 }
 
 void fm_band_release(void)
 {
+    scope = (ls_scope_t){0};
     s_plot = s_hills = s_fall = s_level = tui_rect_make(0, -1, 0, 0);
     s_held = H_NONE; s_moved = false;
     if (!s_pic.img) return;

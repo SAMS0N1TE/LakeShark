@@ -233,14 +233,28 @@ static bool last_record(const char **reason, const char **crumb)
     return true;
 }
 
+static const char *s_boot_fault;
+static uint32_t s_boot_seq;
+
+const char *ls_errlog_boot_fault(void) { return s_boot_fault; }
+
+bool ls_errlog_current(const ls_errlog_rec_t *r)
+{
+    return r && s_boot_seq && r->seq == s_boot_seq &&
+           !strncmp(r->fw, esp_app_get_description()->version, sizeof(r->fw));
+}
+
 void ls_errlog_boot(bool panicked, const char *crumb)
 {
+    s_boot_fault = NULL;
+    s_boot_seq = 0;
     ls_errlog_init(&s_nvs_store);
     ls_crash_set_record(last_record);
     bool bad = false;
     const char *why = reset_name(ls_reset_reason(), &bad);
     /* the panic handler ran even if the reset reads otherwise */
     if (!bad && !panicked) return;
+    s_boot_fault = bad ? why : "panic";
 
     EXT_RAM_BSS_ATTR static ls_errlog_rec_t rec;
     LS_PLAIN_STATIC(rec);
@@ -248,7 +262,7 @@ void ls_errlog_boot(bool panicked, const char *crumb)
     const time_t now = time(NULL);
     rec.wall = now > 1700000000 ? (int64_t)now : 0;      /* 0 until the RTC set the clock */
     snprintf(rec.fw, sizeof(rec.fw), "%s", esp_app_get_description()->version);
-    snprintf(rec.reason, sizeof(rec.reason), "%s", bad ? why : "panic");
+    snprintf(rec.reason, sizeof(rec.reason), "%s", s_boot_fault);
     if (crumb) snprintf(rec.crumb, sizeof(rec.crumb), "%s", crumb);
     ls_trail_text(rec.trail, sizeof(rec.trail));
     /* Only a panic writes a dump; after a watchdog reset a stored one is older.
@@ -257,10 +271,11 @@ void ls_errlog_boot(bool panicked, const char *crumb)
     if (ls_reset_reason() == ESP_RST_PANIC && ls_crash_present())
         LS_SNPUTS(t_ls_errlog_esp_coredump_written_crash_reads, rec.dump, sizeof(rec.dump), "a coredump is stored: 'crash' tells which crash it is from");
     snprintf(rec.tail, sizeof(rec.tail), "%s", s_prev);
-    if (ls_errlog_save(&rec))
+    if (ls_errlog_save(&rec)) {
+        s_boot_seq = rec.seq;
         ESP_LOGW(TAG, "the run before ended (%s): saved as error #%lu ('crumb log', DIAG)",
                  rec.reason, (unsigned long)rec.seq);
-    else
+    } else
         ESP_LOGE(TAG, "the run before ended (%s) and the record could not be saved", rec.reason);
 }
 

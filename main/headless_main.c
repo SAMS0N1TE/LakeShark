@@ -67,6 +67,7 @@
 #include "esp_hosted.h"
 #include "ble_link.h"
 #include "ls_wifi.h"
+#include "ls_hosted_sdr.h"
 #include "ls_eth.h"
 #include "ls_lr_bridge.h"
 #if CONFIG_LS_BLE_HEAD
@@ -81,6 +82,8 @@
 #include "radio_health.h"
 #include "radio_frontend.h"
 #include "rtlsdr_dev.h"
+#include "rx_gain.h"
+#include "tui/ls_radio_select.h"
 #include "usb_boot_retry.h"
 /* rtlsdr_stream_* live here; esp_libusb.h is private to the radio component. */
 #include "rtl-sdr.h"
@@ -514,6 +517,28 @@ static uint32_t cur_freq_hz(void)
     }
 }
 
+/* The per-app getter is the saved request. Do not label that number as
+   the live gain when a manual RTL step has been rounded by the tuner. */
+static void gain_report(char *text, size_t len, int tenths)
+{
+    if (s_mode == 0 || s_mode == FM_IDX) {
+        ls_rsel_radio_t radio = ls_rsel_effective(s_mode == 0 ? LS_RSEL_P25 : LS_RSEL_FM);
+        if (radio == LS_RSEL_SDR_RTL || radio == LS_RSEL_P25_SPLIT) {
+            const rx_meter_t *meter = rx_rtl_meter();
+            if (!rx_meter_live(meter, (uint32_t)esp_timer_get_time())) {
+                snprintf(text, len, "--");
+                return;
+            }
+            if (meter->automatic) {
+                snprintf(text, len, "AUTO");
+                return;
+            }
+            tenths = meter->applied;
+        }
+    }
+    snprintf(text, len, "%.1f dB", tenths / 10.0);
+}
+
 static int cur_gain_tenths(void)
 {
     if (s_mode == 3) {
@@ -667,10 +692,12 @@ static int cmd_status(int argc, char **argv)
         reported_hz = rx.effective_center_known ? rx.effective_center_hz : 0;
         if (rx.effective_gain_known) reported_gain = rx.effective_gain_tenths_db;
     }
-    LS_PRINTF(fmt_headless_main_mode_freq_mhz_vol, "mode=%s  freq=%.4f MHz  vol=%d  gain=%.1f dB  mute=%d  fmmode=%s  "
+    char gain[24];
+    gain_report(gain, sizeof(gain), reported_gain);
+    LS_PRINTF(fmt_headless_main_mode_freq_mhz_vol, "mode=%s  freq=%.4f MHz  vol=%d  gain=%s  mute=%d  fmmode=%s  "
            "feed=%s  free_int=%u  free_psram=%u  screen_lock=%s  scan=%s  gps_filter=%s\n",
            reported_mode, reported_hz / 1e6,
-           audio_volume_get(), reported_gain / 10.0,
+           audio_volume_get(), gain,
                audio_is_muted(), fm_mode_label(lakeshark_fm_get_mode()),
            lakeshark_cartotui_enabled() ? "on" : "off",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -1074,7 +1101,9 @@ static int cmd_freq(int argc, char **argv)
 static int cmd_gain(int argc, char **argv)
 {
     if (argc < 2) {
-        printf("gain=%.1f dB\n", cur_gain_tenths() / 10.0);
+        char gain[24];
+        gain_report(gain, sizeof(gain), cur_gain_tenths());
+        printf("gain=%s\n", gain);
         return 0;
     }
     if (s_mode == 3) {
@@ -1094,7 +1123,7 @@ static int cmd_gain(int argc, char **argv)
         return 0;
     }
     lakeshark_radio_set_gain((int)(atof(argv[1]) * 10 + 0.5));
-    printf("gain=%.1f dB\n", lakeshark_radio_get_gain_tenths() / 10.0);
+    printf("requested gain=%.1f dB\n", lakeshark_radio_get_gain_tenths() / 10.0);
     return 0;
 }
 
@@ -1187,10 +1216,19 @@ static int radio_effective_want(void)
     return rec_watch_receiver_want_source(s_radio_want,rec,rec_watch_enabled(),rec_watch_source());
 }
 
-static void radio_reconcile(void)
+bool cell_monitor_receiver_closing(void) __attribute__((weak));
+void ls_music_service(int64_t now_us) __attribute__((weak));
+bool ls_music_close_pending(void) __attribute__((weak));
+bool ls_wf_source_finish_close(void) __attribute__((weak));
+
+/* Retry on this task while CELL returns the receiver. The requested mode can
+   change again while closing, so always reconcile the latest request. */
+static bool radio_reconcile(bool wf_closing)
 {
     const int want = radio_effective_want();
-    if (want == s_radio_applied) return;
+    if (want == s_radio_applied) return false;
+    if (want >= 0 && (wf_closing || (cell_monitor_receiver_closing && cell_monitor_receiver_closing()) ||
+                     (ls_music_close_pending && ls_music_close_pending()))) return true;
     s_radio_applied = want;
     if (want < 0) {
         ESP_LOGI(TAG, "no visible screen needs a receiver - parking");
@@ -1201,17 +1239,19 @@ static void radio_reconcile(void)
         ESP_LOGI(TAG, "screen wants %s - starting it", s_modes[want].name);
         select_mode(want);
     }
+    return false;
 }
 
 static void defer_task(void *arg)
 {
     (void)arg;
+    bool receiver_pending = false;
     for (;;) {
         /* A timeout, so a lost post is not a lost session. Four
            times a second costs two volatile comparisons on a task that is
            otherwise asleep. */
         defer_job_t job = DEFER_NONE;
-        if (xQueueReceive(s_defer_q, &job, pdMS_TO_TICKS(250)) != pdTRUE)
+        if (xQueueReceive(s_defer_q, &job, pdMS_TO_TICKS(receiver_pending ? 20 : 250)) != pdTRUE)
             job = DEFER_NONE;
 
         if (job != DEFER_NONE) vTaskDelay(pdMS_TO_TICKS(150));
@@ -1243,7 +1283,9 @@ static void defer_task(void *arg)
             break;
         }
 
-        radio_reconcile();
+        if (ls_music_service) ls_music_service(esp_timer_get_time());
+        const bool wf_closing = ls_wf_source_finish_close && ls_wf_source_finish_close();
+        receiver_pending = radio_reconcile(wf_closing) || wf_closing;
         ls_bootlog_tick();
         ls_chandb_board_tick();
         if (atomic_exchange(&s_console_retry, false)) {
@@ -1276,6 +1318,8 @@ static void defer_post(defer_job_t job)
     if (xQueueSend(s_defer_q, &job, 0) != pdTRUE)
         ESP_LOGW(TAG, "deferred job %d dropped: the queue is full", (int)job);
 }
+
+void ls_tui_radio_wake(void) { defer_post(DEFER_NONE); }
 
 static void hl_c6_reset(void) { defer_post(DEFER_C6_RESET); }
 
@@ -1339,6 +1383,10 @@ void ls_tui_radio_screen(bool radio_app)
 
 static int cmd_bench(int argc, char **argv)
 {
+#if LS_HAS_COMPACT_UI
+    if (argc == 2 && strcmp(argv[1], "on") && strcmp(argv[1], "off") && strcmp(argv[1], "status"))
+        return compact_ui_bench(argv[1]);
+#endif
     if (argc > 1 && !strcmp(argv[1], "on") && !s_bench) {
         settings_hold_set(true);
         s_bench_mesh_was_on = ls_mesh_running();
@@ -2080,7 +2128,8 @@ static int cmd_c6(int argc, char **argv)
     if (!strcmp(argv[1], "mon")) {
         extern int ls_hosted_promisc_test(int secs);
         return ls_hosted_promisc_test(argc > 2 ? atoi(argv[2]) : 5);
-    } else if (!strcmp(argv[1], "update") || !strcmp(argv[1], "status") || !strcmp(argv[1], "flash")) {
+    } else if (!strcmp(argv[1], "update") || !strcmp(argv[1], "status") || !strcmp(argv[1], "flash") ||
+               !strcmp(argv[1], "rejoin")) {
         return ls_c6_update_command(argc, argv);
     } else if (!strcmp(argv[1], "ver")) {
         c6_print_versions();
@@ -2095,6 +2144,8 @@ static int cmd_c6(int argc, char **argv)
         int e = esp_hosted_connect_to_slave();
         printf("c6: esp_hosted_connect_to_slave -> %d\n", e);
         if (e) LS_FPUTS(msg_headless_main_c6_check_slave_firmware, "c6: check slave firmware and SDIO slot 1 wiring.\n", stdout);
+    } else if (!strcmp(argv[1], "sdr")) {
+        ls_hosted_sdr_console(argc - 2, argv + 2);
     } else if (!strcmp(argv[1], "look")) {
         printf("c6: %s\n", ls_board_hw_c6_look() ? "fitted" : "not fitted");
     } else if (!strcmp(argv[1], "reset")) {
@@ -3483,7 +3534,7 @@ static int cmd_wifi(int argc, char **argv)
 #else
 #define CONSOLE_STACK_BYTES 4096
 #endif
-#if CONFIG_LS_BOARD_M5_COREP4X
+#if defined(LS_BOARD_USB_CONSOLE_ONLY)
 #define LS_UART_CONSOLE 0
 #else
 #define LS_UART_CONSOLE 1
@@ -3624,7 +3675,7 @@ static bool console_start(bool full)
         { .command = "mode",   .help = LS_TXT(con_headless_main_mode_help, "Switch mode"), .hint = LS_TXT(con_headless_main_mode_hint, "p25|adsb|fm|rec|next"),
           .func = &cmd_mode },
         { .command = "bench",  .help = "Remote bench: radio A for console-driven receivers (mesh paused, nothing saved until off or reset)",
-          .hint = "on|off|status", .func = &cmd_bench },
+          .hint = "on|off|status|sample|home|map|east|west|in|out|diag|falls|band0..5|narrow", .func = &cmd_bench },
         { .command = "hf",     .help = LS_TXT(con_headless_main_hf_help, "Shortwave: tune, demod, status (hops into FM, AM mode)"),
           .hint = LS_TXT(con_headless_main_hf_hint, "[<kHz> [am|sam|usb|lsb|cw|ssb]] | bands | band <n> | rit | agc | nb | filter"),
           .func = &cmd_hf },
@@ -3839,6 +3890,80 @@ static void apply_stored_antenna(bool external)
 }
 #endif
 
+#if LS_HAS_SDIO_SYSTEM_RESET
+#include "esp_private/startup_internal.h"
+
+/* A CPU-only restart can fault in the final cache writeback or leave
+   both SDMMC slots timing out. Use the same digital reset as game_start.
+   IDF runs shutdown handlers in reverse order. Register before esp_timer
+   (101) so Wi-Fi stop and clock sync both finish before this reset.
+   Panic and brownout paths call esp_restart_noos directly. */
+ESP_SYSTEM_INIT_FN(handheld_restart, CORE, BIT(0), 100)
+{
+    return esp_register_shutdown_handler(esp_rom_software_reset_system);
+}
+#endif
+
+#if LS_HAS_SDIO_BOOT_WATCHDOG
+#include "ls_sdio_boot.h"
+#include "hal/wdt_hal.h"
+#include "soc/reset_reasons.h"
+#include "soc/rtc.h"
+
+/* The card and C6 share SDMMC. A CPU restart after a wedged transfer can
+   leave both slots timing out. Use the LP watchdog so recovery resets the
+   P4 system even if the task or an interrupt cannot run. */
+#define BOOT_SDIO_COOKIE 0x53444900u
+static RTC_NOINIT_ATTR volatile uint32_t s_boot_sdio[2];
+
+static unsigned boot_sdio_failed(void)
+{
+    const uint32_t mark = s_boot_sdio[0];
+    const unsigned reason = esp_rom_get_reset_reason(0);
+    return (reason == RESET_REASON_CORE_RWDT || reason == RESET_REASON_SYS_RWDT) &&
+           (mark & ~0xffu) == BOOT_SDIO_COOKIE && s_boot_sdio[1] == ~mark
+           ? mark & 0xffu : 0;
+}
+
+static void boot_sdio_arm(wdt_hal_context_t *wdt, unsigned skipped,
+                          unsigned stage, unsigned seconds)
+{
+    const uint32_t mark = BOOT_SDIO_COOKIE | (stage << 4) | skipped;
+    s_boot_sdio[0] = mark;
+    s_boot_sdio[1] = ~mark;
+    wdt_hal_init(wdt, WDT_RWDT, 0, false);
+    wdt_hal_write_protect_disable(wdt);
+    wdt_hal_config_stage(wdt, WDT_STAGE0, seconds * rtc_clk_slow_freq_get_hz(),
+                         WDT_STAGE_ACTION_RESET_SYSTEM);
+    wdt_hal_enable(wdt);
+    wdt_hal_write_protect_enable(wdt);
+}
+
+static void boot_sdio_progress(void)
+{
+    wdt_hal_context_t wdt = RWDT_HAL_CONTEXT_DEFAULT();
+    wdt_hal_write_protect_disable(&wdt);
+    wdt_hal_feed(&wdt);
+    wdt_hal_write_protect_enable(&wdt);
+}
+
+static void boot_sdio_done(wdt_hal_context_t *wdt)
+{
+    if (wdt->rwdt_dev) wdt_hal_deinit(wdt);
+    s_boot_sdio[0] = 0;
+}
+
+#if CONFIG_LS_C6_LINK
+static void boot_c6_failed(wdt_hal_context_t *wdt, unsigned skipped, unsigned stage)
+{
+    /* Reset also tears down the receive task if it started polling SDIO. */
+    ESP_LOGE(TAG, "C6 startup failed, resetting SDIO");
+    boot_sdio_arm(wdt, skipped, stage, 1);
+    for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+}
+#endif
+#endif
+
 static void headless_safe_main(const ls_safe_boot_plan_t *plan)
 {
     ls_crash_boot_setup();
@@ -3882,6 +4007,19 @@ void app_main(void)
         headless_safe_main(&plan);
         return;
     }
+#if LS_HAS_SDIO_BOOT_WATCHDOG
+    const unsigned sdio_failed = boot_sdio_failed();
+    const unsigned sdio_skip = boot_sdio_skip(sdio_failed);
+    const char *sdio_recovery = NULL;
+    switch (sdio_failed >> 4) {
+    case BOOT_CARD: sdio_recovery = "SDIO boot watchdog: SD card stalled; system reset"; break;
+    case BOOT_C6: sdio_recovery = "SDIO boot watchdog: C6 stalled; system reset"; break;
+    case BOOT_C6_REJOIN:
+        sdio_recovery = "SDIO boot watchdog: C6 rejoin stalled; retrying with C6 reset";
+        break;
+    }
+    wdt_hal_context_t sdio_wdt = {0};
+#endif
     /* Keeps the run before's last words and starts this run's. Safe mode
        starts nothing it can do without, so not there. */
     ls_errlog_early();
@@ -3971,7 +4109,14 @@ void app_main(void)
     {
         static char crumb[LS_ERRLOG_CRUMB_MAX];
         const bool panicked = panic_crumb_text(crumb, sizeof(crumb));
-        ls_errlog_boot(panicked, crumb);
+        const char *record = crumb;
+#if LS_HAS_SDIO_BOOT_WATCHDOG
+        if (sdio_recovery) {
+            ESP_LOGW(TAG, "%s", sdio_recovery);
+            if (!panicked) record = sdio_recovery;
+        }
+#endif
+        ls_errlog_boot(panicked, record);
     }
 
     ls_safe_stage(LS_SAFE_STAGE_STORAGE);
@@ -3989,7 +4134,18 @@ void app_main(void)
 
 #if LS_HAS_SDIO
     {
+#if LS_HAS_SDIO_BOOT_WATCHDOG
+        esp_err_t sd = ESP_ERR_TIMEOUT;
+        if (!(sdio_skip & BOOT_CARD)) {
+            /* Allow the speed fallback and power cycle even with no card.
+               A long exFAT mount renews the deadline as it reads sectors. */
+            boot_sdio_arm(&sdio_wdt, sdio_skip, BOOT_CARD, 20);
+            sd = ls_sdcard_mount_boot(boot_sdio_progress);
+            boot_sdio_done(&sdio_wdt);
+        }
+#else
         const esp_err_t sd = ls_sdcard_mount();
+#endif
         /* No ls_hub_set_sd here: the hub is the GUI profile's status bar and
            this profile has no hub. The TUI reads ls_sdcard_mounted directly. */
         if (sd == ESP_OK) {
@@ -4065,8 +4221,31 @@ void app_main(void)
 #else
     if (!ls_board_hw_c6_fitted()) {
         ESP_LOGW(TAG, "no Wi-Fi add-on: Wi-Fi and Bluetooth stay off");
+#if LS_HAS_SDIO_BOOT_WATCHDOG
+    } else if (sdio_skip & BOOT_C6) {
+        ESP_LOGW(TAG, "C6 startup skipped after SDIO watchdog; Wi-Fi and Bluetooth stay off");
+#endif
     } else {
-        int e = cell_performance_active() ? -1 : esp_hosted_connect_to_slave();
+        int e = -1;
+        if (!cell_performance_active()) {
+#if LS_HAS_SDIO_BOOT_WATCHDOG
+            /* Hosted waits 100 x 200 ms plus up to three bus setups.
+               Give BLE and Wi-Fi fresh deadlines after the link comes up. */
+            const unsigned c6_stage = boot_sdio_c6_stage(
+#if CONFIG_LS_C6_SDR
+                ls_board_hw_c6_rejoining()
+#else
+                false
+#endif
+            );
+            boot_sdio_arm(&sdio_wdt, sdio_skip, c6_stage, 40);
+#endif
+            e = esp_hosted_connect_to_slave();
+#if LS_HAS_SDIO_BOOT_WATCHDOG
+            if (e != ESP_OK) boot_c6_failed(&sdio_wdt, sdio_skip, c6_stage);
+            boot_sdio_progress();
+#endif
+        }
         ESP_LOGI(TAG, "ESP-Hosted co-processor link: %s (%d)",
                  e == 0 ? "up" : "FAILED", e);
 
@@ -4088,10 +4267,10 @@ void app_main(void)
                          ESP_HOSTED_VERSION_PATCH_1, s_c6_fw,
                          skew ? "  <-- MISMATCH, expect RPC/HCI timeouts" : "");
             } else {
-                /* connect_to_slave() answers 0 even when the transport gave up,
-                   so a failed query here is the first sign the link is dead. */
+                /* The version RPC has only one second to reply. */
                 ESP_LOGW(TAG, "C6 firmware version query failed");
             }
+            if (!line_skew) ls_hosted_sdr_start();
 
             /* BLE scans continuously once started, so a board with no
                control head attached pays for it all day. The preference is
@@ -4132,6 +4311,9 @@ void app_main(void)
        sub-kilobyte pieces, so reserve the always-on links first. */
     compact_ui_boot_progress(46, "WI-FI");
     if (wifi_autojoin_ready) {
+#if LS_HAS_SDIO_BOOT_WATCHDOG
+        boot_sdio_progress();
+#endif
         esp_err_t we = ls_wifi_sta_autojoin_boot();
         if (we == ESP_OK) {
             ESP_LOGI(TAG, "WiFi station: rejoining saved network");
@@ -4139,6 +4321,9 @@ void app_main(void)
             ESP_LOGW(TAG, "WiFi station autojoin: %s", esp_err_to_name(we));
         }
     }
+#if LS_HAS_SDIO_BOOT_WATCHDOG
+    boot_sdio_done(&sdio_wdt);
+#endif
 
     ls_safe_stage(LS_SAFE_STAGE_BACKEND);
     compact_ui_boot_progress(52, "RADIOS");

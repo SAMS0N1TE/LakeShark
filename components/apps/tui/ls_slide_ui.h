@@ -20,6 +20,7 @@ bool ls_slide_start(void);
 /* Before the grid ends. */
 void ls_slide_stop(void);
 bool ls_slide_on(void);
+void ls_slide_sampler_back(bool enabled);
 
 /* SETTINGS > SCROLL. All zero is as shipped. */
 typedef struct {
@@ -58,7 +59,9 @@ void ls_slide_tick(void);
 /* Open a side without a finger, or LS_SLIDE_NONE to shut: then step. */
 void ls_slide_go(int side);
 /* A key on the page asks for a side: it comes out after this frame. */
-void ls_slide_want(int side);
+#if !defined(ESP_PLATFORM)
+void ls_slide_print_controls(void);
+#endif
 /* The side that is out, or LS_SLIDE_NONE. */
 int ls_slide_side(void);
 int ls_slide_extent(int side);

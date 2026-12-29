@@ -33,6 +33,11 @@ bool wd_feed_worker_alive(void);
    seconds on a full card. False where there is no task to run it (the
    simulator) or it could not start: the caller then runs the job itself. */
 bool wd_feed_run(void (*job)(void));
+#ifdef ESP_PLATFORM
+/* A card reader that is joined before its module may be unloaded. */
+bool wd_feed_replay_start(void (*job)(void));
+bool wd_feed_replay_busy(void);
+#endif
 void wd_lock(void);
 void wd_unlock(void);
 bool wd_try_lock(void);   /* MAP skips a batch rather than waiting for the recorder. */

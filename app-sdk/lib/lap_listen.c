@@ -1,5 +1,6 @@
 /* See lap_listen.h. */
 #include "lap_listen.h"
+#include "lap_rate.h"
 #include "lap_rxwhy.h"
 #include <stdio.h>
 #include <string.h>
@@ -13,11 +14,17 @@ void lap_listen_init(lap_listen_t *r, uint64_t hz, uint32_t rate)
 }
 static void shut(lap_listen_t *r)
 {
-    if (r->h > 0) lap_rx_close(r->h);
+    if (r->h > 0) { lap_rx_close(r->h); r->let_go_ms = lap_millis() | 1u; }
     r->h = 0; r->radio = -1; r->run_ms = 0;
 }
 static bool reaches(const lap_listen_t *r, const lap_radio_info_t *i)
 {
+    if (r->flags & LAP_LISTEN_HANDHELD) {
+        if (i->kind == LAP_RADIO_KIND_SX1262)
+            return i->present && (i->features & LAP_RXF_NFM16) && r->hz >= i->min_hz &&
+                   r->hz <= i->max_hz && r->hz <= 959990000u;
+        if (i->kind != LAP_RADIO_KIND_LR2021) return false;
+    }
     return i->present && (i->features & LAP_RXF_IQ) && r->hz >= i->min_hz && r->hz <= i->max_hz &&
            !(r->flags & LAP_LISTEN_NO_LR && i->kind == LAP_RADIO_KIND_LR2021);
 }
@@ -36,6 +43,7 @@ static int choose(lap_listen_t *r)
     }
     if (best >= 0) return best;
     if (held >= 0) lap_rx_why(r->why, sizeof(r->why), LAP_RX_EBUSY, held);
+    else if (r->flags & LAP_LISTEN_HANDHELD) snprintf(r->why, sizeof(r->why), "Need LR or SX with NFM firmware");
     else if (near >= 0) snprintf(r->why, sizeof(r->why), "%s does not hear %u MHz", r->radios[near].name, (unsigned)(r->hz / 1000000u));
     else if (r->want[0]) snprintf(r->why, sizeof(r->why), "%s is not there. RADIO picks another", r->want);
     else snprintf(r->why, sizeof(r->why), "No radio: fit the LR2021 or plug in an SDR");
@@ -60,10 +68,14 @@ bool lap_listen_step(lap_listen_t *r)
     if (r->n < 0) r->n = 0;
     const int i = choose(r);
     if (i < 0) return false;
-    const lap_radio_info_t *q = &r->radios[i];
-    const uint32_t rate = !(q->features & LAP_RXF_RATE) || r->rate < q->min_rate ? q->min_rate : r->rate > q->max_rate ? q->max_rate : r->rate;
-    r->cfg = (lap_rx_config_t){ r->hz, rate, r->gain, r->flags & LAP_LISTEN_NO_IQ ? LAP_RX_SPECTRUM_ONLY : 0 };
+    if ((r->flags & LAP_LISTEN_HANDHELD) && r->radios[i].kind==LAP_RADIO_KIND_SX1262)
+        r->cfg = (lap_rx_config_t){r->hz, LAP_NFM_RATE, LAP_GAIN_AUTO, LAP_RX_NFM16};
+    else r->cfg = (lap_rx_config_t){ r->hz, lap_rate(i, r->rate, 0), r->gain, r->flags & LAP_LISTEN_NO_IQ ? LAP_RX_SPECTRUM_ONLY : 0 };
     r->h = lap_rx_open(i, &r->cfg);
+    if (r->h == LAP_RX_EBUSY && r->let_go_ms && lap_millis() - (r->let_go_ms & ~1u) < 4000) {      /* nobody else: our own last session */
+        r->h = 0; r->tried = false; r->why[0] = 0;
+        return false;
+    }
     if (r->h <= 0) {
         lap_rx_why(r->why, sizeof(r->why), r->h, i);
         r->h = 0;

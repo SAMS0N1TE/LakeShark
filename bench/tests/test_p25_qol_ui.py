@@ -1,6 +1,7 @@
 """P25: quality-of-life checks on the handheld face (lssim). Chrome only."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -22,21 +23,34 @@ for land in ([], ["-l"]):
     assert "GAIN dB" in g and "VOLUME" in g, g
 print("PASS the gain card says dB")
 
-# OPTIONS values read whole in portrait: these three ran past the row.
-g = grid("opt-page2", "-k", "o", "-x", "25:66")
-assert "none ||" in g and "ENTER chooses" not in g, g
-g = grid("opt-policy", "-k", "o", "-x", "20:17")
-assert "not named yet / list off here ||" in g, g
-assert "clears it ||" in g and "ENTER clears" not in g, g
+def card_value(g, label):
+    lines = g.splitlines()
+    for i, line in enumerate(lines[:-1]):
+        match = re.search(r"\| *" + re.escape(label) + r" *\|", line)
+        if match and line[:4].strip().isdigit():
+            return lines[i + 1][match.start() + 1:match.end() - 1].strip(" |")
+    raise AssertionError((label, g))
+
+
+# OPTIONS keeps the profile and talkgroup states on their own keys.
+swipe = "S45:66>8:66"
+policy = "32:63"
+g = grid("opt-profile", "-k", "o", "-x", ",".join([swipe] * 3))
+assert "4/5" in g and card_value(g, "PROFILE") == "none" and "ENTER chooses" not in g, g
+g = grid("opt-policy", "-k", "o", "-x", policy)
+assert "P25 > Talkgroups" in g and card_value(g, "THIS SYSTEM") == "not named", g
+assert card_value(g, "ALLOW LIST") == "all", g
+g = grid("opt-clear", "-k", "o", "-x", f"{policy},{swipe}")
+assert "2/2" in g and card_value(g, "CLEAR TGS") == "clears it" and "ENTER clears" not in g, g
 print("PASS P25 OPTIONS values fit their rows")
 
-# Hold with nothing held says OFF, not "TG 0 / OFF"; holding names the TG.
-g = grid("opt-hold-off", "-k", "o", "-x", "20:17")
-row = next(ln for ln in g.splitlines() if "Hold current talkgroup" in ln)
-assert row.rstrip().endswith(" OFF ||") and "TG 0" not in row, row
-g = grid("opt-hold-on", "-k", "o", "-x", "20:17,20:19")
-row = next(ln for ln in g.splitlines() if "Hold current talkgroup" in ln)
-assert "TG 1041 / HELD" in row, row
+# HOLD shows the held talkgroup and releases it on a second tap.
+g = grid("opt-hold-off", "-k", "o", "-x", policy)
+assert card_value(g, "HOLD") == "off", g
+g = grid("opt-hold-on", "-k", "o", "-x", f"{policy},44:63")
+assert card_value(g, "HOLD") == "TG 1041", g
+g = grid("opt-hold-release", "-k", "o", "-x", f"{policy},44:63,44:63")
+assert card_value(g, "HOLD") == "off", g
 print("PASS talkgroup hold reads OFF or the held TG")
 
 
@@ -55,9 +69,11 @@ def key_height(g, word):
 
 
 def centre(g, word):
-    """The middle of `word` as lssim counts cells, from the last line it is on."""
-    at = [(ln.find(word), y) for y, ln in enumerate(g.splitlines()[-70:]) if word in ln]
-    return f"{at[-1][0] + len(word) // 2}:{at[-1][1]}"
+    """The middle of the labeled key, using the grid's row numbers."""
+    for line in g.splitlines():
+        if line[:4].strip().isdigit() and re.search(r"\| *" + re.escape(word) + r" *\|", line[4:]):
+            return f"{line[4:].index(word) + len(word) // 2}:{int(line[:4])}"
+    raise AssertionError((word, g))
 
 
 # DMR stands on P25's own frame: the same rows, the same keys in the same
@@ -66,18 +82,27 @@ base["LSSIM_DMR"] = "1"
 p25, dmr = grid("p25"), grid("dmr", "-k", "6")
 del base["LSSIM_DMR"]
 assert key_height(dmr, "OPTIONS") >= 5 and key_height(dmr, "VOICE") >= 5, dmr
-for same in ("CALLS", "OPTIONS", "WATERFALL", "TALK", "KEYBOARD", "VOLUME", "STEP"):
+for same in ("CALLS", "OPTIONS", "FALLS", "TALK", "KEYPAD"):
     assert same in dmr and centre(p25, same) == centre(dmr, same), (same, dmr)
-assert centre(p25, "DMR") == centre(dmr, "P25").replace(centre(dmr, "P25").split(":")[1], centre(p25, "DMR").split(":")[1])
+for same, row_offset in (("VOLUME", 0), ("STEP 12.5k", -1)):
+    p_row = next(line for line in p25.splitlines() if same in line)
+    d_row = next(line for line in dmr.splitlines() if same in line)
+    assert p_row[4:].index(same) == d_row[4:].index(same) and int(d_row[:4]) - int(p_row[:4]) == row_offset, (p_row, d_row)
+assert centre(p25, "DMR") == centre(dmr, "P25")
 assert "DMR / RECEIVER" in dmr and "SLOT 1" in dmr and "SLOT 2" in dmr, dmr
-g = grid("dmr-back", "-k", "6", "-x", centre(p25, "DMR"))
+g = grid("dmr-back", "-k", "6", "-x", centre(dmr, "P25"))
 assert "RECEIVER" in g and "DMR / RECEIVER" not in g, g
 print("PASS DMR has P25's frame and keys")
 
 # With nothing decoded DMR says how much it heard, here that the receiver has
 # given it nothing at all, and names no count of bursts.
 for land in ([], ["-l"]):
+    if land:
+        compact = grid("dmr-count-compact", *land, "-k", "6")
+        assert "DMR / RECEIVER" in compact and "NO SYNC" in compact and "BURSTS" not in compact, compact
+        base["LSSIM_KEYPAD"] = "1"  # The shorter keyboard layout opens the decode pane beside the dial.
     g = grid("dmr-count" + ("-land" if land else ""), *land, "-k", "6")
+    base.pop("LSSIM_KEYPAD", None)
     assert "SYMBOLS 0k" in g and "NOTHING FROM THE RECEIVER" in g and "BURSTS" not in g, g
 print("PASS DMR with nothing decoded says how much it heard")
 

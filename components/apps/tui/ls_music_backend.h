@@ -11,6 +11,7 @@ extern "C" {
 typedef enum { LS_MUSIC_STOPPED, LS_MUSIC_PLAYING, LS_MUSIC_PAUSED } ls_music_state_t;
 bool ls_music_open(void);
 void ls_music_close(void);
+void ls_music_close_request(void);
 bool ls_music_scan(int source);
 int ls_music_count(void);
 const char *ls_music_name(int index);
@@ -22,7 +23,7 @@ bool ls_music_is_open(void);
 /* True while a close is waiting for the microphone, analysis or decoder to
    stop; the music player still holds the speaker until it completes. */
 bool ls_music_close_pending(void);
-/* Retries a pending close, at most every 200 ms. Call from the UI loop. */
+/* Retries a pending close on a worker, at most every 200 ms. */
 void ls_music_service(int64_t now_us);
 bool ls_music_toggle(void);
 bool ls_music_seek_ms(uint32_t ms);

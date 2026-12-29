@@ -46,32 +46,32 @@ The buttons along the top change with the radio:
 | W | SWEEP | Start or stop the FM band sweep |
 | O | OPTIONS | Waterfall display settings |
 
-MODE appears with an SDR. TUNE and SWEEP appear when FM is the source. In the GPS view the buttons are RADIO, PREV (K) and NEXT (J) to step through satellites.
+MODE appears with an SDR. FREQ and SWEEP appear when FM is the source. In the GPS view the buttons are RADIO, PREV (K) and NEXT (J) to step through satellites.
 
-Under the waterfall are ZOOM, HOLD, COLOR, TUNE and DISPLAY. DISPLAY opens the rest of the list below. With a keyboard each one has its own key:
+On the T-Display, all twelve waterfall controls are under the picture. Each key shows its current value and a tap steps it once. On the M5, swipe up from the bottom edge for the settings that do not fit beside the picture.
 
 | Key | Button | Action |
 |---|---|---|
 | S | SPLIT | Share of the screen for the spectrum |
-| I | REF | Reference level. Up and Down also step it |
+| U | REF | Reference level. Up and Down also step it |
 | G | RANGE | Range of the colour scale |
 | P | COLOR | HEAT, ICE, PHOS or NEON |
 | A | AVG | Average several sweeps per row |
 | D | SPEED | Scroll speed |
 | K | PEAK | Peak hold |
 | H | HOLD | Freeze the picture. Enter also toggles it |
-| F | DETAIL | shade, ascii, dense or bars |
+| F | DETAIL | pixel, ascii, dense, bars or smooth |
 | C | CNTRST | soft, norm, hard or max |
 | Z | ZOOM | 1x to 32x |
 | Y | TUNE | Tune to the marker |
 
-Tap a signal to place the marker, or use Left and Right. Space tunes to the marker. M shows or hides the marker. In landscape, B hides the waterfall buttons and shows them again, and so does a tap on the picture. With the keyboard attached the buttons are not drawn in landscape, each one has its key.
+Tap a signal to place the marker, or use Left and Right. Space tunes to the marker. M shows or hides the marker. In landscape, press B for a larger picture. Press B again or tap the picture to bring the settings back.
 
 TUNE sends the frequency to the FM or P25 receiver. On a LoRa sweep it opens LORA LABS on that frequency with DIRECT on.
 
 ### OPTIONS
 
-O opens WATERFALL OPTIONS with REF, RANGE, CONTRAST, COLOR, DETAIL, AVG, SPEED, PEAK, SPLIT and HOLD. BACK goes up one level. The data views have no OPTIONS.
+O opens FALLS OPTIONS for saving the marker to FREQS and for the selected receiver's front end. On the desktop, OPTIONS also holds the waterfall's DISPLAY list.
 
 ## What the screen shows
 

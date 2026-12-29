@@ -58,9 +58,10 @@ static bool ls_audio_hw_parked(void) { return false; }
 static esp_err_t ls_audio_hw_park(bool p) { (void)p; return ESP_OK; }
 static int64_t esp_timer_get_time(void) { return 0; }
 static volatile uint32_t s_rx_lost;
-static struct { struct { int error, state; uint32_t dropped, transferred; } status; bool acquired; int16_t pcm[MIC_N]; unsigned head, tail; uint32_t total, lost, last; } p4_mic;
+static struct { struct { int error, state; uint32_t dropped, transferred; } status; bool acquired, voice; int level; int16_t pcm[MIC_N]; unsigned head, tail; uint32_t total, lost, last; } p4_mic;
 static struct { int id; struct { int state; uint32_t dropped; } status; } p4_streams[2];
 static void mic_fail(void) { p4_mic.status.error = LAP_IO_EIO; p4_mic.status.state = LAP_OPERATION_DONE; p4_mic.acquired = false; }
+static void ls_mic_level_run(int *m, int16_t *pcm, size_t n, int ch) { (void)m; (void)pcm; (void)n; (void)ch; }
 static void mic_record(const int16_t *pcm, unsigned n) { (void)pcm; (void)n; }
 @BODIES@
 static uint32_t now;

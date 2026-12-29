@@ -246,4 +246,9 @@ LS_CASE(boot_chirp_is_one_write_short_and_moderate) {
     for(int i=0;i<pcm_n;i++) { int v=abs(pcm[i]); if(v>peak) peak=v; }
     LS_CHECK(peak>4000 && peak<8000);
     LS_CHECK(pcm[0]==0 && abs(pcm[pcm_n-1])<500);
+    int chirp = pcm_n;
+    pcm_n = 0;
+    snd_boot_with_tail();
+    LS_EQ_INT(pcm_n, chirp + 1600);
+    for (int i = chirp; i < pcm_n; i++) LS_EQ_INT(pcm[i], 0);
 }

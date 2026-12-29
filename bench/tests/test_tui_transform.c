@@ -4,6 +4,7 @@
 #include "ls_tui.h"
 #include "ls_font.h"
 #include "ls_panel.h"
+#include "ls_slide.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,8 @@
    entirely the blitter's transpose. Sizing this to the actual panel is what
    makes the landscape branch exercise the same arithmetic it does on glass. */
 static int NATIVE_W = 568, NATIVE_H = 1232;
+
+bool ls_tui_is_square(void) { return NATIVE_W == NATIVE_H; }
 
 static uint16_t g_fb[568 * 1232];
 static int g_presents;

@@ -61,7 +61,8 @@ typedef struct {
     uint8_t sha[32];
     uint8_t preload;    /* 1 modules.json "preload": loaded in the background after boot
                            2 "resident": loaded after boot too, but only on a board where
-                             the user switched it on (MOD_DIR_INTERNAL/<id>.on) */
+                             the user switched it on (MOD_DIR_INTERNAL/<id>.on)
+                           3 "preload": "wanted": only after ls_mod_want asked for it */
     uint32_t mem;       /* what it takes once linked */
     const char *stays;  /* why it is never taken out of memory; NULL: it may be */
 } ls_mod_info_t;
@@ -109,6 +110,7 @@ static struct {
     char *fetch_buf;
     char why[48];
 } mods[LS_MOD_COUNT ? LS_MOD_COUNT : 1];
+static atomic_uint users[LS_MOD_COUNT ? LS_MOD_COUNT : 1];
 enum { LOAD_IDLE, LOAD_WAIT, LOAD_READ, LOAD_LINK };
 /* Per screen, plain flags and a time the UI task reads and writes: in PSRAM,
    which pays for mods[] growing a 168-byte entry per module. mods[] stays in
@@ -675,6 +677,41 @@ bool ls_mod_loaded(const char *id) {
     const int m = mod_index(id);
     return m >= 0 && __atomic_load_n(&mods[m].state, __ATOMIC_ACQUIRE) == M_LOADED;
 }
+static bool hold(int m) {
+    atomic_fetch_add(&users[m], 1);
+    if (__atomic_load_n(&mods[m].state, __ATOMIC_SEQ_CST) == M_LOADED) return true;
+    atomic_fetch_sub(&users[m], 1);
+    return false;
+}
+bool ls_mod_hold(const char *id) {
+    const int m = mod_index(id);
+    return m >= 0 && hold(m);
+}
+void ls_mod_drop(const char *id) {
+    const int m = mod_index(id);
+    if (m >= 0) atomic_fetch_sub(&users[m], 1);
+}
+void ls_mod_task_exit(const char *id, bool psram) {
+    ls_mod_drop(id);
+    if (psram) ls_task_retire_self();
+    vTaskDelete(NULL);
+    for (;;) vTaskSuspend(NULL);
+}
+static void *find_sym(const ls_mod_desc_t *d, const char *name) {
+    if (!d) return NULL;
+    for (uint32_t i = 0; i < d->nsyms; i++)
+        if (!strcmp(name, d->syms[i].name))
+            return d->syms[i].addr;
+    return NULL;
+}
+void *ls_mod_hold_sym(const char *id, const char *name, bool do_load) {
+    const int m = mod_index(id);
+    if (m < 0) return NULL;
+    if (!hold(m) && (!do_load || !load(m) || !hold(m))) return NULL;
+    void *p = find_sym(mods[m].desc, name);
+    if (!p) atomic_fetch_sub(&users[m], 1);
+    return p;
+}
 void *ls_mod_sym(const char *id, const char *name, bool do_load) {
     const int m = mod_index(id);
     if (m < 0)
@@ -689,12 +726,7 @@ void *ls_mod_sym(const char *id, const char *name, bool do_load) {
             return NULL;
         d = mods[m].desc;
     }
-    if (!d)
-        return NULL;
-    for (uint32_t i = 0; i < d->nsyms; i++)
-        if (!strcmp(name, d->syms[i].name))
-            return d->syms[i].addr;
-    return NULL;
+    return find_sym(d, name);
 }
 
 static const ls_tui_screen_t *real(int i) {
@@ -829,6 +861,10 @@ static bool leave_released(int m) {
         stay(m, "open");
         return false;
     }
+    if (atomic_load(&users[m])) {
+        stay(m, "still working");
+        return false;
+    }
     s_released[m] = d->release && d->release();
     if (d->release && !s_released[m]) {
         stay(m, "still working");
@@ -939,7 +975,7 @@ static bool leave_end(int m, const trim_job *job) {
     log_drops_tags();
     esp_elf_deinit(&mods[m].elf);
     s_keep[m].unloads++;
-    if (LS_MODS[m].preload == 1)
+    if (LS_MODS[m].preload != 2)
         mods[m].resident = false;       /* it comes back when it is opened */
     __atomic_store_n(&mods[m].state, (uint8_t)M_STORED, __ATOMIC_SEQ_CST);
     ESP_LOGW("mod", "%s unloaded: %u KB, %u ms; %u KB free, %u KB in one piece",
@@ -1005,7 +1041,7 @@ static int unload_next(const trim_job *job, const bool *tried) {
     int best = -1;
     for (int m = 0; m < LS_MOD_COUNT; m++) {
         const uint32_t idle = t - s_keep[m].used_ms;
-        if (tried[m] || LS_MODS[m].stays || __atomic_load_n(&mods[m].state, __ATOMIC_ACQUIRE) != M_LOADED ||
+        if (tried[m] || LS_MODS[m].stays || atomic_load(&users[m]) || __atomic_load_n(&mods[m].state, __ATOMIC_ACQUIRE) != M_LOADED ||
             on_screen(m) || (job->only >= 0 && job->only != m))
             continue;
         if (job->only < 0 && (idle < job->idle_ms || idle < CLOSED_MS ||
@@ -1259,7 +1295,7 @@ static bool on_home(void) {
     return ls_tui_screen_current() == ls_tui_screen_index_of(&ls_scr_home);
 }
 static bool preload_due(int m, bool quiet) {
-    return mods[m].state == M_STORED && (LS_MODS[m].preload == 2 ? mods[m].resident : LS_MODS[m].preload && (quiet || mods[m].resident));
+    return mods[m].state == M_STORED && (LS_MODS[m].preload >= 2 ? mods[m].resident : LS_MODS[m].preload && (quiet || mods[m].resident));
 }
 static void preload_task(void *arg) {
     const bool quiet = arg != NULL;
@@ -1291,7 +1327,7 @@ static void preload_task(void *arg) {
    from the preload task, rather than at the next quiet spell on HOME. */
 void ls_mod_want(const char *id) {
     const int m = mod_index(id);
-    if (m >= 0 && LS_MODS[m].preload == 1)
+    if (m >= 0 && LS_MODS[m].preload && LS_MODS[m].preload != 2)
         mods[m].resident = true;
 }
 static void preload_poll(uint32_t t) {

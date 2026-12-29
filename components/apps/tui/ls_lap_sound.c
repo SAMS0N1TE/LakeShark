@@ -2,6 +2,8 @@
 /* Opt-in mixer/capture and worker-owned bounded WAV streams. */
 #include "ls_lap_net_audio.h"
 #include "ls_lap_radio.h"
+#include "../../../app-sdk/include/lap_nfm.h"
+#include "ls_mic_level.h"
 #if LAP_DEVICE
 #include "audio/audio_out.h"
 #include "board/ls_audio_hw.h"
@@ -74,9 +76,11 @@ static unsigned active_mixers(void) {
     unsigned n=0; for(unsigned i=0;i<LS_LAP_CONTEXTS;i++) n+=atomic_load(&ls_lap_av_actives[i]); return n;
 }
 
-static EXT_RAM_BSS_ATTR struct {
+static EXT_RAM_BSS_ATTR struct mic_capture {
     int id;
     bool acquired;
+    bool voice;
+    ls_mic_level_t level;
     lap_operation_t status;
     int16_t pcm[MIC_N];
     unsigned head, tail;
@@ -174,7 +178,7 @@ int lap_mixer_status(int channel, lap_operation_t *out) {
     av_give(&lock);
     return 0;
 }
-int lap_mic_open(void) {
+static int mic_open(bool voice) {
     if (!(ls_lap_granted() & LAP_CAP_MIC))
         return LAP_IO_EACCES;
     int e = access(LAP_HW_MIC);
@@ -187,6 +191,7 @@ int lap_mic_open(void) {
         atomic_store(&p4_mic_published, 0);
         memset(&p4_mic, 0, sizeof(p4_mic));
         p4_mic.id = h = new_id();
+        p4_mic.voice = voice;
         atomic_store(&p4_mic_published, h);
         p4_mic.status = av_status(LAP_OPERATION_PENDING, 0);
         atomic_store(&mic_indicator, true);
@@ -195,6 +200,72 @@ int lap_mic_open(void) {
     ls_lap_av_wake();
     return h;
 }
+int lap_mic_open(void) { return mic_open(false); }
+int lap_mic_open_voice(void) { return mic_open(true); }
+
+#if LAP_DEVICE && CONFIG_LS_TDP4_UNIVERSAL
+#include "audio/speech.h"
+/* The worker never holds an app pointer. One bounded scratch clip is
+   shared by the device, identified by both app slot and launch epoch. */
+static EXT_RAM_BSS_ATTR int16_t rendered[SPEECH_RATE_HZ * 10];
+static speech_clip_t clip = {.pcm=rendered,.capacity=sizeof rendered / sizeof *rendered};
+static int clip_id;
+static unsigned clip_epoch,clip_slot;
+int lap_voice_play(const int16_t *pcm,int n) {
+    if(!(ls_lap_granted() & LAP_CAP_RADIO_RX)) return LAP_IO_EACCES;
+    int e=access(LAP_HW_SPEAKER);
+    if(e) return e;
+    if(n<=0 || n>(int)MIX_N || !ls_lap_api_readable(pcm,n*sizeof *pcm)) return LAP_IO_EINVAL;
+    if(audio_is_muted()) return n;
+    if(audio_out_ring_avail()>=3200 || !audio_out_app_cues_available()) return LAP_IO_EAGAIN;
+    int sent=audio_write_live(pcm,n);
+    if(sent) audio_out_play_now();
+    return sent;
+}
+int lap_voice_prepare(const char *text) {
+    char copy[81];
+    if(!ls_lap_av_string(copy,sizeof copy,text) || !copy[0]) return LAP_IO_EINVAL;
+    if(!av_take(&lock)) return LAP_IO_EBUSY;
+    int id=LAP_IO_EBUSY;
+    if(!clip_id || speech_clip_result(&clip)) {
+        clip_id=0;
+        if(speech_clip_start(&clip,copy)) {
+            clip_epoch=atomic_load(&ls_lap_av_epoch);
+            clip_slot=ls_lap_context_index();
+            clip_id=id=new_id();
+        } else id=LAP_IO_EIO;
+    }
+    av_give(&lock);
+    return id;
+}
+int lap_voice_read(int h,int offset,int16_t *pcm,int n) {
+    if(offset<0 || n<0 || n>512 || (n && !ls_lap_api_readable(pcm,n*sizeof *pcm))) return LAP_IO_EINVAL;
+    extern int ls_lap_clip_block(int,int,int16_t *,int);
+    return ls_lap_clip_block(h,offset,pcm,n);
+}
+int ls_lap_clip_block(int h,int offset,int16_t *pcm,int n) {
+    if(!av_take(&lock)) return LAP_IO_EBUSY;
+    int rc=LAP_IO_ECLOSED;
+    if(h>0 && h==clip_id && clip_slot==ls_lap_context_index() && clip_epoch==atomic_load(&ls_lap_av_epoch)) {
+        int len=speech_clip_result(&clip);
+        if(len<0) rc=LAP_IO_EIO;
+        else if(!n) rc=len;
+        else if(offset>=len) rc=0;
+        else {
+            rc=n<len-offset?n:len-offset;
+            memcpy(pcm,rendered+offset,rc*sizeof *pcm);
+        }
+    }
+    av_give(&lock);
+    return rc;
+}
+#else
+int lap_voice_play(const int16_t *pcm,int n) { return lap_mixer_write(LAP_MIX_VOICE,pcm,n); }
+int lap_voice_prepare(const char *text) { (void)text;return LAP_IO_ENOTSUP; }
+int lap_voice_read(int h,int offset,int16_t *pcm,int n) {
+    (void)h;(void)offset;(void)pcm;(void)n;return LAP_IO_ENOTSUP;
+}
+#endif
 int lap_mic_read(int h, int16_t *pcm, int max, lap_operation_t *status) {
     int e = access(LAP_HW_MIC);
     if (e)
@@ -219,6 +290,40 @@ int lap_mic_read(int h, int16_t *pcm, int max, lap_operation_t *status) {
     av_give(&lock);
     return n;
 }
+#if defined(ESP_PLATFORM) && CONFIG_LS_TDP4_UNIVERSAL
+/* The DMR producer reads the owner's FIFO into firmware memory. A zero
+   length read validates a handle before the producer starts. */
+int ls_lap_dmr_mic_read(unsigned slot, unsigned epoch, int mic, int16_t *dst, int max) {
+    if (max < 0 || max > 320 || (max && !dst))
+        return LAP_IO_EINVAL;
+    if (slot >= LS_LAP_CONTEXTS || mic <= 0)
+        return LAP_IO_ECLOSED;
+    if (!av_take(&lock))
+        return max ? 0 : LAP_IO_EBUSY;
+
+    struct mic_capture *capture = &p4_mic_slots[slot];
+    int n = LAP_IO_ECLOSED;
+    if (atomic_load(&ls_lap_av_actives[slot]) && epoch == atomic_load(&ls_lap_av_epochs[slot]) &&
+        epoch == p4_epoch_slots[slot] && capture->id == mic && capture->voice &&
+        atomic_load(&p4_mic_cancel_slots[slot]) != mic) {
+        n = capture->status.error;
+        if (!n) {
+            if (capture->status.state == LAP_OPERATION_DONE)
+                n = LAP_IO_ECLOSED;
+            else if (capture->status.dropped)
+                n = LAP_IO_EIO;
+            else {
+                unsigned count = capture->head - capture->tail;
+                n = count < (unsigned)max ? (int)count : max;
+                for (int i = 0; i < n; i++)
+                    dst[i] = capture->pcm[capture->tail++ % MIC_N];
+            }
+        }
+    }
+    av_give(&lock);
+    return n;
+}
+#endif
 void lap_mic_close(int h) {
     if (ls_lap_api_inside() && h > 0)
         av_close(&p4_mic_cancel, &p4_mic_published, h);
@@ -401,6 +506,7 @@ static int mic_take(int16_t *pcm) {
     size_t bytes = 0;
     if (ls_audio_hw_read_waiting(stereo, sizeof(stereo), &bytes) != ESP_OK)
         return LAP_IO_EIO;
+    if(p4_mic.voice) ls_mic_level_run(&p4_mic.level,stereo,bytes/4,2);
     for (unsigned j = 0; j < bytes / 4; j++)
         pcm[j] = stereo[j * 2];
     return bytes / 4;
@@ -672,7 +778,7 @@ bool ls_lap_sound_service(void) {
     if (p4_mic.id && !p4_mic.acquired && !p4_mic.status.error) {
 #if LAP_DEVICE
         int r = audio_out_capture_acquire();
-        if (r || !ls_audio_hw_has_mic()) {
+        if (r || !ls_audio_hw_has_mic() || (p4_mic.voice && ls_audio_hw_in_gain(36.0f)!=ESP_OK)) {
             if (!r)
                 audio_out_capture_release();
             p4_mic.status.error = r ? LAP_IO_EBUSY : LAP_IO_ENOTSUP;
@@ -684,6 +790,7 @@ bool ls_lap_sound_service(void) {
             p4_mic.acquired = true;
             p4_mic.last = ls_lap_av_now();
             mic_begin();
+            if(p4_mic.voice) ls_mic_level_reset(&p4_mic.level,16000);
             p4_mic.status.state = LAP_OPERATION_READY;
         }
 #else

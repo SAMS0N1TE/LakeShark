@@ -5,6 +5,7 @@
 #include "ls_lap_signature.h"
 #include "ls_lap_sys.h"
 #include "ls_lap_net.h"
+#include "ls_lap_net_audio.h"
 #include "ls_lap_radio.h"
 #include "ls_lap_radio_io.h"
 #include "ls_lap_grants.h"
@@ -49,7 +50,7 @@
 #if !CONFIG_ELF_LOADER_LOAD_PSRAM || CONFIG_ELF_LOADER_BUS_ADDRESS_MIRROR
 #error "Native apps require PSRAM segment loading (P4)"
 #endif
-enum { IO_IDLE, IO_LOAD, IO_READY, IO_CLEAN, IO_CLEANED };
+enum { IO_IDLE, IO_LOAD, IO_READY, IO_CLOSE_FRAME, IO_CLOSE, IO_CLEAN, IO_CLEANED };
 /* load() found the file on the card is not the one scanned (replaced by hand or by a copy tool):
    the UI task rescans that file and opens it again, once. */
 #define LS_LAP_FILE_CHANGED "app file changed on the card"
@@ -569,7 +570,7 @@ static void service_kill(const char *why) {
     lap_state.entered = false;
     ls_lap_service_set_shown(true);
     if (atomic_load_explicit(&operation, memory_order_acquire) == IO_READY)
-        request(IO_CLEAN);
+        atomic_store_explicit(&operation, IO_CLOSE_FRAME, memory_order_release);
 }
 
 static void unload(void) {
@@ -883,7 +884,8 @@ static void io_service(void) {
     if (op == IO_LOAD) {
         load();
         atomic_store_explicit(&operation, IO_READY, memory_order_release);
-    } else if (op == IO_CLEAN) {
+    } else if (op == IO_CLEAN || op == IO_CLOSE) {
+        if (op == IO_CLOSE) ls_lap_sys_close_radios();
         if (!ls_lap_api_files_flush())
             snprintf(lap_state.work_error, sizeof(lap_state.work_error), "%s", ls_lap_api_error());
         unload();
@@ -895,13 +897,26 @@ static void io_task(void *arg) {
     (void)arg;
     for (;;) {
         static bool busy;
+#if CONFIG_LS_TDP4_UNIVERSAL
+        /* The microphone shares this worker with RX teardown. Keep the
+           80 ms codec queue serviced during a hold, even on a busy UI. */
+        static bool capturing;
+        bool mic=ls_lap_mic_active();
+        if(mic!=capturing) {
+            vTaskPrioritySet(NULL,mic?7:2);
+            capturing=mic;
+        }
+        ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(mic?5:busy?20:1000));
+#else
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(busy ? 20 : 1000));
+#endif
         ls_lap_console_expire();
         busy=false;
         for(unsigned i=0;i<LS_LAP_CONTEXTS;i++) if(ls_lap_instance_at(i)) {
             bind_slot(i);
             ls_lap_api_log_service(); io_service();
-            busy=ls_lap_sys_service()||busy;
+            if (atomic_load_explicit(&operation, memory_order_acquire) != IO_CLOSE_FRAME)
+                busy=ls_lap_sys_service()||busy;
         }
         busy = ls_lap_sys_card_idle() || busy;    /* also when the app that wrote is gone */
         ls_lap_grants_save(LS_LAP_GRANTS_PATH);   /* only when a grant changed */
@@ -926,7 +941,25 @@ static void request(int op) {
     atomic_store_explicit(&operation, op, memory_order_release);
     xTaskNotifyGive(worker);
 }
+/* Only a complete screen (or the end of the UI session) releases the
+   retiring app's radios to the worker. Loading and services have their own
+   slots and can continue while that close finishes. */
+void ls_lap_presented(void)
+{
+    bool wake = false;
+    for (unsigned i = 0; i < LS_LAP_CONTEXTS; i++) {
+        int expected = IO_CLOSE_FRAME;
+        if (atomic_compare_exchange_strong_explicit(&operations[i], &expected, IO_CLOSE,
+                                                     memory_order_acq_rel, memory_order_relaxed))
+            wake = true;
+    }
+    if (wake) wake_io();
+}
+
 static void close_active(void) {
+    const int op = atomic_load_explicit(&operation, memory_order_acquire);
+    if (op == IO_READY)
+        atomic_store_explicit(&operation, IO_CLOSE_FRAME, memory_order_release);
     ls_lap_input_enable(false);
     if (lap_state.entered && lap_state.app && lap_state.app->leave && !hidden()) {
         before();
@@ -934,13 +967,11 @@ static void close_active(void) {
         after();
     }
     release_manifest_radio();
-    if(lap_state.entered||atomic_load_explicit(&operation,memory_order_acquire)==IO_READY)
+    if (lap_state.entered || op == IO_READY)
         ls_lap_sys_end(); /* never race context construction on the load worker */
     lap_state.entered = false;
     ls_lap_service_set_shown(true);
     ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
-    if (atomic_load_explicit(&operation, memory_order_acquire) == IO_READY)
-        request(IO_CLEAN);
 }
 static void ls_lap_select(const char *id) {
     const bool showing=lap_state.visible;
@@ -1258,15 +1289,25 @@ static void draw_paused(tui_surface *sf) {
     tui_fill(sf, tui_rect_make(r.x, r.y, n, 1), ' ', TUI_ATTR(TUI_BLACK, TUI_YELLOW));
     tui_put_str(sf, r, r.x, r.y, line, TUI_ATTR(TUI_BLACK, TUI_YELLOW));
 }
+#include "ls_rf_panel.h"
+#include "../../lakeshark/core/radio_choice.h"
+extern int ls_lap_gain_target(int *setting);
+static const char lap_gain_view;
+
 static void draw(tui_surface *sf, tui_rect area) {
+    area = ls_tui_below_camera(area);
     lap_state.area = area;
     if (lap_state.status.state == LS_LAP_RUNNING && lap_state.app && lap_state.app->draw) {
-        ls_lap_sys_frame(area);
-        ls_lap_api_draw_begin(sf, area);
+        int setting;
+        int job=ls_lap_gain_target(&setting)>=0 ? LS_GAIN_LAP : -1;
+        lap_state.area=ls_rf_aux_begin(area,job,&lap_gain_view);
+        ls_lap_sys_frame(lap_state.area);
+        ls_lap_api_draw_begin(sf,lap_state.area);
         before();
         lap_state.app->draw();
-        after();
         ls_lap_api_draw_end();
+        ls_rf_aux_draw(sf,area);
+        after();
         if (ls_tui_screen_is_bare() && !ls_lap_sys_immersive() && !ls_tui_compact())   /* a desk window: its title bar closes it */
             draw_close(sf);
         draw_paused(sf);
@@ -1297,6 +1338,10 @@ static bool key(ls_tk_t k, char ch) {
         if (k == LS_TK_WHEEL_UP || k == LS_TK_WHEEL_DOWN) k = k == LS_TK_WHEEL_UP ? LS_TK_UP : LS_TK_DOWN;
         return frame_act(ls_lap_ui_key(k, ch, &lap_state.status));
     }
+    before();
+    used = ls_rf_aux_key(&lap_gain_view,k,ch);
+    after();
+    if (used) return true;
     if (lap_state.entered && lap_state.app && ls_lap_menu_key(k, ch)) return true;
     const bool pulse = lap_state.entered && lap_state.app && ls_lap_input_key(k, ch);
     if (lap_state.entered && lap_state.status.state == LS_LAP_RUNNING && lap_state.app && lap_state.app->key && k >= LS_TK_CHAR &&
@@ -1327,6 +1372,10 @@ static bool touch(int col, int row) {
         ls_tui_screen_show(0);
         return true;
     }
+    before();
+    used = ls_rf_aux_touch(&lap_gain_view,col,row);
+    after();
+    if (used) return true;
     if (lap_state.entered && lap_state.app && ls_lap_menu_tap(col, row)) return true;
     if (lap_state.entered && lap_state.status.state == LS_LAP_RUNNING && lap_state.app && lap_state.app->touch) {
         /* Router supplies absolute cells. area from last draw owns the origin. */
@@ -1400,6 +1449,7 @@ bool ls_lap_unattended_ok(const char *id) {
     return false;
 }
 unsigned ls_lap_stack_unused(void) { return 0; }
+void ls_lap_presented(void) {}
 void ls_lap_poll(void) {}
 void ls_lap_console_register(void) {}
 bool ls_lap_catalog_busy(void) { return false; }

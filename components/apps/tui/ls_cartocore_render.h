@@ -6,11 +6,7 @@
 /* What the SD bounce buffer leaves of the DMA pool. The CoreP4X starts MAP
    with 46 KB there: 8 KB instead of 16 loads the map as fast (87 ms) and
    the lowest internal memory with MAP open is 48 KB instead of 40. */
-#if defined(CONFIG_LS_BOARD_M5_COREP4X)
-#define CARTO_DMA_KEEP (36u*1024u)
-#else
-#define CARTO_DMA_KEEP (24u*1024u)
-#endif
+#define CARTO_DMA_KEEP (LS_MAP_DMA_KEEP_KB*1024u)
 /* PSRAM held back from the plan for what MAP allocates after it, so the
    board keeps about 3 MB with MAP open (reserve 2 MiB + guard + this). */
 #define CARTO_MAP_HEADROOM (1u*1024u*1024u)

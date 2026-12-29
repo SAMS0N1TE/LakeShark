@@ -26,6 +26,8 @@ bool audio_out_app_cues_available(void);
 
 /* Live radio audio (FM, P25 voice): it takes the speaker from speech. */
 void audio_write_mono(const int16_t *samples, int n);
+/* Same live voice output with a sample count for nonblocking producers. */
+int audio_write_live(const int16_t *samples, int n);
 /* One listener for that live audio as it arrives, before mute and volume:
    native apps (lap_audio_listen). Runs on the receiver's task; must not block. */
 void audio_out_set_tap(void (*tap)(const int16_t *samples, int n));
@@ -69,6 +71,8 @@ void audio_out_ensure_unmuted(void);
 void audio_out_reset(void);
 esp_err_t audio_out_reinit(bool swap);
 void audio_out_reprime(void);
+/* Discard buffered live PCM up to this gate edge. Later writes survive. */
+void audio_out_squelch_close(void);
 
 void audio_out_play_now(void);
 /* Whether the player parks the I2S clocks after 2 s of silence (default on). */
