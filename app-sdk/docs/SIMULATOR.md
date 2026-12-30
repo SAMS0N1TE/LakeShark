@@ -514,6 +514,7 @@ Real uses shared software. Faked uses a synthetic source. Limited covers host di
 | `lap_ui_overlay` | 2.1 | none | real | Shared app runtime and host renderer; target ABI/timing still require board validation. |
 | `lap_ui_rail` | 2.1 | none | real | Shared app runtime and host renderer; target ABI/timing still require board validation. |
 | `lap_ui_real_keys` | 2.20 | none | real | Shared app runtime and host renderer; target ABI/timing still require board validation. |
+| `lap_ui_sheet` | 2.24 | none | real | Shared app runtime and host renderer; target ABI/timing still require board validation. |
 | `lap_ui_sparkline` | 2.1 | none | real | Shared app runtime and host renderer; target ABI/timing still require board validation. |
 | `lap_ui_vfo` | 2.1 | none | real | Shared app runtime and host renderer; target ABI/timing still require board validation. |
 | `lap_ui_vfo_hit` | 2.1 | none | real | Shared app runtime and host renderer; target ABI/timing still require board validation. |

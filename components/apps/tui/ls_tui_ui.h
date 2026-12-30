@@ -63,7 +63,10 @@ int ls_btn_bar_height(int rows);
 int ls_btn_page_height(int rows);
 #define LS_DECK_MAX 32
 #define LS_DECK_ROW 1000
-typedef struct { char label[24], value[20]; char key; bool on, dim; uint8_t hue; int16_t row; } ls_deck_key_t;
+typedef struct { char label[24], value[20]; char key; bool on, dim; uint8_t hue; int16_t row; uint8_t span; } ls_deck_key_t;
+/* Widths for the next bar of no rows, in LS_DECK_COLS to a row; NULL lets the sheet place its keys. */
+#define LS_DECK_COLS 24
+extern const uint8_t *ls_btn_deck_spans;
 void ls_btn_deck_set(bool on);
 bool ls_btn_deck_on(void);
 int  ls_btn_deck_count(void);

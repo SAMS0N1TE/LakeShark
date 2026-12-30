@@ -3,9 +3,11 @@
 #pragma once
 #include <stdint.h>
 enum { LAP_P25_RX=1, LAP_P25_TX, LAP_P25_PUSH, LAP_P25_PULL,
-       LAP_P25_FINISH, LAP_P25_STATS, LAP_P25_STOP, LAP_P25_SX_FILTER,
+       LAP_P25_FINISH, LAP_P25_STATS, LAP_P25_STOP, LAP_P25_UNUSED_8,
        LAP_DMR_BENCH_ASK, LAP_DMR_BENCH_SEND,
-       LAP_DMR_PTT_BEGIN, LAP_DMR_PTT_HOLD, LAP_DMR_PTT_FINISH, LAP_DMR_TTS_TAP };
+       LAP_DMR_PTT_BEGIN, LAP_DMR_PTT_HOLD, LAP_DMR_PTT_FINISH, LAP_DMR_TTS_TAP,
+       LAP_LINK_OPEN, LAP_LINK_SEND, LAP_LINK_READ, LAP_LINK_STATUS, LAP_LINK_CLOSE,
+       LAP_WATCH_OPEN, LAP_WATCH_SET, LAP_WATCH_LINE, LAP_WATCH_READ, LAP_WATCH_CLOSE };
 /* TAP accepts a single clip in the foreground touch callback. On return
  * 1, close RX and poll SEND with dialog = -1 and identical settings. */
 /* Private T-Display development test. ASK returns a confirmation handle.
@@ -38,9 +40,6 @@ static inline int lap_dmr_ptt_valid(const lap_dmr_ptt_t *p) {
     return p && lap_dmr_config_valid(&p->config) && !p->config.clip && !p->config.dialog &&
            p->mic>0 && p->gain>=0 && p->gain<=400;
 }
-/* The active SX receiver owner can select a digital slope bandwidth and
- * offset in Hz. Zero bandwidth restores the analog acquisition path. */
-typedef struct { int32_t rx,bw,offset; } lap_p25_sx_filter_t;
 typedef struct { uint16_t nac,tg; uint32_t unit; } lap_p25_config_t;
 /* RX only. Unit IDs occupy 24 bits. This flag never goes on air. */
 #define LAP_P25_RX_FIXED_CLOCK (1u<<24)
@@ -66,4 +65,55 @@ typedef struct {
  * 16 kHz PCM, out 16 kHz deviation (+-2500 Hz at full scale). RX in
  * signed Hz at 15625, out 16 kHz PCM. STATS: struct bytes. */
 #define LAP_P25_DRAINED (-7150)
+/* Codec only, in the unit field of a config: no radio framing.
+ * TX: PUSH 16 kHz PCM, PULL six int16 for every 20 ms (eleven bytes of clear
+ * IMBE and one of padding). RX: PUSH those six, PULL 16 kHz PCM. A frame of
+ * six LAP_CODEC_LOST words fades the last good one. */
+#define LAP_CODEC_IMBE (1u<<26)
+#define LAP_CODEC_LOST (-1)
+/* A two-way packet session for voice on the LoRa socket. OPEN takes the radio
+ * and listens (returns a handle). SEND queues one frame, up to eight deep, and
+ * needs a held touch or the tap armed with lap_nfm_arm(LAP_NFM_TAP). READ
+ * returns bytes, 0 for none. STATUS and CLOSE take the same struct. The app
+ * owns framing, whitening and checksums: GFSK and FLRC frames are raw. */
+/* A second receiver on a USB SDR, beside the onboard radio and running through
+ * the app's own transmissions. It hears LAP_WATCH_SPAN around center at once:
+ * LINE is the spectrum, READ the I/Q of one channel at 31250 S/s, tapped at
+ * tap_hz (0 = none). The channel runs LAP_WATCH_DELAY_MS behind the spectrum,
+ * so a tap moved to a channel that just opened still has the first word.
+ * OPEN returns a handle and starts in the background. LINE and READ return 0
+ * while there is nothing new and a negative LAP_RX_E* once the radio is gone. */
+#define LAP_WATCH_SPAN 1000000u
+#define LAP_WATCH_BINS 512
+#define LAP_WATCH_DELAY_MS 164
+typedef struct {
+    int32_t h,gain;                             /* tenths of dB or LAP_GAIN_AUTO */
+    uint32_t center,tap_hz;
+} lap_watch_config_t;
+typedef struct {
+    int32_t h;
+    uint32_t center,seq;
+    int8_t db[LAP_WATCH_BINS];                  /* dBFS, lowest frequency first */
+} lap_watch_line_t;
+typedef struct {
+    int32_t h,pairs;                            /* READ returns pairs */
+    uint32_t tap_hz;                            /* what these samples are tuned to */
+    int16_t iq[2*480];
+} lap_watch_iq_t;
+enum { LAP_LINK_LORA, LAP_LINK_GFSK, LAP_LINK_FLRC };
+typedef struct {
+    uint32_t hz,bitrate,deviation,bandwidth;    /* LoRa uses bandwidth only */
+    int32_t radio,dbm;
+    uint8_t kind,sf,cr,flrc,flrc_cr,bytes,pad[2]; /* bytes: GFSK, FLRC frame length */
+} lap_link_config_t;
+typedef struct {
+    int32_t h;
+    int16_t bytes,rssi,snr,last;                /* rssi dBm, snr dB or 127; last ends a tapped send */
+    uint8_t data[256];
+} lap_link_frame_t;
+typedef struct {
+    int32_t h,state;                            /* LAP_IO_*; negative: why it stopped */
+    uint32_t sent,received,dropped;
+    uint8_t queued,sending,pad[2];
+} lap_link_status_t;
 int lap_p25(int op,void *buf,int count);

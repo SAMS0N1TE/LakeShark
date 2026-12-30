@@ -1,8 +1,7 @@
-/* Private, opt-in extension to lap_rx_open. Older firmware has no
-   LAP_RXF_NFM16 bit. Never request this from an ordinary I/Q source.
-   lap_rx_read returns pairs {signed frequency discriminator, signed
-   tenths of a dBm}. Positive second word = closed carrier gate, negate
-   to get level. Zero discriminator while gated. 65536 units/31250 Hz.
+/* Private, opt-in extension to lap_rx_open for the SX1262. Older firmware
+   has no LAP_RXF_NFM16 bit. Never request this from an ordinary I/Q source.
+   lap_rx_read returns interleaved I/Q at 31250 S/s, one 25 kHz channel. The
+   chip limits before it samples, so level says nothing about strength.
    The normal RX grant, exclusive lease, marks and dropped counts apply. */
 #pragma once
 #include <stdint.h>
@@ -16,10 +15,17 @@
    Requires both MIC and RADIO_TX, active touch, and continued input. */
 #define LAP_NFM_DBM (-9)
 #define LAP_NFM_LR_0DBM (1<<16)
+/* Any power from -9 to 22 dBm on either radio, ORed in the same way. */
+#define LAP_NFM_POWER(dbm) (((dbm)+40)<<17)
 #define LAP_NFM_LIMIT_MS 30000u
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Holding the screen authorizes a write. So does one tap or key press:
+   lap_nfm_arm(radio,hz,tone,LAP_NFM_TAP) inside that callback, then write
+   the whole transmission with h starting at 0. Finish either kind with
+   lap_nfm_write(radio,h,hz,NULL,0), which sends what is queued. After the
+   finger lifts there is one second to write an ending. */
 int lap_nfm_write(int radio,int h,uint32_t hz,const uint8_t *data,int bytes);
 /* Arm a single FM clip in a foreground touch callback without a dialog.
    LAP_NFM_TAPPED indicates acceptance. Normal channel and rate checks apply. */
@@ -50,5 +56,4 @@ int lap_voice_read(int h,int offset,int16_t *pcm,int n);
 #endif
 #define LAP_RXF_NFM16 64u
 #define LAP_RX_NFM16 4u
-#define LAP_NFM_RATE 15625u
-#define LAP_NFM_OPEN(level) ((level)<0)
+#define LAP_NFM_RATE 31250u

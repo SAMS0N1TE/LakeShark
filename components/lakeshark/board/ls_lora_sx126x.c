@@ -573,6 +573,9 @@ static esp_err_t fsk_packet_params(uint8_t payload_bytes)
 
 static bool sx_fsk_active(void) { return s_fsk_active; }
 
+#include "sx126x_flrc.inc"
+
+static void flrc_close(void);
 static esp_err_t sx_fsk_end(void)
 {
     if (!s_fsk_active) return ESP_OK;
@@ -592,11 +595,18 @@ static esp_err_t sx_fsk_end(void)
         s_cfg_valid = false;
     }
     s_fsk_active = false;
+    flrc_close();
     return err;
 }
 
 static esp_err_t sx_fsk_begin(const ls_fsk_cfg_t *cfg)
 {
+    ls_fsk_cfg_t over_fsk;
+    if (cfg && cfg->flrc) {
+        const esp_err_t ready = flrc_open(cfg, &over_fsk);
+        if (ready != ESP_OK) return ready;
+        cfg = &over_fsk;
+    }
     if (cfg && (cfg->rssi_at_sync || cfg->preamble_detect_bits || cfg->stream ||
                 cfg->rx_boost_step || cfg->pulse_shape || cfg->rx_gain_step)) return ESP_ERR_NOT_SUPPORTED;
     if (!cfg || cfg->freq_hz < 150000000u || cfg->freq_hz > 960000000u ||
@@ -660,7 +670,7 @@ fail:
 
 static int sx_fsk_poll(uint8_t *buf, size_t size, float *rssi_dbm)
 {
-    if (!s_fsk_active || !buf || size < s_fsk_bytes) return -1;
+    if (!s_fsk_active || !buf || size < (s_flrc.work ? s_flrc.bytes : s_fsk_bytes)) return -1;
     uint16_t irq;
     if (get_irq(&irq) != ESP_OK) return -1;
     if (!(irq & (IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_TIMEOUT))) return 0;
@@ -670,13 +680,15 @@ static int sx_fsk_poll(uint8_t *buf, size_t size, float *rssi_dbm)
     if (xfer(st, st, sizeof(st)) != ESP_OK || st[2] != s_fsk_bytes) return -1;
     uint8_t rx[258] = {OP_READ_BUFFER, st[3], 0};
     if (xfer(rx, rx, (size_t)s_fsk_bytes + 3) != ESP_OK) return -1;
-    memcpy(buf, rx + 3, s_fsk_bytes);
+    int got = s_fsk_bytes;
+    if (s_flrc.work) got = flrc_receive(buf, rx + 3);
+    else memcpy(buf, rx + 3, s_fsk_bytes);
     uint8_t status[] = {OP_GET_PKT_STATUS, 0, 0, 0, 0};
     if (rssi_dbm) *rssi_dbm = -200.0f;
     if (xfer(status, status, sizeof(status)) == ESP_OK && rssi_dbm)
         *rssi_dbm = -(float)status[4] / 2.0f;
     /* Continuous RX searches for the next sync without restarting. */
-    return s_fsk_bytes;
+    return got;
 }
 
 static esp_err_t sx_fsk_send(const uint8_t *data, size_t len)
@@ -694,6 +706,11 @@ static esp_err_t sx_fsk_send(const uint8_t *data, size_t len)
        claiming the part is still listening. */
     s_rx_mode = false;
     if ((err = clear_irq(0xFFFF)) != ESP_OK) return err;
+    if (s_flrc.work) {
+        len = flrc_frame(&data, len);
+        if (!len) return ESP_ERR_INVALID_SIZE;
+        if ((err = flrc_sync(true)) != ESP_OK) return err;
+    }
     /* The length the payload actually is, which is not the session's receive
        length - sx_fsk_receive puts that back. */
     if ((err = fsk_packet_params((uint8_t)len)) != ESP_OK) return err;
@@ -722,6 +739,7 @@ static esp_err_t sx_fsk_receive(void)
     if (!s_fsk_active) return ESP_ERR_INVALID_STATE;
     if (s_tx_busy)     return ESP_ERR_INVALID_STATE;
     esp_err_t err;
+    if (s_flrc.work && (err = flrc_sync(false)) != ESP_OK) return err;
     if ((err = fsk_packet_params(s_fsk_bytes)) != ESP_OK) return err;
     if ((err = clear_irq(0xffff)) != ESP_OK) return err;
     uint8_t rx[] = {OP_SET_RX, 0xff, 0xff, 0xff};
@@ -1174,7 +1192,7 @@ static esp_err_t sx_ook_edges(uint32_t hz,int dbm,const int32_t *edges,size_t co
 }
 
 #if LS_BOARD_DEVIATION
-#include "sx126x_rssi_discriminator.inc"
+#include "sx126x_sign_iq.inc"
 #endif
 
 static void sx_stop(void)

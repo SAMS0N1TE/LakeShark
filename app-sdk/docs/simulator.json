@@ -2500,6 +2500,11 @@
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
   },
   {
+    "name": "lap_ui_sheet",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
     "name": "lap_ui_sparkline",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."

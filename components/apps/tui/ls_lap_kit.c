@@ -68,8 +68,8 @@ typedef struct {                         /* one app's OPTIONS tree, PSRAM, while
 EXT_RAM_BSS_ATTR static struct {
     bool live;                           /* callbacks may reach the app */
     tui_rect area;                       /* the app's area at its last draw */
-    ls_btn_t btn[LAP_KEYS_MAX];
-    char btn_text[LAP_KEYS_MAX][2][TEXT];
+    ls_btn_t btn[LAP_SHEET_MAX];
+    char btn_text[LAP_SHEET_MAX][2][TEXT];
     tui_rect pad_keys[12], pad_actions[3];
     bool pad;
     tui_rect vfo[VFO_SLOTS][4];          /* down, up, value, bar */
@@ -380,6 +380,23 @@ void lap_ui_keys(int x, int y, int w, int h, const lap_btn_t *keys, int n, int f
 #endif
     /* Use all the rows reserved by lap_ui_keys_rows, including on a tall panel. */
     ls_btn_bar_app_slot(sf, r, p4_k.btn, n, focus >= 0 && focus < n ? focus : -1, LS_BTN_SLOT_SCREEN);
+}
+void lap_ui_sheet(const lap_btn_t *keys, const uint8_t *hues, const uint8_t *spans, int n) {
+    tui_surface *sf;
+    tui_rect a;
+    if (!canvas(&sf, &a) || n < 1 || n > LAP_SHEET_MAX || !ls_lap_api_readable(keys, sizeof(*keys) * (size_t)n) ||
+        (hues && !ls_lap_api_readable(hues, (size_t)n)) || (spans && !ls_lap_api_readable(spans, (size_t)n)) || ls_lap_api_desk_bar(NULL)) return;
+    for (int i = 0; i < n; i++) {
+        const lap_btn_t b = keys[i];
+        text(p4_k.btn_text[i][0], TEXT, b.label);
+        text(p4_k.btn_text[i][1], TEXT, b.value);
+        p4_k.btn[i] = (ls_btn_t){p4_k.btn_text[i][0], b.value ? p4_k.btn_text[i][1] : NULL,
+                              b.key >= 32 && b.key < 127 ? b.key : 0, b.on, b.dim, b.badge};
+    }
+    a.h = 0;                                     /* no rows on the page: they are the sheet's */
+    ls_btn_deck_spans = spans;
+    ls_btn_bar_raised_hued(sf, a, p4_k.btn, n, -1, hues);
+    ls_btn_deck_spans = NULL;
 }
 int lap_ui_key_hit(int col, int row) {
     if (!ls_lap_api_inside()) return -1;

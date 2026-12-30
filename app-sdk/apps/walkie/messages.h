@@ -2,7 +2,7 @@
  * Fixed preset numbers are also the stable ROUTINES interface. Keep the
  * committed copy intact until the SDK confirms its recoverable SD write. */
 #include "lap_rules.h"
-enum { SLOTS=6, NEW_TEXT, EDIT_TEXT, CREATE_SLOT, NAME_SLOT, ERASE_SLOT, BLOCK_WORDS };
+enum { SLOTS=6, NEW_TEXT, EDIT_TEXT, CREATE_SLOT, NAME_SLOT, ERASE_SLOT, BLOCK_WORDS, ASK_NAC };
 static bool writing_words;
 typedef struct { char name[11],text[81]; } message_t;
 typedef struct { uint32_t schema; message_t slots[SLOTS]; } book_t;
@@ -21,7 +21,7 @@ static const char *const requests[]={"report","p1","p2","p3","p4","p5","p6"};
 static void stop_preview(void) {
     if(previewing) {
         previewing=false;
-        pending_audio=attack=0;primed=false;
+        silence();
     }
 }
 static void init_book(void) {
@@ -113,7 +113,7 @@ static void pick_save(int i) {
 static void choose_slot(bool erase) {
     stop_preview();
     if(book_locked) {note("Check preset file");return;}
-    if(book_job>=0 || save_job>=0) {note("Card busy / retry");return;}
+    if(book_job>=0 || station_job>=0 || save_job>=0) {note("Card busy / retry");return;}
     if(!erase && (!say.length || !say.selected)) {note("Prepare a message first");return;}
     if(erase) {
         if(slot<0) {note("Choose preset first");return;}
@@ -146,6 +146,13 @@ static void accept_input(char *text,int yes) {
         if(!writing_words) note("Filter not saved");
         return;
     }
+    if(dialog_kind==ASK_NAC) {
+        char *end;
+        const long v=strtol(text,&end,16);
+        if(*end || end==text || v<0 || v>0xfff) {note("NAC 000 to FFF");return;}
+        st.nac=(uint16_t)v;station_changed();
+        return;
+    }
     if(dialog_kind==ERASE_SLOT) {
         if(yes) {change=book; memset(change.slots+target,0,sizeof(message_t));save_book();}
         return;
@@ -171,7 +178,7 @@ static void accept_input(char *text,int yes) {
 static void recall(int i) {
     if(i<0 || i>=SLOTS) return;
     if(!book.slots[i].name[0]) {
-        if(book_locked || book_job>=0 || save_job>=0) {note("Check preset storage");return;}
+        if(book_locked || book_job>=0 || station_job>=0 || save_job>=0) {note("Check preset storage");return;}
         if(say.selected && say.length) pick_save(i);
         else {
             target=i;
@@ -194,10 +201,10 @@ static void message_tool(int i) {
     }
     if(!seen || scanning || !radio.on) {note("Need steady RX first");return;}
     char msg[81];
-    if(vfo[bank]) snprintf(msg,sizeof msg,"Radio report. %u.%05u MHz. %s. Squelch %d.",
-             vfo[bank]/1000000,vfo[bank]%1000000/10,passing?"Receiving":"Listening",level);
-    else snprintf(msg,sizeof msg,"Radio report. %s channel %d. %s. Squelch %d.",
-             frs[bank]?"F R S":"P M R",channel,passing?"Receiving":"Listening",level);
+    if(L.vfo[bank]) snprintf(msg,sizeof msg,"Radio report. Unit %u. %u.%04u megahertz. %s.",(unsigned)st.id,
+             (unsigned)(rx_hz()/1000000),(unsigned)(rx_hz()%1000000/100),passing?"Receiving":"Listening");
+    else snprintf(msg,sizeof msg,"Radio report. Unit %u. %s channel %d. %s.",(unsigned)st.id,
+             plans[L.plan[bank]].name,L.ch[bank],passing?"Receiving":"Listening");
     say_prepare(msg);
 }
 static void message_key(int i) {
@@ -208,11 +215,10 @@ static void message_key(int i) {
         else if(!say.length) note("Prepare a message first");
         else {
             previewing=true;played=0;preview_at=lap_millis();
-            pending_audio=attack=0;primed=false;
+            replaying=false;silence();
         }
     } else if(i>=3 && i<=8) recall(i-3);
     else if(i==9 || i==10) choose_slot(i==10);
-    else if(i==11) select_page(VOICE);
 }
 static void clip_tick(void) {
     if(!say.length) return;

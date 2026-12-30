@@ -183,6 +183,14 @@ menu "LakeShark"
             default -1
     endif
 
+    config LS_STARLIGHT_RX
+        bool "StarLight's receivers: the P25 and DMR voice module and the RTL watch"
+        default y if LS_TDP4_UNIVERSAL || LS_BOARD_M5_COREP4X
+        default n
+        help
+            A board without a sub-GHz transceiver listens through a USB SDR.
+            Transmit stays with LS_TDP4_UNIVERSAL.
+
     config LS_TDP4_UNIVERSAL
         bool "T-Display-P4 universal image: radio, panel and edition found at boot"
         depends on LS_BOARD_T_DISPLAY_P4 && !LS_LR2021_ONLY

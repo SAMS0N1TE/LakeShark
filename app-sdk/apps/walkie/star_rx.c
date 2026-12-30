@@ -190,11 +190,8 @@ static void tone_reset(star_tone_t *tone)
 
 
 
-#define IQ_STRIDE (STAR_IQ_RATE / STAR_DISC_RATE)
-#define DISC_PER_TURN 32768.0f
-#define DISC_FULL_DEVIATION (65536.0f * STAR_TX_DEVIATION / (2u * STAR_DISC_RATE))
-#define CENTERED_HZ 3500u
-#define CENTERED_COUNTS (CENTERED_HZ * 65536u / (2u * STAR_DISC_RATE))
+#define CENTERED_HZ 3500.0f
+#define HZ_PER_RADIAN (STAR_CHANNEL_RATE / STAR_TAU)
 
 uint32_t star_channel_hz(unsigned channel)
 {
@@ -210,105 +207,154 @@ void star_rx_tone_reset(star_rx_t *rx)
     rx->tone_phase = 0;
 }
 
+static void lowpass(float *taps, unsigned n, float cutoff, float rate)
+{
+    float sum = 0.0f;
+    for (unsigned k = 0; k < n; ++k) {
+        float t = k - 0.5f * (n - 1u);
+        float x = STAR_TAU * cutoff / rate * t;
+        float w = 0.54f - 0.46f * cosf(STAR_TAU * k / (n - 1u));
+        taps[k] = w * (fabsf(t) < 0.01f ? 1.0f : sinf(x) / x);
+        sum += taps[k];
+    }
+    for (unsigned k = 0; k < n; ++k)
+        taps[k] /= sum;
+}
+
 void star_rx_init(star_rx_t *rx)
 {
     memset(rx, 0, sizeof(*rx));
 
-    /* Six-pole low-pass selects the NFM channel before 8:1 decimation.
-       Set the gain at DC to unity so the channel power has dBFS units. */
-    rx->channel[0] = star_filter_coeff(6400.0f, STAR_IQ_RATE, 0.517638f, false);
-    rx->channel[1] = star_filter_coeff(6400.0f, STAR_IQ_RATE, 0.707107f, false);
-    rx->channel[2] = star_filter_coeff(6400.0f, STAR_IQ_RATE, 1.931852f, false);
-    rx->voice_high[0] = star_filter_coeff(310.0f, STAR_PCM_RATE, 0.541196f, true);
-    rx->voice_high[1] = star_filter_coeff(310.0f, STAR_PCM_RATE, 1.306563f, true);
-    rx->voice_low = star_filter_coeff(3100.0f, STAR_PCM_RATE, 0.707107f, false);
-    rx->tone_low[0] = star_filter_coeff(295.0f, STAR_PCM_RATE, 0.541196f, false);
-    rx->tone_low[1] = star_filter_coeff(295.0f, STAR_PCM_RATE, 1.306563f, false);
+    /* The first filter only has to keep 31.25 kHz aliases off the channel.
+       The second one is the channel. */
+    lowpass(rx->wide, STAR_WIDE_TAPS, 14000.0f, STAR_IQ_RATE);
+    lowpass(rx->channel, STAR_CHANNEL_TAPS, 6000.0f, STAR_CHANNEL_RATE);
+    rx->deemphasis_step = 1.0f - expf(-1.0f / (STAR_CHANNEL_RATE * STAR_EMPHASIS_S));
+    /* Keep the body of the voice until there is a tone to take out. */
+    for (unsigned tone = 0; tone < 2; ++tone) {
+        float cutoff = tone ? 320.0f : 180.0f;
+        rx->voice_high[tone][0] = star_filter_coeff(cutoff, STAR_CHANNEL_RATE, 0.541196f, true);
+        rx->voice_high[tone][1] = star_filter_coeff(cutoff, STAR_CHANNEL_RATE, 1.306563f, true);
+    }
+    rx->voice_low[0] = star_filter_coeff(3400.0f, STAR_CHANNEL_RATE, 0.541196f, false);
+    rx->voice_low[1] = star_filter_coeff(3400.0f, STAR_CHANNEL_RATE, 1.306563f, false);
+    rx->tone_low[0] = star_filter_coeff(295.0f, STAR_CHANNEL_RATE, 0.541196f, false);
+    rx->tone_low[1] = star_filter_coeff(295.0f, STAR_CHANNEL_RATE, 1.306563f, false);
+    rx->noise = 1.0e8f;
+    rx->level = 0.55f;
+    rx->talker = 0.8f;
 
     for (unsigned i = 0; i < STAR_CTCSS_COUNT; ++i)
         rx->tone_coeff[i] = 2.0f * cosf(STAR_TAU * star_ctcss_tenths[i] / (10u * TONE_RATE));
     tone_reset(&rx->tone);
 }
 
-static int16_t pcm_sample(star_rx_t *rx, float disc)
+static int16_t pcm_sample(star_rx_t *rx, float low, float voice)
 {
-    float low = star_filter(&rx->tone_low[0], &rx->tone_history[0], disc);
-    low = star_filter(&rx->tone_low[1], &rx->tone_history[1], low);
     if (++rx->tone_phase == STAR_PCM_RATE / TONE_RATE) {
         rx->tone_phase = 0;
         tone_sample(&rx->tone, rx->tone_coeff, low);
     }
-
-    /* A 75 us de-emphasis followed by a speech-band filter. */
-    rx->deemphasis += 0.5654f * (disc - rx->deemphasis);
-    float voice = star_filter(&rx->voice_high[0], &rx->high_history[0], rx->deemphasis);
-    voice = star_filter(&rx->voice_high[1], &rx->high_history[1], voice);
-    voice = star_filter(&rx->voice_low, &rx->low_history, voice);
-    /* Bring up low-deviation speech and reserve headroom for loud peaks. */
-    return (int16_t)star_voice_limit(voice * 42500.0f, 31750.0f, &rx->voice_peak);
+    /* Level the call, not the syllable: the gain follows the talker's peaks
+       over seconds, so speech keeps its shape and only a shout is limited. */
+    float size = fabsf(voice);
+    rx->talker += (size > rx->talker ? 0.002f : 0.00002f) * (size - rx->talker);
+    rx->talker = rx->talker < 0.45f ? 0.45f : rx->talker > 4.0f ? 4.0f : rx->talker;
+    rx->level += 0.0002f * (0.44f / rx->talker - rx->level);
+    return (int16_t)star_voice_limit(voice * rx->level * 32768.0f, 31000.0f, &rx->voice_peak);
 }
 
-static void process_disc_sample(star_rx_t *rx, int16_t disc, int16_t *out, int capacity, int *written)
+/* hz: one discriminator sample at STAR_CHANNEL_RATE. */
+static void voice_sample(star_rx_t *rx, float hz, int16_t *out, int capacity, int *written)
 {
-    /* 16000 / 15625 = 128 / 125. Keep the same sample instants across reads. */
-    float next = disc / DISC_FULL_DEVIATION;
-    float slope = (next - rx->disc_previous) * (1.0f / 128.0f);
-    for (unsigned phase = 125u - rx->audio_phase; phase <= 128u; phase += 125u) {
-        int16_t pcm = pcm_sample(rx, rx->disc_previous + slope * phase);
+    float x = hz * (1.0f / STAR_TX_DEVIATION);
+    float low = star_filter(&rx->tone_low[0], &rx->tone_history[0], x);
+    low = star_filter(&rx->tone_low[1], &rx->tone_history[1], low);
+    rx->deemphasis += rx->deemphasis_step * (x * STAR_EMPHASIS_1K - rx->deemphasis);
+    const star_filter_coeff_t *high = rx->voice_high[rx->tone.ctcss || rx->tone.dcs];
+    float voice = star_filter(&high[0], &rx->high_history[0], rx->deemphasis);
+    voice = star_filter(&high[1], &rx->high_history[1], voice);
+    voice = star_filter(&rx->voice_low[0], &rx->low_history[0], voice);
+    voice = star_filter(&rx->voice_low[1], &rx->low_history[1], voice);
+
+    /* 16000 / 31250 = 64 / 125. Keep the sample instants across reads. */
+    rx->audio_phase += 64u;
+    if (rx->audio_phase >= 125u) {
+        rx->audio_phase -= 125u;
+        float back = rx->audio_phase * (1.0f / 64.0f);
+        int16_t pcm = pcm_sample(rx, low + (rx->last_tone - low) * back,
+                                 voice + (rx->last_voice - voice) * back);
         if (*written < capacity)
             out[(*written)++] = pcm;
     }
-    rx->audio_phase = (rx->audio_phase + 128u) % 125u;
-    rx->disc_previous = next;
+    rx->last_tone = low;
+    rx->last_voice = voice;
 }
 
-static bool iq_discriminator(star_rx_t *rx, const int16_t *iq, int16_t *disc, float *power)
+static void fir(const float *taps, unsigned n, const float *i, const float *q, float *oi, float *oq)
 {
-    float i = iq[0] * (1.0f / 32768.0f);
-    float q = iq[1] * (1.0f / 32768.0f);
-    for (unsigned p = 0; p < 3; ++p) {
-        i = star_filter(&rx->channel[p], &rx->i_history[p], i);
-        q = star_filter(&rx->channel[p], &rx->q_history[p], q);
+    float a = 0.0f, b = 0.0f;
+    for (unsigned k = 0; k < n; ++k) {
+        a += taps[k] * i[k];
+        b += taps[k] * q[k];
     }
+    *oi = a;
+    *oq = b;
+}
 
-    ++rx->iq_phase;
-    if (rx->iq_phase == IQ_STRIDE / 2u) {
-        rx->mid_i = i;
-        rx->mid_q = q;
-    }
-    if (rx->iq_phase < IQ_STRIDE)
+/* LR2021 first stage, 125 to 31.25 kS/s. */
+static bool narrow(star_rx_t *rx, float *i, float *q)
+{
+    unsigned at = rx->wide_at;
+    rx->wide_i[at] = rx->wide_i[at + STAR_WIDE_TAPS] = *i;
+    rx->wide_q[at] = rx->wide_q[at + STAR_WIDE_TAPS] = *q;
+    rx->wide_at = at + 1u == STAR_WIDE_TAPS ? 0u : at + 1u;
+    if (++rx->wide_phase < STAR_IQ_RATE / STAR_CHANNEL_RATE)
         return false;
-    rx->iq_phase = 0;
-    *power += i * i + q * q;
-
-    if (rx->have_iq) {
-        float cross = rx->iq_i * q - rx->iq_q * i;
-        float dot = rx->iq_i * i + rx->iq_q * q;
-        float radians = cross == 0.0f && dot == 0.0f ? 0.0f : atan2f(cross, dot);
-        *disc = (int16_t)star_limit(radians * (DISC_PER_TURN / STAR_TAU), 32767.0f);
-
-        /* Count phase jumps outside twice the nominal voice deviation.
-           DC-biased noise can pass the short-step centering check. */
-        if (fabsf(radians) > STAR_TAU * (2.0f * STAR_TX_DEVIATION / STAR_DISC_RATE))
-            ++rx->excursions;
-
-        /* Check the shorter phase step for scan qualification. At 15.625
-           kS/s an adjacent 12.5 kHz carrier can alias into the passband. */
-        float short_cross = rx->mid_i * q - rx->mid_q * i;
-        float short_dot = rx->mid_i * i + rx->mid_q * q;
-        if (short_dot > 0.0f && fabsf(short_cross) <= 0.8492f * short_dot)
-            ++rx->centered; /* tan(2 pi * 3500 / 31250) */
-        ++rx->measured;
-    } else {
-        *disc = 0;
-        rx->have_iq = true;
-    }
-    rx->iq_i = i;
-    rx->iq_q = q;
+    rx->wide_phase = 0;
+    fir(rx->wide, STAR_WIDE_TAPS, rx->wide_i + rx->wide_at, rx->wide_q + rx->wide_at, i, q);
     return true;
 }
 
-static int process_iq(star_rx_t *rx, const int16_t *iq, int pairs, int16_t *out,
+/* Channel filter and discriminator, Hz out for every sample in. */
+static bool discriminate(star_rx_t *rx, float i, float q, float *hz, float *power)
+{
+    unsigned at = rx->line_at;
+    rx->line_i[at] = rx->line_i[at + STAR_CHANNEL_TAPS] = i;
+    rx->line_q[at] = rx->line_q[at + STAR_CHANNEL_TAPS] = q;
+    rx->line_at = at + 1u == STAR_CHANNEL_TAPS ? 0u : at + 1u;
+    fir(rx->channel, STAR_CHANNEL_TAPS, rx->line_i + rx->line_at, rx->line_q + rx->line_at, &i, &q);
+    *power += i * i + q * q;
+
+    float cross = rx->last_i * q - rx->last_q * i;
+    float dot = rx->last_i * i + rx->last_q * q;
+    rx->last_i = i;
+    rx->last_q = q;
+    if (!rx->have_iq) {
+        rx->have_iq = true;
+        return false;
+    }
+    float step = cross == 0.0f && dot == 0.0f ? 0.0f : HZ_PER_RADIAN * atan2f(cross, dot);
+    *hz = step;
+
+    /* Hiss is what a high-pass leaves above the voice: about 5 to 12 kHz. */
+    float bend = step - 3.0f * rx->hiss[0] + 3.0f * rx->hiss[1] - rx->hiss[2];
+    rx->hiss[2] = rx->hiss[1];
+    rx->hiss[1] = rx->hiss[0];
+    rx->hiss[0] = step;
+    rx->noise += (rx->burst ? 0.01f : 0.0016f) * (bend * bend - rx->noise);
+
+    if (fabsf(step) <= CENTERED_HZ)
+        ++rx->centered;
+    rx->odd = !rx->odd;
+    if (!rx->odd && fabsf(step + rx->last_step) > 4.0f * STAR_TX_DEVIATION)
+        rx->excursions += 2;
+    rx->last_step = step;
+    ++rx->measured;
+    return true;
+}
+
+static int process_iq(star_rx_t *rx, const int16_t *iq, int pairs, unsigned rate, int16_t *out,
                       int capacity, bool pcm)
 {
     rx->measured = 0;
@@ -319,57 +365,57 @@ static int process_iq(star_rx_t *rx, const int16_t *iq, int pairs, int16_t *out,
         capacity = 0;
 
     float power = 0.0f;
-    unsigned demodulated = 0;
     int written = 0;
-    for (int i = 0; i < pairs; ++i, iq += 2) {
-        int16_t disc;
-        if (!iq_discriminator(rx, iq, &disc, &power))
+    for (int n = 0; n < pairs; ++n, iq += 2) {
+        float i = iq[0] * (1.0f / 32768.0f), q = iq[1] * (1.0f / 32768.0f), hz;
+        if (rate == STAR_IQ_RATE && !narrow(rx, &i, &q))
             continue;
-
-        ++demodulated;
-        if (pcm)
-            process_disc_sample(rx, disc, out, capacity, &written);
-        else if (written < capacity)
-            out[written++] = disc;
+        if (!discriminate(rx, i, q, &hz, &power))
+            continue;
+        if (pcm) {
+            voice_sample(rx, hz, out, capacity, &written);
+            continue;
+        }
+        /* [1 2 1] / 4 has its null at the aliasing frequency. */
+        float smooth = 0.25f * (hz + 2.0f * rx->digital[0] + rx->digital[1]);
+        rx->digital[1] = rx->digital[0];
+        rx->digital[0] = hz;
+        if (rx->odd && written < capacity)
+            out[written++] = (int16_t)smooth;
     }
-    if (demodulated)
-        rx->power = power / demodulated;
+    if (rx->measured)
+        rx->power = power / rx->measured;
     return written;
 }
 
-int star_rx_process(star_rx_t *rx, const int16_t *iq, int pairs, int16_t *out, int capacity)
+int star_rx_process(star_rx_t *rx, const int16_t *iq, int pairs, unsigned rate, int16_t *out, int capacity)
 {
-    return process_iq(rx, iq, pairs, out, capacity, true);
+    return process_iq(rx, iq, pairs, rate, out, capacity, true);
 }
 
-int star_rx_disc(star_rx_t *rx, const int16_t *iq, int pairs, int16_t *out, int capacity)
+int star_rx_disc(star_rx_t *rx, const int16_t *iq, int pairs, unsigned rate, int16_t *out, int capacity)
 {
-    return process_iq(rx, iq, pairs, out, capacity, false);
-}
-
-int star_rx_process_fm(star_rx_t *rx, const int16_t *disc, int count, int16_t *out, int capacity)
-{
-    rx->measured = 0;
-    rx->centered = rx->excursions = 0;
-    if (count <= 0 || !disc)
-        return 0;
-    if (!out)
-        capacity = 0;
-
-    rx->measured = (unsigned)count;
-    int written = 0;
-    for (int i = 0; i < count; ++i) {
-        int sample = disc[i];
-        if (sample >= -(int)CENTERED_COUNTS && sample <= (int)CENTERED_COUNTS)
-            ++rx->centered;
-        process_disc_sample(rx, disc[i], out, capacity, &written);
-    }
-    return written;
+    return process_iq(rx, iq, pairs, rate, out, capacity, false);
 }
 
 float star_rx_power_db(const star_rx_t *rx)
 {
     return rx->power > 1.0e-12f ? 4.34294482f * logf(rx->power) : -120.0f;
+}
+
+float star_rx_quality_db(const star_rx_t *rx)
+{
+    /* Above threshold the hiss power falls dB for dB with C/N. */
+    float db = 82.0f - 4.34294482f * logf(rx->noise + 1.0f);
+    return db < 0.0f ? 0.0f : db;
+}
+
+bool star_rx_carrier(const star_rx_t *rx, int level, bool open)
+{
+    if (level <= 0)
+        return true;
+    float need = 3.0f + 2.7f * (level > 9 ? 9 : level);
+    return star_rx_quality_db(rx) >= need - (open ? 2.5f : 0.0f);
 }
 
 uint16_t star_rx_ctcss_heard(const star_rx_t *rx)
@@ -380,32 +426,4 @@ uint16_t star_rx_ctcss_heard(const star_rx_t *rx)
 uint16_t star_rx_tone_heard(const star_rx_t *rx)
 {
     return rx->tone.dcs ? rx->tone.dcs : rx->tone.ctcss;
-}
-
-void star_squelch_init(star_squelch_t *gate)
-{
-    memset(gate, 0, sizeof(*gate));
-}
-
-bool star_squelch_update(star_squelch_t *gate, float db, int level, uint32_t now_ms)
-{
-    if (level <= 0) {
-        gate->open = true;
-        gate->pending = false;
-        return true;
-    }
-    if (level > 9)
-        level = 9;
-    float threshold = -104.0f + 4.0f * level;
-    bool desired = db >= threshold - (gate->open ? 3.0f : 0.0f);
-    if (desired == gate->open) {
-        gate->pending = false;
-    } else if (!gate->pending) {
-        gate->pending = true;
-        gate->pending_ms = now_ms;
-    } else if (now_ms - gate->pending_ms >= (desired ? 20u : 40u)) {
-        gate->open = desired;
-        gate->pending = false;
-    }
-    return gate->open;
 }

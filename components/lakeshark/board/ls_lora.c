@@ -361,6 +361,32 @@ static esp_err_t capture_bus(bool enable, uint32_t hz)
 
 esp_err_t ls_lora_hw_capture_fast(bool enable) { return capture_bus(enable, s_capture_hz); }
 
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
+static esp_err_t capture_cpu_transmit(spi_transaction_t *t);
+#endif
+/* A timer interrupt writes to the part by itself between these two. Nothing
+   else may use the bus meanwhile. 8 MHz: a five-byte write takes 5 us. */
+bool ls_lora_hw_stream_begin(void)
+{
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
+    spi_transaction_t status = { .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA, .length = 16,
+                                 .tx_data = { 0xC0, 0 } };
+    if (!s_fast_cpu || s_capture_fast || capture_bus_with_prime(true, 8000000u, &status) != ESP_OK) return false;
+    if (capture_cpu_transmit(&status) == ESP_OK) return true;
+    (void)capture_bus(false, 0);
+    return false;
+#else
+    return false;
+#endif
+}
+void ls_lora_hw_stream_end(void)
+{
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
+    while (SPI_LL_GET_HW(SPI2_HOST)->cmd.usr) { }
+#endif
+    (void)capture_bus(false, 0);
+}
+
 bool ls_lora_hw_pram_begin(void)
 {
 #if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
@@ -380,6 +406,26 @@ bool LORA_HOT ls_lora_hw_capture_active(void) { return s_capture_fast; }
 #include "ls_lora_spi_cpu.h"
 #endif
 
+/* Up to eight bytes, started and left to run: ls_lora_hw_stream_begin sent one
+   ordinary transfer first, so everything but length and data is in place.
+   Few register accesses on purpose. During a flash write the caches are off
+   and the full transfer took longer than the 40 us it has. */
+void IRAM_ATTR ls_lora_hw_stream_write(uint32_t first, uint32_t second, unsigned bytes)
+{
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
+    spi_dev_t *hw = SPI_LL_GET_HW(SPI2_HOST);
+    while (hw->cmd.usr) { }
+    hw->data_buf[0].val = first;
+    hw->data_buf[1].val = second;
+    hw->ms_dlen.val = bytes * 8 - 1;
+    hw->cmd.update = 1;
+    while (hw->cmd.update) { }
+    hw->cmd.usr = 1;
+#else
+    (void)first; (void)second; (void)bytes;
+#endif
+}
+
 /* A session cut short between the pieces of a frame leaves the host holding
    CS low; the part then reads the next 2 MHz command as the frame's tail. */
 static void capture_cs_release(void)
@@ -390,70 +436,9 @@ static void capture_cs_release(void)
 }
 
 #if LS_BOARD_DEVIATION
-/* Borrow the P4 register transport at the usual SX1262 command clock. */
 bool ls_lora_hw_slope_shared(void)
 {
     return ls_spi_client_count(LS_SPI_RADIO) > 1u;
-}
-
-esp_err_t ls_lora_hw_slope_spi(bool enable)
-{
-    spi_dev_t *hw = SPI_LL_GET_HW(SPI2_HOST);
-    if (!enable) {
-        /* The last transfer normally completed on the IRQ's previous tick.
-           On a stopped or late IRQ, give this 24-bit command time to finish. */
-        const int64_t stop = esp_timer_get_time() + 64;
-        while (spi_ll_get_running_cmd(hw) && esp_timer_get_time() < stop)
-            esp_rom_delay_us(1);
-        const bool stuck = spi_ll_get_running_cmd(hw) != 0;
-        if (stuck) hw->cmd.usr = 0;
-        const esp_err_t err = capture_bus(false, 2000000u);
-        return stuck ? ESP_ERR_TIMEOUT : err;
-    }
-    spi_transaction_t prime = {
-        .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA,
-        .length = 24, .tx_data = {0x15, 0, 0},
-    };
-    const esp_err_t err = capture_bus_with_prime(true, 2000000u, &prime);
-    if (err != ESP_OK) return err;
-    s_spi_bytes += 3;
-    spi_ll_dma_rx_enable(hw, false);
-    spi_ll_dma_tx_enable(hw, false);
-    spi_ll_enable_mosi(hw, true);
-    spi_ll_enable_miso(hw, true);
-    spi_ll_set_mosi_bitlen(hw, 24);
-    spi_ll_set_miso_bitlen(hw, 24);
-    spi_ll_master_keep_cs(hw, false);
-    return ESP_OK;
-}
-
-bool LORA_HOT ls_lora_hw_slope_launch(uint32_t *launched_at)
-{
-    spi_dev_t *hw = SPI_LL_GET_HW(SPI2_HOST);
-    const uint32_t frame = 0x15;
-    spi_ll_clear_int_stat(hw);
-    spi_ll_write_buffer(hw, (const uint8_t *)&frame, 24);
-    hw->cmd.update = 1;
-    const uint32_t start = esp_cpu_get_cycle_count();
-    while (hw->cmd.update) {
-        if ((uint32_t)(esp_cpu_get_cycle_count() - start) >= 6u * CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ)
-            return false;
-    }
-    spi_ll_user_start(hw);
-    *launched_at = esp_cpu_get_cycle_count();
-    s_spi_bytes += 3;
-    return true;
-}
-
-bool LORA_HOT ls_lora_hw_slope_result(uint8_t *status, uint8_t *rssi)
-{
-    spi_dev_t *hw = SPI_LL_GET_HW(SPI2_HOST);
-    if (spi_ll_get_running_cmd(hw) || !spi_ll_usr_is_done(hw)) return false;
-    uint32_t word = 0;
-    spi_ll_read_buffer(hw, (uint8_t *)&word, 24);
-    *status = (uint8_t)(word >> 8);
-    *rssi = (uint8_t)(word >> 16);
-    return true;
 }
 #endif
 
@@ -1350,8 +1335,10 @@ esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg)
 {
     if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t e = !bound_locked() ? ESP_ERR_NOT_SUPPORTED
-                  /* FLRC is the LR2021's alone: every other part is told no here. */
-                  : cfg && cfg->flrc && !(s_ops->caps() & LS_LORA_CAP_FLRC) ? ESP_ERR_NOT_SUPPORTED
+                  /* Only the LR2021 has the modem. An SX1262 does the 260 kbps
+                     rate as FSK with the coding in software. */
+                  : cfg && cfg->flrc && !(s_ops->caps() & LS_LORA_CAP_FLRC) &&
+                    !(s_chip == LS_LORA_CHIP_SX126X && cfg->flrc == LS_LORA_FLRC_260) ? ESP_ERR_NOT_SUPPORTED
                   : s_ops->fsk_begin(cfg);
     if (e == ESP_OK) tx_fsk_cfg = *cfg;
     ls_lora_hw_unlock();

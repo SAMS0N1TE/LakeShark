@@ -1532,7 +1532,7 @@ static void host_helper(void) {}
 #include "ls_lap_context.h"
 #include "ls_mod.h"
 int lap_p25(int op,void *buf,int n) {
-#if defined(ESP_PLATFORM) && CONFIG_LS_APP_MODULES && CONFIG_LS_TDP4_UNIVERSAL
+#if defined(ESP_PLATFORM) && CONFIG_LS_APP_MODULES && CONFIG_LS_STARLIGHT_RX
     if(!inside() || !(ls_lap_granted() & LAP_CAP_RADIO_RX) ||
        (op==LAP_P25_TX && !(ls_lap_granted() & LAP_CAP_RADIO_TX))) return LAP_IO_EACCES;
     int bytes=n;
@@ -1541,6 +1541,7 @@ int lap_p25(int op,void *buf,int n) {
     case LAP_P25_PUSH:case LAP_P25_PULL:if(n<1 || n>256)return LAP_IO_EINVAL;bytes=2*n;break;
     case LAP_P25_FINISH:case LAP_P25_STOP:if(n)return LAP_IO_EINVAL;break;
     case LAP_P25_STATS:if(n!=sizeof(lap_p25_stats_t))return LAP_IO_EINVAL;break;
+#if CONFIG_LS_TDP4_UNIVERSAL
     case LAP_DMR_PTT_BEGIN:case LAP_DMR_PTT_HOLD:case LAP_DMR_PTT_FINISH: {
         lap_dmr_ptt_t p;
         if(n!=sizeof p || !ls_lap_api_readable(buf,n))return LAP_IO_EINVAL;
@@ -1557,18 +1558,32 @@ int lap_p25(int op,void *buf,int n) {
         extern int ls_lap_dmr_bench(int,const lap_dmr_bench_t *);
         return ls_lap_dmr_bench(op,&b);
     }
-    case LAP_P25_SX_FILTER: {
-        lap_p25_sx_filter_t f;
-        if(n!=sizeof f || !ls_lap_api_readable(buf,n))return LAP_IO_EINVAL;
-        memcpy(&f,buf,n);
-        extern int ls_lap_sx_filter(int,int,int);
-        return ls_lap_sx_filter(f.rx,f.bw,f.offset);
+    case LAP_LINK_OPEN:case LAP_LINK_SEND:case LAP_LINK_READ:case LAP_LINK_STATUS:case LAP_LINK_CLOSE: {
+        const int want=op==LAP_LINK_OPEN?sizeof(lap_link_config_t):op==LAP_LINK_SEND || op==LAP_LINK_READ?
+                       sizeof(lap_link_frame_t):sizeof(lap_link_status_t);
+        if(n!=want || !ls_lap_api_readable(buf,n))return LAP_IO_EINVAL;
+        extern int ls_lap_link(int,void *);
+        return ls_lap_link(op,buf);
+    }
+#endif
+    case LAP_WATCH_OPEN:case LAP_WATCH_SET:case LAP_WATCH_LINE:case LAP_WATCH_READ:case LAP_WATCH_CLOSE: {
+        const int want=op==LAP_WATCH_LINE?sizeof(lap_watch_line_t):op==LAP_WATCH_READ?
+                       sizeof(lap_watch_iq_t):sizeof(lap_watch_config_t);
+        if(n!=want || !ls_lap_api_readable(buf,n))return LAP_IO_EINVAL;
+        if(!(ls_lap_granted() & LAP_CAP_RADIO_RX))return LAP_IO_EACCES;
+        extern int ls_lap_watch(int,void *);
+        return ls_lap_watch(op,buf);
     }
     default:return LAP_IO_EINVAL;
     }
     if(bytes && !ls_lap_api_readable(buf,bytes))return LAP_IO_EINVAL;
     typedef int (*entry_t)(unsigned,int,void *,int);
+#if CONFIG_LS_APP_MODULES_SMALL
+    extern int star_p25_io(unsigned,int,void *,int);
+    entry_t io=star_p25_io;                 /* part of the firmware on a small storage */
+#else
     entry_t io=LS_MOD_FN("p25voice",star_p25_io,op==LAP_P25_RX || op==LAP_P25_TX);
+#endif
     if(!io)return LAP_IO_ENOTSUP;
     return io(ls_lap_context_index(),op,buf,n);
 #else

@@ -3,8 +3,7 @@
   "modules": [
     {
       "id": "p25voice",
-      "if": "LS_TDP4_UNIVERSAL",
-      "small": true,
+      "if": "LS_STARLIGHT_RX",
       "stays": "The worker and queues live here",
       "opt": "-O2",
       "cflags": ["-fwrapv", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"],

@@ -78,6 +78,8 @@ idf_component_register(
         esp_netif
         lwip
         esp_hw_support
+        esp_mm
+        hal
         bootloader_support
         spi_flash
         nvs_flash

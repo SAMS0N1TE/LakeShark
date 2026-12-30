@@ -3421,26 +3421,14 @@ add_executable(test_star_rx tests/test_star_rx.c
 target_include_directories(test_star_rx PRIVATE ${FW}/app-sdk/apps/walkie)
 target_link_libraries(test_star_rx m)
 add_test(NAME test_star_rx COMMAND test_star_rx)
-foreach(t IN ITEMS test_sx_slope_math test_deviation_packets test_lr_deviation_stream test_dmr_radio)
+foreach(t IN ITEMS test_flrc_fsk test_lr_deviation_stream test_dmr_radio)
     add_executable(${t} tests/${t}.c)
     target_include_directories(${t} PRIVATE shims ${FW}/components/lakeshark/board)
     target_compile_options(${t} PRIVATE -UNDEBUG)
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
-set(STARLIGHT_CARD_SOURCES
-    walkie/test_card.c
-    ${FW}/app-sdk/apps/walkie/star_rx.c ${FW}/app-sdk/apps/walkie/star_tx.c
-    ${FW}/app-sdk/lib/lap_fft.c ${FW}/app-sdk/lib/lap_plot.c
-    ${FW}/app-sdk/lib/lap_held.c ${FW}/app-sdk/lib/lap_wave.c
-    ${FW}/app-sdk/lib/lap_listen.c ${FW}/app-sdk/lib/lap_rate.c
-    ${FW}/app-sdk/lib/lap_rxwhy.c)
-add_executable(test_star_card ${STARLIGHT_CARD_SOURCES})
-target_include_directories(test_star_card PRIVATE ${FW}/app-sdk/include ${FW}/app-sdk/lib)
-target_link_libraries(test_star_card m)
-add_test(NAME test_star_card COMMAND test_star_card)
-
-add_executable(test_star_p25 walkie/test_star_p25.c ${STARLIGHT_CARD_SOURCES}
+add_executable(test_star_p25 walkie/test_star_p25.c
     ${FW}/components/apps/modules/star_p25.c ${P25_VOICE_REPLAY_SOURCES})
 set(STAR_DMR_DIR ${FW}/components/apps/modules/star_dmr)
 add_library(star_dmr_host STATIC

@@ -492,40 +492,37 @@ LS_CASE(test_swell)
     }
 }
 
+LS_CASE(test_bottom_sheet_is_the_top_one_mirrored)
+{
+    enum { SW=480, SH=640 };
+    static uint16_t glass[2][SW*SH], under[2][SW*SH], sheet[2][SW*SH];
+    static ls_hem_t hem[2][3];
+    for(int y=0;y<SH;y++) for(int x=0;x<SW;x++) {
+        under[0][y*SW+x]=under[1][(SH-1-y)*SW+x]=(uint16_t)(200+(y*SW+x)%197);
+        sheet[0][y*SW+x]=sheet[1][(SH-1-y)*SW+x]=(uint16_t)(800+(y*SW+x)%503);
+    }
+    memcpy(glass,under,sizeof glass);
+    ls_slide_pic_t p[2];
+    for(int i=0;i<2;i++) {
+        p[i]=(ls_slide_pic_t){.w=SW,.h=SH,.glass=glass[i],.sheet=sheet[i],.under=under[i],
+            .side=i?LS_SLIDE_BOTTOM:LS_SLIDE_TOP,.extent=280,.hem=hem[i],.hem_step=10,.hem_from=-5,
+            .hem_at=90,.swell_tip=1,.swell_bar=2};
+        ls_slide_hem(&p[i],&hem[i][1],0);
+    }
+    static const int WAY[]={16,80,180,48,280,220,0};
+    for(unsigned k=0;k<sizeof WAY/sizeof WAY[0];k++) {
+        int first,last;
+        for(int i=0;i<2;i++) LS_CHECK(ls_slide_pic_move(&p[i],WAY[k],&first,&last));
+        int wrong=0;
+        for(int y=0;y<SH;y++) wrong+=memcmp(glass[0]+y*SW,glass[1]+(SH-1-y)*SW,SW*sizeof(uint16_t))!=0;
+        LS_EQ_INT(wrong,0);
+    }
+    LS_CHECK(!memcmp(glass,under,sizeof glass));
+}
+
 /* A curtain drawn move by move, only where it differs, is the one drawn whole;
    above it the bar is the app's, below it the app, and all the way out it has
    uncovered all of its sheet. */
-LS_CASE(test_tray_swell_follows_and_restores)
-{
-    enum { SW=480, SH=1232 };
-    static uint16_t glass[SW*SH], whole[SW*SH], under[SW*SH], sheet[SW*SH];
-    static ls_hem_t hem[3], ref[3];
-    for(int i=0;i<SW*SH;i++){ under[i]=(uint16_t)(200+i%197); sheet[i]=(uint16_t)(800+i%503); }
-    for(int side=0;side<LS_SLIDE_SIDES;side++) {
-        memcpy(glass,under,sizeof glass);
-        ls_slide_pic_t p={.w=SW,.h=SH,.glass=glass,.sheet=sheet,.under=under,.side=side,
-            .extent=280,.tray=true,.fringe=8,.hem=hem,.hem_step=10,.hem_from=-5,
-            .swell_tip=1,.swell_bar=2,.tray_pages=2,.tray_mark=3};
-        ls_slide_hem(&p,&hem[1],0);
-        const int way[]={16,80,80,180,48,12,0,160,280,280,220,0};
-        for(unsigned i=0;i<sizeof way/sizeof way[0];i++) {
-            int first,last,depth=way[i];
-            p.hem_at=i==2?370:90;
-            p.travel=i==9?0:depth>40?40:depth;
-            LS_CHECK(ls_slide_pic_move(&p,depth,&first,&last));
-            if(i==1 || i==2) {
-                const int k=i==2?37:9;
-                LS_EQ_INT(hem[1].tip[k]-hem[1].base[k],ls_tray_rise(side<LS_SLIDE_LEFT?SH:SW));
-                LS_CHECK(hem[1].tip[k]>hem[1].tip[i==2?9:37]);
-            }
-            ls_slide_pic_t q=p; q.hem=ref; q.glass=whole;
-            ls_slide_pic_rows(&q,0,SH);
-            LS_CHECK(!memcmp(glass,whole,sizeof glass));
-            if(!depth) LS_CHECK(!memcmp(glass,under,sizeof glass));
-        }
-    }
-}
-
 LS_CASE(test_hem)
 {
     enum { SW = 140, SH = 180 };

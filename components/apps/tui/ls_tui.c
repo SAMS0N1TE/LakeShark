@@ -2689,6 +2689,30 @@ static void pull_copy(ls_panel_fb_t fb, bool save, const hem_cover_t *keep, int 
     }
 }
 
+/* The app between the bars is dimmed, as it is at a sheet's edge. It is read
+   from the saved pixels: the glass may show it dimmed already. */
+static void pull_gaps(ls_panel_fb_t fb, int left, int width, int top, int bottom)
+{
+    const tui_rect r=s_pull_under.rect;
+    const uint16_t black=ls_tui_ink565(TUI_BLACK);
+    if (left<r.x) { width-=r.x-left; left=r.x; }
+    if (left+width>r.x+r.w) width=r.x+r.w-left;
+    if (top<r.y) top=r.y;
+    if (bottom>r.y+r.h) bottom=r.y+r.h;
+    const int runs=s_landscape?width:bottom-top, n=s_landscape?r.h:r.w;
+    const int count=s_landscape?bottom-top:width;
+    if (count<=0) return;
+    for (int i=0;i<runs;i++) {
+        const int slot=s_landscape ? left+i-r.x
+                     : s_pull_under.cover ? (top+i)%s_pull_under.height : top+i-r.y;
+        const size_t at=s_landscape ? landscape_run(left+i,top,count,fb.width) : (size_t)(top+i)*fb.width+left;
+        const size_t from=s_landscape ? landscape_run(left+i,r.y,n,fb.width) : (size_t)(top+i)*fb.width+r.x;
+        const uint16_t *app=s_pull_under.pixels+(size_t)slot*n+(at-from);
+        uint16_t *out=fb.pixels+at;
+        for (int k=0;k<count;k++) out[k]=ls_slide_between(app[k],black);
+    }
+}
+
 static bool pull_pane_valid(tui_rect r)
 {
     return r.x>=0 && r.y>=0 && r.w>0 && r.h>0 &&
@@ -2823,8 +2847,7 @@ static void slide_rows(ls_panel_fb_t fb, tui_rect r, int shift, bool moved, bool
     const int left_edge=0, right_edge=s_screen_w, center=s_screen_w/2;
     const int pages=pull.finger<0 && pull.pages>1?pull.pages:0;
     const int first=center-pages*s_cw/2;
-    const int full=ls_tray_rise(s_screen_h);
-    const int max_height=full>10?full:10;
+    const int max_height=ls_pull_peak(s_screen_h);
     const int strength=pull.travel*256/LS_PULL_TRAVEL;
     int finger=s_ox+pull.finger;
     if (finger<x) finger=x;
@@ -2849,7 +2872,7 @@ static void slide_rows(ls_panel_fb_t fb, tui_rect r, int shift, bool moved, bool
         /* The hill is monotone on each side. Add each column at its tip,
            then extend its span down to the seam. Gaps stay on the same grid. */
         for (int left = start; left + s_cw <= right_edge; left += s_cw) {
-            const int top = base - ls_tray_bar_height(left + s_cw/2,finger,s_screen_w,full,strength);
+            const int top = base - ls_pull_bar_height(left + s_cw/2,finger,s_screen_w,max_height,strength);
             const int i=top>rect.y?top-rect.y:0;
             if (i>=rect.h) continue;
             if (left<next->span[i].left) next->span[i].left=left;
@@ -2874,18 +2897,22 @@ static void slide_rows(ls_panel_fb_t fb, tui_rect r, int shift, bool moved, bool
     if (ts) s_tray_cost.copy_us += (uint32_t)(esp_timer_get_time() - ts);
     if (moved) dirty_logical(rect.x,rect.y,rect.w,rect.h);
 
-    const bool lit=pull.lit && strength;
+    const bool lit=strength ? pull.lit : r.h>1;      /* grey while a lift would leave things as they are */
     const uint16_t bar=ls_tui_ink565(ls_slide_bar_colour(TUI_YELLOW,lit,false));
     const uint16_t tip=ls_tui_ink565(ls_slide_bar_colour(TUI_YELLOW,lit,true));
     for (int left=start;left+s_cw<=right_edge;left+=s_cw) {
         const int at=left+s_cw/2;
         if (pages && at>=first && at<first+pages*s_cw) continue;
-        const int h=ls_tray_bar_height(at,finger,s_screen_w,full,strength);
+        const int h=ls_pull_bar_height(at,finger,s_screen_w,max_height,strength);
         if (!h) continue;
         const int cap=ls_pull_step(2,LS_HEM_TIP,strength);
         const int tip_h=h<cap?h:cap;
         paint_logical(fb.pixels,fb.width,left+LS_HEM_GAP,base-h,body,tip_h,tip,false);
         paint_logical(fb.pixels,fb.width,left+LS_HEM_GAP,base-h+tip_h,body,h-tip_h,bar,false);
+        if (strength) {
+            pull_gaps(fb,left,LS_HEM_GAP,base-h,base);
+            pull_gaps(fb,left+s_cw-LS_HEM_GAP,LS_HEM_GAP,base-h,base);
+        }
     }
     for (int i=0;i<pages;i++) {
         const int height=i==pull.page?8:4;

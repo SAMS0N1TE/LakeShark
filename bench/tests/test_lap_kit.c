@@ -103,7 +103,7 @@ static void abi(const char *api13, const char *api20, const char *now, const cha
         }
     }
     fclose(f);
-    CHECK(declared == 35);                                         /* every call in the header */
+    CHECK(declared == 36);                                         /* every call in the header */
     CHECK(ls_lap_resolve("lap_service_start") && ls_lap_resolve("lap_event_source") && ls_lap_resolve("lap_emit_dropped"));
 }
 
@@ -186,6 +186,16 @@ static void controls(void) {
     lap_ui_keys(30, 30, 10, 3, keys, 1, -1);                           /* wholly outside */
     lap_ui_keys(-5000, 0, 10, 3, keys, 1, -1);
     CHECK(lap_kit_seen.calls == 0);
+    /* The sheet from below: no rows on the page, the same checks. */
+    lap_ui_sheet((const lap_btn_t *)&checks, NULL, NULL, 1);
+    lap_ui_sheet(keys, (const uint8_t *)&checks, NULL, 1);
+    lap_ui_sheet(keys, NULL, (const uint8_t *)&checks, 1);
+    lap_ui_sheet(keys, NULL, NULL, LAP_SHEET_MAX + 1);
+    lap_ui_sheet(keys, NULL, NULL, 0);
+    CHECK(lap_kit_seen.calls == 0);
+    lap_ui_sheet(keys, NULL, NULL, 2);
+    CHECK(lap_kit_seen.calls == 1 && lap_kit_seen.n == 2 && lap_kit_seen.last.h == 0 && lap_kit_seen.label_ptr[0] != words);
+    lap_kit_seen.calls = 0;
     keys[0].label = "STATIC";                                          /* a label that is not the app's */
     lap_ui_keys(0, 0, 10, 3, keys, 1, -1);
     CHECK(lap_kit_seen.calls == 1 && !lap_kit_seen.label[0][0]);       /* drawn blank, never read */

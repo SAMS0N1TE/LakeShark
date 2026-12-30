@@ -14,6 +14,7 @@ static void say_prepare(const char *text);
 static void say_pick(int choice);
 #include "messages.h"
 
+static bool quiet_speech;
 static void say_prepare(const char *text) {
     stop_preview();
     slot=-1;drawn=played=0;
@@ -27,7 +28,7 @@ static void say_prepare(const char *text) {
     strcpy(say.text,clean);
     say.requested=lap_millis();
     say.handle=LAP_IO_EBUSY;
-    note("Preparing speech");
+    if(!quiet_speech) note("Preparing speech");
 }
 static void say_pick(int choice) {
     if(choice==0) {
@@ -36,7 +37,11 @@ static void say_pick(int choice) {
         note("TX microphone");
     } else if(choice==1) {
         message_input(EDIT_TEXT,say.text);
-    } else if(choice==2) say_prepare("Radio check. One, two, three.");
+    } else if(choice==2) {
+        char text[60];
+        snprintf(text,sizeof text,"Radio check. This is unit %u. How do you hear me?",(unsigned)st.id);
+        say_prepare(text);
+    }
     else if(choice==3 && say.length>0) say.selected=true;
 }
 /* A full stop starts a new synthesis pass on sentence-based voices.
@@ -65,7 +70,11 @@ static void say_poll(void) {
         say_phrasing(spoken,say.text);
         say.handle=lap_voice_prepare(spoken);
         if(say.handle==LAP_IO_EBUSY && lap_millis()-say.requested<15000) return;
-        if(say.handle<=0) {say.handle=0;note("TTS busy or unavailable");return;}
+        if(say.handle<=0) {
+            say.handle=0;
+            if(!quiet_speech || wanted) note("Speech unavailable");
+            return;
+        }
     }
     if(say.handle>0 && !say.length) {
         int n=lap_voice_read(say.handle,0,NULL,0);
@@ -75,17 +84,20 @@ static void say_poll(void) {
             note("TTS failed / try shorter text");
         } else {
             say.length=n;
-            if(say.selected) note("TTS ready");
+            if(say.selected && !quiet_speech) note("Speech ready");
+            quiet_speech=false;
         }
     }
 }
 /* Let remote squelch and tone detection settle before the first word.
    Trailing silence covers both the mailbox and the hardware queue. */
-static int say_lead(void) { return digital?4096:(link_mode==DUPLEX?standby_code:code)?12800:4096; }
+static int say_lead(void) { return linked?0:tx_code()?12800:4096; }
+enum { SAY_TAIL=5120 };
+static int say_tail(void) { return linked?1600:SAY_TAIL; }
 static int say_samples(int16_t *out,int max) {
     int offset=say.pos-say_lead(),n;
     if(offset<0 || offset>=say.length) {
-        int left=offset<0?-offset:say.length+5120-offset;
+        int left=offset<0?-offset:say.length+say_tail()-offset;
         if(left<=0) return 0;
         n=left<max?left:max;
         memset(out,0,n*sizeof *out);

@@ -58,7 +58,6 @@ static esp_err_t lr_deviation_configure(const lr_deviation_config_t *cfg)
 
 esp_err_t lr_deviation_begin(uint32_t hz, int dbm)
 {
-    if (dbm != LS_DEVIATION_POWER_DBM && dbm != 0) return ESP_ERR_INVALID_ARG;
     const lr_deviation_config_t cfg = { hz, LS_DEVIATION_BIT_RATE, LS_DEVIATION_HZ, dbm };
     return lr_deviation_configure(&cfg);
 }

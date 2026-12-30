@@ -8,6 +8,7 @@
 #define LS_DEVIATION_BIT_RATE 100000u
 #define LS_DEVIATION_HZ 2500u
 #define LS_DEVIATION_POWER_DBM (-9)
+#define LS_DEVIATION_POWER_MAX_DBM 22
 
 #if LS_BOARD_DEVIATION
 /* MSB-first deviation bits at the nominal bit rate. Use from a TX worker.

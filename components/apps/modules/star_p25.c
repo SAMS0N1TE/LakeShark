@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * StarLight conventional clear voice. P25 and DMR share an audio queue. */
 #include "../../../app-sdk/include/lap_p25.h"
-#if defined(LS_MODULE_BUILD) || defined(STAR_DMR_RX)
+#if defined(LS_MODULE_BUILD) || defined(STAR_DMR_RX) || defined(STAR_P25_BUILTIN)
 #define STAR_DMR_ENABLED 1
 #include "star_dmr/star_dmr_stream.h"
 #endif
@@ -35,7 +35,7 @@
 #define DEV_HZ 2500u
 #include "../../lakeshark/apps/p25/p25_air.inc"
 
-enum { OUT_N=32768, INPUT_N=32 };
+enum { OUT_N=32768, INPUT_N=32, HALF=12 };
 typedef struct {
     unsigned epoch;
     int op,n;
@@ -58,15 +58,17 @@ static EXT_RAM_BSS_ATTR struct {
     p25id_t id;
     lap_p25_stats_t stats;
     int16_t pcm[160];
-    int16_t prev;
+    bool raw;
+    int16_t fir[2*HALF];
     int n,v;
-    uint8_t voice[9][11];
+    uint8_t voice[9][11],good[11];
     int8_t sym[864],ring[C4FM_RING];
     c4fm_t mod;
     int16_t hz[4096];
-    int samples,at,need,scan,duid,last_nid;
+    int samples,at,need,scan,duid,last_nid,held;
     float dc,slope,phase;
     bool clear;
+    int16_t half[HALF];
 } state;
 static void *voc;
 static void emit_pcm(const int16_t *p,int n) {
@@ -74,6 +76,33 @@ static void emit_pcm(const int16_t *p,int n) {
     if(w-atomic_load(&bus.r)+n>OUT_N) {state.stats.errors++;return;}
     for(int i=0;i<n;i++) bus.output[(w+i)&(OUT_N-1)]=p[i];
     atomic_store(&bus.w,w+n);
+}
+/* 8 to 16 kHz through a half-band filter: straight-line steps leave a
+   mirror of the voice above 4 kHz that the speaker plays as grit. */
+static void emit_8k(const int16_t *in) {
+    static const int16_t c[HALF/2]={-172,503,-1249,2784,-6433,20839};
+    int16_t x[HALF+160],out[320];
+    memcpy(x,state.half,sizeof state.half);memcpy(x+HALF,in,320);
+    for(int i=0;i<160;i++) {
+        int64_t a=0;
+        for(int k=0;k<HALF/2;k++)a+=(int64_t)c[k]*(x[i+1+k]+x[i+HALF-k]);
+        int v=(int)((a+16384)>>15);
+        out[2*i]=x[i+HALF/2];
+        out[2*i+1]=v>32767?32767:v<-32768?-32768:v;
+    }
+    memcpy(state.half,x+160,sizeof state.half);
+    emit_pcm(out,320);
+}
+/* 16 to 8 kHz with the matching half-band, so nothing above 4 kHz folds back
+   into the voice. fir holds the last 24 samples, newest at the end. */
+static int16_t half_rate(int16_t a,int16_t b) {
+    static const int16_t c[HALF/2]={-172,503,-1249,2784,-6433,20839};
+    int16_t *x=state.fir;
+    memmove(x,x+2,(2*HALF-2)*sizeof *x);x[2*HALF-2]=a;x[2*HALF-1]=b;
+    int64_t y=(int64_t)x[HALF-1]*32768;
+    for(int k=0;k<HALF/2;k++)y+=(int64_t)c[k]*(x[2*k]+x[2*HALF-2-2*k]);
+    const int v=(int)((y+32768)>>16);
+    return v>32767?32767:v<-32768?-32768:v;
 }
 static void flush_tx(bool finish) {
     int16_t buf[256];
@@ -91,6 +120,13 @@ static void send_frame(int type) {
 static void encode_pcm(void) {
     imbe_shim_encode_88(voc,state.pcm,state.voice[state.v++]);
     state.n=0;
+    if(state.raw) {
+        int16_t out[6]={0};
+        memcpy(out,state.voice[0],11);
+        state.v=0;state.stats.frames++;
+        emit_pcm(out,6);
+        return;
+    }
     if(state.v!=9)return;
     if(!state.stats.ldu) {
         /* Allow the receiver AFC to settle before the first sync. */
@@ -105,12 +141,18 @@ static void encode_pcm(void) {
 }
 static void transmit(const int16_t *x,int n) {
     for(int i=0;i+1<n;i+=2) {
-        state.pcm[state.n++]=(state.prev+2*(int)x[i]+x[i+1])/4;
-        state.prev=x[i+1];
+        state.pcm[state.n++]=half_rate(x[i],x[i+1]);
         if(state.n==160) encode_pcm();
     }
 }
 static void finish_voice(void) {
+    if(state.raw) {
+        if(state.n) {
+            memset(state.pcm+state.n,0,(160-state.n)*sizeof(int16_t));
+            encode_pcm();
+        }
+        return;
+    }
     while(state.n || state.v || state.stats.ldu%2) {
         memset(state.pcm+state.n,0,(160-state.n)*sizeof(int16_t));
         encode_pcm();
@@ -196,17 +238,28 @@ static int read_nid(void) {
     }
     int last=slice_at(56);
     cw[62]=last>>1;
-    if(!check_NID_ec(cw,&nac,duid,last&1,&fixed))return 0;
-    state.stats.nid++;state.stats.offset=(int16_t)state.dc;
-    state.stats.nac=nac;
-    state.duid=state.stats.duid=((duid[0]-'0')<<2)|(duid[1]-'0');
-    if(nac!=state.id.nac || state.at-state.last_nid>3400) {
-        state.clear=false;state.stats.tg=0;state.stats.unit=0;
+    const int gap=state.at-state.last_nid;
+    if(check_NID_ec(cw,&nac,duid,last&1,&fixed)) {
+        state.duid=((duid[0]-'0')<<2)|(duid[1]-'0');
+    } else {
+        /* Voice units follow each other every 2812.5 samples and alternate.
+           A sync that lands on that grid needs no readable NID. */
+        const int k=(gap+1406)/2812;
+        if((state.duid!=DUID_LDU1 && state.duid!=DUID_LDU2) || k<1 || k>3 ||
+           abs(gap-(k*5625+1)/2)>40)return 0;
+        nac=state.stats.nac;
+        if(k&1)state.duid=state.duid==DUID_LDU1?DUID_LDU2:DUID_LDU1;
     }
-    if(nac!=state.id.nac) return 0;
+    state.stats.nid++;state.stats.offset=(int16_t)state.dc;
+    /* A new system or a pause of more than three voice units is a new call. */
+    if(nac!=state.stats.nac || gap>9000) {
+        state.clear=false;state.stats.tg=0;state.stats.unit=0;state.stats.alg=0;
+    }
+    state.stats.nac=nac;state.stats.duid=state.duid;
+    if(state.id.nac && nac!=state.id.nac) return 0;
     state.last_nid=state.at;
     if(state.duid==DUID_TDU || state.duid==15) {state.clear=false;state.last_nid=-5000;return 0;}
-    if(state.duid==DUID_HDU) {state.clear=false;state.stats.tg=0;state.stats.unit=0;return 396;}
+    if(state.duid==DUID_HDU) {state.clear=false;state.stats.tg=0;state.stats.unit=0;state.stats.alg=0;return 396;}
     return state.duid==DUID_LDU1 || state.duid==DUID_LDU2?864:0;
 }
 /* Recover timing over the entire block. The SX clock can slip by more
@@ -214,6 +267,24 @@ static int read_nid(void) {
  * backtrack so a brief glitch cannot move the rest of the call. */
 enum { PHASES=41, STEP=12, CHUNKS=(864+STEP-1)/STEP };
 static EXT_RAM_BSS_ATTR int8_t path[CHUNKS][PHASES];
+/* A damaged frame repeats the last good one, fading over 60 ms. */
+static void play_frame(const uint8_t *frame) {
+    if(frame) {memcpy(state.good,frame,11);state.held=0;state.stats.frames++;}
+    else {state.held++;state.stats.errors++;}
+    if(state.held>3)memset(state.pcm,0,sizeof state.pcm);
+    else {
+        imbe_shim_decode_88_with(voc,state.good,state.pcm);
+        for(int i=0;state.held && i<160;i++)state.pcm[i]=state.pcm[i]*(4-state.held)/4;
+    }
+    emit_8k(state.pcm);
+}
+static void receive_raw(const int16_t *x,int n) {
+    for(;n>=6;n-=6,x+=6) {
+        bool lost=true;
+        for(int k=0;k<6;k++)lost&=x[k]==LAP_CODEC_LOST;
+        play_frame(lost?NULL:(const uint8_t *)x);
+    }
+}
 static void decode_frame(void) {
     int8_t dib[864];
     float prev[PHASES],cost[PHASES];
@@ -288,27 +359,26 @@ static void decode_frame(void) {
     state.stats.ldu++;
     if(one) {
         if(!check_and_fix_reedsolomon_24_12_13((char*)d,(char*)p)) {
-            if(get_bits(d,11,0,16) || (get_bits(d,11,16,8)&0x40)) state.clear=false;
-            state.stats.tg=get_bits(d,11,32,16);
-            state.stats.unit=get_bits(d,11,48,24);
-        } else {state.stats.errors++;state.clear=false;}
+            /* Group (0) and unit-to-unit (3) calls name the parties. Other
+               link control words (alias, position, vendor data) say nothing
+               about this voice, so the call keeps what it knows. */
+            const int lcf=get_bits(d,11,0,8);
+            if(lcf==0 || lcf==3) {
+                if(get_bits(d,11,16,8)&0x40)state.clear=false;
+                else if(!state.stats.alg)state.clear=true;
+                state.stats.tg=lcf?get_bits(d,11,32,16)&0xffff:get_bits(d,11,32,16);
+                state.stats.unit=get_bits(d,11,48,24);
+            }
+        } else state.stats.errors++;
     } else {
         if(!check_and_fix_reedsolomon_24_16_9((char*)d,(char*)p)) {
             state.stats.alg=get_bits(d,15,72,8);state.clear=state.stats.alg==0x80;
-        } else {state.stats.errors++;state.clear=false;}
+        } else state.stats.errors++;
     }
-    if(!state.clear || state.stats.tg!=state.id.tg) {state.stats.muted++;return;}
+    /* Encrypted voice stays silent. Group 0 in the settings hears every group. */
+    if(!state.clear || (state.id.tg && state.stats.tg!=state.id.tg)) {state.stats.muted++;return;}
     state.stats.clear++;
-    for(int k=0;k<9;k++) {
-        if(bad[k]>12) {memset(state.pcm,0,sizeof state.pcm);state.stats.errors++;}
-        else {imbe_shim_decode_88_with(voc,state.voice[k],state.pcm);state.stats.frames++;}
-        int16_t audio[320];
-        for(int i=0;i<160;i++) {
-            int a=state.pcm[i];
-            audio[i*2]=(a+state.prev)/2;audio[i*2+1]=a;state.prev=a;
-        }
-        emit_pcm(audio,320);
-    }
+    for(int k=0;k<9;k++)play_frame(bad[k]<=12?state.voice[k]:NULL);
 }
 static void receive(const int16_t *x,int n) {
     for(int k=0;k<n;k++) state.hz[(state.samples++)&4095]=x[k];
@@ -342,6 +412,7 @@ static void work(const packet_t *in) {
         memset(&state,0,sizeof state);
         state.mode=in->op;
         state.id=(p25id_t){in->config.nac,in->config.tg,in->config.unit};
+        state.raw=(state.id.src&LAP_CODEC_IMBE)!=0;
         if(state.mode==LAP_P25_TX)state.id.src&=0xffffffu;
         state.mod.ring=state.ring;
         atomic_store(&bus.r,0);atomic_store(&bus.w,0);
@@ -367,6 +438,7 @@ static void work(const packet_t *in) {
         if(in->op==LAP_P25_FINISH && state.mode==LAP_P25_TX) {
             finish_voice();atomic_store(&bus.done,1);
         } else if(state.mode==LAP_P25_TX) transmit(in->pcm,in->n);
+        else if(state.raw) receive_raw(in->pcm,in->n);
         else receive(in->pcm,in->n);
     }
 #ifdef STAR_DMR_ENABLED

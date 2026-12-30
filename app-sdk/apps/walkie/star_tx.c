@@ -49,7 +49,7 @@ uint16_t star_ctcss_dhz(unsigned selection)
 void star_tx_init(star_tx_t *tx, uint16_t tone)
 {
     memset(tx, 0, sizeof(*tx));
-    tx->gain = 1.0f;
+    tx->gain = tx->level_gain = 1.0f;
     tx->voice_high = star_filter_coeff(280.0f, STAR_PCM_RATE, 0.707107f, true);
     tx->voice_low = star_filter_coeff(3000.0f, STAR_PCM_RATE, 0.707107f, false);
     tx->ctcss_tenths = star_ctcss_dhz(tone);
@@ -127,6 +127,21 @@ static void tx_deviation(star_tx_t *tx, float next)
     tx->last_deviation = next;
 }
 
+/* Speech keeps an even loudness on the air. Without this a quiet voice moved
+   the carrier 100 to 300 Hz of the 2500 there are, and the noise came along.
+   The gain falls in 3 ms, rises over 200 ms and stays put in the pauses. */
+static float tx_level(star_tx_t *tx, float x)
+{
+    const float power = x * x;
+    tx->level_power += (power > tx->level_power ? 0.02f : 0.0012f) * (power - tx->level_power);
+    if (tx->level_power > 0.004f * 0.004f) {
+        float want = 0.34f / sqrtf(tx->level_power);
+        want = want > 24.0f ? 24.0f : want < 0.5f ? 0.5f : want;
+        tx->level_gain += (want < tx->level_gain ? 0.03f : 0.0004f) * (want - tx->level_gain);
+    }
+    return x * tx->level_gain;
+}
+
 int star_tx_push(star_tx_t *tx, const int16_t *pcm, int count)
 {
     int consumed = 0;
@@ -134,7 +149,8 @@ int star_tx_push(star_tx_t *tx, const int16_t *pcm, int count)
         float voice = pcm ? pcm[consumed] * (1.0f / 32768.0f) : 0.0f;
         voice = star_filter(&tx->voice_high, &tx->high_history, voice);
         voice = star_filter(&tx->voice_low, &tx->low_history, voice);
-        float emphasized = voice + 1.2f * (voice - tx->last_voice);
+        float emphasized = (voice + STAR_EMPHASIS_S * STAR_PCM_RATE * (voice - tx->last_voice)) *
+                           (1.0f / STAR_EMPHASIS_1K);
         tx->last_voice = voice;
         if (tx->mic_fade) {
             /* Let the PCM filters settle while the tone and symbols run. */
@@ -147,7 +163,7 @@ int star_tx_push(star_tx_t *tx, const int16_t *pcm, int count)
             --tx->mic_fade;
         }
         float headroom = tx->ctcss_tenths || tx->dcs_word ? 0.78f : 0.98f;
-        float limited = star_voice_limit(emphasized * tx->gain, headroom, &tx->voice_peak);
+        float limited = star_voice_limit(tx_level(tx, emphasized * tx->gain), headroom, &tx->voice_peak);
         tx_deviation(tx, limited + tx_tone(tx));
     }
     return consumed;

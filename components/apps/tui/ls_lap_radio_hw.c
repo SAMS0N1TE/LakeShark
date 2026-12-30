@@ -348,6 +348,8 @@ static int sdr_open(kind_t k, const lap_rx_config_t *cfg, ls_lap_rx_actual_t *ac
     return 0;
 }
 
+#include "ls_lap_watch.inc"
+
 /* ---- the LR2021 ----------------------------------------------------------- */
 
 static struct {

@@ -1,5 +1,10 @@
-/* A finite raw GFSK packet carries consecutive deviation bits. */
+/* The SX1262 FSK session behind DMR bursts and the FM and P25 carrier. */
 #include "ls_deviation_timing.h"
+#ifndef LS_DMR_RADIO_HOST_TEST
+static esp_err_t sx_voice_stop(void);
+#else
+static esp_err_t sx_voice_stop(void) { return ESP_OK; }
+#endif
 
 static esp_err_t sx_deviation_configure(uint32_t hz, unsigned bitrate, unsigned deviation,
                                         uint8_t bytes, int dbm)
@@ -23,12 +28,6 @@ static esp_err_t sx_deviation_configure(uint32_t hz, unsigned bitrate, unsigned 
     return err;
 }
 
-esp_err_t sx_deviation_begin(uint32_t hz)
-{
-    return sx_deviation_configure(hz, LS_DEVIATION_BIT_RATE, LS_DEVIATION_HZ,
-                                  LS_DEVIATION_PACKET_MAX, LS_DEVIATION_POWER_DBM);
-}
-
 static esp_err_t sx_deviation_preload(const uint8_t *data, size_t len)
 {
     if (!s_fsk_active || s_tx_busy) return ESP_ERR_INVALID_STATE;
@@ -46,20 +45,6 @@ static esp_err_t sx_deviation_preload(const uint8_t *data, size_t len)
     return err;
 }
 
-esp_err_t sx_deviation_send(const uint8_t *data, size_t len, uint32_t limit_us, int64_t end_us)
-{
-    esp_err_t err = sx_deviation_preload(data, len);
-    if (err == ESP_OK) {
-        if (esp_timer_get_time() + limit_us >= end_us) return ESP_ERR_TIMEOUT;
-        const uint32_t ticks = ls_deviation_ticks(limit_us, 64000);
-        const uint8_t tx[] = { OP_SET_TX, (uint8_t)(ticks >> 16),
-                               (uint8_t)(ticks >> 8), (uint8_t)ticks };
-        err = xfer(tx, NULL, sizeof(tx));
-        s_tx_busy = err == ESP_OK;
-    }
-    return err;
-}
-
 esp_err_t sx_deviation_status(bool *done)
 {
     uint16_t irq = 0;
@@ -73,14 +58,19 @@ esp_err_t sx_deviation_status(bool *done)
 
 esp_err_t sx_deviation_end(void)
 {
+    const esp_err_t lasted = sx_voice_stop();
     const uint8_t standby = STANDBY_RC;
     const esp_err_t err = cmd(OP_SET_STANDBY, &standby, 1, NULL, 0);
     if (err != ESP_OK) (void)ls_lora_hw_reset();
     s_tx_busy = false;
     ls_board_hw_antenna_tx_end();
     const esp_err_t restored = sx_fsk_end();
-    return err == ESP_OK ? restored : err;
+    return err != ESP_OK ? err : restored != ESP_OK ? restored : lasted;
 }
+
+#ifndef LS_DMR_RADIO_HOST_TEST
+#include "sx126x_voice_carrier.inc"
+#endif
 
 #if LS_BOARD_DEVIATION
 #include "sx126x_dmr_radio.inc"

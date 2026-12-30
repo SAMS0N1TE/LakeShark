@@ -253,6 +253,7 @@ lap_ui_history
 lap_ui_key_find
 lap_ui_key_hit
 lap_ui_face
+lap_ui_sheet
 lap_ui_keys
 lap_ui_keys_rows
 lap_ui_levels

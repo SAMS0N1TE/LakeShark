@@ -172,9 +172,12 @@ int ls_lap_dmr_bench(int op,const lap_dmr_bench_t *b)
     if(op==LAP_DMR_BENCH_ASK || op==LAP_DMR_TTS_TAP) {
         if(b->dialog) return LAP_RX_EINVAL;
         int count=ls_lap_clip_block(b->clip,0,NULL,0);
-        if(count<=0 || count>DMR_CLIP_MAX) return LAP_RX_EINVAL;
+        if(count<0) return count;
+        if(!count || count>DMR_CLIP_MAX) return LAP_RX_EINVAL;
         if(op==LAP_DMR_TTS_TAP) {
-            if(lap_ui_overlay() || !ls_lap_take_speech_tap()) return LAP_RX_EACCES;
+            const bool armed=tap_open();
+            if(!armed && (lap_ui_overlay() || !ls_lap_take_speech_tap())) return LAP_RX_EACCES;
+            tap_permit.until=0;
             lk();
             dmr_prompts[slot].request=*b;
             dmr_prompts[slot].request.dialog=-1;

@@ -7,7 +7,6 @@
 #include <math.h>
 enum { NR_N=256, NR_H=128, NR_BANDS=16 };
 static lap_fft_t nr_fft;
-static bool reduction=true;
 static struct {
     float window[NR_N];
     float noise[NR_BANDS], gain[NR_BANDS], overlap[NR_H];
@@ -123,21 +122,20 @@ static void nr_process(int16_t *p,int n,float db,bool good) {
     /* One block may straddle unkeying. Drop the buffered tail on loss
        before demodulated noise can reach the live speaker ring. */
     float loss_floor=nr.lr?nr.reference-16:-106.f;
-    if(level && (!good || db<loss_floor)) {
+    if(!good || db<loss_floor) {
         memset(p,0,n*sizeof *p);
         memset(nr.input,0,sizeof nr.input);
         memset(nr.delayed,0,sizeof nr.delayed);
         memset(nr.overlap,0,sizeof nr.overlap);
         memset(nr.align,0,sizeof nr.align);
         nr.count=0;nr.raw=nr.clean=0;
-        nr.pos=attack=0;
+        nr.pos=0;
         nr.output_peak=0;
         nr.reference-=1;
         return;
     }
     if(nr.reference< -150) nr.reference=db;
     else nr.reference+=.16f*(db-nr.reference);
-    if(!reduction) return;
     for(int i=0;i<n;i++) {
         int v=p[i];
         nr.input[NR_H+nr.pos]=v;

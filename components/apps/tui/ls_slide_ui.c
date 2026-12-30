@@ -122,7 +122,7 @@ static struct {
 } S = { .side = LS_SLIDE_NONE, .target = -1, .press = -1 };
 
 EXT_RAM_BSS_ATTR static ls_hem_t s_hem[3];
-static const uint8_t HUE[LS_SLIDE_SIDES] = { TUI_YELLOW, TUI_CYAN, TUI_GREEN, TUI_MAGENTA };
+static const uint8_t HUE[LS_SLIDE_SIDES] = { TUI_YELLOW, TUI_YELLOW, TUI_GREEN, TUI_MAGENTA };
 
 bool ls_slide_on(void) { return S.on; }
 int ls_slide_side(void) { return S.g.open; }
@@ -254,6 +254,8 @@ static void arrived(void);
 static bool squat(void) { return LH * 4 <= LW * 5 && LW * 4 <= LH * 5; }
 #endif
 static int fringe(void) { return squat() ? clampi(S.ch * 3 / 2, 0, LH / 16) : 0; }
+/* What the bottom sheet leaves free at its moving edge, as the top one does. */
+static int edge_px(void) { return squat() ? 2 + fringe() : 6; }
 /* px a key's ==== takes of it, a row of letters where there are plenty. */
 static int rule_px(void) { return squat() ? S.ch / 2 : S.ch; }
 
@@ -580,7 +582,7 @@ static void status_words(char *a, size_t na, char *b, size_t nb)
 }
 
 /* The app's hidden keys and shortcuts that have no key on the page. */
-typedef struct { const char *label, *value; char text[14]; char ch; uint8_t hue; bool on, dim; int16_t row; uint8_t tk; } ctl_t;
+typedef struct { const char *label, *value; char text[14]; char ch; uint8_t hue; bool on, dim; int16_t row; uint8_t tk, span; } ctl_t;
 #define CTLS 36
 EXT_RAM_BSS_ATTR static ctl_t s_ctl[CTLS];
 
@@ -589,6 +591,11 @@ static int collect(void)
     int n = 0;
     for (int i = 0; i < ls_btn_deck_count() && n < CTLS - 2; i++) {
         const ls_deck_key_t *k = ls_btn_deck_at(i);
+        if (k->span) {                           /* laid out by the app: every key, as it is */
+            s_ctl[n++] = (ctl_t){ .label = k->label, .value = k->value, .hue = k->hue ? k->hue : TUI_CYAN,
+                                  .on = k->on, .dim = k->dim, .row = k->row, .span = k->span };
+            continue;
+        }
         if (ls_btn_key_visible(k->key) || ls_btn_label_visible(k->label, strlen(k->label))) continue;
         bool duplicate = false;
         for (int j = 0; j < n; j++) {
@@ -599,6 +606,7 @@ static int collect(void)
         s_ctl[n++] = (ctl_t){ .label = k->label, .value = k->value, .ch = k->key, .hue = k->hue ? k->hue : TUI_CYAN,
                               .on = k->on, .dim = k->dim, .row = k->row };
     }
+    if (n && s_ctl[0].span) return n;
     const ls_tui_screen_t *s = ls_tui_screen_now();
     const char *p = (n || ls_btn_deck_on()) && s && s->hint && !s->hint_in_help ? ls_tr(s->hint) : "";
     if (s && s->name && !strcmp(s->name,"MUSIC")) {
@@ -660,10 +668,6 @@ static char bottom_options(void)
     if (screen==&ls_scr_home && ls_home_turns() && !ls_tui_router_over()) return 'o';
     if (!strcmp(name,"FILES")) return 'm';
     if (!strcmp(name,"ZIGBEE")) return 'o';
-    if (!strcmp(name,"APP")) {
-        const ls_app_t *app=ls_app_current();
-        if (app && app->id && !strcmp(app->id,"walkie")) return 'o';
-    }
     return 0;
 }
 
@@ -679,8 +683,20 @@ static int controls_px(void)
         S.bottom_x+=hole.w*S.cw;
         S.bottom_w-=2*hole.w;
     }
-    const int limit=(LH/2-LS_TRAY_BARS)/S.ch;
+    const int limit=(LH/2-edge_px())/S.ch;
     ls_tray_grid_t g=ls_tray_grid(S.bottom_w,limit);
+    if (n && s_ctl[0].span) {
+        g.cols=LS_DECK_COLS;
+        g.rows=1;
+        for (int i=0,at=0;i<n;i++) {
+            if (at+s_ctl[i].span>LS_DECK_COLS) { g.rows++; at=0; }
+            at+=s_ctl[i].span;
+        }
+        g.head=0;
+        while (g.key>3 && g.rows*g.key*S.ch>LH*3/4) g.key--;
+        S.bottom_grid=g;
+        return edge_px()+ls_tray_height(g)*S.ch+LH-S.oy-S.rows*S.ch;
+    }
     int longest=0;
     for (int i=0;i<n;i++) {
         const int len=strlen(s_ctl[i].label);
@@ -691,9 +707,10 @@ static int controls_px(void)
     if (g.rows>2) g.rows=2;
     const int needed=n?(n+g.cols-1)/g.cols:1;
     if (g.rows>needed) g.rows=needed;
+    if (n) g.head=n>g.cols*g.rows;              /* a line for the page number, only where there are pages */
     S.bottom_grid=g;
     const int margin=LH-S.oy-S.rows*S.ch;
-    return LS_TRAY_BARS+ls_tray_height(g)*S.ch+margin;
+    return edge_px()+ls_tray_height(g)*S.ch+margin;
 }
 
 static void lay_controls(void)
@@ -704,21 +721,19 @@ static void lay_controls(void)
     if (!size) return;
     if (!n) {
         if (ls_tui_screen_now()==&ls_scr_home && bottom_options()) {
-            S.bottom_page=S.pic.tray_page=0;
-            S.bottom_pages=S.pic.tray_pages=1;
-            const int top=LH-S.g.extent[LS_SLIDE_BOTTOM]+LS_TRAY_BARS;
+            S.bottom_page=0;
+            S.bottom_pages=1;
+            const int top=LH-S.g.extent[LS_SLIDE_BOTTOM]+edge_px();
             key(tui_rect_make(S.bottom_x,top,S.bottom_w*S.cw,grid.head*S.ch),
                 H_NONE,0,LS_MARK_NONE,"HOME OPTIONS",NULL,false);
         }
         return;
     }
-    S.bottom_pages=(n+size-1)/size;
+    const bool laid=s_ctl[0].span!=0;
+    S.bottom_pages=laid?1:(n+size-1)/size;
     S.bottom_page=clampi(S.bottom_page,0,S.bottom_pages-1);
-    S.pic.tray_page=S.bottom_page;
-    S.pic.tray_pages=S.bottom_pages;
     const int first=S.bottom_page*size;
-    const int top=LH-S.g.extent[LS_SLIDE_BOTTOM]+LS_TRAY_BARS;
-    const ls_tui_screen_t *screen=ls_tui_screen_now();
+    const int top=LH-S.g.extent[LS_SLIDE_BOTTOM]+edge_px();
     const int left=S.bottom_x, width=S.bottom_w*S.cw;
 #ifdef LSSIM_AIR
     if (getenv("LSSIM_LAYOUT")) {
@@ -729,14 +744,19 @@ static void lay_controls(void)
                LH-top,grid.cols,grid.rows,S.bottom_page,S.bottom_pages);
     }
 #endif
-    tui_rect header=tui_rect_make(left+S.cw,top+(grid.head-1)*S.ch,width-2*S.cw,S.ch);
-    part_t *caption=key(header,H_NONE,0,LS_MARK_NONE,screen&&screen->name?screen->name:"CONTROLS",NULL,false);
-    if (S.bottom_pages>1) snprintf(caption->value,sizeof(caption->value),"%d/%d",S.bottom_page+1,S.bottom_pages);
+    if (S.bottom_pages>1 && grid.head) {
+        char page[12];
+        snprintf(page,sizeof(page),"%d/%d",S.bottom_page+1,S.bottom_pages);
+        key(tui_rect_make(left+S.cw,top,width-2*S.cw,S.ch),H_NONE,0,LS_MARK_NONE,page,NULL,false);
+    }
     const tui_rect body=tui_rect_make(0,0,S.bottom_w,ls_tray_height(grid));
-    for (int i=first;i<n && i<first+size;i++) {
+    for (int i=first,at=0;i<n && i<first+size;i++) {
         const ctl_t *k=&s_ctl[i];
         int split;
-        const tui_rect cells=ls_tray_slot(body,grid,i-first,1,&split);
+        if (laid && at%grid.cols+k->span>grid.cols) at+=grid.cols-at%grid.cols;
+        if (at>=size) break;
+        const tui_rect cells=ls_tray_slot(body,grid,laid?at:i-first,laid?k->span:1,&split);
+        at+=k->span;
         tui_rect box=tui_rect_make(left+cells.x*S.cw+(split&15),
             top+cells.y*S.ch+S.ch/2-3,cells.w*S.cw-(split&15)-(split>>4),(cells.h-1)*S.ch+7);
         if (LH==1232 && LW<LH && box.y+box.h>1203) box.h=1203-box.y;
@@ -1210,20 +1230,11 @@ static void glass_rows(int y0, int y1)
    the finger along the edge. */
 static void bar_ink(void)
 {
-    if (S.pic.tray && S.g.state==LS_SG_DRAG) {
-        const int d=S.g.extent[LS_SLIDE_BOTTOM];
-        const int threshold=S.g.reach ? d*(S.g.closing?100-S.g.reach:S.g.reach)/100
-                                        : d*(S.g.closing?2:1)/3;
-        S.far=S.g.pos>=threshold+(S.far?-8:8);
-        S.pic.travel=clampi(S.g.closing ? d-S.g.pos : S.g.pos,0,LS_PULL_TRAVEL);
-    } else if (S.g.state == LS_SG_DRAG) S.far = ls_sg_far(&S.g);
+    if (S.g.state == LS_SG_DRAG) S.far = ls_sg_far(&S.g);
     else if (S.pic.hem && S.target >= 0) S.far = S.target > 0;
     S.pic.swell_ground = ls_tui_ink565(TUI_BLACK);
-    const int hue=S.pic.tray?TUI_YELLOW:HUE[S.lside];
-    const bool lit=S.far && (!S.pic.tray || S.pic.travel);
-    S.pic.swell_bar=ls_tui_ink565(ls_slide_bar_colour(hue,lit,false));
-    S.pic.swell_tip=ls_tui_ink565(ls_slide_bar_colour(hue,lit,true));
-    S.pic.tray_mark=ls_tui_ink565(TUI_CYAN|TUI_BRIGHT);
+    S.pic.swell_bar=ls_tui_ink565(ls_slide_bar_colour(HUE[S.lside],S.far,false));
+    S.pic.swell_tip=ls_tui_ink565(ls_slide_bar_colour(HUE[S.lside],S.far,true));
     if (S.pic.hem && S.g.state == LS_SG_DRAG) {
 #if defined(LS_SWIPE_TRIAL)
         const tui_rect at=native(tui_rect_make(clampi(S.g.x,0,LW-1),0,1,1));
@@ -1238,10 +1249,6 @@ static void place(int pos)
 {
     /* With no more of it out than the bar, it is the bar. */
     if (!S.pic.push && pos <= S.shown) pos = 0;
-    if (S.pic.tray && S.target>=0) {
-        const int left=abs(S.target-pos);
-        if (left<S.pic.travel) S.pic.travel=left;
-    }
     if (S.pic.swell || S.pic.hem) bar_ink();
 #if defined(LS_SWIPE_TRIAL)
     if (S.direct) { S.pic.pos = pos; return; }
@@ -1459,8 +1466,7 @@ static void prepare(int side)
     S.far = false;
 #if defined(LS_SWIPE_TRIAL)
     S.page[0].look = 0;                          /* its picture is this one's room */
-    const int extra=side==LS_SLIDE_BOTTOM ? ls_tray_rise(LH) : PAST;
-    const tui_rect u = native(strip_of(side, SWELLS(side) ? SWELL_PX : clampi(S.g.extent[side] + extra, 0, LH)));
+    const tui_rect u = native(strip_of(side, SWELLS(side) ? SWELL_PX : clampi(S.g.extent[side] + PAST, 0, LH)));
     if (!S.direct) ls_big_copy_go(app_frame(), S.pic.glass, u.x, u.y, u.x, u.y, u.w, u.h);
 #else
     memcpy(S.under, S.pic.glass, (size_t)S.w * S.h * sizeof(uint16_t));
@@ -1474,10 +1480,8 @@ static void prepare(int side)
     S.pic.pos = 0;
     step_is(0);
     S.pic.hem = GLASS(side) ? s_hem : NULL;
-    S.pic.tray=side==LS_SLIDE_BOTTOM;
-    S.pic.travel=0;
-    S.pic.fringe=S.pic.tray?LS_TRAY_BARS:fringe();
-    if (S.pic.tray) S.bottom_page=s_bottom_start;
+    S.pic.fringe = fringe();
+    if (side == LS_SLIDE_BOTTOM) S.bottom_page=s_bottom_start;
     S.pic.shadow = 0;
     S.pic.top = S.shown ? S.lip : 0;
     S.pic.hem_step = S.cw;                       /* the panel's own way along the edge may be the reader's backwards */
@@ -1502,7 +1506,7 @@ static void prepare(int side)
         (void)draw_sheet(side, &y0, &y1);
         return;
     }
-    if (!S.pic.tray) (void)frost(side,S.pic.glass);
+    if (side == LS_SLIDE_TOP) (void)frost(side,S.pic.glass);
     step_is(1);
 #if defined(LS_SWIPE_TRIAL)
     ls_big_begin(&S.pic, tui_rect_make(0, 0, 0, 0), false);
@@ -1511,8 +1515,7 @@ static void prepare(int side)
     lay(side);
     S.look = look_now();
     start_sheet(side);
-    if (S.pic.tray) while (ls_slide_more()) { }
-    else (void)ls_slide_more();
+    (void)ls_slide_more();
     step_is(2);
 }
 
@@ -1550,12 +1553,6 @@ static void arrived(void)
     S.press = -1;
     if (S.pic.pos && S.lside==LS_SLIDE_BOTTOM && open_bottom_options(true)) return;
     if (S.pic.pos && S.lside==LS_SLIDE_BOTTOM) ls_tui_shell_handle(false);
-    /* A drag all the way to the stop skips the glide that normally
-       flattens the bars and restores their resting colour. */
-    if (S.pic.tray && S.pic.hem && S.pic.travel && S.pic.pos == S.pic.extent) {
-        S.pic.travel = 0;
-        place(S.pic.pos);
-    }
 #if defined(LS_SWIPE_TRIAL)
     ls_big_end(&S.pic);
     if (S.direct) {
@@ -1608,8 +1605,7 @@ static void arrived(void)
         S.g.open = S.lside;
 #if defined(LS_SWIPE_TRIAL)
         /* The app draws in `under` now: the rest of it, past the sheet. */
-        const int extra=S.pic.tray ? ls_tray_rise(LH) : PAST;
-        const tui_rect u = native(rest_of(S.lside, S.pic.swell ? S.pic.swell : clampi(S.pic.extent + extra, 0, LH)));
+        const tui_rect u = native(rest_of(S.lside, S.pic.swell ? S.pic.swell : clampi(S.pic.extent + PAST, 0, LH)));
         ls_big_copy(app_frame(), S.pic.glass, u.x, u.y, u.x, u.y, u.w, u.h);
         ls_tui_set_target(app_frame(), glass_rows);
 #else
@@ -1652,7 +1648,6 @@ void ls_slide_go(int side)
 ls_sg_t ls_slide_follow(int x, int y, int64_t us)
 {
     const bool waiting = S.g.state == LS_SG_WAIT;
-    const int last_x=S.g.x;
     upright(&x, &y);
     const ls_sg_t now = ls_sg_move(&S.g, x, y, us);
     if (waiting && now == LS_SG_DRAG && S.g.turning) {      /* which page it is, now */
@@ -1672,8 +1667,7 @@ ls_sg_t ls_slide_follow(int x, int y, int64_t us)
 #endif
     }
     const int to = allowed(S.g.pos);
-    if (now == LS_SG_DRAG && (to != S.pic.pos ||
-        (S.pic.tray && S.pic.travel && x != last_x && to>0))
+    if (now == LS_SG_DRAG && to != S.pic.pos
 #if defined(LS_SWIPE_TRIAL)
         && !S.direct
 #endif
@@ -1912,7 +1906,7 @@ ls_sg_t ls_slide_up(int64_t us)
         return r;
     }
     if (S.g.open==LS_SLIDE_BOTTOM &&
-        (S.g.y0<LH-S.pic.extent+LS_TRAY_BARS+S.bottom_grid.head*S.ch || S.g.y0>=LH-8)) {
+        (S.g.y0<LH-S.pic.extent+edge_px()+S.bottom_grid.head*S.ch || S.g.y0>=LH-8)) {
         S.target=0;
         return LS_SG_SHUT;
     }

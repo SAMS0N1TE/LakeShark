@@ -1349,7 +1349,9 @@ static bool key(ls_tk_t k, char ch) {
         /* The enum vocabularies are identical through WHEEL_DOWN (API 1.2); ESC is BACK.
            An app that leaves the wheel alone gets it again as UP or DOWN. */
         before();
+        lap_state.speech_tap = true;
         used = lap_state.app->key((lap_key_t)k, ch);
+        lap_state.speech_tap = false;
         if (!used && (k == LS_TK_WHEEL_UP || k == LS_TK_WHEEL_DOWN))
             used = lap_state.app->key(k == LS_TK_WHEEL_UP ? LAP_KEY_UP : LAP_KEY_DOWN, 0);
         after();
@@ -1361,8 +1363,8 @@ static bool key(ls_tk_t k, char ch) {
     }
     return used;
 }
-/* One foreground touch callback may authorize one StarLight clip.
- * No keyboard, timer, background or later draw callback inherits it. */
+/* One foreground touch or key callback may authorize one StarLight clip.
+ * No timer, background or later draw callback inherits it. */
 bool ls_lap_take_speech_tap(void) {
     if(!ls_lap_api_inside() || !lap_state.speech_tap) return false;
     lap_state.speech_tap=false;
@@ -1387,7 +1389,7 @@ static bool touch(int col, int row) {
     if (lap_state.entered && lap_state.app && ls_lap_menu_tap(col, row)) return true;
     if (lap_state.entered && lap_state.status.state == LS_LAP_RUNNING && lap_state.app && lap_state.app->touch) {
         /* Router supplies absolute cells. area from last draw owns the origin. */
-        if (!tui_rect_contains(lap_state.area, col, row) && !(ls_tui_is_square() && row >= LS_DECK_ROW))
+        if (!tui_rect_contains(lap_state.area, col, row) && row < LS_DECK_ROW)
             return false;                 /* a key of its on the bottom sheet lies on rows no screen has */
         /* A desk window: its toolbar is the app's keys (ls_lap_kit.c), and the
            app's own cells start below it. */

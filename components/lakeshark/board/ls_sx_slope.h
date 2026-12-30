@@ -5,7 +5,8 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-#define LS_SX_VOICE_RATE 15625u
+/* SX1262 voice receive: complex samples, taken from the chip's sign pins. */
+#define LS_SX_VOICE_RATE 31250u
 
 #ifdef ESP_PLATFORM
 #include "sdkconfig.h"
@@ -14,11 +15,10 @@
 #define LS_BOARD_DEVIATION 1
 esp_err_t ls_sx_voice_open(uint32_t hz);
 void ls_sx_voice_close(void);
-/* cap counts pairs. gap marks a discontinuity before the returned block.
+/* I/Q pairs; cap counts pairs. gap marks a discontinuity before the returned block.
    Returns the available contiguous pairs without waiting. */
 int ls_sx_voice_read(int16_t *pairs, int cap, bool *gap);
 bool ls_sx_voice_active(void);
-bool ls_sx_request_filter(int bw, int offset);
 #else
 #define LS_BOARD_DEVIATION 0
 static inline esp_err_t ls_sx_voice_open(uint32_t hz)
@@ -27,8 +27,6 @@ static inline void ls_sx_voice_close(void) {}
 static inline int ls_sx_voice_read(int16_t *pairs, int cap, bool *gap)
 { (void)pairs; (void)cap; if (gap) *gap = false; return -1; }
 static inline bool ls_sx_voice_active(void) { return false; }
-static inline bool ls_sx_request_filter(int bw, int offset)
-{ (void)bw; (void)offset; return false; }
 #endif
 
 #endif

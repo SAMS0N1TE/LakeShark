@@ -5014,9 +5014,9 @@
       "name": "lap_nfm_write",
       "kind": "function",
       "signature": "int lap_nfm_write(int radio,int h,uint32_t hz,const uint8_t *data,int bytes)",
-      "doc": "Private T-Display extension. Signed power request fixed to -9 dBm. Append complete bytes of 100 kbit/s MSB-first NFM deviation, 2500 Hz peak. h=0 creates a handle. Retry EBUSY while the previous RX is closing. Use lap_tx_status / lap_tx_cancel. RUNNING means hardware has keyed. Requires both MIC and RADIO_TX, active touch, and continued input. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 1.0. Capability: LAP_CAP_RADIO_TX and LAP_CAP_MIC. Simulator: limited \u2014 Returns LAP_RX_EUNSUPPORTED in the simulator. NFM transmission and foreground consent require T-Display P4 radio firmware.",
+      "doc": "Holding the screen authorizes a write. So does one tap or key press: lap_nfm_arm(radio,hz,tone,LAP_NFM_TAP) inside that callback, then write the whole transmission with h starting at 0. Finish either kind with lap_nfm_write(radio,h,hz,NULL,0), which sends what is queued. After the finger lifts there is one second to write an ending. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 1.0. Capability: LAP_CAP_RADIO_TX and LAP_CAP_MIC. Simulator: limited \u2014 Returns LAP_RX_EUNSUPPORTED in the simulator. NFM transmission and foreground consent require T-Display P4 radio firmware.",
       "header": "lap_nfm.h",
-      "about": "Private T-Display extension. Signed power request fixed to -9 dBm. Append complete bytes of 100 kbit/s MSB-first NFM deviation, 2500 Hz peak. h=0 creates a handle. Retry EBUSY while the previous RX is closing. Use lap_tx_status / lap_tx_cancel. RUNNING means hardware has keyed. Requires both MIC and RADIO_TX, active touch, and continued input.",
+      "about": "Holding the screen authorizes a write. So does one tap or key press: lap_nfm_arm(radio,hz,tone,LAP_NFM_TAP) inside that callback, then write the whole transmission with h starting at 0. Finish either kind with lap_nfm_write(radio,h,hz,NULL,0), which sends what is queued. After the finger lifts there is one second to write an ending.",
       "since": "1.0",
       "capability": "LAP_CAP_RADIO_TX and LAP_CAP_MIC",
       "simulator": {
@@ -5222,9 +5222,9 @@
       "name": "lap_p25",
       "kind": "function",
       "signature": "int lap_p25(int op,void *buf,int count)",
-      "doc": "RX/TX: config bytes. PUSH/PULL: up to 256 int16 samples. TX in 16 kHz PCM, out 16 kHz deviation (+-2500 Hz at full scale). RX in signed Hz at 15625, out 16 kHz PCM. STATS: struct bytes. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 1.0. Capability: LAP_CAP_RADIO_RX, with LAP_CAP_RADIO_TX for TX. Simulator: limited \u2014 Returns LAP_IO_ENOTSUP in the simulator. The P25 module runs on T-Display P4 firmware.",
+      "doc": "A second receiver on a USB SDR, beside the onboard radio and running through the app's own transmissions. It hears LAP_WATCH_SPAN around center at once: LINE is the spectrum, READ the I/Q of one channel at 31250 S/s, tapped at tap_hz (0 = none). The channel runs LAP_WATCH_DELAY_MS behind the spectrum, so a tap moved to a channel that just opened still has the first word. OPEN returns a handle and starts in the background. LINE and READ return 0 while there is nothing new and a negative LAP_RX_E* once the radio is gone. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 1.0. Capability: LAP_CAP_RADIO_RX, with LAP_CAP_RADIO_TX for TX. Simulator: limited \u2014 Returns LAP_IO_ENOTSUP in the simulator. The P25 module runs on T-Display P4 firmware.",
       "header": "lap_p25.h",
-      "about": "RX/TX: config bytes. PUSH/PULL: up to 256 int16 samples. TX in 16 kHz PCM, out 16 kHz deviation (+-2500 Hz at full scale). RX in signed Hz at 15625, out 16 kHz PCM. STATS: struct bytes.",
+      "about": "A second receiver on a USB SDR, beside the onboard radio and running through the app's own transmissions. It hears LAP_WATCH_SPAN around center at once: LINE is the spectrum, READ the I/Q of one channel at 31250 S/s, tapped at tap_hz (0 = none). The channel runs LAP_WATCH_DELAY_MS behind the spectrum, so a tap moved to a channel that just opened still has the first word. OPEN returns a handle and starts in the background. LINE and READ return 0 while there is nothing new and a negative LAP_RX_E* once the radio is gone.",
       "since": "1.0",
       "capability": "LAP_CAP_RADIO_RX, with LAP_CAP_RADIO_TX for TX",
       "simulator": {
@@ -7994,6 +7994,22 @@
       "header": "lakeshark_ui.h",
       "about": "Sideways with the keyboard fitted: leave out keys on the glass that the keyboard has too, and give their rows to the data.",
       "since": "2.20",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_ui_sheet",
+      "kind": "function",
+      "signature": "void lap_ui_sheet(const lap_btn_t *keys, const uint8_t *hues, const uint8_t *spans, int n)",
+      "doc": "Put up to LAP_SHEET_MAX keys on the sheet that a swipe up brings, with no rows on the page. Call it in every draw while they apply: the sheet closes when a draw leaves it out, and stays open under taps. A tap arrives in touch() on a row below the screen, so ask lap_ui_key_hit first. hues is one LAP colour per key, or NULL. spans is the width of each key in 24ths of a row (6 for four keys, 12 for two), and a row ends when it is full; NULL gives rows of equal keys with more pages to the side. Keep the number of rows the same while the sheet is open. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.24. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_ui.h",
+      "about": "Put up to LAP_SHEET_MAX keys on the sheet that a swipe up brings, with no rows on the page. Call it in every draw while they apply: the sheet closes when a draw leaves it out, and stays open under taps. A tap arrives in touch() on a row below the screen, so ask lap_ui_key_hit first. hues is one LAP colour per key, or NULL. spans is the width of each key in 24ths of a row (6 for four keys, 12 for two), and a row ends when it is full; NULL gives rows of equal keys with more pages to the side. Keep the number of rows the same while the sheet is open.",
+      "since": "2.24",
       "capability": null,
       "simulator": {
         "status": "real",

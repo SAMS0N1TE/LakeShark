@@ -1,128 +1,89 @@
-#include "lap_p25_sx.h"
-static lap_p25_sx_t edge;
-#include "dmr_sx.h"
-static star_dmr_edge_t dmr_edge;
-#include "dmr_iq.h"
-static star_dmr_iq_t sign_iq;
-static bool sx_sign;
-/* Clear conventional Phase 1 and DMR. Keep the discriminator DC offset for
- * the sync estimator. No analog squelch, tone, or de-emphasis here. */
-static void p25_rx_block(bool sx,int n,unsigned rate) {
-    if(p25_fault)return;
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Clear conventional P25 Phase 1 and DMR. The decoder takes the discriminator
+ * with its offset, before any squelch, tone or de-emphasis. */
+static void digital_block(const int16_t *iq,int n,unsigned rate) {
+    static int16_t hz[256];
+    if(p25_fault) return;
     if(!p25_started) {
-        lap_p25_config_t cfg=dmr?dmr_group:group;
-        if(dmr) cfg.unit|=LAP_DMR_RX;
-        if(sx) {
-            sx_sign=false;
-            lap_p25_sx_filter_t f={radio.h,LAP_P25_SX_BW,LAP_P25_SX_EDGE};
-            if(!dmr && lap_p25(LAP_P25_SX_FILTER,&f,sizeof f)<=0) {
-                status="SX filter unavailable";p25_fault=true;return;
-            }
-            cfg.unit|=LAP_P25_RX_FIXED_CLOCK;
-            sign_iq=(star_dmr_iq_t){0};
-            edge=(lap_p25_sx_t){0};
-            dmr_edge=(star_dmr_edge_t){0};
+        /* Receive hears every NAC, colour code, slot and group unless told
+           to keep to our own. */
+        lap_p25_config_t c={0,0,0};
+        if(dmr) {
+            c.nac=(st.mine?st.cc:LAP_DMR_ANY_CC)|(st.slot?st.slot==2?LAP_DMR_SLOT_2:0:LAP_DMR_ANY_SLOT);
+            c.unit=(st.mine?st.talkgroup:0)|LAP_DMR_RX;
+        } else if(st.mine) c.tg=(uint16_t)st.talkgroup;
+        if(lap_p25(LAP_P25_RX,&c,sizeof c)<=0) {
+            status="Voice module missing";p25_fault=true;return;
         }
-        if(lap_p25(LAP_P25_RX,&cfg,sizeof cfg)<=0) {
-            status=dmr?"DMR module unavailable":"P25 module unavailable";p25_fault=true;return;
-        }
-        p25_started=true;status=dmr?"Searching":"P25 / search";
+        p25_started=true;status="Listening";
     }
-    /* A P25 clear header can later set the same alg bit. Check the
-       initial worker state before admitting any input from the radio. */
     if(dmr && !dmr_ready) {
         lap_p25_stats_t initial;
-        int rc=lap_p25(LAP_P25_STATS,&initial,sizeof initial);
-        if(rc==0)return;
-        if(rc!=(int)sizeof initial || !(initial.alg & LAP_DMR_STATS_MARKER)) {
+        const int rc=lap_p25(LAP_P25_STATS,&initial,sizeof initial);
+        if(!rc) return;
+        if(rc!=(int)sizeof initial || !(initial.alg&LAP_DMR_STATS_MARKER)) {
             status="Update voice module";p25_fault=true;
             lap_p25(LAP_P25_STOP,NULL,0);return;
         }
-        /* A cold start loads and relocates p25voice. Keep the high-rate
-         * SX capture interrupt off until the decoder reports ready. */
-        if(sx) {
-            lap_p25_sx_filter_t request={radio.h,-29300,-5500};
-            sx_sign=lap_p25(LAP_P25_SX_FILTER,&request,sizeof request)>0;
-            lap_p25_sx_filter_t f={radio.h,LAP_P25_SX_BW,LAP_P25_SX_EDGE};
-            if(!sx_sign && lap_p25(LAP_P25_SX_FILTER,&f,sizeof f)<=0) {
-                status="SX filter unavailable";p25_fault=true;
-                lap_p25(LAP_P25_STOP,NULL,0);return;
-            }
-        }
         dmr_ready=true;
     }
-    int samples;
-    if(sx && dmr && sx_sign) {
-        for(int j=0;j<n;j++) {
-            if(iq[2*j+1]!=-2)return;
-            out[j]=star_dmr_iq_sample(&sign_iq,(unsigned)iq[2*j]);
-        }
-        samples=n;
-    } else if(sx) {
-        /* Ignore any analog samples already in the queue at the change. */
-        int sum=0;
-        for(int j=0;j<n;j++) {
-            if(iq[2*j+1]%5!=-1)return;
-            out[j]=dmr?star_dmr_edge_sample(&dmr_edge,iq[2*j]):lap_p25_sx_sample(&edge,iq[2*j]);
-            int v=iq[2*j+1];sum+=v<0?-v:v;
-        }
-        samples=n;power=-sum/(10*n);
-    } else {
-        samples=star_rx_disc(&rx,iq,n,out,AUDIO);
-        for(int j=0;j<samples;j++) out[j]=(int32_t)out[j]*31250/65536;
-        power=(int)star_rx_power_db(&rx);
+    main_ear.rx.burst=dmr;
+    while(n>0) {
+        const int part=n>256?256:n;
+        const int got=star_rx_disc(&main_ear.rx,iq,part,rate,hz,256);
+        const float q=star_rx_quality_db(&main_ear.rx);
+        /* A handheld on DMR is off half the time. Hold the top. */
+        main_ear.quality=q>main_ear.quality?q:main_ear.quality+.01f*(q-main_ear.quality);
+        if(got && lap_p25(LAP_P25_PUSH,hz,got)!=got) skipped+=got;
+        iq+=2*part;n-=part;
     }
-    if(!(sx && dmr && sx_sign))sample_level(power,n,rate);
-    if(samples && lap_p25(LAP_P25_PUSH,out,samples)!=samples)skipped+=samples;
+    power=(int)star_rx_power_db(&main_ear.rx);
 }
-static void p25_audio(uint32_t now) {
-    if(p25_fault || (dmr && !dmr_ready))return;
+/* Scanning needs a frame, not only a carrier. A carrier earns time for one. */
+static void digital_scan(int n,unsigned rate) {
+    static unsigned syncs;
+    if(!scanning) return;
+    dwell+=n;
+    if(digi.sync!=syncs) {syncs=digi.sync;if(syncs) {locked=true;quiet=0;}} else quiet+=n;
+    if(!locked && dwell>=(main_ear.quality>16?rate:rate/6)) {}
+    else if(!(locked && quiet>=rate*2)) return;
+    syncs=0;
+    tune(L.ch[bank]%plans[L.plan[bank]].count+1,false);
+}
+static const lap_p25_stats_t *received(void) {
+    if(digi.ldu || digi.nid || digi.unit) return &digi;
+    return last_burst.ldu || last_burst.nid || last_burst.unit?&last_burst:NULL;
+}
+static void digital_audio(uint32_t now) {
+    static int16_t part[240];
+    if(!p25_started || p25_fault || (dmr && !dmr_ready)) return;
     lap_p25_stats_t s;
-    int rc=lap_p25(LAP_P25_STATS,&s,sizeof s);
-    if(rc<0){silence();status=dmr?"DMR worker error":"P25 worker error";return;}
-    if(dmr && !rc)return;
+    const int rc=lap_p25(LAP_P25_STATS,&s,sizeof s);
+    if(rc<0) {status="Voice module error";return;}
     if(rc>0) {
-        /* Older modules accept the same config size and interpret it as P25.
-           Never drain their PCM as DMR. */
-        if(dmr) {
-            if(!(s.alg & LAP_DMR_STATS_MARKER)) {
-                silence();status="Update voice module";p25_fault=true;
-                lap_p25(LAP_P25_STOP,NULL,0);return;
-            }
-            s.alg&=~LAP_DMR_STATS_MARKER;
-        }
-        if(!passing && !buffering && audible && s.clear>digi.clear) {
-            buffer_at=now;buffering=true;
-        }
-        /* One mark per 60 ms DMR burst or 180 ms P25 unit. If polling missed several units,
-         * never guess the order of mixed successes and failures. */
+        s.alg&=dmr?(uint8_t)~LAP_DMR_STATS_MARKER:0xff;
+        /* One mark per 60 ms DMR burst or 180 ms P25 unit. When polling
+           missed several, never guess the order of good and bad ones. */
         if(s.ldu>digi.ldu) {
-            unsigned n=s.ldu-digi.ldu;
-            char mark=s.muted-digi.muted==n?'X':s.frames-digi.frames==(dmr?3u:9u)*n?'=':
-                      n==1?'-':'?';
-            for(unsigned k=n>32?s.ldu-32:digi.ldu;k<s.ldu;k++)block_log[k%32]=mark;
+            const unsigned n=s.ldu-digi.ldu;
+            const char mark=s.muted-digi.muted==n?'X':s.frames-digi.frames==(dmr?3u:9u)*n?'=':n==1?'-':'?';
+            for(unsigned k=n>32?s.ldu-32:digi.ldu;k<s.ldu;k++) block_log[k%32]=mark;
+            call_at=now;
         }
         digi=s;
     }
-    /* One 180 ms voice block of headroom absorbs uneven decode times.
-     * Hold in the module queue. A short call must still play out. */
-    if(buffering && audible && now-buffer_at<180) {
-        status=dmr?"Buffering":"P25 / buffering";return;
-    }
-    buffering=false;
-    for(int k=0;k<8;k++) {
-        if(audible && pending_audio>1808){speaker_flush();if(pending_audio>1808)break;}
-        int n=lap_p25(LAP_P25_PULL,out,240);
-        if(n<=0)break;
-        measure_voice(out,n,!passing);
+    prime=dmr?LAP_AUDIO_RATE*12/100:LAP_AUDIO_RATE*20/100;
+    char who[20];
+    if(digi.unit) snprintf(who,sizeof who,"ID %u",(unsigned)(digi.unit&0xffffff));
+    else strcpy(who,mode_name(st.mode));
+    for(int k=0;k<10;k++) {
+        const int n=lap_p25(LAP_P25_PULL,part,240);
+        if(n<=0) break;
+        if(!passing) snprintf(call_name,sizeof call_name,"%s",who);
         passing=true;p25_at=now;
-        lap_wave_put(&voice,out,n);put_pcm(out,n);play_voice(n);
+        speak(FROM_MAIN,call_name,part,n);
     }
-    if(passing && now-p25_at>350)silence();
-    lap_held_put(&air,passing?1u<<signal_row():0,now);
-    if(dmr) {
-        status=passing?"Clear voice":digi.alg?"Protected voice":"Searching";
-        return;
-    }
-    status=passing?"P25 / clear voice":radio.cfg.flags==LAP_RX_NFM16?"SX / P25 search":"P25 / search";
+    if(passing && now-p25_at>400) passing=false;
+    const bool locked_out=dmr?digi.alg!=0:digi.alg!=0 && digi.alg!=0x80;
+    status=passing?"Receiving":now-call_at<800 && locked_out?"Encrypted, silent":"Listening";
 }

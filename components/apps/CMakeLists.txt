@@ -84,6 +84,12 @@ idf_component_register(
     LDFRAGMENTS linker.lf
     REQUIRES espressif__mdns ls_textpack espressif__elf_loader mbedtls console esp_timer libcarto pmtiles meshcore esp_event esp_wifi esp_netif lwip esp_hw_support esp_app_format nvs_flash esp_mm bsp_extra esp32_p4_wifi6_touch_lcd_4b espressif__esp_lcd_touch_gt911 esp_http_client esp_http_server json vfs lakeshark esp_adc esp_driver_jpeg chmorgan__esp-file-iterator chmorgan__esp-audio-player david-cermak__libssh)
 
+# The StarLight receivers are part of the image where the storage is too small for their module.
+if(CONFIG_LS_STARLIGHT_RX AND CONFIG_LS_APP_MODULES_SMALL)
+    set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/modules/star_p25.c PROPERTIES
+        COMPILE_FLAGS "-O2 -DSTAR_P25_BUILTIN")
+endif()
+
 target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_LIST_DIR}/../../data/drone-watch/defaults.json" TEXT)
 if(CONFIG_LS_BOARD_M5_COREP4X)      # no Wi-Fi to fetch outlines with: the image brings its own (ls_globe.c)
     target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_LIST_DIR}/../../data/coast/coast.lsp" BINARY)

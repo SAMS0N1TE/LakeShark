@@ -173,7 +173,7 @@ static void direct_filters(void)
     cfg.unit = shop.destination;
     check_no_audio(run(&cfg, true, 1035, true));
     cfg.unit = LAP_P25_RX_FIXED_CLOCK;
-    stats = run(&cfg, false, -760, false);
+    stats = run(&cfg, false, -760, true);
     check_audio(&stats, &channel, &office, 6);
     assert(fixture.pcm_hash == reference_audio(6));
 }

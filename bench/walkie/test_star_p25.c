@@ -18,10 +18,8 @@ static lap_p25_config_t cfg={0x293,1,1001};
 static void drain(void) {
     int n;while((n=io(PULL,rf+end,256))>0)end+=n;
 }
-extern void star_sx_frontend(int16_t *,int,int);
 static void run(int polarity,int off,int wrong,int slip) {
     lap_p25_config_t rx=cfg;rx.nac+=wrong==1;rx.tg+=wrong==2;
-    if(!polarity)rx.unit|=LAP_P25_RX_FIXED_CLOCK;
     assert(io(RX,&rx,sizeof rx)>0);
     int peak=0,samples=0;
     for(int i=0;i+258<end*15625/16000;i+=240) {
@@ -31,14 +29,8 @@ static void run(int polarity,int off,int wrong,int slip) {
             if(slip && i+j>4100 && i+j<21700)t+=slip;
             int k=t;double f=t-k;
             double hz=((1-f)*rf[k]+f*rf[k+1])*2500./32767;
-            if(polarity)pcm[j]=off+polarity*hz;
-            else {
-                /* Simulate a compressed SX edge in half-dB steps. */
-                double z=hz/1800.;
-                pcm[j]=100*lrint(off+10*z-1.6*z*z);
-            }
+            pcm[j]=off+polarity*hz;
         }
-        if(!polarity)star_sx_frontend(pcm,240,i==0);
         assert(io(PUSH,pcm,240)==240);
         int n;
         while((n=io(PULL,pcm,256))>0) {
@@ -64,19 +56,14 @@ LS_CASE(clear_c4fm_voice) {
     io(FINISH,NULL,0);drain();
     run(1,0,0,0);run(-1,440,0,0);
     run(1,0,1,0);run(-1,600,2,0);
-    run(0,-163,0,0);run(0,-188,2,0);
     run(1,580,0,2);run(1,580,0,-2);
-    const char *raw=getenv("STAR_P25_SX");
-    const char *capture=raw?raw:getenv("STAR_P25_HZ");
+    const char *capture=getenv("STAR_P25_HZ");
     if(capture) {
         FILE *f=fopen(capture,"rb");assert(f);
         lap_p25_config_t input=cfg;
-        if(raw)input.unit|=LAP_P25_RX_FIXED_CLOCK;
         assert(io(RX,&input,sizeof input)>0);
-        int first=1;
         int n;
         while((n=fread(pcm,2,240,f))>0) {
-            if(raw){star_sx_frontend(pcm,n,first);first=0;}
             assert(io(PUSH,pcm,n)==n);
             while(io(PULL,pcm,256)>0){}
         }
@@ -89,5 +76,3 @@ LS_CASE(clear_c4fm_voice) {
     io(STOP,NULL,0);
 
 }
-extern void star_card_test(void);
-LS_CASE(digital_microphone_hold_and_release) { star_card_test(); }

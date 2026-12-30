@@ -1,7 +1,6 @@
 #include "ls_lap_context.h"
 #include "../../../app-sdk/include/lap_nfm.h"
 #if defined(ESP_PLATFORM) && CONFIG_LS_TDP4_UNIVERSAL
-#include "ls_sx_slope.h"
 #endif
 #include "ls_lap_dsp.h"
 #include "ls_lap_features.h"
@@ -757,10 +756,6 @@ void ls_lap_nfm_publish(const int16_t *pairs,int n,bool gap) {
     if(gap) { b->pending_flags|=LAP_IQ_GAP; atomic_fetch_add(&b->gaps,1); }
     push(b,pairs,n);
     if(b->fill) publish(b);
-}
-int ls_lap_sx_filter(int h,int bw,int offset) {
-    if(check(h)!=ST_RUNNING || p4_mail.cfg.flags!=LAP_RX_NFM16)return LAP_RX_ENODEV;
-    return ls_sx_request_filter(bw,offset)?1:LAP_RX_ERANGE;
 }
 #endif
 

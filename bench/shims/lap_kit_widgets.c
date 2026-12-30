@@ -31,6 +31,12 @@ void ls_btn_bar_raised_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, 
                                             i == n - 1 ? bar.w - i * (bar.w / n) : bar.w / n, bar.h);
     }
 }
+/* A bar with no rows goes to the sheet. */
+const uint8_t *ls_btn_deck_spans;
+void ls_btn_bar_raised_hued(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n, int focus, const uint8_t *hues) {
+    (void)hues;
+    ls_btn_bar_raised_slot(sf, bar, btn, n, focus, 0);
+}
 void ls_btn_bar_app_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n, int focus, int slot) {
     ls_btn_bar_raised_slot(sf, bar, btn, n, focus, slot);
 }

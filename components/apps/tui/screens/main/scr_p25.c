@@ -325,8 +325,8 @@ static void draw_receiver_health(tui_surface *sf, tui_rect r)
                  (unsigned long)P25.lr_iq_good, (unsigned long)P25.lr_iq_bad,
                  (unsigned long)P25.lr_iq_gaps);
     else if (P25.lora_rx)
-        LS_SNPRINTF(t_scr_p25_s_lu_b_s, line, sizeof(line), "%s %lu B/s  RSSI %.0f dBm", ls_rsel_name(LS_RSEL_LORA),
-                 (unsigned long)P25.iq_bytes_sec, (double)P25.lora_rssi_dbm);
+        LS_SNPRINTF(t_scr_p25_s_lu_b_s, line, sizeof(line), "%s %lu B/s  signal %.0f%%", ls_rsel_name(LS_RSEL_LORA),
+                 (unsigned long)P25.iq_bytes_sec, (double)(100.0f * P25.iq_level));
     else if (P25.lora_wait) {
         snprintf(line, sizeof(line), ls_tr("%s IN USE: STOP IT IN RADIOS"), ls_rsel_name(LS_RSEL_LORA));
         first = ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
@@ -470,8 +470,8 @@ static void draw_merged(tui_surface *sf, tui_rect r, int nac, int tg, int src,
     const uint32_t comps = acq.iq.sampled_pairs * 2u;
     const int clip_pct = comps ? (int)((acq.iq.clipped_components * 100u) / comps) : 0;
     const bool fsk_rx = P25.lora_rx && !P25.lr_iq_active;
-    const char *iqk = fsk_rx ? "RSSI" : "IQ";
-    if (fsk_rx) snprintf(iq, sizeof(iq), "%.0f dBm", (double)P25.lora_rssi_dbm);
+    const char *iqk = fsk_rx ? "SIGNAL" : "IQ";
+    if (fsk_rx) snprintf(iq, sizeof(iq), "%.0f%%", (double)(100.0f * P25.iq_level));
     else if (clip_pct >= P25_CLIP_SHOW_PCT)
         snprintf(iq, sizeof(iq), "%.3f CLIP %d%%", (double)level, clip_pct);
     else snprintf(iq, sizeof(iq), "%.3f", (double)level);
@@ -2046,7 +2046,7 @@ static void radio_view(void)
     else LS_SNPUTS(t_scr_p25_nac_tg_unit, s_view.detail[0], 64, "NAC ---   TG ---   UNIT ---");
     snprintf(s_view.detail[1],64,"%s",receive_label());
     if(lr_receiver()) {
-        if(ps_sx_receiver())snprintf(s_view.detail[2],64,"SX1262 / C4FM  %.0f dBm",(double)P25.lora_rssi_dbm);
+        if(ps_sx_receiver())snprintf(s_view.detail[2],64,"SX1262 / C4FM  %.0f%%",(double)(100.0f*P25.iq_level));
         else snprintf(s_view.detail[2],64,"LR IQ receive");
     } else {
         char gain[16];

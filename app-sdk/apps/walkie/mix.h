@@ -1,16 +1,18 @@
 /* Swipeable keypad page. Sliders follow the original contact column so
  * crossing the next fader cannot change it. RF reads the applied SDK gain. */
-static face_t mix_box(void) {
-    int y=strip.y+strip.h;
-    return (face_t){strip.x,y,strip.w,lap_rows()-y};
-}
+static face_t mix_box(void) { return deck; }
 static const lap_radio_info_t *gain_radio(void) {
+    if(main_usb()) {
+        const int u=find_usb();
+        return u>=0 && hw[u].gain_max>hw[u].gain_min?&hw[u]:NULL;
+    }
     int i=radio.radio;
     if(!radio.h || i<0 || i>=radio.n)return NULL;
     const lap_radio_info_t *r=&radio.radios[i];
     return (r->features&LAP_RXF_GAIN) && r->gain_max>r->gain_min?r:NULL;
 }
 static void rf_level(int value) {
+    if(main_usb()) {watch_gain=value;return;}
     if(!gain_radio() || lap_rx_gain(radio.h,value)<0){note("RF gain unavailable");return;}
     radio.gain=value;
 }
@@ -20,22 +22,21 @@ static void mix_set(int x,int y,bool tap) {
     int c=(x-b.x)*4/b.w;
     if(c==3) {
         if(!tap || y<b.y || y>=b.y+b.h)return;
-        switch((y-b.y)*4/b.h) {
-        case 0:action(SOUND);break;
+        switch((y-b.y)*3/b.h) {
+        case 0:mute();break;
         case 1:rf_level(LAP_GAIN_AUTO);break;
-        case 2:audio_level=mic_level=100;boost=false;break;
-        case 3:select_page(DIGITS);break;
+        case 2:audio_level=mic_level=100;break;
         }
         return;
     }
     int span=b.h-6,dy=b.y+b.h-3-y;
     dy=dy<0?0:dy>span?span:dy;
     if(c==0)audio_level=(100*dy+span/2)/span;
-    if(c==1){mic_level=50+(250*dy+span/2)/span;boost=mic_level>100;}
+    if(c==1)mic_level=50+(250*dy+span/2)/span;
     if(c==2 && tap) {
         const lap_radio_info_t *r=gain_radio();
         if(r)rf_level(r->gain_min+((r->gain_max-r->gain_min)*dy+span/2)/span);
-        else note("Fixed RF front end");
+        else note("The gain is automatic");
     }
 }
 static void mix_drag(void) {
@@ -59,7 +60,7 @@ static void mix_panel(void) {
     face_t b=mix_box();
     if(b.w<24 || b.h<8)return;
     const lap_radio_info_t *r=gain_radio();
-    int gain=radio.st.gain_tenths_db;
+    int gain=main_usb()?watch_gain:radio.st.gain_tenths_db;
     bool manual=r && gain!=LAP_GAIN_AUTO;
     static const char *const names[]={"VOL","MIC","RF"};
     for(int k=0;k<3;k++) {
@@ -90,10 +91,10 @@ static void mix_panel(void) {
         }
     }
     int edge=(b.w*3+3)/4;
-    for(int j=0;j<4;j++) {
-        int y=(j*b.h+3)/4,h=((j+1)*b.h+3)/4-y;
+    for(int j=0;j<3;j++) {
+        int y=j*b.h/3,h=(j+1)*b.h/3-y;
         key_face((face_t){b.x+edge,b.y+y,b.w-edge,h},
-            !j?audible?"MUTE":"HEAR":j==1?"AGC":j==2?"RESET":"BACK",NULL,
-            !j?(audible?LAP_RED:LAP_GREEN):j<3?LAP_YELLOW:LAP_CYAN,!j?!audible:j==1 && r && !manual);
+            !j?audible?"MUTE":"HEAR":j==1?"AGC":"RESET",NULL,
+            !j?(audible?LAP_RED:LAP_GREEN):LAP_YELLOW,!j?!audible:j==1 && r && !manual);
     }
 }

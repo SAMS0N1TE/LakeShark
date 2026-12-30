@@ -70,6 +70,18 @@ void lap_ui_keys(int x, int y, int w, int h, const lap_btn_t *keys, int n, int f
    Allow four rows for two lines. Use a LAP colour for hue. */
 void lap_ui_face(int x, int y, int w, int h, int count, int index, const char *name, const char *value, uint8_t hue, bool active);
 #endif
+#ifdef LAP_API_224
+#define LAP_SHEET_MAX 24
+/* Put up to LAP_SHEET_MAX keys on the sheet that a swipe up brings, with no
+   rows on the page. Call it in every draw while they apply: the sheet closes
+   when a draw leaves it out, and stays open under taps. A tap arrives in
+   touch() on a row below the screen, so ask lap_ui_key_hit first. hues is
+   one LAP colour per key, or NULL. spans is the width of each key in 24ths
+   of a row (6 for four keys, 12 for two), and a row ends when it is full;
+   NULL gives rows of equal keys with more pages to the side. Keep the number
+   of rows the same while the sheet is open. */
+void lap_ui_sheet(const lap_btn_t *keys, const uint8_t *hues, const uint8_t *spans, int n);
+#endif
 /* Which key of the last lap_ui_keys a tap at col, row landed on, or -1 (a
    dim key is a miss). Which key has letter ch, or -1. */
 int  lap_ui_key_hit(int col, int row);

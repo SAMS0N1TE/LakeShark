@@ -248,7 +248,6 @@ int main(void)
     assert(lr_deviation_feed(data, 400, end) == ESP_OK && keys == 1);
     assert(watchdog < end && packet_size < 6250);
     assert(lr_deviation_end() == ESP_OK && !keyed && !fallback_xosc);
-    assert(lr_deviation_begin(433920000, 1) == ESP_ERR_INVALID_ARG && !lr.fsk_active);
     assert(lr_deviation_begin(433920000, 0) == ESP_OK && pa_request == 0);
     assert(lr_deviation_end() == ESP_OK && !keyed && !fallback_xosc);
     assert(removed_routes == 9 && restored_lora == 9);

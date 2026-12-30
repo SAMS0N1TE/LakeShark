@@ -93,7 +93,7 @@ static void replay(bool fast, int turn, uint16_t *expected)
         if (i == 2) LS_EQ_INT(writes, 0);
         if (fast && !turn && moving && writes) {
             const int deepest = depth[i] > depth[i-1] ? depth[i] : depth[i-1];
-            const int max_hem = (height * 7 + 30) / 60;
+            const int max_hem = ls_pull_peak(height);
             LS_CHECK(first_row >= oy + (sf->h - deepest - 1) * ch - max_hem);
             LS_EQ_INT(ls_tui_tray_cost().rows, last_row - first_row);
         }

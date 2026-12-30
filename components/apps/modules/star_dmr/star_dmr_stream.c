@@ -26,7 +26,7 @@ enum {
     FRAME_DIBITS = STAR_DMR_SLOT_DIBITS * 2,
     CACH_DIBITS = STAR_DMR_SLOT_DIBITS - STAR_DMR_BURST_DIBITS,
     CACH_ABSENT = 0, CACH_UNCERTAIN = 3,
-    HISTORY = 64, SYNC_ERRORS = 5,
+    HISTORY = 64, SYNC_ERRORS = 5, SHAPE_TAPS = 27,
 };
 
 typedef struct {
@@ -67,8 +67,31 @@ static EXT_RAM_BSS_ATTR struct {
     uint16_t filter;
     int polarity;                         /* -1 until checked LC */
     float average;
+    float shape[SHAPE_TAPS], line[2 * SHAPE_TAPS];
+    unsigned line_at;
     bool have_sync, fixed_clock;
 } stream;
+
+/* The transmitter sends a root raised cosine, alpha 0.2. The other half
+ * belongs in the receiver. */
+static void init_shape(void)
+{
+    const float a = 0.2f, pi = 3.14159265f;
+    float sum = 0;
+    for (int i = 0; i < SHAPE_TAPS; ++i) {
+        const float t = (float)(i - SHAPE_TAPS / 2) / SYMBOL_PERIOD;
+        const float u = 4.0f * a * t, d = pi * t * (1.0f - u * u);
+        float h;
+        if (i == SHAPE_TAPS / 2) h = 1.0f - a + 4.0f * a / pi;
+        else if (fabsf(1.0f - u * u) < 0.001f)
+            h = a * 0.70710678f * ((1.0f + 2.0f / pi) * sinf(pi / (4.0f * a)) +
+                                   (1.0f - 2.0f / pi) * cosf(pi / (4.0f * a)));
+        else h = (sinf(pi * t * (1.0f - a)) + u * cosf(pi * t * (1.0f + a))) / d;
+        stream.shape[i] = h;
+        sum += h;
+    }
+    for (int i = 0; i < SHAPE_TAPS; ++i) stream.shape[i] /= sum;
+}
 
 static uint32_t sync_signs(const uint8_t sync[6])
 {
@@ -91,6 +114,7 @@ void star_dmr_stream_reset(const lap_p25_config_t *cfg)
     stream.destination = cfg ? cfg->unit & UINT32_C(0xffffff) : 0;
     stream.fixed_clock = cfg && (cfg->unit & LAP_P25_RX_FIXED_CLOCK);
     stream.polarity = -1;
+    init_shape();
     dmr_symsync_reset(&stream.clock, SYMBOL_PERIOD);
     stream.patterns[0] = (pattern_t){ sync_signs(dmr_sync_pattern(DMR_SYNC_BS_VOICE)), STAR_DMR_BASE, 0 };
     stream.patterns[1] = (pattern_t){ sync_signs(dmr_sync_pattern(DMR_SYNC_MS_VOICE)), STAR_DMR_MOBILE, 0 };
@@ -597,7 +621,16 @@ void star_dmr_stream_push(const int16_t *hz, int n, lap_p25_stats_t *stats,
 {
     if (!hz || !stats || !stream.clock.period) return;
     for (int i = 0; i < n; ++i) {
-        const float value = (float)hz[i] / OUTER_HZ;
+        /* Noise between bursts swings far past any symbol. Hold it to the
+         * channel so it cannot reach into the first and last ones. */
+        float value = (float)hz[i] / OUTER_HZ;
+        value = value > 2.0f ? 2.0f : value < -2.0f ? -2.0f : value;
+        const unsigned at = stream.line_at;
+        stream.line[at] = stream.line[at + SHAPE_TAPS] = value;
+        stream.line_at = at + 1u == SHAPE_TAPS ? 0u : at + 1u;
+        value = 0;
+        for (unsigned k = 0; k < SHAPE_TAPS; ++k)
+            value += stream.shape[k] * stream.line[stream.line_at + k];
         stream.average += (value - stream.average) * (1.0f / 128.0f);
         dmr_symbol_t sym;
         if (dmr_symsync_push(&stream.clock, value, &sym)) symbol(&sym, stats, emit);

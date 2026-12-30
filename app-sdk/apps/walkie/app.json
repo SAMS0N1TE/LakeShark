@@ -3,6 +3,6 @@
   "id": "walkie",
   "category": "tools",
   "group": "radio",
-  "description": "Narrowband FM, clear conventional P25 Phase 1, clear simplex DMR voice with microphone PTT and confirmed or held speech for T-Display P4 LR2021 and SX1262. Requires StarLight firmware. Receive audio is on by default.",
+  "description": "Two-way voice radio for the T-Display P4: FM, P25, DMR, FLRC, GFSK and LoRa between LR2021 and SX1262 boards, with one-tap speech, call replay and an RTL-SDR as a second receiver. Needs LakeShark 3.7.1 with matching firmware.",
   "license": "GPL-3.0-only"
 }

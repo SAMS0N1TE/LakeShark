@@ -681,6 +681,7 @@ bool ls_btn_label_visible(const char *label, size_t n)
 }
 /* A deck with no rows: its keys are kept here, and their hits lie on rows no
    screen has, so the app's own touch() answers for them unchanged. */
+const uint8_t *ls_btn_deck_spans;
 static void deck_take(const ls_btn_t *btn, int n, int slot, const uint8_t *hues, int first)
 {
     for (int i = 0; i < n && i < MAX_HITS; i++) {
@@ -698,6 +699,7 @@ static void deck_take(const ls_btn_t *btn, int n, int slot, const uint8_t *hues,
         k->dim = btn[i].dim;
         k->hue = hues ? hues[i] & 7 : 0;
         k->row = (int16_t)row;
+        k->span = ls_btn_deck_spans && ls_btn_deck_spans[i] <= LS_DECK_COLS ? ls_btn_deck_spans[i] : 0;
     }
 }
 #else

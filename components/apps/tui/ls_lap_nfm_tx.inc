@@ -7,6 +7,7 @@
 #include "ls_lora_priv.h"
 #include "ls_deviation_tx.h"
 #include "ls_lap_service.h"
+#include "ls_lap_net_audio.h"
 #include "ls_mesh.h"
 #include "ls_field.h"
 #include "lr_iq_spectrum.h"
@@ -17,7 +18,7 @@ static struct {
     uint32_t hz;
     unsigned read,write;
     uint64_t last,deadline;
-    bool started,lr,automatic,draining;
+    bool started,lr,automatic,draining,tapped;
 } nfm;
 /* All access to the mailbox uses the radio IO mutex. Even a late exit
    from the physical task cannot publish into the next app's handle. */
@@ -143,25 +144,49 @@ static bool nfm_service(void)
     return active;
 }
 static int nfm_append(int radio,int h,uint32_t hz,const uint8_t *data,int bytes,bool automatic);
+static bool speech_owner(void);
+/* A tap or a key press opens one transmission. The hold is the finger. */
+static struct { unsigned epoch,slot; uint64_t until; } tap_permit;
+static bool tap_open(void)
+{
+    return speech_owner() && tap_permit.slot==ls_lap_context_index() &&
+           tap_permit.epoch==atomic_load(&ls_lap_av_epoch) && now_us()<tap_permit.until;
+}
 int lap_nfm_write(int radio,int h,uint32_t hz,const uint8_t *data,int bytes)
 {
     if(grant(LAP_CAP_RADIO_TX) || grant(LAP_CAP_MIC)) return LAP_RX_EACCES;
     lap_touch_t touch;
-    if((ls_lap_service_on() && !ls_lap_service_shown()) || !lap_touch(&touch) || !touch.down)
-        return LAP_RX_EACCES;
+    if(ls_lap_service_on() && !ls_lap_service_shown()) return LAP_RX_EACCES;
+    lk();
+    /* A held transmission has a second after the finger lifts to send its
+       ending: the last words, a tail of the tone, a digital terminator. */
+    static uint64_t held_until;
+    const bool ours=h && h==nfm.id;
+    if(lap_touch(&touch) && touch.down) held_until=now_us()+1000000ULL;
+    const bool tapped=ours && (nfm.tapped || now_us()<held_until);
+    if(tapped && !bytes && nfm_alive()) {nfm.draining=true;ul();return h;}
+    ul();
+    const bool tap=!h && tap_open();
+    if(!tapped && !tap && (!lap_touch(&touch) || !touch.down)) return LAP_RX_EACCES;
     if(bytes<1 || bytes>1024 || !ptr(data,bytes)) return LAP_RX_EINVAL;
-    return nfm_append(radio,h,hz,data,bytes,false);
+    const int rc=nfm_append(radio,h,hz,data,bytes,false);
+    if(tap && rc>0) {
+        tap_permit.until=0;
+        lk();if(nfm.id==rc) nfm.tapped=true;ul();
+    }
+    return rc;
 }
 static int nfm_append(int radio,int h,uint32_t hz,const uint8_t *data,int bytes,bool automatic)
 {
     if(radio<0) return LAP_RX_EINVAL;
-    int dbm=(radio & LAP_NFM_LR_0DBM)?0:LAP_NFM_DBM;
-    radio &= ~LAP_NFM_LR_0DBM;
+    const int power=radio>>17;
+    int dbm=power?power-40:(radio & LAP_NFM_LR_0DBM)?0:LAP_NFM_DBM;
+    radio &= 0xffff;
+    if(dbm<LAP_NFM_DBM || dbm>22) return LAP_RX_EINVAL;
     lap_radio_info_t r;
     if(!h) {
         if(ls_lap_radio_snapshot(radio,&r)<0 || !r.present || ls_lap_radio_b(&r) ||
            (r.kind!=LAP_RADIO_KIND_LR2021 && r.kind!=LAP_RADIO_KIND_SX1262)) return LAP_RX_ENODEV;
-        if(dbm==0 && r.kind!=LAP_RADIO_KIND_LR2021) return LAP_RX_EINVAL;
         if(hz<r.min_hz || hz>r.max_hz || hz>960000000u) return LAP_RX_ERANGE;
         /* Match the packet receiver's ownership rule. A USB SDR runs
            independently. Never take TX away from a socket I/Q session. */
@@ -196,7 +221,6 @@ static int nfm_append(int radio,int h,uint32_t hz,const uint8_t *data,int bytes,
 }
 /* One opt-in, foreground, bounded TTS send path. The caller never
    supplies bits or PCM. Use the very same encoder as held PTT. */
-#include "ls_lap_net_audio.h"
 #include "../../../app-sdk/include/lakeshark_ui.h"
 #include "../../../app-sdk/apps/walkie/star_tx.c"
 extern bool ls_lap_take_speech_tap(void);
@@ -245,6 +269,7 @@ int lap_nfm_arm(int radio,uint32_t hz,int tone,int dialog) {
             permit.prompt=0;
             if(lap_ui_overlay() || !ls_lap_take_speech_tap()) return LAP_RX_EACCES;
             permit.until=now_us()+45000000ULL;
+            tap_permit.epoch=permit.epoch;tap_permit.slot=permit.slot;tap_permit.until=permit.until;
             return LAP_NFM_TAPPED;
         }
         return permit.prompt=ls_lap_nfm_consent(hz,tone,dialog);
