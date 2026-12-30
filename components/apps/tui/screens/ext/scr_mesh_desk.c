@@ -695,7 +695,7 @@ static int tool(tui_surface *sf, tui_rect row, int x, const char *label, int cmd
 static const char *state_word(void)
 {
     if (!s_st.running) return "OFFLINE";
-    if (s_st.held) return "RADIO HELD";
+    if (s_st.held) return s_st.ears ? "W16 LISTENS" : "RADIO HELD";
     if (s_st.on_air) return "ON AIR";
     if (s_st.rx_fault || !s_st.receiving) return "RX FAULT";
     return s_st.tx_enabled ? "ARMED" : "LISTENING";

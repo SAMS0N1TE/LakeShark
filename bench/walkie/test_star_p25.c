@@ -21,7 +21,7 @@ static void drain(void) {
 static void run(int polarity,int off,int wrong,int slip) {
     lap_p25_config_t rx=cfg;rx.nac+=wrong==1;rx.tg+=wrong==2;
     assert(io(RX,&rx,sizeof rx)>0);
-    int peak=0,samples=0;
+    int peak=0,samples=0,late=0;
     for(int i=0;i+258<end*15625/16000;i+=240) {
         for(int j=0;j<240;j++) {
             double t=(i+j)*16000./15625;
@@ -36,27 +36,36 @@ static void run(int polarity,int off,int wrong,int slip) {
         while((n=io(PULL,pcm,256))>0) {
             samples+=n;
             for(int j=0;j<n;j++) if(abs(pcm[j])>peak)peak=abs(pcm[j]);
+            if(samples>8000) for(int j=0;j<n;j++) if(abs(pcm[j])>late)late=abs(pcm[j]);
         }
     }
     lap_p25_stats_t s={0};
     io(STATS,&s,sizeof s);
-    printf("pol %d off %d mismatch %d slip %d sync %u nid %u hdu %u ldu %u clear %u voice %u fixes %u errors %u nac %x tg %u unit %u samples %d peak %d\n",
-            polarity,off,wrong,slip,s.sync,s.nid,s.hdu,s.ldu,s.clear,s.frames,s.fixed,s.errors,s.nac,s.tg,s.unit,samples,peak);
+    printf("pol %d off %d mismatch %d slip %d sync %u nid %u hdu %u ldu %u clear %u voice %u fixes %u errors %u nac %x tg %u unit %u samples %d peak %d settled %d\n",
+            polarity,off,wrong,slip,s.sync,s.nid,s.hdu,s.ldu,s.clear,s.frames,s.fixed,s.errors,s.nac,s.tg,s.unit,samples,peak,late);
     fflush(stdout);
     if(wrong) {assert(!samples && !s.frames);if(wrong==2)assert(s.muted && s.ldu>0);}
-    else assert(peak>100 && s.frames>=90 && s.tg==cfg.tg && s.unit==cfg.unit && s.nac==cfg.nac);
+    /* Loud or quiet at the far end, it is played at the P25 app's level. */
+    else assert(late>20000 && late<27000 && s.frames>=90 && s.tg==cfg.tg && s.unit==cfg.unit && s.nac==cfg.nac);
+}
+static void send_tone(int amplitude) {
+    end=0;
+    assert(io(TX,&cfg,sizeof cfg)>0);
+    for(int j=0;j<135;j++) {
+        for(int i=0;i<256;i++) pcm[i]=amplitude*sin(2*3.14159265*760*(j*256+i)/16000.);
+        assert(io(PUSH,pcm,256)==256);drain();
+    }
+    io(FINISH,NULL,0);drain();
 }
 LS_CASE(clear_c4fm_voice) {
     assert(io(TX,&cfg,sizeof cfg)>0);
     assert(io(PUSH,pcm,255)<0);
-    for(int j=0;j<135;j++) {
-        for(int i=0;i<256;i++) pcm[i]=9000*sin(2*3.14159265*760*(j*256+i)/16000.);
-        assert(io(PUSH,pcm,256)==256);drain();
-    }
-    io(FINISH,NULL,0);drain();
+    io(STOP,NULL,0);
+    send_tone(9000);
     run(1,0,0,0);run(-1,440,0,0);
     run(1,0,1,0);run(-1,600,2,0);
     run(1,580,0,2);run(1,580,0,-2);
+    send_tone(500);run(1,0,0,0);
     const char *capture=getenv("STAR_P25_HZ");
     if(capture) {
         FILE *f=fopen(capture,"rb");assert(f);

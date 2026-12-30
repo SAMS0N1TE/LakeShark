@@ -78,6 +78,7 @@ typedef struct {
     int screen;
     uint16_t frames, longest;     /* counted from 1 */
     uint32_t us, part_us[4];      /* input, poll, draw, present */
+    uint32_t first_present_us, body_present_us; /* router request to framebuffer */
     ls_ui_who_t who[2];
 } ls_ui_open_t;
 /* After each frame. True once a screen has had its first frames. */

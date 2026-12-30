@@ -319,8 +319,6 @@ static int s_speech_pct = 100;
 speech_voice_t speech_voice_get(void) { return s_voice; }
 speech_voice_t speech_voice_step(int dir)
 { s_voice = (speech_voice_t)((s_voice + SPEECH_VOICE_COUNT + dir) % SPEECH_VOICE_COUNT); return s_voice; }
-const char *speech_voice_name(speech_voice_t v)
-{ return v == SPEECH_VOICE_DARK ? "dark" : v == SPEECH_VOICE_FEMALE ? "female" : v == SPEECH_VOICE_CALM ? "calm" : "glitch"; }
 /* LSSIM_VOICES=heart,heart-nano: voices on the card; the first call of
    speech_voice_used() takes LSSIM_VOICE as the one in use. */
 static char s_used[SPEECH_VOICE_NAME_MAX];

@@ -101,7 +101,7 @@ static void open_presets(void)
 }
 
 static void radio_chosen(ls_rsel_radio_t r) { (void)r; }
-static void open_radio(void) { ls_rsel_open(PRESETS[preset_now()].job, radio_chosen); }
+static void open_radio(void) { ls_rsel_open_capture(PRESETS[preset_now()].job, radio_chosen, FM.freq_hz); }
 
 /* ---- OPTIONS: the head's rows ---------------------------------------------- */
 

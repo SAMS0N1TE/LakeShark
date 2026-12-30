@@ -525,7 +525,12 @@ static void action(int i)
     else if (i == 6) result(ls_field_record_source(LS_FIELD_LORA, !s.recording));
     /* The same list as every app; Labs works the LoRa chip, and the list
        says so for the others. */
-    else if (i == 7) ls_rsel_open(LS_RSEL_LABS, NULL);
+    else if (i == 7) {
+        ls_field_snapshot(&s);
+        const bool bearing = s.mode == LS_LAB_BEARING && s.direct && s.config.sync_word == 0x34 &&
+                             !s.transmitting && !s.recording;
+        ls_rsel_open_capture(LS_RSEL_LABS, NULL, bearing ? s.config.freq_hz : 0);
+    }
     else if (i == 8) ls_opt_open(labs_options());
 }
 static void switch_action(int i)

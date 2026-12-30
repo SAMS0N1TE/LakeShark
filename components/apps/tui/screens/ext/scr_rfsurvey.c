@@ -127,14 +127,34 @@ static void radio_done(ls_rsel_radio_t r)
     s_set.src = src;
 }
 
+static uint32_t capture_hz(void)
+{
+    int ch;
+    ls_rfs_shown(&ch, NULL);
+    if (s_page == PG_SAVED || s_v.busy || s_v.replay_total || s_set.src == LS_RFS_SRC_SIM ||
+        ch < 0 || ch >= s_set.plan.n)
+        return 0;
+    /* The built-in ISM plans describe energy cells. Other plans can describe
+       traffic channels, and card/custom plans have no known purpose. */
+    if (s_plan_pick >= ls_rfs_preset_count() ||
+        (strcmp(s_set.plan.name, "ISM 433") && strcmp(s_set.plan.name, "ISM 915")))
+        return 0;
+    const uint32_t hz = s_set.plan.ch[ch].hz;
+    if (s_v.passes && (s_v.src == LS_RFS_SRC_SIM || ch >= s_v.nch ||
+                       strcmp(s_v.plan, s_set.plan.name) || s_v.ch[ch].hz != hz))
+        return 0;
+    return hz;
+}
+
 static void open_radio(void)
 {
+    ls_rfs_view(&s_v);
     if (live()) { ls_tui_status_set(LS_TEXT(t_scr_rfsurvey_stop_the_survey_to, "Stop the survey to change the radio"), NULL); return; }
     static ls_rsel_extra_t extra[3];
     extra[0] = (ls_rsel_extra_t){ "LORA SWEEP", ls_rfs_src_unavailable(LS_RFS_SRC_SWEEP) ? ls_rfs_src_unavailable(LS_RFS_SRC_SWEEP) : ls_rfs_src_detail(LS_RFS_SRC_SWEEP) };
     extra[1] = (ls_rsel_extra_t){ "LR2021 IQ", ls_rfs_src_unavailable(LS_RFS_SRC_LR_IQ) ? ls_rfs_src_unavailable(LS_RFS_SRC_LR_IQ) : ls_rfs_src_detail(LS_RFS_SRC_LR_IQ) };
     extra[2] = (ls_rsel_extra_t){ "SIMULATED", ls_rfs_src_detail(LS_RFS_SRC_SIM) };
-    ls_rsel_open_with(LS_RSEL_FIND, radio_done, extra, 3, radio_extra);
+    ls_rsel_open_with_capture(LS_RSEL_FIND, radio_done, extra, 3, radio_extra, capture_hz());
 }
 
 static int card_count(void) { return ls_rfs_card_plans(s_card, LS_RFS_CARD_PLANS); }

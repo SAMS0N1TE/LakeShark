@@ -7,12 +7,15 @@
 
    Contexts: transfer callbacks and DEV_GONE run in the class driver task (the
    USB client), which is the packet ring's one producer. Setup, teardown and
-   the session run in their own tasks with PSRAM stacks. */
+   the session run in their own tasks with PSRAM stacks.
+
+   Without LS_TV_RX_USB (the T-Display-P4, which has its own radio) this is the
+   "w16" module: a second receiver, for the spectrum and for MESH. */
 #include "ls_board.h"
 #include "../core/ls_mem_plain.h"
 #include "ls_caps.h"
 
-#if LS_HAS_LAKE_TV && LS_TV_RX_USB
+#if LS_W16_HOST
 
 #include "w16_tv.h"
 #include "w16_tv_stream.h"
@@ -23,9 +26,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if LS_TV_RX_USB
 #include "driver/jpeg_decode.h"
 #include "driver/jpeg_encode.h"
 #include "driver/ppa.h"
+#include "tv_rx.h"
+#endif
 #include "esp_attr.h"
 #include "esp_console.h"
 #include "esp_heap_caps.h"
@@ -36,7 +42,6 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "ls_task_reap.h"
-#include "tv_rx.h"
 
 static const char *TAG = "w16tv";
 
@@ -66,6 +71,7 @@ static w16_t *s_w16;                 /* published */
 static usb_device_handle_t s_setup_dev;
 static bool s_setup_active, s_setup_gone;
 
+#if LS_TV_RX_USB
 /* tv_rx.h's side. */
 volatile bool tv_running;
 volatile bool tv_screen;
@@ -73,6 +79,9 @@ struct tv_pkt *tvq;
 unsigned tv_head, tv_tail, tv_drop;
 tv_lab_config_t tv_knobs = { .lock_timeout_ms = 1600, .use_parity = true, .conceal = 1,
     .jitter_ms = 150, .volume = 60, .mute_on_loss = true };
+#else
+#define tv_running 0
+#endif
 static volatile bool s_quit;
 static volatile bool s_listen;       /* callbacks feed the parser only while set */
 static volatile bool s_closing;      /* and s_tail only while this is */
@@ -82,7 +91,6 @@ static w16_level_t s_level;
 /* The spectrum's session (w16_spec.h). One of the two sessions talks to the
    W16 at a time: s_turn is held by the one that does. */
 static SemaphoreHandle_t s_turn;
-static StaticSemaphore_t s_turn_mem;
 static volatile bool s_spec_run, s_spec_quit, s_spec_turn, s_surveying;
 static volatile w16_spec_state_t s_spec_state;
 static volatile uint32_t s_spec_lo, s_spec_hi;
@@ -98,10 +106,13 @@ static EXT_RAM_BSS_ATTR w16_lora_text_t s_lora_text;
 static EXT_RAM_BSS_ATTR w16_lora_pkt_t s_lora_ring[LORA_RING];
 static volatile unsigned s_lora_in, s_lora_out;      /* lost packets are the oldest */
 static EXT_RAM_BSS_ATTR w16_spec_row_t s_spec_row;
+static volatile int64_t s_rx_us;
+static unsigned s_fault;
+#if LS_TV_RX_USB
 static tv_lab_air_t s_air;
+static volatile int64_t s_pkt_us;
+static unsigned s_count, s_first, s_last, s_bad, s_restarts, s_gap, s_outages;
 static EXT_RAM_BSS_ATTR w16_stream_t s_stream;
-static volatile int64_t s_rx_us, s_pkt_us;
-static unsigned s_count, s_first, s_last, s_bad, s_fault, s_restarts, s_gap, s_outages;
 static uint32_t s_epoch, s_band_packets, s_band_start, s_band_last;
 static int64_t s_t0, s_t1;
 
@@ -185,6 +196,7 @@ static void packet(const uint8_t *p, void *ctx)
     tvq[h % TVQ].received = now;
     __atomic_store_n(&tv_head, h + 1, __ATOMIC_RELEASE);
 }
+#endif
 
 static void inflight_add(w16_t *w, int v) { __atomic_add_fetch(&w->inflight, v, __ATOMIC_ACQ_REL); }
 static bool is_gone(w16_t *w) { return __atomic_load_n(&w->gone, __ATOMIC_ACQUIRE); }
@@ -218,9 +230,12 @@ static void rx_done(usb_transfer_t *t)
     if (t->status == USB_TRANSFER_STATUS_COMPLETED) {
         if (t->actual_num_bytes > 0) {
             __atomic_store_n(&s_rx_us, esp_timer_get_time(), __ATOMIC_RELEASE);
+#if LS_TV_RX_USB
             if (__atomic_load_n(&s_listen, __ATOMIC_ACQUIRE))
                 w16_stream_feed(&s_stream, t->data_buffer, (size_t)t->actual_num_bytes, crc32_fn, packet, NULL);
-            else if (__atomic_load_n(&s_closing, __ATOMIC_ACQUIRE))
+            else
+#endif
+            if (__atomic_load_n(&s_closing, __ATOMIC_ACQUIRE))
                 w16_tail_add(&s_tail, t->data_buffer, (size_t)t->actual_num_bytes);
             else if (__atomic_load_n(&s_looking, __ATOMIC_ACQUIRE))
                 w16_level_feed(&s_level, t->data_buffer, (size_t)t->actual_num_bytes);
@@ -335,6 +350,51 @@ bool ls_w16_note_removed(usb_device_handle_t device)
     return true;
 }
 
+static bool send(w16_t *w, const char *text)
+{
+    const size_t n = strlen(text);
+    if (is_gone(w) || n > 64) return false;
+    memcpy(w->tx->data_buffer, text, n);
+    w->tx->num_bytes = (int)n;
+    xSemaphoreTake(w->tx_done, 0);
+    inflight_add(w, 1);
+    if (usb_host_transfer_submit(w->tx) != ESP_OK) { inflight_add(w, -1); s_fault++; return false; }
+    if (xSemaphoreTake(w->tx_done, pdMS_TO_TICKS(500)) != pdTRUE) {
+        /* Not reading its port: cancel, so the transfer is ours again. */
+        usb_host_endpoint_halt(w->dev, w->out_ep);
+        usb_host_endpoint_flush(w->dev, w->out_ep);
+        usb_host_endpoint_clear(w->dev, w->out_ep);
+        xSemaphoreTake(w->tx_done, pdMS_TO_TICKS(500));
+        s_fault++;
+        return false;
+    }
+    return w->tx->status == USB_TRANSFER_STATUS_COMPLETED;
+}
+
+#if !LS_TV_RX_USB
+/* Every ESP32-S3 has these USB IDs, so it is asked who it is before anything
+   else is written to it: "HI node=... caps=...survey...". */
+static bool answers(w16_t *w)
+{
+    bool yes = false;
+    for (int k = 0; k < 3 && !yes && !is_gone(w); k++) {
+        s_tail.n = 0;
+        __atomic_store_n(&s_closing, true, __ATOMIC_RELEASE);
+        send(w, "\rhello\r");
+        vTaskDelay(pdMS_TO_TICKS(500));
+        __atomic_store_n(&s_closing, false, __ATOMIC_RELEASE);
+        vTaskDelay(pdMS_TO_TICKS(20));
+        char t[sizeof(s_tail.b) + 1];
+        size_t n = s_tail.n < sizeof(s_tail.b) ? s_tail.n : sizeof(s_tail.b);
+        for (size_t i = 0; i < n; i++) t[i] = s_tail.b[i] ? (char)s_tail.b[i] : ' ';
+        t[n] = 0;
+        const char *caps = strstr(t, "caps=");
+        yes = caps && strstr(caps, "survey");
+    }
+    return yes;
+}
+#endif
+
 /* The CDC data interface: the one with a bulk endpoint each way, class 0x0A.
    (The other bulk pair on this chip is its JTAG port.) */
 static bool find_data_intf(const usb_config_desc_t *cd, w16_t *w)
@@ -368,6 +428,9 @@ static void w16_setup_task(void *arg)
     portENTER_CRITICAL(&s_lock);
     s_setup_dev = w->dev;
     portEXIT_CRITICAL(&s_lock);
+    const usb_device_desc_t *dd = NULL;          /* another device may have its address by now */
+    if ((e = usb_host_get_device_descriptor(w->dev, &dd)) != ESP_OK) goto out;
+    if (!dd || dd->idVendor != W16_VID || dd->idProduct != W16_PID) { e = ESP_ERR_NOT_FOUND; goto out; }
     const usb_config_desc_t *cd = NULL;
     if ((e = usb_host_get_active_config_descriptor(w->dev, &cd)) != ESP_OK) goto out;
     if (!cd || !find_data_intf(cd, w)) { e = ESP_ERR_NOT_SUPPORTED; goto out; }
@@ -388,6 +451,9 @@ static void w16_setup_task(void *arg)
         if ((e = usb_host_transfer_submit(w->rx[i])) != ESP_OK) inflight_add(w, -1);
     }
     if (e != ESP_OK) goto out;
+#if !LS_TV_RX_USB
+    if (!answers(w)) { e = ESP_ERR_NOT_SUPPORTED; goto out; }
+#endif
     portENTER_CRITICAL(&s_lock);
     published = !s_setup_gone && !s_w16;
     if (published) s_w16 = w;
@@ -428,27 +494,6 @@ void ls_w16_probe_async(uint8_t dev_addr, usb_host_client_handle_t client)
 
 /* ---- the session ---- */
 
-static bool send(w16_t *w, const char *text)
-{
-    const size_t n = strlen(text);
-    if (is_gone(w) || n > 64) return false;
-    memcpy(w->tx->data_buffer, text, n);
-    w->tx->num_bytes = (int)n;
-    xSemaphoreTake(w->tx_done, 0);
-    inflight_add(w, 1);
-    if (usb_host_transfer_submit(w->tx) != ESP_OK) { inflight_add(w, -1); s_fault++; return false; }
-    if (xSemaphoreTake(w->tx_done, pdMS_TO_TICKS(500)) != pdTRUE) {
-        /* Not reading its port: cancel, so the transfer is ours again. */
-        usb_host_endpoint_halt(w->dev, w->out_ep);
-        usb_host_endpoint_flush(w->dev, w->out_ep);
-        usb_host_endpoint_clear(w->dev, w->out_ep);
-        xSemaphoreTake(w->tx_done, pdMS_TO_TICKS(500));
-        s_fault++;
-        return false;
-    }
-    return w->tx->status == USB_TRANSFER_STATUS_COMPLETED;
-}
-
 static bool stop_wanted(w16_t *w) { return (s_spec_turn ? s_spec_quit : s_quit) || is_gone(w); }
 
 static void nap(w16_t *w, int ms)
@@ -475,10 +520,13 @@ static void hush(w16_t *w)
     char line[128];
     if (w16_tail_line(&s_tail, line, sizeof(line))) {
         strlcpy(s_says, line, sizeof(s_says));
+#if LS_TV_RX_USB
         s_air.broken = w16_tail_count(line, "bad=");
+#endif
     }
 }
 
+#if LS_TV_RX_USB
 /* Nothing heard: how strong the channel is, half a second of the W16's own
    level reads at the station's frequency. */
 static void look(w16_t *w)
@@ -574,6 +622,8 @@ static void w16_session_task(void *arg)
     ls_task_retire_self();
 }
 
+#endif
+
 /* ---- the spectrum's session ---- */
 
 /* After a stop is wanted, so without hush(): the job ends, the port is quiet. */
@@ -642,7 +692,7 @@ static void listen_lora(w16_t *w)
         if (!s_lora_text.on_air && esp_timer_get_time() - sent > 2500000) ok = false;
     }
     __atomic_store_n(&s_listening, false, __ATOMIC_RELEASE);
-    s_lora_text.on_air = false;
+    s_lora_text.on_air = false; /* mod-lint: ok a flag, no callback */
     if (is_gone(w)) return;
     survey_end(w);
     if (!ok) nap(w, 1000);
@@ -673,7 +723,8 @@ static void w16_spec_task(void *arg)
     ls_task_retire_self();
 }
 
-static void turn_init(void) { if (!s_turn) s_turn = xSemaphoreCreateMutexStatic(&s_turn_mem); }
+/* Made by the heap: a module's own statics are in PSRAM, where a lock may not be. */
+static bool turn_init(void) { if (!s_turn) s_turn = xSemaphoreCreateMutex(); return s_turn != NULL; }
 
 static w16_spec_state_t session_wake(void)
 {
@@ -682,7 +733,7 @@ static w16_spec_state_t session_wake(void)
     s_spec_run = true;
     portEXIT_CRITICAL(&s_lock);
     if (up) return s_spec_quit || s_listening ? W16_SPEC_STARTING : s_spec_state;
-    turn_init();
+    if (!turn_init()) { s_spec_run = false; return W16_SPEC_OFF; }
     s_spec_quit = false;
     s_spec_state = W16_SPEC_STARTING;
     if (xTaskCreatePinnedToCoreWithCaps(w16_spec_task, "w16spec", 4096, NULL, 4, NULL, 0,
@@ -772,9 +823,15 @@ const ls_radio_lora_t *ls_w16_lora(void)
         .fsk_active = lora_no, .modes_active = lora_no, .ook_active = lora_no, .scanning = lora_no, .rx_peek = lora_peek,
     };
     /* kept while MESH runs on it, even unplugged */
-    return s_lora_on || (ls_w16_present() && !ls_lora_present()) ? &T : NULL;
+    return s_lora_on || (ls_w16_present() && (!LS_TV_RX_USB || !ls_lora_present())) ? &T : NULL;
 }
 
+ls_w16_job_t ls_w16_job(void)
+{
+    return !ls_w16_present() ? W16_JOB_NONE : s_surveying ? W16_JOB_SWEEP : s_listening && s_lora_text.on_air ? W16_JOB_MESH : W16_JOB_READY;
+}
+
+#if LS_TV_RX_USB
 esp_err_t tv_rx_begin(uint32_t hz, bool high)
 {
     (void)hz;                                    /* the W16 has the one frequency */
@@ -788,7 +845,7 @@ esp_err_t tv_rx_begin(uint32_t hz, bool high)
     s_epoch = s_band_packets = s_band_start = s_band_last = 0;
     s_t0 = s_t1 = 0;
     memset(&s_air, 0, sizeof(s_air));
-    turn_init();
+    if (!turn_init()) return ESP_ERR_NO_MEM;
     s_spec_quit = true;                          /* the survey gives the W16 back */
     s_quit = false;
     tv_running = true;
@@ -826,21 +883,22 @@ void tv_rx_wake_report(void)
 }
 
 extern int tv_console(int argc, char **argv);
+#endif
 /* `tv w16 hello|status|stats|survey ...|stop|laketv 1|tune HZ|agcrssi N MS`:
    what the W16 itself answers. `last` is its own count of good and broken
    packets from the LAKE TV run before.
    Only commands that listen; LAKE TV and the spectrum have to be closed. */
-static int w16_say(int argc, char **argv)
+int ls_w16_say(int argc, char **argv)
 {
     static const char *const OK[] = { "hello", "status", "stats", "survey", "stop", "laketv", "tune", "agcrssi" };
+    if (argc < 1) { printf("a W16 command, or last\n"); return 1; }
     if (!strcmp(argv[0], "last")) { printf("the W16 counted: %s\n", s_says[0] ? s_says : "nothing yet"); return 0; }
     char cmd[60] = "\r";
     bool may = false;
     for (unsigned i = 0; i < sizeof(OK) / sizeof(OK[0]); i++) may |= !strcmp(argv[0], OK[i]);
     if (!may) { printf("tv w16 hello|status|stats|last|survey LO HI|laketv S|tune HZ|agcrssi N MS|stop\n"); return 1; }
     for (int i = 0; i < argc; i++) { strlcat(cmd, argv[i], sizeof(cmd) - 2); strlcat(cmd, i + 1 < argc ? " " : "\r", sizeof(cmd)); }
-    turn_init();
-    if (tv_running || xSemaphoreTake(s_turn, 0) != pdTRUE) { printf("the W16 is in use\n"); return 1; }
+    if (!turn_init() || tv_running || xSemaphoreTake(s_turn, 0) != pdTRUE) { printf("the W16 is in use\n"); return 1; }
     w16_t *w = hold();
     if (w) {
         for (int k = 0; k < 6; k++) {
@@ -859,9 +917,10 @@ static int w16_say(int argc, char **argv)
     xSemaphoreGive(s_turn);
     return 0;
 }
+#if LS_TV_RX_USB
 static int cmd_tv(int argc, char **argv)
 {
-    if (argc > 2 && !strcmp(argv[1], "w16")) return w16_say(argc - 2, argv + 2);
+    if (argc > 2 && !strcmp(argv[1], "w16")) return ls_w16_say(argc - 2, argv + 2);
     char *v[8] = { "lora", "tv" };
     int n = 2;
     for (int i = 1; i < argc && n < 8; i++) v[n++] = argv[i];
@@ -902,5 +961,6 @@ esp_err_t tv_hw_jpeg_encode(const void *fmt, const uint8_t *in, uint32_t in_size
     }
     return err;
 }
+#endif
 
 #endif

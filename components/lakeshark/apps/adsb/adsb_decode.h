@@ -3,6 +3,7 @@
 #define ADSB_DECODE_H
 
 #include <stdint.h>
+#include <stdbool.h>
 #include "uat_decode.h"
 #include "air_log.h"
 
@@ -10,6 +11,12 @@
 extern "C" {
 #endif
 
+typedef struct {
+    uint32_t elapsed_us, good, aircraft;
+    bool overflow;
+} adsb_window_t;
+
+void adsb_window_read(bool start, adsb_window_t *out);
 void adsb_decode_init(void);
 void adsb_decode_reset_stream(void);
 

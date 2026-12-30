@@ -235,6 +235,11 @@ int lte_sync_look(const uint8_t *iq,size_t samples,void *memory,lte_sync_seen_t 
     }
     return n;
 }
+unsigned lte_sync_look_peaks(const void *workspace)
+{
+    const workspace_t *w=workspace;
+    return (unsigned)w->count;
+}
 size_t lte_sync_workspace_size(void){return sizeof(workspace_t);}
 int lte_sync_frame_start(const void *memory)
 {

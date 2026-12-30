@@ -347,6 +347,7 @@
     },
     {
       "id": "xlate",
+      "small": true,
       "unload": "ls_xlate_let_go",
       "srcs": ["components/apps/tui/xlate/mt_xlate.c",
                "components/apps/tui/xlate/mt_xlate_lang.c",
@@ -406,6 +407,33 @@
       "syms": ["speech_text_next", "word_reader_bind", "word_reader_word", "word_reader_ids", "word_reader_rest"]
     },
     {
+      "id": "speech",
+      "if": "LS_TDP4_UNIVERSAL",
+      "unless": "COMPILER_CXX_EXCEPTIONS",
+      "stays": "the speech worker retains its initialized synthesizer",
+      "preload": true,
+      "cpp_init": true,
+      "includes": ["components/klatt_tts/klatt-tts/include", "components/klatt_tts/klatt-tts/include/tts",
+                   "components/klatt_tts/g2p/include", "components/klatt_tts/g2p/include/g2p",
+                   "components/klatt_tts/g2p/src"],
+      "cflags": ["-DLAKESHARK_COMPACT_DICT"],
+      "srcs": ["components/lakeshark/audio/speech_engine.cpp",
+                      "components/klatt_tts/klatt-tts/src/config.cc",
+                      "components/klatt_tts/klatt-tts/src/klatt.cc",
+                      "components/klatt_tts/klatt-tts/src/phonemes.cc",
+                      "components/klatt_tts/klatt-tts/src/synth_internal.cc",
+                      "components/klatt_tts/klatt-tts/src/synth_stream.cc",
+                      "components/klatt_tts/g2p/src/g2p.cc",
+                      "components/klatt_tts/g2p/src/g2p_dict.cc",
+                      "components/klatt_tts/g2p/src/g2p_numbers.cc",
+                      "components/klatt_tts/g2p/src/g2p_phones.cc",
+                      "components/klatt_tts/g2p/src/g2p_rules.cc",
+                      "components/klatt_tts/g2p/src/ipa_tokens.cc"],
+      "screens": [],
+      "syms": ["speech_engine_init", "speech_engine_say", "speech_engine_clear_words",
+               "speech_engine_reader", "speech_engine_rules"]
+    },
+    {
       "id": "routines",
       "stays": "rules run in it",
       "srcs": ["components/apps/tui/screens/ext/scr_routines.c",
@@ -463,11 +491,13 @@
     },
     {
       "id": "packs",
-      "unload": true,
+      "unload": "ls_packs_release",
       "srcs": ["components/apps/tui/screens/ext/scr_packs.c",
-               "components/apps/tui/screens/ext/scr_store.c"],
+               "components/apps/tui/screens/ext/scr_store.c",
+               "components/apps/tui/ls_store.c"],
       "screens": ["ls_scr_packs", "ls_scr_store"],
-      "syms": ["ls_store_focus"]
+      "syms": ["ls_store_focus", "ls_store_console"],
+      "preload": true
     },
     {
       "id": "falls",
@@ -527,6 +557,16 @@
       "syms": ["vdl2_size", "vdl2_init", "vdl2_set_rate", "vdl2_reset", "vdl2_feed_u8",
                "vdl2_feed_s16", "vdl2_stats", "vdl2_in_burst"],
       "opt": "-O2"
+    },
+    {
+      "_comment": "A Meshnology W16 on the USB port as a second receiver: a spectrum of its own, and MESH's ears while an app has the board's radio. Asked for by ls_mod_want when one is plugged in.",
+      "id": "w16",
+      "if": "LS_BOARD_T_DISPLAY_P4",
+      "preload": "wanted",
+      "stays": "USB transfers call into it",
+      "srcs": ["components/lakeshark/radio/w16_tv.c"],
+      "syms": ["ls_w16_probe_async", "ls_w16_note_removed", "ls_w16_present", "ls_w16_job", "ls_w16_spec_ask",
+               "ls_w16_spec_stop", "ls_w16_spec_read", "ls_w16_lora", "ls_w16_say"]
     },
     {
       "id": "tv",

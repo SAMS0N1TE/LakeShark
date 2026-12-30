@@ -2117,7 +2117,7 @@ static esp_err_t check_mode(unsigned want)
 
 typedef struct {
     unsigned mode, offset;
-    bool last_kept;
+    bool last_kept, copied;
     uint32_t inspected, mismatch, reject, faults, command_us, poll_us, polls;
 } air_stats_t;
 static air_stats_t air_rx;

@@ -141,6 +141,9 @@ const ls_app_t *ls_app_by_id(const char *id);
    corresponding page, or request it before a desk/deferred launch. */
 const char *ls_app_canonical_id(const char *id);
 bool ls_app_open_id(const char *id);
+/* A word for the app about to open ("load this one"); taken once. */
+void ls_app_ask(const char *what);
+bool ls_app_asked(char *out, int cap);
 void ls_app_request_alias(const char *id);
 typedef enum { LS_APP_PAGE_KEPT = 1, LS_APP_PAGE_BOOT_LOG, LS_APP_PAGE_RECEIVE } ls_app_page_t;
 bool ls_app_take_page(ls_app_page_t page);

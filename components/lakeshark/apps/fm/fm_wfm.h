@@ -6,6 +6,7 @@
 #define FM_WFM_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 #include "fm_dsp.h"
 
@@ -22,6 +23,12 @@ int fm_wfm_block(fm_dsp_t *dsp, bool lr, uint32_t hz, const uint8_t *iq, int iq_
 void fm_wfm_idle(void);
 /* For the stats line. */
 const char *fm_wfm_summary(char *out, int n);
+
+/* Bench capture of about ten seconds of RDS bits, MSB first. The RX task
+   fills the fixed buffer and cancels an unfinished capture on retune. */
+#define FM_RDS_CAPTURE_BYTES 1485
+bool fm_wfm_capture_arm(void);
+bool fm_wfm_capture_read(uint8_t bits[FM_RDS_CAPTURE_BYTES]);
 
 #ifdef __cplusplus
 }

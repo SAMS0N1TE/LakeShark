@@ -10,7 +10,7 @@
 #include "sdkconfig.h"
 #include "ls_board.h"
 #include "ls_caps.h"
-#ifndef LS_TV_RX_USB
+#ifndef LS_W16_HOST
 #error "ls_caps.h says whether the W16 is routed here"
 #endif
 #include "w16_tv.h"
@@ -100,7 +100,7 @@ static void client_event_cb(const usb_host_client_event_msg_t *event_msg, void *
 #if CONFIG_LS_USB_ETH
         (void)ls_usb_net_note_removed(event_msg->dev_gone.dev_hdl);
 #endif
-#if LS_TV_RX_USB
+#if LS_W16_HOST
         (void)ls_w16_note_removed(event_msg->dev_gone.dev_hdl);
 #endif
         xSemaphoreTake(driver_obj->constant.mux_lock, portMAX_DELAY);
@@ -205,7 +205,7 @@ static void action_probe_dev(usb_device_t *d)
                                                          descriptor->idProduct));
     }
 #endif
-#if LS_TV_RX_USB
+#if LS_W16_HOST
     const bool w16 = valid && ls_w16_matches(descriptor->idVendor, descriptor->idProduct);
 #endif
     /* The adapters share this USB client. Release the descriptor probe before
@@ -215,7 +215,7 @@ static void action_probe_dev(usb_device_t *d)
         ESP_LOGW(TAG, "USB descriptor probe could not hand off addr=%u", d->dev_addr);
         return;
     }
-#if LS_TV_RX_USB
+#if LS_W16_HOST
     if (w16) { ls_w16_probe_async(d->dev_addr, d->client_hdl); return; }
 #endif
 #if CONFIG_LS_USB_ETH

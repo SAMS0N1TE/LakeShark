@@ -257,6 +257,16 @@ bool ls_radio_hold(ls_radio_t *r, bool on)
     return accepted && (!on || ls_radio_held(r));
 }
 
+void ls_radio_hold_end(ls_radio_t *r, void *task)
+{
+    if (!r || !task) return;
+    portENTER_CRITICAL(&s_lock);
+    ls_radio_holders_set(&r->l.fg, (uintptr_t)task, false);
+    update(&r->l);
+    portEXIT_CRITICAL(&s_lock);
+    wake(r);
+}
+
 bool ls_radio_hold_bg(ls_radio_t *r, bool on)
 {
     if (!r) return false;

@@ -2,7 +2,7 @@
 #include "cell_c6.h"
 #include "nr_ssb.h"
 #include "cell_monitor.h"
-#include "lte_looks.h"
+#include "../../../../app-sdk/lib/lap_lte.h"
 #include "lte_resample.h"
 #include "c6_sdr.h"
 #include "esp_timer.h"
@@ -13,10 +13,13 @@
 
 #define RATE 16000000u
 #define PAIRS 16380
-#define LTE_CFO_SPAN_HZ 60000
 #define LTE_LOOK_PERIOD_US 50625u
+#define LTE_LOOKS_WIDE_AFTER 16
+#define LTE_LOOKS_TOTAL 48
+#define PBCH_TRIES 8
+#define SIB1_TRIES 8
 #define NAME_MAX 5
-#define NAME_US 3500000
+#define NAME_US 5000000
 typedef struct {uint32_t hz;int pci;bool tdd;float level;} name_target_t;
 typedef struct {
     int16_t iq[2*PAIRS];
@@ -27,8 +30,11 @@ typedef struct {
     ls_radio_session_t *rx;
     const cell_c6_io_t *io;
     uint64_t extended, arrival;
-    uint64_t max_power;
+    double max_power, level_dbfs;
     unsigned looks, clipped, sync, mib, sib, named, missed;
+    unsigned pss_looks, sss_looks, pbch_looks, gain_changes, rail;
+    unsigned phase_bins;
+    int gain_min, gain_max, gain_step;
     uint32_t freq;
     int64_t name_deadline;
     bool clipped_now;
@@ -55,44 +61,41 @@ static bool read_one(scan_t *s)
     if(e!=LS_RADIO_OK || n!=PAIRS || l.first_pair || l.center_hz!=s->freq || l.sample_rate_hz!=RATE)return false;
     s->arrival=l.arrival_us;
     s->extended+= (uint32_t)(l.device_us-(uint32_t)s->extended);
-    uint64_t power=0;
+    int64_t total[2]={0},power=0;
+    s->rail=0;
     for(unsigned i=0;i<2*PAIRS;i++){
         int v=s->iq[i]/64;
+        total[i%2]+=v;
         power+=v*v;
+        s->rail+=v<=-511 || v>=511;
     }
-    if(power>s->max_power)s->max_power=power;
+    const double dc=((double)total[0]*total[0]+(double)total[1]*total[1])/PAIRS;
+    const double ac=fmax(0,(power-dc)/(PAIRS*512.0*512.0));
+    if(ac>s->max_power)s->max_power=ac;
+    s->level_dbfs=10*log10(fmax(ac,1e-12));
+    s->gain_step=l.gain_step;
+    if(!s->looks || s->gain_step<s->gain_min)s->gain_min=s->gain_step;
+    if(!s->looks || s->gain_step>s->gain_max)s->gain_max=s->gain_step;
     s->looks++;
     s->clipped_now=(l.flags&LS_RADIO_LOOK_CLIPPED)!=0;
     s->clipped+=s->clipped_now;
     return true;
 }
-static float lte_bytes(scan_t *s)
+static void sync_one(scan_t *s,int cfo_centre,int cfo_span)
 {
-    /* Fit the signed 10-bit values to the LTE decoder's byte input after
-       removing I and Q DC. A shared scale preserves constellation angles. */
-    int32_t sum[2]={0},low[2]={INT16_MAX,INT16_MAX},high[2]={INT16_MIN,INT16_MIN};
-    for(unsigned i=0;i<2*PAIRS;i++){
-        int v=s->iq[i],lane=i%2;
-        sum[lane]+=v;
-        if(v<low[lane])low[lane]=v;
-        if(v>high[lane])high[lane]=v;
-    }
-    float mean[2]={(float)sum[0]/PAIRS,(float)sum[1]/PAIRS};
-    float peak=128.f;
-    for(int k=0;k<2;k++)peak=fmaxf(peak,fmaxf(high[k]-mean[k],mean[k]-low[k]));
-    const float scale=120.f/peak;
-    for(unsigned i=0;i<2*PAIRS;i++)s->raw[i]=(uint8_t)(128.f+(s->iq[i]-mean[i%2])*scale);
-    return scale*256.f;
-}
-static void sync_one(scan_t *s)
-{
-    float scale=lte_bytes(s);
+    if(s->rail>2*PAIRS/1000)return;
+    float scale=lap_lte_c6_cu8(s->iq,PAIRS,s->raw,2*PAIRS);
     size_t count=lte_resample_u8(s->raw,PAIRS,RATE,s->narrow,2048,s->work,scan_stop,s);
     if(!count)return;
     float correction=20*log10f(scale*lte_resample_scale(s->work));
     double first=(double)s->extended+lte_resample_input_position(0,RATE)/16.;
     unsigned before=s->track.looks;
-    lte_looks_add(&s->track,s->narrow,count,first,s->work,LTE_SYNC_FDD|LTE_SYNC_TDD,0,LTE_CFO_SPAN_HZ,scan_stop,s);
+    unsigned pss=s->track.pss_looks,sss=s->track.sss_looks,pbch=s->track.pbch_looks;
+    lte_looks_add(&s->track,s->narrow,count,first,s->work,LTE_SYNC_FDD|LTE_SYNC_TDD,cfo_centre,cfo_span,scan_stop,s);
+    s->phase_bins|=1u<<((s->extended%5000u)/625u);
+    s->pss_looks+=s->track.pss_looks-pss;
+    s->sss_looks+=s->track.sss_looks-sss;
+    s->pbch_looks+=s->track.pbch_looks-pbch;
     if(s->track.looks!=before)
         for(unsigned i=0;i<s->track.n;i++)
             if(s->track.cell[i].last==s->track.looks)s->track.cell[i].sss_dbfs-=correction;
@@ -118,8 +121,8 @@ static bool appoint(scan_t *s,const lte_looks_cell_t *cell,cell_seen_t *row,floa
         s->missed++;
         return false;
     }
-    if(!sib){sync_one(s);return true;}
-    lte_bytes(s);
+    if(!sib){sync_one(s,cell->cfo_hz,5000);return true;}
+    (void)lap_lte_c6_cu8(s->iq,PAIRS,s->raw,2*PAIRS);
     lte_mib_result_t mib=cell->mib;
     mib.sfn=(mib.sfn+advance)%1024;
     mib.first_frame=0;
@@ -140,24 +143,87 @@ static const lte_looks_cell_t *tracked(const scan_t *s,const name_target_t *targ
     }
     return NULL;
 }
+
+static const lte_looks_cell_t *strongest_sighting(const scan_t *s,const name_target_t *target)
+{
+    const lte_looks_cell_t *best=NULL;
+    for(unsigned i=0;i<s->track.n;i++){
+        const lte_looks_cell_t *cell=&s->track.cell[i];
+        if(target && (cell->pci!=target->pci || cell->tdd!=target->tdd))continue;
+        if(!best || cell->score>best->score)best=cell;
+    }
+    return best;
+}
+
+static bool fit_gain(scan_t *s)
+{
+    /* The gain field is a device step. Pick headroom using the ADC values
+       after DC removal, and leave a hot passband alone once it stops clipping. */
+    int direction=0;
+    for(int k=0;k<4 && !scan_stop(s);k++){
+        int delta=s->rail>2*PAIRS/1000 || s->level_dbfs>-9 ? -12 :
+                  s->level_dbfs<-30 ? 10 : 0;
+        if(!delta || direction*delta<0)break;
+        direction=delta;
+        int gain=s->gain_step+delta;
+        if(gain<0)gain=0;
+        if(gain>79)gain=79;
+        if(gain==s->gain_step)break;
+        int actual;
+        if(ls_radio_iq_set_gain(s->rx,LS_RADIO_GAIN_MANUAL,gain*10,&actual)!=LS_RADIO_OK)return false;
+        if(actual==s->gain_step*10)break;
+        s->gain_changes++;
+        if(!read_one(s))return false;
+    }
+    return !scan_stop(s);
+}
 static bool sync_carrier(scan_t *s,const name_target_t *target)
 {
     lte_looks_begin(&s->track);
+    s->phase_bins=0;
     if(ls_radio_iq_timing(s->rx,false,0,0,5000)!=LS_RADIO_OK ||
-       ls_radio_iq_sweep(s->rx,s->freq,0,1)!=LS_RADIO_OK || !read_one(s))return false;
+       ls_radio_iq_sweep(s->rx,s->freq,0,1)!=LS_RADIO_OK)return false;
+    int actual;
+    if(ls_radio_iq_set_gain(s->rx,LS_RADIO_GAIN_AUTO,0,&actual)!=LS_RADIO_OK ||
+       !read_one(s) || !fit_gain(s))return false;
     /* Use the first look as a clock anchor. A 625 us step covers the LTE
        half-frame in eight looks, including the longer TDD sync pair. */
     bool timed=ls_radio_iq_timing(s->rx,true,(uint32_t)receiver_deadline(s),LTE_LOOK_PERIOD_US,0)==LS_RADIO_OK;
     if(!timed && ls_radio_iq_timing(s->rx,false,0,0,5000)!=LS_RADIO_OK)return false;
-    for(int n=0;n<36 && !scan_stop(s);n++){
+    int clips=0,last_clip=-6,backoffs=0;
+    for(int n=0;n<LTE_LOOKS_TOTAL && !scan_stop(s);n++){
         if(n && !read_one(s)){
             if(scan_stop(s))break;
             if(!timed || ls_radio_iq_timing(s->rx,false,0,0,5000)!=LS_RADIO_OK || !read_one(s))return false;
             timed=false;
             s->missed++;
         }
-        sync_one(s);
+        sync_one(s,0,n<LTE_LOOKS_WIDE_AFTER?35000:80000);
         if(tracked(s,target))break;
+        /* Auto gain can change between looks after the initial fit. A
+           second rail hit in six looks warrants a manual step down. Keep
+           the observations already collected on the same receiver clock. */
+        if(s->clipped_now && backoffs<3 && n+1<LTE_LOOKS_TOTAL && s->gain_step>0){
+            clips=n-last_clip<6?clips+1:1;
+            last_clip=n;
+            if(clips<2)continue;
+            if(timed && ls_radio_iq_timing(s->rx,false,0,0,5000)!=LS_RADIO_OK)return false;
+            timed=false;
+            const int gain=s->gain_step>6?s->gain_step-6:0;
+            if(ls_radio_iq_set_gain(s->rx,LS_RADIO_GAIN_MANUAL,gain*10,&actual)!=LS_RADIO_OK)return false;
+            if(actual!=s->gain_step*10)s->gain_changes++;
+            clips=0;
+            backoffs++;
+        }
+    }
+    /* A single SSS still needs a second observation. Its frame prediction
+       gives the next attempts a better chance than blind phase coverage. */
+    if(!tracked(s,target) && !scan_stop(s)){
+        const lte_looks_cell_t *candidate=strongest_sighting(s,target);
+        for(int attempt=0;candidate && attempt<PBCH_TRIES && !scan_stop(s);attempt++){
+            appoint(s,candidate,NULL,NULL);
+            if(tracked(s,target))break;
+        }
     }
     return true;
 }
@@ -180,8 +246,8 @@ static bool search(scan_t *s,unsigned index,unsigned total)
         if(!cell)break;
         s->sync++;
         s->io->progress(CELL_PH_MIB,index,total,s->freq);
-        for(int k=0;k<5 && cell->mibs<2 && !scan_stop(s);k++)
-            if(!appoint(s,cell,NULL,NULL))break;
+        for(int k=0;k<PBCH_TRIES && cell->mibs<2 && !scan_stop(s);k++)
+            appoint(s,cell,NULL,NULL);
         cell_seen_t *row=&s->result.cell[s->result.count++];
         row->pci=cell->pci;row->tdd=cell->tdd;row->cfo_hz=cell->cfo_hz;
         row->level_dbfs=-200;
@@ -205,8 +271,8 @@ static void read_names(scan_t *s,bool one_carrier)
         bool read=false;
         if(one_carrier || sync_carrier(s,target)){
             const lte_looks_cell_t *cell=tracked(s,target);
-            for(int k=0;cell && k<5 && cell->mibs<2 && !scan_stop(s);k++)
-                if(!appoint(s,cell,NULL,NULL))break;
+            for(int k=0;cell && k<PBCH_TRIES && cell->mibs<2 && !scan_stop(s);k++)
+                appoint(s,cell,NULL,NULL);
             if(cell && cell->mibs>=2 && !scan_stop(s)){
                 memset(&s->soft,0,sizeof(s->soft));
                 memset(&s->result,0,sizeof(s->result));
@@ -214,9 +280,9 @@ static void read_names(scan_t *s,bool one_carrier)
                 cell_seen_t *row=&s->result.cell[0];
                 *row=(cell_seen_t){.pci=cell->pci,.tdd=cell->tdd,.cfo_hz=cell->cfo_hz,.level_dbfs=-200,
                                    .mib=cell->mib,.mib_read=true,.mib_sure=true};
-                for(int k=0;k<3 && !row->sib1_read && !scan_stop(s);k++){
+                for(int k=0;k<SIB1_TRIES && !row->sib1_read && !scan_stop(s);k++){
                     float pilot=NAN;
-                    if(!appoint(s,cell,row,&pilot))break;
+                    if(!appoint(s,cell,row,&pilot))continue;
                     if(isfinite(pilot)){best=fmaxf(best,pilot);measured++;}
                 }
                 read=row->sib1_read;
@@ -281,7 +347,7 @@ const char *cell_c6_scan(uint32_t only,const cell_c6_io_t *io)
     ls_radio_requirements_t req={.required_caps=LS_RADIO_RX_IQ_LOOKS,.sample_rate_hz=RATE,
                                 .preferred_endpoint_id=LS_RADIO_ENDPOINT_COPROCESSOR};
     ls_radio_iq_config_t cfg={.sample_rate_hz=RATE,.center_hz=only?only:1950000000u,
-                              .gain_mode=LS_RADIO_GAIN_MANUAL,.gain_tenths_db=490}, actual;
+                              .gain_mode=nr?LS_RADIO_GAIN_MANUAL:LS_RADIO_GAIN_AUTO,.gain_tenths_db=490}, actual;
     const char *message="C6 receiver unavailable or busy";
     if(io->stop(io->arg))goto done;
     if(ls_radio_acquire("CELL WATCH",&req,&s->rx)!=LS_RADIO_OK)goto done;
@@ -300,7 +366,7 @@ const char *cell_c6_scan(uint32_t only,const cell_c6_io_t *io)
             for(unsigned f=19500;f<26900 && !io->stop(io->arg);f++){
                 unsigned hz=f*100000u;
                 if(!cell_c6_lte_hz(hz))continue;
-                int priority=hz==1981200000 || hz==1992500000 || hz==2150000000?0:hz%500000==0?1:2;
+                int priority=hz%1000000==0?0:hz%500000==0?1:2;
                 if(priority!=pass)continue;
                 s->freq=hz;
                 if(!search(s,++index,total))goto done;
@@ -318,12 +384,11 @@ done:
     if(io->stop(io->arg))message="C6 search stopped";
     /* One line per search. The strongest whole look includes noise and
        other signals in the passband. It is not a cell power estimate. */
-    if(s->looks){
-        printf("CELL_C6 %s looks=%u clipped=%u sync=%u mib=%u sib1_tries=%u names=%u missed=%u",
-               nr?"NR":"LTE",s->looks,s->clipped,s->sync,s->mib,s->sib,s->named,s->missed);
-        if(s->max_power)printf(" strongest_look_dbfs=%d",(int)round(10*log10(s->max_power/(PAIRS*512.0*512.0))));
-        puts("");
-    }
+    printf("CELL_C6 %s looks=%u clipped=%u pss_candidates=%u sss_matches=%u pbch_crc=%u sync=%u mib=%u sib1_tries=%u sib1=%u missed=%u gain_min=%d gain_max=%d gain_changes=%u phase_mask=%u",
+           nr?"NR":"LTE",s->looks,s->clipped,s->pss_looks,s->sss_looks,s->pbch_looks,s->sync,s->mib,s->sib,s->named,s->missed,
+           s->gain_min,s->gain_max,s->gain_changes,s->phase_bins);
+    if(s->max_power)printf(" strongest_ac_dbfs=%.1f",10*log10(s->max_power));
+    puts("");
     heap_caps_free(s);
     return message;
 }

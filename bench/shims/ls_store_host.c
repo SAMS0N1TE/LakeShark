@@ -2,6 +2,7 @@
    bench/fixtures/store (catalog.json, community.json); "installed" apps are
    a small table; downloads and installs succeed at once.
      LSSIM_STORE_DIR=folder     other catalogs than the fixtures
+     LSSIM_MODULES=1            a board with slot 2: the MODULES shelf
      LSSIM_STORE_OFFLINE=1      start disconnected until LINK joins a network
      LSSIM_STORE_JOB=id:got:total   a download under way, to look at it */
 #include "ls_fetch.h"
@@ -50,11 +51,13 @@ ls_fetch_result_t ls_fetch_run(const ls_fetch_req_t *q, uint32_t *got, int *http
     if (http) *http = 200;
     if (!q->buf) {
         if (q->progress) q->progress(q->bytes, q->bytes, q->ctx);
+        FILE *d = q->dest ? fopen(q->dest, "wb") : NULL;    /* a module's file is looked for on the card */
+        if (d) fclose(d);
         return LS_FETCH_OK;
     }
     char path[512];
     const char *dir = getenv("LSSIM_STORE_DIR");
-    snprintf(path, sizeof(path), "%s/%s", dir ? dir : LS_STORE_FIXTURES, strstr(q->url, "apps.terminalbay") ? "community.json" : "catalog.json");
+    snprintf(path, sizeof(path), "%s/%s", dir ? dir : LS_STORE_FIXTURES, strstr(q->url, "apps.terminalbay") ? "community.json" : strstr(q->url, "modules.json") ? "modules.json" : "catalog.json");
     FILE *f = fopen(path, "rb");
     if (!f) return LS_FETCH_UNREACHABLE;
     const size_t n = fread(q->buf, 1, q->cap - 1, f);

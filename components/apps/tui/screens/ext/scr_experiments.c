@@ -21,6 +21,7 @@
 #include "../../ls_route_live.h"
 #include "../../experiments/lr433_history.h"
 #include "../../experiments/exp_page.h"
+#include "../../experiments/exp_views.h"
 #include "esp_timer.h"
 #include "ls_location.h"
 #include "core/ls_time.h"
@@ -315,6 +316,14 @@ static bool is_running_or_starting(const ls_experiment_t *e)
     return ls_exp_busy() ? ls_exp_wanted() == e : ls_exp_running() == e;
 }
 
+static uint32_t capture_hz(const ls_experiment_t *e)
+{
+    if (strcmp(e->id, "dfm17") || ls_exp_busy() || ls_exp_running()) return 0;
+    exp_dfm_view_t view;
+    exp_dfm_view(&view);
+    return view.autoscan ? 0 : view.hz;
+}
+
 static void action(char k)
 {
     const ls_experiment_t *e = opened();
@@ -340,7 +349,7 @@ static void action(char k)
         if (is_running_or_starting(e)) ls_exp_stop();
         else ls_exp_start(e);
         return;
-    case 'r': if (e && !e->no_radio) ls_rsel_open(LS_RSEL_EXPERIMENT, NULL); return;
+    case 'r': if (e && !e->no_radio) ls_rsel_open_capture(LS_RSEL_EXPERIMENT, NULL, capture_hz(e)); return;
     case 'o': ls_opt_open(options(e)); return;
     case 'v': xk_view_next(); return;
     default: if (p && p->act) p->act(k); return;

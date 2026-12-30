@@ -34,7 +34,7 @@ static StaticTask_t worker_tcb;
 static bool endpoint_subscribed;
 static cell_status_t state;   /* floor is read only with a spectrum, which sets it */
 static int command;
-static bool manual, pause_allowed;
+static bool manual, pause_allowed, c6_trial;
 static bool stopped;
 static bool app_job;
 static atomic_bool iq_closing;
@@ -772,6 +772,21 @@ static void search_end(uint32_t refused,unsigned good)
     portEXIT_CRITICAL(&lock);
 }
 #if CONFIG_LS_C6_SDR
+static void c6_trial_found(uint32_t hz,const cell_look_t *look)
+{
+    (void)hz;
+    for(int i=0;i<look->count;i++){
+        const cell_seen_t *cell=&look->cell[i];
+        printf("CELL_C6_DECODE pci=%d cfo_hz=%d mib=%d sib1=%d\n",
+               cell->pci,cell->cfo_hz,cell->mib_sure,cell->sib1_read);
+        if(!cell->sib1_read)continue;
+        for(int k=0;k<cell->sib1.info.plmns;k++){
+            const lte_plmn_t *p=&cell->sib1.info.plmn[k];
+            printf("CELL_C6_PLMN mcc=%03u mnc=%0*u operator=%s\n",
+                   (unsigned)p->mcc,(int)p->mnc_digits,(unsigned)p->mnc,cell_operator(p));
+        }
+    }
+}
 static void c6_found(uint32_t hz,const cell_look_t *look)
 {
     // Only confirmed sync reaches this callback. Keep uncalibrated levels
@@ -814,6 +829,7 @@ static void task(void *arg)
              * call brings it in, here, while no receiver is held yet. Everything
              * after it only uses what is there. */
             if(!cell_look_workspace_size(1920000)) {
+                if(c6_trial)puts("CELL_C6_TRIAL_END decoder unavailable");
                 message(LS_TEXT(t_cell_monitor_no_decoder, "The LTE decoder is missing: open CELL WATCH to load it"));
                 portENTER_CRITICAL(&lock);state.failed=state.no_decoder=true;portEXIT_CRITICAL(&lock);
                 goto finished;
@@ -829,14 +845,15 @@ static void task(void *arg)
             if((job==CELL_C6 || job==CELL_C6_NR)){
                 int64_t yielded=esp_timer_get_time();
                 cell_c6_io_t io={.pause_allowed=pause_allowed,.stop=lte_yield,.arg=&yielded,
-                    .progress=scan_progress,.found=c6_found};
+                    .progress=scan_progress,.found=c6_trial?c6_trial_found:c6_found};
                 const char *result=cell_c6_scan(job==CELL_C6_NR?UINT32_MAX:channel,&io);
+                if(c6_trial)printf("CELL_C6_TRIAL_END %s\n",result);
                 message(result);
                 complete_lte=!strcmp(result,"C6 search done");
                 portENTER_CRITICAL(&lock);
                 state.failed=!complete_lte && !stopped;state.searched=complete_lte;state.phase=CELL_PH_IDLE;
                 portEXIT_CRITICAL(&lock);
-                cell_store_save(true);
+                if(!c6_trial)cell_store_save(true);
                 goto finished;
             }
 #endif
@@ -994,8 +1011,8 @@ finished:
         portEXIT_CRITICAL(&lock);
         cell_status_t report;cell_monitor_get(&report);
         if(report.receiver_missing && !report.lr && !report.c6)cell_report_observe(&report);
-        else if(cancel(NULL))cell_report_activity(&report,'S');
-        else if(lte_job(job))cell_report_activity(&report,complete_lte?'C':'F');
+        else if(!c6_trial && cancel(NULL))cell_report_activity(&report,'S');
+        else if(!c6_trial && lte_job(job))cell_report_activity(&report,complete_lte?'C':'F');
 idle:
         portENTER_CRITICAL(&lock);state.busy=false;state.learning=false;portEXIT_CRITICAL(&lock);
     }
@@ -1042,7 +1059,7 @@ int cell_monitor_receiver(void)
     return rtl_here()?CELL_RX_RTL:lr?CELL_RX_LR:CELL_RX_NONE;
 }
 unsigned cell_monitor_reach(void){return cell_monitor_receiver()==CELL_RX_LR?CELL_REACH_LR:CELL_REACH_RTL;}
-static bool request_from(int job,unsigned band,bool manual_site,uint32_t hz,bool consent,bool app)
+static bool request_from(int job,unsigned band,bool manual_site,uint32_t hz,bool consent,bool app,bool trial)
 {
 #if !CONFIG_LS_C6_SDR
     if((job==CELL_C6 || job==CELL_C6_NR))return false;
@@ -1066,32 +1083,52 @@ static bool request_from(int job,unsigned band,bool manual_site,uint32_t hz,bool
         state.manual_site=manual_site;
     }
     job_epoch=receiver_epoch;
-    pause_allowed=consent;app_job=app;stopped=false;command=job;manual=manual_site;channel=hz;
+    pause_allowed=consent;app_job=app;c6_trial=trial;stopped=false;command=job;manual=manual_site;channel=hz;
     portEXIT_CRITICAL(&lock);
     xTaskNotifyGive(worker);return true;
 }
 static bool request(int job,unsigned band,bool manual_site,uint32_t hz)
 {
-    return request_from(job,band,manual_site,hz,false,false);
+    return request_from(job,band,manual_site,hz,false,false,false);
 }
 bool cell_monitor_request(int job,unsigned band,bool manual_site){return job!=CELL_LTE_CHANNEL && request(job,band,manual_site,0);}
 bool cell_monitor_c6_foreground(bool nr,uint32_t hz)
 {
     if(hz && (nr || !cell_c6_lte_hz(hz)))return false;
-    return request_from(nr?CELL_C6_NR:CELL_C6,0,false,hz,true,false);
+    return request_from(nr?CELL_C6_NR:CELL_C6,0,false,hz,true,false,false);
+}
+bool cell_monitor_c6_trial(uint32_t hz,bool consent)
+{
+    if(!cell_c6_lte_hz(hz))return false;
+    return request_from(CELL_C6,0,false,hz,consent,false,true);
+}
+bool cell_monitor_c6_trial_busy(void)
+{
+    portENTER_CRITICAL(&lock);
+    bool busy=c6_trial && state.busy;
+    portEXIT_CRITICAL(&lock);
+    return busy;
+}
+void cell_monitor_c6_trial_stop(void)
+{
+    portENTER_CRITICAL(&lock);
+    const bool wake=c6_trial && state.busy && !stopped;
+    if(wake)stopped=true;
+    portEXIT_CRITICAL(&lock);
+    if(wake && worker)xTaskNotifyGive(worker);
 }
 static bool request_channel(uint32_t hz,bool app)
 {
     int band=cell_band_for_hz(hz);
 #if CONFIG_LS_C6_SDR
-    if(cell_c6_lte_hz(hz))return request_from(CELL_C6,band<0?0:(unsigned)band,false,hz,false,app);
+    if(cell_c6_lte_hz(hz))return request_from(CELL_C6,band<0?0:(unsigned)band,false,hz,false,app,false);
 #endif
-    return band>=0 && cell_hz_to_earfcn((unsigned)band,hz,NULL) && request_from(CELL_LTE_CHANNEL,(unsigned)band,false,hz,false,app);
+    return band>=0 && cell_hz_to_earfcn((unsigned)band,hz,NULL) && request_from(CELL_LTE_CHANNEL,(unsigned)band,false,hz,false,app,false);
 }
 bool cell_monitor_request_channel(uint32_t hz){return request_channel(hz,false);}
 bool cell_monitor_request_app(int job,unsigned band,uint32_t hz)
 {
-    return hz ? request_channel(hz,true) : request_from(job,band,false,0,false,true);
+    return hz ? request_channel(hz,true) : request_from(job,band,false,0,false,true,false);
 }
 static void stop_job(bool app)
 {

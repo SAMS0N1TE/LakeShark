@@ -18,6 +18,7 @@
 #include "../../ls_picker.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_options.h"
+#include "../../ls_action_signal.h"
 #include "../../ls_rffe_ui.h"
 #include "../../ls_field.h"
 #include "../../ls_skyview.h"
@@ -524,13 +525,29 @@ static void o_keep_show(const ls_opt_t *o, char *out, size_t n)
     if (hz) { ls_freq_mhz_text(hz, mhz, sizeof(mhz)); snprintf(out, n, "%s MHz", mhz); }
     else snprintf(out, n, "no marker");
 }
-static ls_opt_t s_opt[3];
+static void o_capture(const ls_opt_t *o)
+{
+    (void)o;
+    if (!ls_action_capture_signal(ls_wf_marker_hz()))
+        flash("DISSECT is unavailable");
+}
+static void o_capture_show(const ls_opt_t *o, char *out, size_t n)
+{
+    (void)o;
+    const uint32_t hz = ls_wf_marker_hz();
+    char mhz[16];
+    if (hz) ls_freq_mhz_text(hz, mhz, sizeof(mhz));
+    snprintf(out, n, "%s", hz ? mhz : "no marker");
+}
+static ls_opt_t s_opt[4];
 static ls_opt_ctx_t s_ctx;
 static const ls_opt_t FACE_OPTS[] = {
 #if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
     WIDE_OPT,
 #endif
     {.label = "MARKER TO FREQS", .kind = LS_OPT_ACTION, .act = o_keep, .show = o_keep_show, .why_not = o_keep_why},
+    {.label = "CAPTURE", .kind = LS_OPT_ACTION, .act = o_capture, .show = o_capture_show,
+     .why_not = o_keep_why, .leaves = true},
     LS_RFFE_MENUS,
 };
 static const ls_opt_ctx_t FACE_CTX = {
@@ -549,7 +566,9 @@ static const ls_opt_ctx_t *falls_options(void)
         s_ctx = *display;
         s_ctx.name = "FALLS";
         s_ctx.opt = s_opt;
-        s_ctx.n = 2;
+        s_opt[2] = (ls_opt_t){.label = "CAPTURE", .kind = LS_OPT_ACTION, .act = o_capture,
+                             .show = o_capture_show, .why_not = o_keep_why, .leaves = true};
+        s_ctx.n = 3;
 #if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
         s_opt[s_ctx.n++] = (ls_opt_t)WIDE_OPT;
 #endif

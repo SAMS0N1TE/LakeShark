@@ -84,6 +84,8 @@ static void focus_on(int p)
     }
 }
 
+void desk_signal_view(void) { focus_on(P_SIGNAL); }
+
 static void copies_done(double v) { if (v >= 0.0) ds_send_cfg()->repeat = (uint16_t)(v + 0.5); }
 
 static void menu_bar_open(int m);

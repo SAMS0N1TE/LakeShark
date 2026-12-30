@@ -9,7 +9,7 @@ enum {
 };
 
 static const ls_dmr_radio_driver_t *s_dmr_driver;
-static bool s_dmr_preloaded;
+static bool s_dmr_preloaded, s_dmr_direct;
 static int s_dmr_power_dbm;
 
 static void dmr_radio_wait_step(int64_t left)
@@ -24,8 +24,19 @@ static void dmr_radio_wait_step(int64_t left)
     }
 }
 
+/* The start command is due to within a fraction of a 208 us symbol. An
+ * ordinary transfer goes by DMA and waits for the cache lock, which a
+ * display refresh can hold for 200 us and more. Hold the bus from before
+ * the wait and send the command from the CPU registers. */
+static void dmr_radio_release(void)
+{
+    if (s_dmr_direct) (void)ls_lora_hw_capture_fast(false);
+    s_dmr_direct = false;
+}
+
 static esp_err_t dmr_radio_finish(esp_err_t err)
 {
+    dmr_radio_release();
     const ls_dmr_radio_driver_t *driver = s_dmr_driver;
     s_dmr_driver = NULL;
     s_dmr_preloaded = false;
@@ -89,6 +100,7 @@ esp_err_t ls_dmr_radio_send_at(int64_t launch_us, int64_t deadline_us,
         return dmr_radio_finish(ESP_ERR_INVALID_STATE);
     esp_err_t err = ls_board_hw_antenna_tx_begin();
     if (err != ESP_OK) return dmr_radio_finish(err);
+    s_dmr_direct = ls_lora_hw_launch_begin();
 
     int64_t now;
     for (;;) {
@@ -112,6 +124,7 @@ esp_err_t ls_dmr_radio_send_at(int64_t launch_us, int64_t deadline_us,
     s_dmr_preloaded = false;
     const int64_t likely_done = now + LS_DMR_RADIO_AIRTIME_US;
     err = s_dmr_driver->launch(ticks, launch_us + DMR_LAUNCH_TOLERANCE_US);
+    dmr_radio_release();
     if (err != ESP_OK) return dmr_radio_finish(err);
     for (;;) {
         if (cancelled && cancelled(context)) return dmr_radio_finish(ESP_ERR_INVALID_STATE);

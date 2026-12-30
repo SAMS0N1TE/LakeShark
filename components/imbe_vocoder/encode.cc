@@ -62,6 +62,9 @@ void imbe_vocoder_impl::encode(IMBE_PARAM *imbe_param, Word16 *frame_vector, Wor
 		pitch_ref_buf[i] = pitch_ref_buf[i + FRAME];
 	}
 		
+	e_p_ready[e_p_first] = false;	// LakeShark: the oldest frame leaves, see e_p_of()
+	e_p_first = (e_p_first + 1) % 3;
+
 	dc_rmv(snd, &pitch_ref_buf[PITCH_EST_BUF_SIZE - FRAME], &dc_rmv_mem, FRAME);
 	pe_lpf(&pitch_ref_buf[PITCH_EST_BUF_SIZE - FRAME], &pitch_est_buf[PITCH_EST_BUF_SIZE - FRAME], pe_lpf_mem, FRAME);
 

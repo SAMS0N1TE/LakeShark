@@ -481,6 +481,14 @@ def main(argv=None):
                 o = None if g in in_mod or g.endswith('.cpp') else obj(g)[1]
                 asks[g] = undefined([o], nm)[0] if o else words[g]
             return asks[g]
+        has = {}
+
+        def gives_it(s, n):
+            """defined() reads both sides of every #if; the object says which side this board has."""
+            if s not in has:
+                o = obj(s)[1]
+                has[s] = undefined([o], nm)[1] if o else None
+            return has[s] is None or n in has[s]
         for f, names in sorted(sus.items()):
             if objs[f]:
                 names &= undefined([objs[f]], nm)[0]
@@ -491,6 +499,8 @@ def main(argv=None):
             for n in sorted(names):
                 home = [m['id'] + ': ' + s for m in all_mods for s in m['srcs'] if s in texts and re.search(r'\b%s\b' % n, texts[s]) and
                         n in defined(bare(texts[s]), statics)[0]]
+                if home and not any(gives_it(h.split(': ', 1)[1], n) for h in home):
+                    continue
                 print('link      %s uses %s, which only %s has' % (f, n, home[0] if home else 'a module'))
                 wrong += 1
         # What no module of that build asked for: is it there at all?

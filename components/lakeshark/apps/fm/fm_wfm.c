@@ -23,6 +23,51 @@ static uint32_t s_ct_seen;
 static unsigned s_since_pub;
 static EXT_RAM_BSS_ATTR uint8_t s_u8[1024 + 15] __attribute__((aligned(16)));
 
+enum { CAPTURE_IDLE, CAPTURE_ARMED, CAPTURE_ACTIVE, CAPTURE_READY, CAPTURE_READING };
+static int s_capture_state;
+static unsigned s_capture_bits;
+static EXT_RAM_BSS_ATTR uint8_t s_capture[FM_RDS_CAPTURE_BYTES];
+
+static bool capture_move(int from, int to)
+{
+    return __atomic_compare_exchange_n(&s_capture_state, &from, to, false,
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+bool fm_wfm_capture_arm(void)
+{
+    return capture_move(CAPTURE_IDLE, CAPTURE_ARMED) ||
+           capture_move(CAPTURE_READY, CAPTURE_ARMED);
+}
+
+bool fm_wfm_capture_read(uint8_t bits[FM_RDS_CAPTURE_BYTES])
+{
+    if (!capture_move(CAPTURE_READY, CAPTURE_READING)) return false;
+    memcpy(bits, s_capture, sizeof(s_capture));
+    __atomic_store_n(&s_capture_state, CAPTURE_IDLE, __ATOMIC_RELEASE);
+    return true;
+}
+
+static void capture_bit(void *user, int bit)
+{
+    wfm_mpx_t *mpx = user;
+    const unsigned i = s_capture_bits++;
+    uint8_t *byte = &s_capture[i / 8];
+    *byte = (uint8_t)((i % 8 == 0 ? 0u : (unsigned)*byte << 1) | (unsigned)bit);
+    if (s_capture_bits == sizeof(s_capture) * 8) {
+        mpx->on_rds_bit = NULL;
+        __atomic_store_n(&s_capture_state, CAPTURE_READY, __ATOMIC_RELEASE);
+    }
+}
+
+static void capture_cancel(void)
+{
+    if (s_mpx) s_mpx->on_rds_bit = NULL;
+    capture_move(CAPTURE_ACTIVE, CAPTURE_IDLE);
+    capture_move(CAPTURE_ARMED, CAPTURE_IDLE);
+    capture_move(CAPTURE_READY, CAPTURE_IDLE);
+}
+
 /* Convert signed LR pairs to offset binary. PIE does eight pairs per
    iteration. A short or unaligned DMA tail uses the same XOR in C. */
 static void offset_binary(uint8_t *dst, const uint8_t *src, int n)
@@ -74,6 +119,7 @@ void fm_wfm_reset(void)
 
 void fm_wfm_idle(void)
 {
+    capture_cancel();
     memset(&s_pub, 0, sizeof(s_pub));
     fm_wfm_publish(&s_pub);
 }
@@ -112,6 +158,12 @@ int fm_wfm_block(fm_dsp_t *dsp, bool lr, uint32_t hz, const uint8_t *iq, int iq_
        multiplex again on return to the operator's station. */
     const bool search = fm_band_busy();
     if (search && s_pub.running) fm_wfm_reset();
+    if (search || !s_mpx->rds_on) capture_cancel();
+    else if (capture_move(CAPTURE_ARMED, CAPTURE_ACTIVE)) {
+        s_capture_bits = 0;
+        s_mpx->rds_bit_user = s_mpx;
+        s_mpx->on_rds_bit = capture_bit;
+    }
     int out = 0, chunks = 0;
     float noise = 0.0f;
     for (int off = 0; off < iq_len; off += FM_DSP_CHUNK) {
@@ -143,6 +195,7 @@ int fm_wfm_block(fm_dsp_t *dsp, bool lr, uint32_t hz, const uint8_t *iq, int iq_
         s_pub.lvl_l = s_mpx->lvl_l;
         s_pub.lvl_r = s_mpx->lvl_r;
         s_pub.rds_level = s_mpx->rds_level;
+        s_pub.rds_hz = wfm_mpx_rds_hz(s_mpx);
         s_pub.rds = s_mpx->rds.info;
         fm_wfm_publish(&s_pub);
     }

@@ -35,7 +35,7 @@
 #define DEV_HZ 2500u
 #include "../../lakeshark/apps/p25/p25_air.inc"
 
-enum { OUT_N=32768, INPUT_N=32, HALF=12 };
+enum { OUT_N=32768, INPUT_N=32, HALF=12, LOUD_N=25 };
 typedef struct {
     unsigned epoch;
     int op,n;
@@ -67,6 +67,8 @@ static EXT_RAM_BSS_ATTR struct {
     int16_t hz[4096];
     int samples,at,need,scan,duid,last_nid,held;
     float dc,slope,phase;
+    float loud[LOUD_N],gain,rate;   /* voice peaks of the last half second, volume, bit error rate */
+    int loud_at;
     bool clear;
     int16_t half[HALF];
 } state;
@@ -253,7 +255,7 @@ static int read_nid(void) {
     state.stats.nid++;state.stats.offset=(int16_t)state.dc;
     /* A new system or a pause of more than three voice units is a new call. */
     if(nac!=state.stats.nac || gap>9000) {
-        state.clear=false;state.stats.tg=0;state.stats.unit=0;state.stats.alg=0;
+        state.clear=false;state.stats.tg=0;state.stats.unit=0;state.stats.alg=0;state.rate=0;
     }
     state.stats.nac=nac;state.stats.duid=state.duid;
     if(state.id.nac && nac!=state.id.nac) return 0;
@@ -267,15 +269,36 @@ static int read_nid(void) {
  * backtrack so a brief glitch cannot move the rest of the call. */
 enum { PHASES=41, STEP=12, CHUNKS=(864+STEP-1)/STEP };
 static EXT_RAM_BSS_ATTR int8_t path[CHUNKS][PHASES];
+/* The P25 app's volume: calls arrive at any level, so the loudest peak of the
+   last half second goes to 70% of full scale. Down at once, up a tenth of the
+   way each frame. */
+static void level_voice(int16_t *x) {
+    float peak=0;
+    for(int i=0;i<160;i++) {const float a=fabsf((float)x[i]);if(a>peak)peak=a;}
+    state.loud[state.loud_at]=peak;state.loud_at=(state.loud_at+1)%LOUD_N;
+    for(int i=0;i<LOUD_N;i++) if(state.loud[i]>peak)peak=state.loud[i];
+    float want=peak>0?22937.f/peak:50.f;
+    want=want>200.f?200.f:want<1.f?1.f:want;
+    state.gain=want>state.gain?state.gain+(want-state.gain)*.1f:want;
+    for(int i=0;i<160;i++) x[i]=(int16_t)(x[i]*state.gain);
+}
+/* TIA-102.BABA: a frame with errors in its first word and many in all gives
+   way to the last good one, and past a steady error rate nothing plays. */
+static bool good_frame(int first,int fixed) {
+    state.rate=.95f*state.rate+.000365f*fixed;
+    if(state.rate>.0875f) {state.held=3;return false;}
+    return first<2 || fixed<10.f+40.f*state.rate;
+}
 /* A damaged frame repeats the last good one, fading over 60 ms. */
 static void play_frame(const uint8_t *frame) {
     if(frame) {memcpy(state.good,frame,11);state.held=0;state.stats.frames++;}
     else {state.held++;state.stats.errors++;}
-    if(state.held>3)memset(state.pcm,0,sizeof state.pcm);
+    if(state.held>3 || !state.stats.frames)memset(state.pcm,0,sizeof state.pcm);
     else {
         imbe_shim_decode_88_with(voc,state.good,state.pcm);
         for(int i=0;state.held && i<160;i++)state.pcm[i]=state.pcm[i]*(4-state.held)/4;
     }
+    if(!state.raw)level_voice(state.pcm);
     emit_8k(state.pcm);
 }
 static void receive_raw(const int16_t *x,int n) {
@@ -343,9 +366,9 @@ static void decode_frame(void) {
         return;
     }
     bool one=state.duid==DUID_LDU1;
-    int bad[9];
+    int bad[9],first[9];
     for(int v=0;v<9;v++) {
-        bad[v]=rd_imbe(&r,state.voice[v]);
+        bad[v]=rd_imbe_split(&r,state.voice[v],&first[v]);
         state.stats.fixed+=bad[v];
         if(v>=1 && v<=6) {
             int k=4*(v-1);
@@ -378,7 +401,7 @@ static void decode_frame(void) {
     /* Encrypted voice stays silent. Group 0 in the settings hears every group. */
     if(!state.clear || (state.id.tg && state.stats.tg!=state.id.tg)) {state.stats.muted++;return;}
     state.stats.clear++;
-    for(int k=0;k<9;k++)play_frame(bad[k]<=12?state.voice[k]:NULL);
+    for(int k=0;k<9;k++)play_frame(good_frame(first[k],bad[k])?state.voice[k]:NULL);
 }
 static void receive(const int16_t *x,int n) {
     for(int k=0;k<n;k++) state.hz[(state.samples++)&4095]=x[k];
@@ -414,7 +437,7 @@ static void work(const packet_t *in) {
         state.id=(p25id_t){in->config.nac,in->config.tg,in->config.unit};
         state.raw=(state.id.src&LAP_CODEC_IMBE)!=0;
         if(state.mode==LAP_P25_TX)state.id.src&=0xffffffu;
-        state.mod.ring=state.ring;
+        state.mod.ring=state.ring;state.gain=25;
         atomic_store(&bus.r,0);atomic_store(&bus.w,0);
         atomic_store(&bus.done,0);
         bus.error=0;

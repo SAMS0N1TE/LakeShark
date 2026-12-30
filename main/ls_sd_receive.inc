@@ -43,16 +43,18 @@ static int sd_receive(int argc, char **argv)
     const bool app = !strncmp(name, "apps/", 5) && leaf == name + 4;
     const bool pack = !strncmp(name, "lakeshark/packs/", 16) && leaf == name + 15;
     const bool trial = !strncmp(name, "trials/", 7) && leaf == name + 6;
+    const bool module = !strncmp(name, "modules/", 8) && leaf == name + 7;     /* checked again by MODULES before a load */
     if (!(app && (!strcmp(dot, ".lap") || !strcmp(dot, ".lsm"))) &&
-        !(pack && !strcmp(dot, ".lsv")) && !(trial && !strcmp(dot, ".bin"))) return 1;
+        !(pack && !strcmp(dot, ".lsv")) && !((trial || module) && !strcmp(dot, ".bin"))) return 1;
     char *end;
     unsigned long size = strtoul(argv[3], &end, 10);
-    if (*end || !size || size > 2097152) return 1;
+    if (*end || !size || size > (module ? 0x5c0000u : 2097152u)) return 1;
     uint32_t expected = strtoul(argv[4], &end, 16);
     if (*end || strlen(argv[4]) != 8) return 1;
     char path[120];
     snprintf(path, sizeof(path), "/sdcard/%s", name);
     struct stat st;
+    if (module) mkdir("/sdcard/modules", 0777);
     if (stat(path, &st) == 0 || errno != ENOENT) return 1;
     uint8_t *data = (uint8_t *)heap_caps_malloc(size + 4105, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!data) return 1;

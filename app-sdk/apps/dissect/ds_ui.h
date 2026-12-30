@@ -76,6 +76,7 @@ void hand_draw(void);
 bool hand_key(lap_key_t key, char ch);
 bool hand_touch(int col, int row);
 void desk_draw(void);
+void desk_signal_view(void);
 bool desk_key(lap_key_t key, char ch);
 bool desk_touch(int col, int row);
 

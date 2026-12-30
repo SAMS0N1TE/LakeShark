@@ -31,6 +31,7 @@ typedef struct {
     unsigned pcm_rate;              /* mono 8000 or 16000 */
     unsigned launch_delay_us;       /* measured SetTx to first payload bit */
     bool aligned;                   /* externally acquired slot 1 start */
+    bool live;                      /* a late microphone sends silence, not a fault */
     int64_t frame_epoch_us;
     bool (*timing)(void *, star_dmr_timing_t *);
     void *context;
@@ -76,6 +77,9 @@ typedef struct {
  * retain and retry the surplus PCM. A negative result is terminal. */
 bool star_dmr_voice_init(star_dmr_voice_t *v, const star_dmr_voice_cfg_t *cfg);
 int star_dmr_voice_write(star_dmr_voice_t *v, const int16_t *pcm, int n);
+/* Producer only. Silence for samples the capture lost, half a second at
+ * most, so the stream keeps its lead. False when the call has ended. */
+bool star_dmr_voice_gap(star_dmr_voice_t *v, unsigned samples);
 bool star_dmr_voice_finish(star_dmr_voice_t *v);
 void star_dmr_voice_abort(star_dmr_voice_t *v, star_dmr_fault_t why);
 star_dmr_fault_t star_dmr_voice_fault(const star_dmr_voice_t *v);

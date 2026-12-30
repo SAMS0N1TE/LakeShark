@@ -15,6 +15,23 @@ namespace g2p { std::string RulesWordToIpa(std::string_view word); }
 #include "esp_heap_caps.h"
 #endif
 
+#ifdef LS_MODULE_BUILD
+extern "C" {
+using ModuleConstructor = void (*)(void);
+extern ModuleConstructor ls_mod_init_first[], ls_mod_init_end[];
+void *__dso_handle = &__dso_handle;
+}
+
+static void module_construct()
+{
+    static const bool ready = [] {
+        for (auto *fn = ls_mod_init_first; fn != ls_mod_init_end; ++fn) (*fn)();
+        return true;
+    }();
+    (void)ready;
+}
+#endif
+
 namespace {
 
 constexpr int    kChunk   = 256;
@@ -305,6 +322,9 @@ void free_voices()
    starts again. */
 extern "C" int speech_engine_init(void)
 {
+#ifdef LS_MODULE_BUILD
+    module_construct();
+#endif
     if (s_scratch) return SPEECH_ENGINE_OK;
     for (int v = 0; v < SPEECH_VOICE_COUNT; ++v) {
         void *mem = ext_alloc(sizeof(tts::VoiceParams));
@@ -374,20 +394,12 @@ extern "C" void speech_engine_clear_words(bool on) { g2p::SetClearWords(on); }
 extern "C" void speech_engine_reader(bool (*fn)(const char *, char *, unsigned)) { g2p::SetWordReader(fn); }
 extern "C" bool speech_engine_rules(const char *word, char *ipa, unsigned cap)
 {
+#ifdef LS_MODULE_BUILD
+    module_construct();
+#endif
     std::string s;
     if (!g2p::DictLookup(word, &s)) s = g2p::RulesWordToIpa(word);
     if (s.empty() || s.size() >= cap) return false;
     memcpy(ipa, s.c_str(), s.size() + 1);
     return true;
-}
-
-extern "C" const char *speech_voice_name(speech_voice_t voice)
-{
-    switch (voice) {
-    case SPEECH_VOICE_GLITCH: return "glitch";
-    case SPEECH_VOICE_DARK:   return "dark";
-    case SPEECH_VOICE_FEMALE: return "female";
-    case SPEECH_VOICE_CALM:   return "calm";
-    default:                  return "?";
-    }
 }

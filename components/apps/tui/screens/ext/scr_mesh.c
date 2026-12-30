@@ -337,7 +337,7 @@ static bool mesh_here(double *lat, double *lon)
 static const char *state_word(const ls_mesh_stats_t *st)
 {
     if (!st->running)   return ls_tr("OFFLINE");
-    if (st->held) return ls_tr("RADIO HELD");
+    if (st->held) return ls_tr(st->ears ? "W16 LISTENS" : "RADIO HELD");
     if (st->on_air) return ls_tr("ON AIR");
     if (ls_mesh_listen_only() && !st->receiving && !st->rx_fault) return ls_tr("TUNING");   /* the W16 is on its way */
     if (st->rx_fault || !st->receiving) return ls_tr("RX FAULT");

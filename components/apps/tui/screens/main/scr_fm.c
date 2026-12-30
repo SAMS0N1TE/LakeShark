@@ -262,7 +262,7 @@ static const char *square_need(void)
     if (FM.freq_hz < FM_LR_MIN_HZ && ls_lora_chip() == LS_LORA_CHIP_LR20XX) return need;
     return strstr(need, "W16") ? need : "RTL-SDR, HackRF or a LoRa radio";
 }
-static void open_radio(void) { ls_rsel_fm_context(FM.freq_hz, fm_lr_supported(FM.freq_hz, FM.mode)); ls_rsel_open(fm_job(), radio_chosen); }
+static void open_radio(void) { ls_rsel_fm_context(FM.freq_hz, fm_lr_supported(FM.freq_hz, FM.mode)); ls_rsel_open_capture(fm_job(), radio_chosen, FM.freq_hz); }
 
 
 /* SHORTWAVE. HF is AM mode handing its audio to the HF demodulators

@@ -86,6 +86,7 @@ void ls_rsel_let_go(void);
    only when it can be used. Choosing one that cannot leaves the list open
    with the reason written above it, and changes nothing. */
 void ls_rsel_open(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t chosen));
+void ls_rsel_open_capture(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t chosen), uint32_t hz);
 /* A fixed protocol radio: other devices stay visible with a refusal reason. */
 void ls_rsel_open_fixed(ls_rsel_radio_t radio, void (*done)(ls_rsel_radio_t chosen));
 /* The same picker with rows of the app's own below the radios, for a choice
@@ -94,6 +95,11 @@ void ls_rsel_open_fixed(ls_rsel_radio_t radio, void (*done)(ls_rsel_radio_t chos
 typedef struct { const char *label, *detail; } ls_rsel_extra_t;
 void ls_rsel_open_with(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t chosen),
                        const ls_rsel_extra_t *extra, int n, void (*extra_done)(int row));
+/* Append CAPTURE after the existing extras when a receive frequency is selected.
+   Pass zero when the page has no eligible selection. */
+void ls_rsel_open_with_capture(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t chosen),
+                               const ls_rsel_extra_t *extra, int n, void (*extra_done)(int row),
+                               uint32_t hz);
 
 /* The SDR a receiver holds right now, by the owner name it acquired with
    ("fm", "p25", "adsb"), or LS_RSEL_NONE. What a tracker answers for a

@@ -81,6 +81,20 @@ LS_CASE(looks_at_random_moments_find_two_sectors_and_a_tdd_cell_by_the_calculate
     LS_EQ_UINT(got,7);
     teardown();
 }
+LS_CASE(the_wide_pass_confirms_a_cell_outside_the_initial_clock_search)
+{
+    setup();add_cell(t.acc,411,3000,260,73000,false);quantise(t.acc,t.iq,4,99);
+    lte_looks_t l;lte_looks_begin(&l);
+    LS_EQ_UINT(lte_looks_add(&l,t.iq+2*3500,LOOK,0,t.ws,LTE_SYNC_FDD,0,35000,NULL,NULL),0);
+    LS_EQ_UINT(l.sss_looks,0);
+    LS_EQ_UINT(lte_looks_add(&l,t.iq+2*3500,LOOK,10000,t.ws,LTE_SYNC_FDD,0,80000,NULL,NULL),0);
+    LS_EQ_UINT(lte_looks_add(&l,t.iq+2*3500,LOOK,20000,t.ws,LTE_SYNC_FDD,0,80000,NULL,NULL),1);
+    const lte_looks_cell_t *c=lte_looks_cell(&l,0);
+    LS_CHECK(c);
+    if(c){LS_EQ_INT(c->pci,411);LS_CHECK(abs(c->cfo_hz-73000)<=1000);}
+    LS_EQ_UINT(l.sss_looks,2);LS_EQ_UINT(l.pbch_looks,0);
+    teardown();
+}
 LS_CASE(noise_and_a_clipped_carrier_give_no_cell)
 {
     setup();quantise(t.acc,t.iq,30,1);
@@ -183,4 +197,22 @@ LS_CASE(recording_is_cut_before_filtering_and_cancel_clears_results)
     for(int i=0;i<2;i++)LS_EQ_UINT(lte_looks_add(&l,t.iq+2*3500,LOOK,1000,t.ws,LTE_SYNC_FDD,0,40000,NULL,NULL),0);
     LS_EQ_UINT(l.looks,1);
     free(wide);free(ws);teardown();
+}
+
+LS_CASE(c6_conversion_centres_each_lane_with_one_scale)
+{
+    const int16_t iq[]={-768,256,1280,-768};
+    uint8_t out[4]={0};
+    LS_CHECK(!lap_lte_c6_cu8(iq,0,out,sizeof(out)));
+    LS_CHECK(!lap_lte_c6_cu8(iq,2,out,3));
+    LS_CHECK(!lap_lte_c6_cu8(iq,16381,out,sizeof(out)));
+    LS_CHECK(!lap_lte_c6_cu8(NULL,2,out,sizeof(out)));
+    LS_CHECK(lap_lte_c6_cu8(iq,2,out,sizeof(out))==30.f);
+    LS_EQ_INT(out[0],8);
+    LS_EQ_INT(out[1],188);
+    LS_EQ_INT(out[2],248);
+    LS_EQ_INT(out[3],68);
+    LS_CHECK(lap_lte_c6_cu8(iq,1,out,sizeof(out))>0);
+    LS_EQ_INT(out[0],128);
+    LS_EQ_INT(out[1],128);
 }

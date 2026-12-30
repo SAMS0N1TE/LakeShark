@@ -945,6 +945,14 @@ static void draw_tray(tui_surface *sf,tui_rect a)
     const int rows=tray.pixels/ch, shift=tray.pixels%ch;
     a.y+=a.h-rows;
     a.h=rows;
+    /* The side camera insets the dock even below the lens. On the tight
+       eight-column tray, use that clear space to add one cell per key. */
+    tui_rect hole;
+    if (g.cols==8 && a.x>=g.cols/2 && a.w+1==13*g.cols &&
+        a.x+a.w+g.cols/2<=sf->w && ls_tui_cutout(&hole) && a.y>hole.y+hole.h) {
+        a.x-=g.cols/2;
+        a.w+=g.cols;
+    }
     const tui_rect hem=tui_rect_make(a.x,a.y-1,a.w,rows+1);
     const int finger=tray.dragging||tray.settling?tray.finger:-1;
     ls_tui_slide_rows(hem,shift,finger,tray.travel,tray.lit,tray.page,tray.pages);

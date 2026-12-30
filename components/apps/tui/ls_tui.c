@@ -1174,6 +1174,9 @@ static inline bool image_byte(int16_t ch)
     return ch == (uint8_t)LS_TUI_IMAGE_CELL || ch == (int8_t)LS_TUI_IMAGE_CELL;
 }
 
+static inline void paint_logical(uint16_t *fb, int native_w, int x, int y,
+                                 int w, int h, uint16_t c, bool dirty);
+
 /* A half-cell label can reach the cell to its right and the one below.
    Clip the four possible source glyphs to this tile, including in a
    partially repainted sheet. The cell feed retains ordinary text. */
@@ -1192,8 +1195,23 @@ static void blit_face(uint16_t *fb, int stride, int x0, int y0, int col, int row
     const uint16_t hue=attr_fg(cell->attr), black=wb565(PALETTE[TUI_BLACK]);
     const ls_key_ink_t inkset=ls_key_ink(hue,black,wb565(PALETTE[TUI_WHITE|TUI_BRIGHT]),flags&TUI_LIT);
     const uint16_t paper=inkset.paper;
-    const bool continuous=(flags&TUI_TEXT)!=TUI_TEXT && (flags&TUI_KEY_VALUE);
-    const bool square=ls_tui_is_square() || continuous;
+    const bool edge=left>-s_cw || right<2*s_cw;
+    const bool text=(flags&TUI_TEXT)==TUI_TEXT;
+    const bool square_panel=ls_tui_is_square();
+    bool continuous=!text && (flags&TUI_KEY_VALUE);
+    if (!square_panel && edge && text) {
+        /* Text can start in the left frame tile on a fractional pitch.
+           The right frame tile has no text start and keeps the frame style. */
+        for (int i=1; col+i<s_cols; ++i) {
+            const unsigned next=cell[i].face;
+            if (!(next&TUI_FACE) || (next&TUI_LEFT)) break;
+            if (next&TUI_RIGHT) {
+                continuous=(next&TUI_KEY_VALUE)!=0;
+                break;
+            }
+        }
+    }
+    const bool square=square_panel || continuous;
     const bool rail=(flags&TUI_TEXT) && (flags&TUI_TEXT)!=TUI_TEXT;
     /* With three large cells the first line starts halfway down the
        first tile. Text uses both rule bits, so identify its top edge
@@ -1201,44 +1219,49 @@ static void blit_face(uint16_t *fb, int stride, int x0, int y0, int col, int row
     const bool compact_edge=square && s_cw==15 && (flags&TUI_HALF_Y) &&
         (rail || (!(flags&TUI_KEY_VALUE) && row+2<s_rows &&
          (cell[2*s_cols].face&(TUI_FACE|TUI_TEXT|TUI_HALF_Y))==(TUI_FACE|TUI_BOTTOM|TUI_HALF_Y)));
-    const bool edge=left>-s_cw || right<2*s_cw;
     bool halo;
-    /* The tall panels use the font's +---+, | and = rules. Keep the
-       side stroke clear of words that take all but half a cell per side. */
-    const int ch=rail ? (edge && cell->ch!='=' ? '+' : cell->ch) : '|';
-    const bool ascii=!square && (rail || edge) && glass_coverage(ch,&halo);
-    for (int y=0; y<s_ch; ++y) {
-        const bool top=flags&TUI_TOP;
-        const int inset=continuous ? 3 : 0;
-        int line=compact_edge ? (top ? 4 : s_ch-5) : s_ch/2+(top?-inset:inset);
-        if (continuous && (flags&TUI_BOTTOM) && s_screen_h>1202 && s_screen_w<s_screen_h &&
-            y0+line>1202) line=1202-y0;
-        const bool rule=(rail || compact_edge) && y==line;
-        for (int x=0; x<s_cw; ++x) {
-            const int u=x-left<right-1-x ? x-left : right-1-x;
-            uint16_t colour=rail || u<s_cw/2 ? black : paper;
-            if (square) {
-                const bool side=(!rail && !compact_edge) || (top ? y>=line : y<=line);
-                if (compact_edge || (continuous && rail))
-                    colour=side && abs(y-line)>=5 && u>=s_cw/2 ? paper : black;
-                if ((u==0 && side) || (rule && u>=0)) colour=hue;
-            } else if (ascii && u>=0 && y<32) {
-                int sx=x;
-                if (edge) {
-                    int inset=rail ? 0 : s_cw/4;
-                    sx=x-left<right-1-x ? u+inset : s_cw-1-u-inset;
+    if (!edge && !rail && !compact_edge) {
+        /* Interior tiles have no border pixels. Paint their paper in native
+           runs before the same label strips and spill as the framed tiles. */
+        paint_logical(fb, stride, x0, y0, s_cw, s_ch, paper, false);
+    } else {
+        /* The tall panels use the font's +---+, | and = rules. Keep the
+           side stroke clear of words that take all but half a cell per side. */
+        const int ch=rail ? (edge && cell->ch!='=' ? '+' : cell->ch) : '|';
+        const bool ascii=!square && (rail || edge) && glass_coverage(ch,&halo);
+        for (int y=0; y<s_ch; ++y) {
+            const bool top=flags&TUI_TOP;
+            const int inset=continuous ? 3 : 0;
+            int line=compact_edge ? (top ? 4 : s_ch-5) : s_ch/2+(top?-inset:inset);
+            if (continuous && (flags&TUI_BOTTOM) && s_screen_h>1202 && s_screen_w<s_screen_h &&
+                y0+line>1202) line=1202-y0;
+            const bool rule=(rail || compact_edge) && y==line;
+            for (int x=0; x<s_cw; ++x) {
+                const int u=x-left<right-1-x ? x-left : right-1-x;
+                uint16_t colour=rail || u<s_cw/2 ? black : paper;
+                if (square) {
+                    const bool side=(!rail && !compact_edge) || (top ? y>=line : y<=line);
+                    if (compact_edge || (continuous && rail))
+                        colour=side && abs(y-line)>=5 && u>=s_cw/2 ? paper : black;
+                    if ((u==0 && side) || (rule && u>=0)) colour=hue;
+                } else if (ascii && u>=0 && y<32) {
+                    int sx=x;
+                    if (edge) {
+                        int inset=rail ? 0 : s_cw/4;
+                        sx=x-left<right-1-x ? u+inset : s_cw-1-u-inset;
+                    }
+                    /* Continue the dash beyond a corner that ends mid-cell. */
+                    if (rail && u>=s_cw && edge) {
+                        if (ch=='=') sx=u%s_cw;
+                        else if (rule && (u%s_cw)>=2 && (u%s_cw)<s_cw-2) colour=hue;
+                    }
+                    if (sx>=0 && sx<s_cw && sx<32 && s_cov[y*32+sx])
+                        colour=blend565(hue,black,s_cov[y*32+sx]*17);
                 }
-                /* Continue the dash beyond a corner that ends mid-cell. */
-                if (rail && u>=s_cw && edge) {
-                    if (ch=='=') sx=u%s_cw;
-                    else if (rule && (u%s_cw)>=2 && (u%s_cw)<s_cw-2) colour=hue;
-                }
-                if (sx>=0 && sx<s_cw && sx<32 && s_cov[y*32+sx])
-                    colour=blend565(hue,black,s_cov[y*32+sx]*17);
+                const int px=x0+x, py=y0+y;
+                if (px>=s_screen_w || py>=s_screen_h) continue;
+                fb[s_landscape ? landscape_index(px,py,stride) : py*stride+px]=colour;
             }
-            const int px=x0+x, py=y0+y;
-            if (px>=s_screen_w || py>=s_screen_h) continue;
-            fb[s_landscape ? landscape_index(px,py,stride) : py*stride+px]=colour;
         }
     }
     /* On a three-cell picker the lower half of a shifted value lands
@@ -1250,18 +1273,38 @@ static void blit_face(uint16_t *fb, int stride, int x0, int y0, int col, int row
             (j && !(g->face&TUI_HALF_Y))) continue;
         const int shift=TUI_ATTR_BG((g->face&TUI_LEFT) && col-i+1<s_cols ? g[1].attr : g->attr);
         if (i && !shift) continue;
-        const bool glyph=glass_coverage(g->ch,&halo);
         const uint16_t ink=g->face&TUI_KEY_VALUE ? inkset.value : inkset.name;
         const uint16_t base=inkset.strip;
         const int dx=shift-i*s_cw;
         const int dy=((g->face&TUI_HALF_Y) ? s_ch/2 : 0)-j*s_ch;
-        for (int y=0; y<s_ch && y<32; y++) for (int x=0; x<s_cw && x<32; x++) {
-            int v=glyph ? s_cov[y*32+x] : 0;
-            if (x+dx<0 || y+dy<0 || x+dx>=s_cw || y+dy>=s_ch) continue;
-            int px=x0+x+dx, py=y0+y+dy;
-            if (px>=s_screen_w || py>=s_screen_h) continue;
-            fb[s_landscape ? landscape_index(px,py,stride) : py*stride+px] =
-                v ? blend565(ink,base,v*17) : base;
+        const int x_start = dx < 0 ? -dx : 0;
+        const int y_start = dy < 0 ? -dy : 0;
+        int x_end = s_cw < 32 ? s_cw : 32;
+        int y_end = s_ch < 32 ? s_ch : 32;
+        if (x_end > s_cw - dx) x_end = s_cw - dx;
+        if (y_end > s_ch - dy) y_end = s_ch - dy;
+        if (x_end > s_screen_w - x0 - dx) x_end = s_screen_w - x0 - dx;
+        if (y_end > s_screen_h - y0 - dy) y_end = s_screen_h - y0 - dy;
+        if (x_start >= x_end || y_start >= y_end) continue;
+
+        const int px = x0 + dx + x_start;
+        const int py = y0 + dy + y_start;
+        if (g->ch == ' ' || !glass_coverage(g->ch, &halo)) {
+            paint_logical(fb, stride, px, py, x_end - x_start, y_end - y_start, base, false);
+        } else if (s_landscape) {
+            const int step = s_cw_rotation ? 1 : -1;
+            for (int x = x_start; x < x_end; x++) {
+                uint16_t *run = fb + landscape_index(px + x - x_start, py, stride);
+                for (int y = y_start; y < y_end; y++)
+                    run[(y - y_start) * step] = blend565(ink, base, s_cov[y * 32 + x] * 17);
+            }
+        } else {
+            for (int y = y_start; y < y_end; y++) {
+                uint16_t *run = fb + (size_t)(py + y - y_start) * stride + px;
+                const uint8_t *coverage = s_cov + y * 32;
+                for (int x = x_start; x < x_end; x++)
+                    run[x - x_start] = blend565(ink, base, coverage[x] * 17);
+            }
         }
     }
 }
@@ -1287,14 +1330,20 @@ static void invalidate_spill(tui_cell *front, const tui_cell *back, int col, int
     }
 }
 
+static inline void glyph_pixel(uint16_t *dst, const uint8_t *bitmap, unsigned bit)
+{
+    const uint8_t pair = bitmap[bit >> 1];
+    uint8_t coverage = bit & 1 ? pair & 15 : pair >> 4;
+    if (s_draw_crisp) coverage = coverage >= 8 ? 15 : 0;
+    if (coverage) *dst = s_ramp[coverage];
+}
+
 static void blit_cell(uint16_t *fb, int native_w, int native_h,
                       int col, int row, const tui_cell *cell, bool image_under_ink, int dy)
 {
     (void)native_h;
     const int x0 = s_ox + col * s_cw;
     const int y0 = s_oy + row * s_ch + bar_row_offset(row) + dy;
-    const uint16_t fg = attr_fg(cell->attr), bg = attr_bg(cell->attr);
-
     if ((cell->ch >= LS_FACE_TEXT && cell->ch < LS_FACE_BOTTOM + 256) ||
         ls_tui_caption_pair(cell->ch) ||
         cell->face == TUI_PAPER_LIGHT || cell->face == TUI_PAPER_MEDIUM) {
@@ -1310,7 +1359,9 @@ static void blit_cell(uint16_t *fb, int native_w, int native_h,
         blit_face(fb,native_w,x0,y0,col,row,cell);
         return;
     }
+    const uint16_t bg = attr_bg(cell->attr);
     if ((cell->face & TUI_DIAL) && cell->ch==':') {
+        const uint16_t fg = attr_fg(cell->attr);
         const int d = cell->face & 63;
         for (int y=0; y<s_ch && y+y0<s_screen_h; y++)
             for (int x=0; x<s_cw && x+x0<s_screen_w; x++) {
@@ -1331,7 +1382,8 @@ static void blit_cell(uint16_t *fb, int native_w, int native_h,
         dsc = face ? ls_font_glyph(face, (uint8_t)slot) : NULL;
     } else {
         /* Blocks paint the whole cell themselves, background included. */
-        if (blit_block(fb, native_w, x0, y0, cell->ch, fg, bg)) return;
+        if ((uint16_t)cell->ch >= 0x80 &&
+            blit_block(fb, native_w, x0, y0, cell->ch, attr_fg(cell->attr), bg)) return;
         dsc = ls_font_glyph(s_font, (uint8_t)cell->ch);
     }
     const uint8_t *bmp = dsc ? &face->bitmap[dsc->bitmap_index] : NULL;
@@ -1372,26 +1424,28 @@ static void blit_cell(uint16_t *fb, int native_w, int native_h,
     const int gx = x0 + dsc->ofs_x;
     const int gy = y0 + (s_ch - face->base_line) - dsc->box_h - dsc->ofs_y;
 
-    /* Outer loop across the framebuffer's stride, inner along it: rows in
-       portrait, logical columns in landscape. */
-    const int outer_n = s_landscape ? dsc->box_w : dsc->box_h;
-    const int inner_n = s_landscape ? dsc->box_h : dsc->box_w;
-    for (int o = 0; o < outer_n; o++) {
-        for (int i = 0; i < inner_n; i++) {
-            const int x = s_landscape ? o : i, y = s_landscape ? i : o;
-            int py = gy + y;
-            if (py < 0 || py >= s_screen_h) continue;
-            int px = gx + x;
-            if (px < 0 || px >= s_screen_w) continue;
-            uint32_t bit = (uint32_t)y * dsc->box_w + x;
-            /* 4 bpp, high nibble first, exactly as lv_font_conv emits it. */
-            uint8_t cov = (bit & 1) ? (bmp[bit >> 1] & 0x0F) : (bmp[bit >> 1] >> 4);
-            if(s_draw_crisp)cov=cov>=8?15:0;
-            if (!cov) continue;
-            uint32_t idx = s_landscape
-                ? landscape_index(px,py,native_w)
-                : (uint32_t)py * native_w + px;
-            fb[idx] = s_ramp[cov];
+    /* Clip the glyph once. Walk adjacent framebuffer pixels along rows in
+       portrait and along logical columns in either quarter turn. */
+    const int x0g = gx < 0 ? -gx : 0;
+    const int y0g = gy < 0 ? -gy : 0;
+    const int x1g = gx + dsc->box_w > s_screen_w ? s_screen_w - gx : dsc->box_w;
+    const int y1g = gy + dsc->box_h > s_screen_h ? s_screen_h - gy : dsc->box_h;
+    if (x0g >= x1g || y0g >= y1g) return;
+    const unsigned pitch = dsc->box_w;
+    if (s_landscape) {
+        const int step = s_cw_rotation ? 1 : -1;
+        for (int x = x0g; x < x1g; x++) {
+            uint16_t *dst = fb + landscape_index(gx + x, gy + y0g, native_w);
+            unsigned bit = y0g * pitch + x;
+            for (int y = 0; y < y1g - y0g; y++, bit += pitch)
+                glyph_pixel(dst + y * step, bmp, bit);
+        }
+    } else {
+        for (int y = y0g; y < y1g; y++) {
+            uint16_t *dst = fb + (uint32_t)(gy + y) * native_w + (gx + x0g);
+            unsigned bit = y * pitch + x0g;
+            for (int x = 0; x < x1g - x0g; x++, bit++)
+                glyph_pixel(dst + x, bmp, bit);
         }
     }
 }
@@ -1441,18 +1495,30 @@ bool ls_tui_bar_glass_on(void) { return s_bar_glass; }
 static int s_dirty_lo = INT32_MAX, s_dirty_hi = -1;
 /* Native rows, including both rotations. Oversized hosts use the range
    fallback; the P4 needs only 1232 bits. No per-frame allocation. */
-static uint8_t s_dirty_rows[2048 / 8];
+#define DIRTY_ROWS_MAX 2048
+static uint8_t s_dirty_rows[DIRTY_ROWS_MAX / 8];
 
 static void dirty_logical(int x, int y, int w, int h)
 {
+    if (w <= 0 || h <= 0) return;
     int lo, hi;
     if (s_landscape && s_cw_rotation) { lo = s_screen_w - (x + w); hi = s_screen_w - 1 - x; }
     else if (s_landscape) { lo = x; hi = x + w - 1; }
     else             { lo = y; hi = y + h - 1; }
     if (lo < s_dirty_lo) s_dirty_lo = lo;
     if (hi > s_dirty_hi) s_dirty_hi = hi;
-    for (int r = lo < 0 ? 0 : lo; r <= hi && r < 2048; r++)
-        s_dirty_rows[r >> 3] |= (uint8_t)(1u << (r & 7));
+    /* Once the range needs the full-span fallback, the bitset is unused. */
+    if (s_dirty_lo < 0 || s_dirty_hi >= DIRTY_ROWS_MAX) return;
+    const int first = lo >> 3, last = hi >> 3;
+    const uint8_t head = (uint8_t)(0xffu << (lo & 7));
+    const uint8_t tail = (uint8_t)(0xffu >> (7 - (hi & 7)));
+    if (first == last) {
+        s_dirty_rows[first] |= head & tail;
+    } else {
+        s_dirty_rows[first] |= head;
+        if (last > first + 1) memset(s_dirty_rows + first + 1, 0xff, last - first - 1);
+        s_dirty_rows[last] |= tail;
+    }
 }
 
 /* Everything on the glass that is not a cell. */
@@ -1479,6 +1545,15 @@ static inline void paint_logical(uint16_t *fb, int native_w, int x, int y, int w
 static void fill_logical(uint16_t *fb, int native_w, int x, int y, int w, int h, uint16_t c)
 {
     paint_logical(fb,native_w,x,y,w,h,c,true);
+}
+
+/* Consecutive changed spaces share a single flat fill and one dirty range.
+   Flush before the next glyph so its spill still lands in the same order. */
+static void fill_spaces(ls_panel_fb_t fb, int row_y, int first, int end, uint8_t attr)
+{
+    if (first < end)
+        fill_logical(fb.pixels, fb.width, s_ox + first * s_cw, row_y,
+                     (end - first) * s_cw, s_ch, attr_bg(attr));
 }
 
 static void paint_margin(uint16_t *fb, int native_w)
@@ -3086,6 +3161,8 @@ int ls_tui_present(void)
     s_cur_cells = s_cur_nrows = 0; s_cur_last_row = -1;
     bool image_cell_invalidated = false;
     bool image_area_touched = false;
+    const ls_font_glyph_t *space = ls_font_glyph(s_font, ' ');
+    const bool flat_space = !space || !space->box_w || !space->box_h;
     for (int row = first_row; row < end_row; row++) {
         /* A row with the same cells and no glass, basemap or picture to
            weigh draws nothing: one compare instead of the per-cell tests,
@@ -3093,6 +3170,7 @@ int ls_tui_present(void)
         const size_t r0 = (size_t)row * s_cols;
         const bool pointer_row = s_pointer_next.w && row >= s_pointer_next.y && row < s_pointer_next.y + s_pointer_next.h;
         const bool old_pointer_row = s_pointer_front.w && row >= s_pointer_front.y && row < s_pointer_front.y + s_pointer_front.h;
+        const bool base_row = s_base_rect.w && row >= s_base_rect.y && row < s_base_rect.y + s_base_rect.h;
         const bool pointer_moved = pointer_row != old_pointer_row ||
             (pointer_row && (s_pointer_next.x != s_pointer_front.x || s_pointer_next.y != s_pointer_front.y));
         const int tray_dy=shift && row>pane.y && row<pane.y+pane.h?-shift:0;
@@ -3101,16 +3179,19 @@ int ls_tui_present(void)
         const bool move_keys = frozen && body_moved && tray_dy;
         if (!erase_old && !move_keys && !pointer_moved && !s_image_dirty && !s_base_dirty && !margin &&
             !memcmp(&s_back[r0], &s_front[r0], (size_t)s_cols * sizeof(tui_cell)) &&
-            (frozen || ((!s_base_rec || row < s_base_rect.y || row >= s_base_rect.y + s_base_rect.h) &&
+            (frozen || (!base_row &&
              glass_row_same(row,r0) && bits_clear(s_base_front, r0, s_cols))))
             continue;
+        const int row_y = s_oy + row * s_ch + bar_row_offset(row);
+        int space_start = 0, space_end = 0;
+        uint8_t space_attr = 0;
         for (int col = 0; col < s_cols; col++) {
             if (reserved_cell(col, row)) continue;
             size_t i = (size_t)row * s_cols + col;
             const bool marked = glass_matches(i);
             const bool glass = marked && image_cell(col, row);
-            const bool base=basemap_live(col,row,i);
-            const bool on_base=!base && !glass && s_base_rec && marked &&
+            const bool base=base_row && basemap_live(col,row,i);
+            const bool on_base=base_row && !base && !glass && s_base_rec && marked &&
                                tui_rect_contains(s_base_rect,col,row);
             /* s_base_front: drawn with any basemap colour, ink or ground, so a
                cell redraws when it moves onto or off the basemap's palette. */
@@ -3130,19 +3211,35 @@ int ls_tui_present(void)
             if (clean && (reused || !repaint) && !(pointer_moved && (pointer_here || old_pointer_here))) continue;
             const int dy=tray_dy && col>=pane.x && col<pane.x+pane.w?tray_dy:0;
             if (!whole && !s_pixels_off && !reused) {
-                /* Glass covers a complete terrain cell, including its road
-                   dots. A later opaque plate still owns both colours. */
-                s_cell_palette = tinted ? s_base_palette : NULL;
+                const uint8_t attr = s_back[i].attr;
+                const bool flat = flat_space && !dy && !glass && !tinted && !pointer_here &&
+                                  s_back[i].ch == ' ' && !s_back[i].face
 #if defined(LS_SWIPE_TRIAL)
-                if (!tinted && BAR_CELL(row, s_back[i].attr)) s_cell_palette = s_bar_fg;
+                                  && !BAR_CELL(row, attr)
 #endif
-                blit_cell(fb.pixels, fb.width, fb.height, col, row,
-                          on_base ? &s_base_rec[i] : &s_back[i], glass, dy);
-                s_cell_palette = NULL;
-                if (glass || on_base)
-                    blit_glass(fb.pixels, fb.width, s_ox + col*s_cw,
-                               s_oy + row*s_ch + bar_row_offset(row) + dy, &s_back[i]);
-                if (pointer_here) blit_pointer(fb.pixels, fb.width, col, row, 0, s_ch);
+                                  ;
+                if (!flat || col != space_end || TUI_ATTR_BG(attr) != TUI_ATTR_BG(space_attr)) {
+                    fill_spaces(fb, row_y, space_start, space_end, space_attr);
+                    space_start = space_end = col;
+                    space_attr = attr;
+                }
+                if (flat) {
+                    space_end = col + 1;
+                } else {
+                    /* Glass covers a complete terrain cell, including its road
+                       dots. A later opaque plate still owns both colours. */
+                    s_cell_palette = tinted ? s_base_palette : NULL;
+#if defined(LS_SWIPE_TRIAL)
+                    if (!tinted && BAR_CELL(row, attr)) s_cell_palette = s_bar_fg;
+#endif
+                    blit_cell(fb.pixels, fb.width, fb.height, col, row,
+                              on_base ? &s_base_rec[i] : &s_back[i], glass, dy);
+                    s_cell_palette = NULL;
+                    if (glass || on_base)
+                        blit_glass(fb.pixels, fb.width, s_ox + col*s_cw, row_y + dy, &s_back[i]);
+                    if (pointer_here) blit_pointer(fb.pixels, fb.width, col, row, 0, s_ch);
+                    dirty_logical(s_ox + col * s_cw, row_y + dy, s_cw, s_ch);
+                }
                 /* This unshifted cell can cover the top of the shifted key
                    below. Repaint that key only when its pixels were touched. */
                 if (shift && pane.h>1 && row==pane.y && col>=pane.x && col<pane.x+pane.w
@@ -3164,9 +3261,6 @@ int ls_tui_present(void)
             }
             glass_set(s_base_front,i,tinted);
             glass_set(s_glass_front, i, glass);
-            if (!whole && !s_pixels_off && !reused)
-                dirty_logical(s_ox + col * s_cw, s_oy + row * s_ch + bar_row_offset(row) + dy,
-                              s_cw, s_ch);
             if (!clean) {
                 if (row == 0) s_bar_row_drawn = true;
                 invalidate_spill(&s_front[i], &s_back[i], col, row);
@@ -3176,6 +3270,7 @@ int ls_tui_present(void)
             chg_cell(row, col);
             drawn++;
         }
+        fill_spaces(fb, row_y, space_start, space_end, space_attr);
     }
     if (edge && !s_pixels_off && (drawn || margin || s_image_dirty))
         paint_edge_image(fb.pixels, fb.width);
@@ -3263,7 +3358,7 @@ int ls_tui_present(void)
                 out_rows(first, last);
                 s_present_flush_bytes = (uint32_t)bytes;
             }
-        } else if (tray_frame || shared_frame || grips_changed || s_dirty_lo < 0 || s_dirty_hi >= 2048) {
+        } else if (tray_frame || shared_frame || grips_changed || s_dirty_lo < 0 || s_dirty_hi >= DIRTY_ROWS_MAX) {
             out_rows(s_dirty_lo, s_dirty_hi + 1);
             s_present_flush_bytes = (uint32_t)(s_dirty_hi - s_dirty_lo + 1) * fb.width * 2;
         } else for (int y = s_dirty_lo; y <= s_dirty_hi;) {
@@ -3302,7 +3397,7 @@ int ls_tui_present(void)
     }
     /* The renderer also builds without the app router in low-level tests. */
     extern void ls_tui_transition_present(uint32_t, int, uint32_t) __attribute__((weak));
-    if (ls_tui_transition_present)
+    if (ls_tui_transition_present && s_present_flush_bytes && !s_pixels_off && !shared_frame)
         ls_tui_transition_present(s_last_us, drawn, sync_us);
     /* The opening animation advances per frame that actually reached the
        panel, not per frame drawn: the app loop discards a drawn frame when a

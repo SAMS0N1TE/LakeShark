@@ -41,6 +41,12 @@ static void opening(void)
     assert(!strcmp(line, "open: TILES longest frame 7 of 120, 51.0 ms: input 1.0 poll 0.2 draw 48.3 present 1.5"
                          " | core 0 ls_tui 48 flash 3 | core 1 globe_load 30 tiles 10 IDLE1 5 wifi 3 other 3"));
     puts(line);
+    o.first_present_us = 73500;
+    ls_ui_open_line(&o, "TILES", line, sizeof(line));
+    assert(strstr(line, " | first_present_us=73500 body_present_us=0 | core 0"));
+    o.body_present_us = 291000;
+    ls_ui_open_line(&o, "TILES", line, sizeof(line));
+    assert(strstr(line, " | first_present_us=73500 body_present_us=291000 | core 0"));
     /* A name that fills its field is ended, and a small buffer is not overrun. */
     assert(!who[1].who[0].name[15]);
     memset(line, 'x', sizeof(line));
@@ -50,6 +56,7 @@ static void opening(void)
     const uint32_t one[4] = {100, 0, 300, 0};
     assert(!ls_ui_open_frame(&o, 13, one, who, frame + 1));
     assert(o.screen == 13 && o.frames == 1 && o.longest == 1 && o.us == 400 && !o.who[0].n && !o.who[1].n);
+    assert(!o.first_present_us && !o.body_present_us);
     /* The same screen again after another is a new opening. */
     assert(!ls_ui_open_frame(&o, 12, one, who, frame + 2) && o.frames == 1);
 }

@@ -729,6 +729,9 @@ bool det_emergency(const det_event_t *e) {
     return e->source == DET_ADSB ? det_air_alarm(e->squawk, e->emergency)
                                  : (e->source & (DET_P25 | DET_MESH_ALERT)) && (e->emergency & 1);
 }
+void det_mesh_summary(const det_event_t *e, char *out, size_t cap) {
+    snprintf(out, cap, "%s%s", det_label(e), det_emergency(e) ? " EMERGENCY" : " alert");
+}
 void det_describe(const det_event_t *e, char *out, size_t cap) {
     const char *label = det_label(e);
     char facts[64] = "";

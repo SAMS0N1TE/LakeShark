@@ -18,6 +18,7 @@ static const char gain_owner;
 #include "../../ls_app.h"
 #include "../../ls_freqs.h"
 #include "../../ls_radio_select.h"
+#include "../../ls_action_signal.h"
 #include "../../ls_options.h"
 #include "../../ls_motion.h"
 #include "../../ls_field.h"
@@ -1884,6 +1885,10 @@ static void detection_done(int index)
     case 'E':
         ls_catch_save_selected();
         break;
+    case 'A':
+        if (!ls_action_capture_signal(hz))
+            snprintf(feedback, sizeof(feedback), "DISSECT is unavailable");
+        break;
     case 'T':
         if (rec_watch_scan_busy() || rec_watch_enabled()) {
             LS_SNPUTS(t_scr_subghz_stop_the_sweep_or, feedback, sizeof(feedback), "Stop the sweep or WATCH before tuning");
@@ -1921,6 +1926,7 @@ static void band_menu_open(band_kind_t kind, uint32_t hz, const char *about)
        looked at, replayed or sent: a sweep only knows that energy was
        there. */
     menu_add('C', "LISTEN HERE", "Tune READ to it, start WATCH");
+    menu_add('A', "CAPTURE", "DISSECT");
     menu_add('F', "SAVE TO FREQS", "Keep it in FREQS, mine.csv");
     if (kind == BAND_BURST) {
         menu_add('E', "SAVE RAW", "This burst's samples to the card");
@@ -2336,7 +2342,8 @@ bool ls_scr_subghz_choose_source(ls_rsel_radio_t radio)
     return false;
 }
 static void source_done(ls_rsel_radio_t radio) { (void)ls_scr_subghz_choose_source(radio); }
-static void source_open(void) { ls_rsel_open(LS_RSEL_SUBGHZ_READ,source_done); }
+uint32_t ls_scr_subghz_raw_hz(void);
+static void source_open(void) { ls_rsel_open_capture(LS_RSEL_SUBGHZ_READ,source_done,ls_scr_subghz_raw_hz()); }
 
 /* BAND's radio. Only the LoRa chip sweeps there, so the list is there to
    say so for the rest; choosing it changes nothing. */
@@ -2448,6 +2455,16 @@ static void (*host_radio)(void);
 static void (*host_files)(void);
 void ls_scr_subghz_host(void (*radio)(void), void (*files)(void))
 { host_radio = radio; host_files = files; }
+
+/* REC hosts this screen in the same module. Use the displayed raw tune,
+   while a band sweep, decoded remote, or saved file has its own context. */
+uint32_t ls_scr_subghz_raw_hz(void)
+{
+    if ((page != PG_RAW && page != PG_RECORD) || !can_record() || tx_busy() ||
+        rec_watch_enabled() || rec_watch_iq_status(NULL, 0) || rec_watch_scan_busy() || rec_watch_learn_busy())
+        return 0;
+    return rec_get_freq();
+}
 
 /* SAVED: the caught patterns first, then the .sub files on the card. */
 #define SAVED_FILES_MAX 48

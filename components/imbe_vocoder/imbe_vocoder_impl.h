@@ -60,6 +60,9 @@ private:
 	Word32 dc_rmv_mem;
 	Cmplx16 fft_buf[FFTLENGTH];
 	Word16 pe_lpf_mem[PE_LPF_ORD];
+	Word16 e_p_kept[3][203];	// LakeShark: E(p) of three frames, see e_p_of()
+	bool e_p_ready[3];
+	int e_p_first;
 
 	/* member functions */
 	void idct(Word16 *in, Word16 m_lim, Word16 i_lim, Word16 *out);
@@ -71,6 +74,7 @@ private:
 	void pitch_est_init(void);
 	Word32 autocorr(Word16 *sigin, Word16 shift, Word16 scale_shift);
 	void e_p(Word16 *sigin, Word16 *res_buf);
+	const Word16 *e_p_of(Word16 *frames_buf, int slot);
 	void pitch_est(IMBE_PARAM *imbe_param, Word16 *frames_buf);
 	void sa_decode_init(void);
 	void sa_decode(IMBE_PARAM *imbe_param);

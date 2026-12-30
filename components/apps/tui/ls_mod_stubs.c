@@ -641,10 +641,40 @@ bool ls_rid_notice(ls_notice_t *out) {
 #endif
 
 #ifdef LS_MOD_HAS_PACKS
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "esp_attr.h"
+#include "core/ls_mem_plain.h"
 #include "ls_store.h"
+
+EXT_RAM_BSS_ATTR ls_store_app_t ls_store_apps[LS_STORE_MAX];
+LS_PLAIN_STATIC(ls_store_apps);
+
+/* The scheduler's semaphore storage stays in internal RAM. The console and
+   the screen use the same pair, even if PACKS was unloaded between visits. */
+SemaphoreHandle_t ls_store_mutex, ls_store_wake;
+static StaticSemaphore_t store_mutex_buf, store_wake_buf;
+static int store_cmd(int argc, char **argv) {
+    int (*f)(int, char **) = ls_mod_hold_sym("packs", "ls_store_console", true);
+    if (!f) { MOD_ABSENT("store"); return 1; }
+    const int result = f(argc, argv);
+    ls_mod_drop("packs");
+    return result;
+}
+void ls_store_console_register(void) {
+    ls_store_mutex = xSemaphoreCreateMutexStatic(&store_mutex_buf);
+    ls_store_wake = xSemaphoreCreateBinaryStatic(&store_wake_buf);
+    const esp_console_cmd_t cmd = {.command = "store", .help = "App store: list|refresh|install <id>|update|remove <id>",
+                                   .func = store_cmd};
+    esp_console_cmd_register(&cmd);
+}
 bool ls_store_focus(const char *id) {
-    bool (*f)(const char *) = MOD_FN("packs", ls_store_focus, true);
-    return f && f(id);
+    bool (*f)(const char *) = ls_mod_hold_sym("packs", "ls_store_focus", true);
+    if (!f) return false;
+    ls_mod_used("packs");
+    const bool ok = f(id);
+    ls_mod_drop("packs");
+    return ok;
 }
 #endif
 
@@ -839,6 +869,75 @@ void tv_bulk_hit(int w, int h) {
     if (f) f(w, h);
 }
 #endif
+#ifdef LS_MOD_HAS_W16
+#include "w16_tv.h"
+#include "w16_spec.h"
+#include "w16_lora.h"
+/* The W16, a second receiver on the USB port. Plugging one in asks for its
+   module; the first question after that sets the device up (it opens nothing
+   until then). None of these loads the module itself but the console verb. */
+static usb_host_client_handle_t s_w16_client;
+static uint8_t s_w16_addr;
+bool ls_w16_matches(uint16_t vid, uint16_t pid) { return vid == 0x303A && pid == 0x1001; }
+void ls_w16_probe_async(uint8_t addr, usb_host_client_handle_t client)
+{
+    s_w16_client = client;
+    __atomic_store_n(&s_w16_addr, addr, __ATOMIC_RELEASE);
+    ls_mod_want("w16");
+}
+bool ls_w16_note_removed(usb_device_handle_t dev)
+{
+    bool (*f)(usb_device_handle_t) = MOD_FN("w16", ls_w16_note_removed, false);
+    return f && f(dev);
+}
+bool ls_w16_present(void)
+{
+    bool (*f)(void) = MOD_FN("w16", ls_w16_present, false);
+    if (!f) return false;
+    const uint8_t a = __atomic_exchange_n(&s_w16_addr, 0, __ATOMIC_ACQ_REL);
+    void (*up)(uint8_t, usb_host_client_handle_t) = a ? MOD_FN("w16", ls_w16_probe_async, false) : NULL;
+    if (up) up(a, s_w16_client);
+    return f();
+}
+bool ls_w16_plugged(void) { return __atomic_load_n(&s_w16_addr, __ATOMIC_ACQUIRE) || ls_w16_present(); }
+ls_w16_job_t ls_w16_job(void)
+{
+    ls_w16_job_t (*f)(void) = MOD_FN("w16", ls_w16_job, false);
+    return f && ls_w16_present() ? f() : W16_JOB_NONE;
+}
+w16_spec_state_t ls_w16_spec_ask(uint32_t lo, uint32_t hi)
+{
+    w16_spec_state_t (*f)(uint32_t, uint32_t) = MOD_FN("w16", ls_w16_spec_ask, false);
+    return f ? f(lo, hi) : W16_SPEC_NO_W16;
+}
+void ls_w16_spec_stop(void)
+{
+    void (*f)(void) = MOD_FN("w16", ls_w16_spec_stop, false);
+    if (f) f();
+}
+bool ls_w16_spec_read(w16_spec_row_t *out, uint32_t last)
+{
+    bool (*f)(w16_spec_row_t *, uint32_t) = MOD_FN("w16", ls_w16_spec_read, false);
+    return f && f(out, last);
+}
+const ls_radio_lora_t *ls_w16_lora(void)
+{
+    const ls_radio_lora_t *(*f)(void) = MOD_FN("w16", ls_w16_lora, false);
+    return f && ls_w16_present() ? f() : NULL;
+}
+static int cmd_w16(int argc, char **argv)
+{
+    int (*f)(int, char **) = MOD_FN("w16", ls_w16_say, true);
+    if (!f) { MOD_ABSENT("w16"); return 1; }
+    (void)ls_w16_present();
+    return f(argc - 1, argv + 1);
+}
+void ls_w16_register_console(void)
+{
+    static const esp_console_cmd_t c = { .command = "w16", .help = "the W16 on USB: w16 hello | status | last", .func = cmd_w16 };
+    esp_console_cmd_register(&c);
+}
+#endif
 #include "ls_map_overlay.h"
 const ls_weather *ls_wx_bind(void)
 {
@@ -858,6 +957,35 @@ const ls_overlay *ls_geo_bind(void)
     const ls_overlay *(*get)(void)=MOD_FN("geo",ls_geo_module,false);
     return get ? get() : NULL;
 }
+
+#ifdef LS_MOD_HAS_SPEECH
+#include "speech_engine.h"
+
+int speech_engine_init(void) {
+    int (*f)(void) = MOD_FN("speech", speech_engine_init, true);
+    return f ? f() : SPEECH_ENGINE_NO_MEMORY;
+}
+int speech_engine_say(speech_voice_t voice, const char *text, uint8_t *arena,
+                      size_t size, speech_sink_fn sink, void *ctx, speech_engine_stats_t *stats) {
+    int (*f)(speech_voice_t, const char *, uint8_t *, size_t, speech_sink_fn, void *, speech_engine_stats_t *) =
+        MOD_FN("speech", speech_engine_say, false);
+    if (f) return f(voice, text, arena, size, sink, ctx, stats);
+    if (stats) *stats = (speech_engine_stats_t){0};
+    return SPEECH_ENGINE_NO_MEMORY;
+}
+void speech_engine_clear_words(bool on) {
+    void (*f)(bool) = MOD_FN("speech", speech_engine_clear_words, false);
+    if (f) f(on);
+}
+void speech_engine_reader(bool (*fn)(const char *, char *, unsigned)) {
+    void (*f)(bool (*)(const char *, char *, unsigned)) = MOD_FN("speech", speech_engine_reader, false);
+    if (f) f(fn);
+}
+bool speech_engine_rules(const char *word, char *ipa, unsigned cap) {
+    bool (*f)(const char *, char *, unsigned) = MOD_FN("speech", speech_engine_rules, true);
+    return f && f(word, ipa, cap);
+}
+#endif
 
 #ifdef LS_MOD_HAS_VOICE
 #include "voice_player.h"

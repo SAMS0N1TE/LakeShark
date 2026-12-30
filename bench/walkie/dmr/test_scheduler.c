@@ -198,6 +198,55 @@ static void faults(void)
     assert(star_dmr_voice_next(&v,INT64_MAX,&packet)==STAR_DMR_FAULT);
 }
 
+/* A microphone that delivers in real time and then stands still, as it does
+ * when the card or the closing receiver holds the audio task. */
+static star_dmr_fault_t microphone(bool live, int stall_ms, bool lost, unsigned *bursts)
+{
+    star_dmr_voice_cfg_t cfg=config(0);
+    cfg.live=live;
+    assert(star_dmr_voice_init(&v,&cfg));
+    int owed=0;
+    int64_t last=0;
+    *bursts=0;
+    for (int ms=0; ms<4000; ++ms) {
+        owed+=16;
+        const bool still=ms>=1500 && ms<1500+stall_ms;
+        if (ms==1500+stall_ms && lost) {
+            /* The driver keeps 80 ms. The rest is reported missing. */
+            const int gone=owed-1280;
+            if (gone>0) {assert(star_dmr_voice_gap(&v,(unsigned)gone));owed=1280;}
+        }
+        if (!still) while (owed) {
+            const int n=owed>320 ? 320 : owed;
+            assert(star_dmr_voice_write(&v,audio,n)==n);
+            owed-=n;
+        }
+        if (ms<120) continue;
+        star_dmr_result_t r=star_dmr_voice_next(&v,ms*1000LL,&packet);
+        if (r==STAR_DMR_FAULT) return star_dmr_voice_fault(&v);
+        if (r!=STAR_DMR_READY) continue;
+        if (last) assert(packet.slot_us-last==STAR_DMR_PERIOD_US);
+        assert(packet.slot_us-ms*1000LL>=STAR_DMR_SETUP_US);
+        last=packet.slot_us;
+        ++*bursts;
+    }
+    return star_dmr_voice_fault(&v);
+}
+static void late_microphone(void)
+{
+    unsigned n;
+    assert(microphone(true,0,false,&n)==STAR_DMR_OK && n>=64 && !v.padded);
+    assert(microphone(true,60,true,&n)==STAR_DMR_OK && !v.padded);
+    assert(microphone(false,400,true,&n)==STAR_DMR_UNDERRUN);
+    assert(microphone(true,400,true,&n)==STAR_DMR_OK && n>=64 && v.padded>=9);
+    /* The gap is made up, so the lead is what it was and stays that way. */
+    const unsigned lead=v.head-v.tail;
+    assert(lead>=3 && lead<=30);
+    assert(star_dmr_voice_gap(&v,1000000) && v.head-v.tail<=lead+25);
+    assert(star_dmr_voice_finish(&v));
+    assert(!star_dmr_voice_gap(&v,160));
+}
+
 static bool permission(void *arg,uint32_t hz)
 {
     return arg==&v && hz==433920000 && clock_us<revoke_us;
@@ -316,6 +365,7 @@ static void loop(unsigned slot, int polarity, int offset, bool different)
 
 int main(void)
 {
+    late_microphone();
     for (unsigned j=0; j<sizeof(audio)/sizeof(*audio); ++j)
         audio[j]=(int16_t)(8000*sin(.073*j)+2000*cos(.417*j));
     for (unsigned slot=0; slot<=2; ++slot) {

@@ -1378,7 +1378,7 @@ static void radio_chosen(ls_rsel_radio_t radio)
         held != LS_RSEL_NONE && held != radio) ls_rsel_restart_sdr();
 }
 
-static void open_radio(void) { ls_rsel_open(LS_RSEL_P25, radio_chosen); }
+static void open_radio(void) { ls_rsel_open_capture(LS_RSEL_P25, radio_chosen, s_tune_freq_hz); }
 
 /* SETTINGS and OPTIONS share one tree and the same backend callbacks. */
 static void o_p25_act(const ls_opt_t *o)

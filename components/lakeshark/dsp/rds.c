@@ -62,9 +62,11 @@ static int check_block(uint32_t reg, int want, uint16_t *data, int *fixed)
 
 static void card_clear(rds_info_t *in)
 {
-    const uint32_t seq = in->seq;
-    memset(in, 0, sizeof(*in));
-    in->seq = seq + 1;
+    *in = (rds_info_t){
+        .seq = in->seq + 1, .ct_seq = in->ct_seq, .groups = in->groups,
+        .blocks_ok = in->blocks_ok, .blocks_fixed = in->blocks_fixed,
+        .blocks_bad = in->blocks_bad,
+    };
 }
 
 void rds_reset(rds_t *r)
@@ -74,7 +76,6 @@ void rds_reset(rds_t *r)
     const uint32_t seq = r->info.seq;
     memset(r, 0, sizeof(*r));
     r->info.seq = seq + 1;
-    r->cand_blk = -1;
     r->rt_ab = -1;
     r->rt_end = -1;
     memset(r->ps_work, ' ', sizeof(r->ps_work));
@@ -105,15 +106,14 @@ static void publish_rt(rds_t *r)
 {
     rds_info_t *in = &r->info;
     const int len = r->rt_len_b ? 32 : RDS_RT_LEN;
-    int end = r->rt_end >= 0 && r->rt_end < len ? r->rt_end : len;
+    const int limit = r->rt_end >= 0 ? r->rt_end : len;
+    int end = 0;
+    while (end < limit && (r->rt_mask & (1ull << end))) ++end;
+    const bool complete = limit > 0 && end == limit;
     char text[RDS_RT_LEN + 1];
     memcpy(text, r->rt_work, (size_t)end);
     text[end] = 0;
     while (end > 0 && text[end - 1] == ' ') text[--end] = 0;
-    /* Complete when every cell up to the end has arrived. */
-    const int need = r->rt_end >= 0 ? r->rt_end : len;
-    const uint64_t want = need >= 64 ? ~0ull : ((1ull << need) - 1ull);
-    const bool complete = need > 0 && (r->rt_mask & want) == want;
     if (strcmp(text, in->rt) || complete != in->rt_complete) {
         memcpy(in->rt, text, (size_t)end + 1);
         in->rt_complete = complete;
@@ -127,12 +127,56 @@ static void rt_put(rds_t *r, int pos, uint8_t c)
     if (pos < 0 || pos >= len) return;
     if (c == 0x0D) {
         if (r->rt_end < 0 || pos < r->rt_end) r->rt_end = (int8_t)pos;
-        /* Everything after the terminator counts as received. */
-        for (int i = pos; i < len; ++i) r->rt_mask |= 1ull << i;
         return;
     }
     r->rt_work[pos] = rds_char(c);
     r->rt_mask |= 1ull << pos;
+}
+
+/* A repaired address or payload needs a second copy of the same word. */
+static bool text_confirm(uint16_t *retry, unsigned slot, uint32_t *pending,
+                         uint16_t word, bool clean)
+{
+    const uint32_t bit = UINT32_C(1) << slot;
+    if (!clean && (!(*pending & bit) || retry[slot] != word)) {
+        retry[slot] = word;
+        *pending |= bit;
+        return false;
+    }
+    *pending &= ~bit;
+    return true;
+}
+
+static void rt_take(rds_t *r, unsigned slot, uint16_t word, bool clean)
+{
+    if (!text_confirm(r->rt_retry, slot, &r->rt_retry_mask, word, clean)) return;
+    rt_put(r, slot * 2, (uint8_t)(word >> 8));
+    rt_put(r, slot * 2 + 1, (uint8_t)word);
+}
+
+static void ps_take(rds_t *r, int seg, uint16_t word, bool clean)
+{
+    rds_info_t *in = &r->info;
+    const uint8_t bit = (uint8_t)(1u << seg);
+    if (!text_confirm(r->ps_retry, seg, &r->ps_retry_mask, word, clean)) return;
+    const char pair[] = { rds_char((uint8_t)(word >> 8)), rds_char((uint8_t)word) };
+    char *slot = &r->ps_work[seg * 2];
+    /* Keep good addresses across repetitions. A changed address starts a
+       new candidate so it cannot complete one with known conflicting data. */
+    if ((r->ps_mask & bit) && memcmp(slot, pair, sizeof(pair))) {
+        r->ps_mask = 0;
+        r->ps_retry_mask = 0;
+    }
+    memcpy(slot, pair, sizeof(pair));
+    r->ps_mask |= bit;
+    if (r->ps_mask != 0x0F) return;
+    if (memcmp(in->ps, r->ps_work, RDS_PS_LEN)) {
+        memcpy(in->ps, r->ps_work, RDS_PS_LEN);
+        in->ps[RDS_PS_LEN] = 0;
+        in->seq++;
+    }
+    r->ps_mask = 0;
+    r->ps_retry_mask = 0;
 }
 
 static void af_add(rds_info_t *in, uint8_t code)
@@ -161,7 +205,9 @@ static void pi_take(rds_t *r, uint16_t pi)
         /* A new station: the old card means nothing now. */
         card_clear(in);
         r->ps_mask = 0;
+        r->ps_retry_mask = 0;
         r->rt_mask = 0;
+        r->rt_retry_mask = 0;
         r->rt_end = -1;
         r->rt_ab = -1;
         r->pty_cand_n = 0;
@@ -173,19 +219,22 @@ static void pi_take(rds_t *r, uint16_t pi)
     in->seq++;
 }
 
-void rds_decode_group(rds_t *r, const uint16_t blk[4], uint8_t ok)
+static void decode_group(rds_t *r, const uint16_t blk[4], uint8_t ok, uint8_t clean)
 {
     rds_info_t *in = &r->info;
     in->groups++;
     if (r->on_group) r->on_group(r->user, blk, ok);
 
-    if (ok & 1) pi_take(r, blk[0]);
+    const bool ver_b = (ok & 2) && (blk[1] & 0x0800u);
+    const bool has_pi = (ok & 1) || (ver_b && (ok & 4));
+    const uint16_t pi = !has_pi ? 0 : (ok & 1) ? blk[0] : blk[2];
+    if (has_pi) pi_take(r, pi);
     in->synced = r->synced;
     if (!(ok & 2)) return;
+    if (has_pi && in->has_pi && pi != in->pi) return;
 
     const uint16_t b = blk[1];
     const int type = b >> 12;
-    const bool ver_b = (b >> 11) & 1;
     const bool tp = (b >> 10) & 1;
     const uint8_t pty = (uint8_t)((b >> 5) & 0x1F);
     if (tp == in->tp && pty == in->pty) r->pty_cand_n = 0;
@@ -194,7 +243,6 @@ void rds_decode_group(rds_t *r, const uint16_t blk[4], uint8_t ok)
         r->pty_cand_n = 0;
     } else { r->pty_cand = pty; r->tp_cand = tp; r->pty_cand_n = 1; }
     in->type_seen |= (uint16_t)(1u << type);
-    if (ver_b && (ok & 4) && !(ok & 1)) pi_take(r, blk[2]);
 
     switch (type) {
     case 0: {
@@ -204,40 +252,27 @@ void rds_decode_group(rds_t *r, const uint16_t blk[4], uint8_t ok)
             af_add(in, (uint8_t)(blk[2] >> 8));
             af_add(in, (uint8_t)(blk[2] & 0xFF));
         }
-        if (ok & 8) {
-            const int seg = b & 3;
-            r->ps_work[seg * 2]     = rds_char((uint8_t)(blk[3] >> 8));
-            r->ps_work[seg * 2 + 1] = rds_char((uint8_t)(blk[3] & 0xFF));
-            /* In order: a segment 0 starts a fresh name. */
-            if (seg == 0) r->ps_mask = 1;
-            else if (r->ps_mask == (1u << seg) - 1u) r->ps_mask |= (uint8_t)(1u << seg);
-            if (r->ps_mask == 0x0F) {
-                if (memcmp(in->ps, r->ps_work, RDS_PS_LEN)) {
-                    memcpy(in->ps, r->ps_work, RDS_PS_LEN);
-                    in->ps[RDS_PS_LEN] = 0;
-                    in->seq++;
-                }
-                r->ps_mask = 0;
-            }
-        }
+        if (ok & 8) ps_take(r, b & 3, blk[3], (clean & 10) == 10);
         break;
     }
     case 2: {
         const int seg = b & 0x0F;
         const int ab = (b >> 4) & 1;
-        if (r->rt_ab >= 0 && ab != r->rt_ab) {
+        if (!(ok & (ver_b ? 8 : 12))) break;
+        if (ab != r->rt_ab || r->rt_len_b != ver_b) {
+            if (!(clean & 2)) break;
             memset(r->rt_work, ' ', sizeof(r->rt_work));
             r->rt_mask = 0;
+            r->rt_retry_mask = 0;
             r->rt_end = -1;
         }
         r->rt_ab = (int8_t)ab;
         r->rt_len_b = ver_b;
         if (!ver_b) {
-            if (ok & 4) { rt_put(r, seg * 4, (uint8_t)(blk[2] >> 8)); rt_put(r, seg * 4 + 1, (uint8_t)blk[2]); }
-            if (ok & 8) { rt_put(r, seg * 4 + 2, (uint8_t)(blk[3] >> 8)); rt_put(r, seg * 4 + 3, (uint8_t)blk[3]); }
+            if (ok & 4) rt_take(r, seg * 2, blk[2], (clean & 6) == 6);
+            if (ok & 8) rt_take(r, seg * 2 + 1, blk[3], (clean & 10) == 10);
         } else if (ok & 8) {
-            rt_put(r, seg * 2, (uint8_t)(blk[3] >> 8));
-            rt_put(r, seg * 2 + 1, (uint8_t)blk[3]);
+            rt_take(r, seg, blk[3], (clean & 10) == 10);
         }
         publish_rt(r);
         break;
@@ -262,24 +297,59 @@ void rds_decode_group(rds_t *r, const uint16_t blk[4], uint8_t ok)
     }
 }
 
+void rds_decode_group(rds_t *r, const uint16_t blk[4], uint8_t ok)
+{
+    decode_group(r, blk, ok, ok);
+}
+
 static void lose_sync(rds_t *r)
 {
     r->synced = false;
-    r->cand_blk = -1;
+    memset(r->sync_history, 0, sizeof(r->sync_history));
+    r->sync_pos = 0;
     r->bad_run = 0;
     r->hist_bits = 0;
     r->bad_hist = 0;
     if (r->info.synced) { r->info.synced = false; r->info.seq++; }
 }
 
-static void block_done(rds_t *r, int which, uint16_t data, bool good)
+static void block_done(rds_t *r, int which, uint16_t data, bool good, bool clean)
 {
-    if (which == RDS_BLK_A) r->ok = 0;
-    if (good) { r->blk[which] = data; r->ok |= (uint8_t)(1u << which); }
-    if (which == RDS_BLK_D) {
-        if (r->ok) rds_decode_group(r, r->blk, r->ok);
-        r->ok = 0;
+    if (which == RDS_BLK_A) r->ok = r->clean = 0;
+    if (good) {
+        const uint8_t mask = (uint8_t)(1u << which);
+        r->blk[which] = data;
+        r->ok |= mask;
+        if (clean) r->clean |= mask;
     }
+    if (which == RDS_BLK_D) {
+        if (r->ok) decode_group(r, r->blk, r->ok, r->clean);
+        r->ok = r->clean = 0;
+    }
+}
+
+static bool acquire_sync(rds_t *r, int type)
+{
+    const int span = (int)sizeof(r->sync_history);
+    const int pos = r->sync_pos;
+    r->sync_pos = (uint8_t)(pos + 1 == span ? 0 : pos + 1);
+    bool match = false;
+    if (type >= 0) {
+        /* An unrelated offset between these blocks must not erase a
+           candidate. Both offsets must be exact and in group order. */
+        int expected = type;
+        for (int distance = 26; distance <= span; distance += 26) {
+            expected = (expected + 3) & 3;
+            int prior = pos - distance;
+            if (prior < 0) prior += span;
+            if (r->sync_history[prior] == expected + 1) {
+                match = true;
+                break;
+            }
+        }
+    }
+    r->sync_history[pos] = (uint8_t)(type + 1);
+    return match;
 }
 
 void rds_push_bit(rds_t *r, int bit)
@@ -289,27 +359,18 @@ void rds_push_bit(rds_t *r, int bit)
     if (r->nbits < 26) return;
 
     if (!r->synced) {
-        int t = block_type(r->reg);
-        if (t < 0) return;
+        const int t = block_type(r->reg);
         const int ti = t == RDS_BLK_C2 ? RDS_BLK_C : t;
-        if (r->cand_blk >= 0) {
-            const uint32_t d = r->nbits - r->cand_at;
-            if (d % 26 == 0 && d / 26 >= 1 && d / 26 <= 6 &&
-                (int)((r->cand_blk + d / 26) % 4) == ti) {
-                r->synced = true;
-                r->next_blk = (uint8_t)((ti + 1) & 3);
-                r->bitpos = 0;
-                r->bad_run = 0;
-                r->ok = 0;
-                r->info.synced = true;
-                r->info.seq++;
-                r->info.blocks_ok++;
-                block_done(r, ti, (uint16_t)(r->reg >> 10), true);
-                return;
-            }
-        }
-        r->cand_blk = (int8_t)ti;
-        r->cand_at = r->nbits;
+        if (!acquire_sync(r, ti)) return;
+        r->synced = true;
+        r->next_blk = (uint8_t)((ti + 1) & 3);
+        r->bitpos = 0;
+        r->bad_run = 0;
+        r->ok = r->clean = 0;
+        r->info.synced = true;
+        r->info.seq++;
+        r->info.blocks_ok++;
+        block_done(r, ti, (uint16_t)(r->reg >> 10), true, true);
         return;
     }
 
@@ -336,7 +397,7 @@ void rds_push_bit(rds_t *r, int bit)
     /* A corrected block keeps the clock, but its data is used only while the
        channel is clean: on a weak signal a two-bit fix of a ruined block
        turns up as a wrong letter, type or station code. */
-    block_done(r, want, data, good && (!fixed || r->bad_hist < 3));
+    block_done(r, want, data, good && (!fixed || r->bad_hist < 3), !fixed);
     if (r->bad_run >= 10 || r->bad_hist >= 10) lose_sync(r);
 }
 

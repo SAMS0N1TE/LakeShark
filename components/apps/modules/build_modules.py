@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blob_link  # noqa: E402
+from module_pack import pack  # noqa: E402
 
 REF = {  # a file of each component that is always compiled: its flags are the component's
     'components/apps/': 'components/apps/tui/ls_app.c',
@@ -349,6 +350,7 @@ def main():
     ap.add_argument('--storage-src')
     ap.add_argument('--storage-root')
     ap.add_argument('--only', help='comma list of module ids (experiments with one module)')
+    ap.add_argument('--jobs', type=int, default=max(1, min(6, (os.cpu_count() or 2) - 1)))
     a = ap.parse_args()
     project, build = Path(a.project).resolve(), Path(a.build).resolve()
     check_screen_struct((project / 'components/apps/tui/ls_tui_screen.h').read_text(encoding='utf-8'))
@@ -439,7 +441,15 @@ def main():
             stamp = mdir / (sp.name + '.cmd')
             opt = m.get('src_opt', {}).get(rel, m.get('opt', '-Os'))
             cflags = m.get('cflags', []) + m.get('src_cflags', {}).get(rel, [])
-            cmd = [cc, *fl, opt, *extra, *cflags, '-MD', '-MF', norm(dep), '-c', norm(sp), '-o', norm(obj)]
+            includes = ['-I' + norm(project / inc) for inc in m.get('includes', [])]
+            lang = []
+            if m.get('cpp_init') and sp.suffix in ('.cc', '.cpp'):
+                if 'COMPILER_CXX_EXCEPTIONS' in cfg:
+                    raise SystemExit('modules: %s needs a build without C++ exceptions' % mid)
+                fl = [f for f in fl if not f.startswith('-std=') and f not in (
+                    '-Wno-old-style-declaration', '-Wincompatible-pointer-types', '-Wint-conversion')]
+                lang = ['-std=gnu++2b', '-fno-exceptions', '-fno-rtti', '-fuse-cxa-atexit']
+            cmd = [cc, *includes, *fl, opt, *extra, *cflags, *lang, '-MD', '-MF', norm(dep), '-c', norm(sp), '-o', norm(obj)]
             sig = ' '.join(cmd)
             if not deps_fresh(obj, dep, stamp, sig):
                 jobs.append((mid, sp.name, cmd, cwd, stamp, sig))
@@ -451,7 +461,7 @@ def main():
         print('modules: %s <- %s' % (mid, name), flush=True)
         run(cmd, cwd=cwd)
         stamp.write_text(sig)
-    with concurrent.futures.ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 1))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
         for done in [pool.submit(compile_one, j) for j in jobs]:
             try:
                 done.result()
@@ -463,18 +473,31 @@ def main():
         mid = m['id']
         mdir, objs = out / mid, objs_of[mid]
         elf_path = mdir / (mid + '.elf')
+        stripped = mdir / (mid + '.stripped')
         lsm = mdir / (mid + '.lsm')
-        if not lsm.is_file() or any(os.stat(o).st_mtime > lsm.stat().st_mtime for o in objs):
-            run([cc, '-march=rv32imafc_zicsr_zifencei', '-mabi=ilp32f', '-shared', '-nostdlib', '-nostartfiles',
-                 '-e', 'ls_mod_main', '-Wl,--gc-sections,-Bsymbolic,-z,noexecstack,-z,max-page-size=4096',
-                 *objs, '-o', norm(elf_path)])
+        script = here / 'cpp_init.ld' if m.get('cpp_init') else None
+        depfiles = [*objs] + ([script] if script else [])
+        cmd = [cc, '-march=rv32imafc_zicsr_zifencei', '-mabi=ilp32f', '-shared', '-nostdlib', '-nostartfiles',
+               '-e', 'ls_mod_main', '-Wl,--gc-sections,-Bsymbolic,-z,noexecstack,-z,max-page-size=4096',
+               *(['-Wl,-T,' + norm(script)] if script else []), *objs, '-o', norm(elf_path)]
+        link_stamp = mdir / (mid + '.link')
+        sig = json.dumps(cmd)
+        if not elf_path.is_file() or not stripped.is_file() or not link_stamp.is_file() or \
+                link_stamp.read_text() != sig or any(os.stat(o).st_mtime > stripped.stat().st_mtime for o in depfiles):
+            run(cmd)
             run([tool('strip'), '--strip-unneeded', '--remove-section=.comment', '--remove-section=.riscv.attributes',
-                 norm(elf_path), '-o', norm(lsm)])
+                 norm(elf_path), '-o', norm(stripped)])
+            write_if_changed(link_stamp, sig)
         elf = Elf(elf_path.read_bytes())
-        und, must = imports(run([tool('nm'), '-D', '--undefined-only', norm(lsm)]))
+        und, must = imports(run([tool('nm'), '-D', '--undefined-only', norm(stripped)]))
         undefined |= und
         needed |= must
-        blob = lsm.read_bytes()
+        raw = stripped.read_bytes()
+        # A shorter flash read has to pay for decompression and its temporary buffer.
+        blob = pack(raw)
+        if len(blob) * 8 > len(raw) * 7:
+            blob = raw
+        write_if_changed(lsm, blob)
         try:
             screens = [(s, screen_fields(elf, s)) for s in m.get('screens', [])]
         except ValueError as e:
@@ -482,8 +505,8 @@ def main():
         if elf.written_in_front():
             raise SystemExit('modules: %s: %d addresses in its read-only part; is something in it not -fPIC?'
                              % (mid, elf.written_in_front()))
-        table.append((mid, blob, screens))
-        built.append('%s %d bytes, %d imports' % (mid, len(blob), len(und)))
+        table.append((mid, blob, screens, elf.memory(), len(raw)))
+        built.append('%s %d bytes (ELF %d), %d imports' % (mid, len(blob), len(raw), len(und)))
 
     # ---- export table: every name a module imports, by hash, in assembly so no C type is claimed
     names = sorted(undefined)
@@ -495,11 +518,11 @@ def main():
     t = ['/* generated by build_modules.py */']
     scr_index = 0
     rows, srows = [], []
-    for mi, (mid, blob, screens) in enumerate(table):
+    for mi, (mid, blob, screens, memory, elf_size) in enumerate(table):
         sha = hashlib.sha256(blob).digest()
-        rows.append('    {"%s", %du, {%s}, %d, %du, %s},' % (
-            mid, len(blob), ','.join('0x%02x' % b for b in sha), preload.get(mid, 0), Elf(blob).memory(),
-            cstr(stays[mid].encode()) if stays[mid] else 'NULL'))
+        rows.append('    {"%s", %du, {%s}, %d, %du, %s, %du},' % (
+            mid, len(blob), ','.join('0x%02x' % b for b in sha), preload.get(mid, 0), memory,
+            cstr(stays[mid].encode()) if stays[mid] else 'NULL', elf_size if len(blob) != elf_size else 0))
         for k, (sname, f) in enumerate(screens):
             t.append('LS_MOD_SCREEN(%d)' % scr_index)
             live = f.get('hint_live')
@@ -522,7 +545,7 @@ def main():
     t.append('static const ls_mod_screen_info_t LS_MOD_SCREENS[] = {')
     t += srows or ['    {0, 0, NULL, NULL},']
     t.append('};')
-    stamp = hashlib.sha256(b''.join(hashlib.sha256(b).digest() for _, b, _ in table)).hexdigest()[:16]
+    stamp = hashlib.sha256(b''.join(hashlib.sha256(row[1]).digest() for row in table)).hexdigest()[:16]
     t.append('#define LS_MOD_STAMP "%s"' % stamp)
     t.append('#define LS_MOD_COUNT %d' % len(rows))
     t.append('#define LS_MOD_SCREEN_COUNT %d' % len(srows))
@@ -536,7 +559,7 @@ def main():
         for p in storage_src.rglob('*'):
             if p.is_file():
                 want[norm(p.relative_to(storage_src))] = p.read_bytes()
-    for mid, blob, _ in table:
+    for mid, blob, _, _, _ in table:
         want['apps/%s.lsm' % mid] = blob
     # "these are this firmware's modules": a fresh install need not hash them at boot
     want['apps/modules.ok'] = stamp.encode()
@@ -547,8 +570,7 @@ def main():
             p.unlink()
     # what to upload after a release: <first 32 hex of sha256>.lsm (see ls_mod.c)
     write_if_changed(out / 'publish.txt', ''.join(
-        '%s.lsm %s %d\n' % (hashlib.sha256(b).hexdigest()[:32], mid, len(b)) for mid, b, _ in table))
-    total = sum(len(b) for _, b, _ in table)
+        '%s.lsm %s %d\n' % (hashlib.sha256(b).hexdigest()[:32], mid, len(b)) for mid, b, _, _, _ in table))
     print('modules: %s; %d exports; storage %d bytes in %d files' %
           ('; '.join(built) or 'none', len(names), sum(len(v) for v in want.values()), len(want)))
     return 0

@@ -16,7 +16,7 @@ typedef struct {
 } cop_image_t;
 typedef struct {
     unsigned mode, offset;
-    bool last_kept;
+    bool last_kept, copied;
     uint32_t inspected, mismatch, reject, faults, command_us, poll_us, polls;
 } air_stats_t;
 static struct { uint8_t q[MODES_QMAX*MODES_FRAME]; bool active; } ms;
@@ -100,11 +100,16 @@ LS_CASE(air_queue_verifies_commands_and_keeps_uncertain_frames)
             air_rx=(air_stats_t){.mode=mode,.offset=ring_base};
             unsigned count=air_filter_locked(8);
             if (air_fault==6) { LS_CHECK(count>8 && air_rx.faults); continue; }
-            LS_EQ_INT(air_rx.faults,air_fault==3 || air_fault==5);
+            LS_EQ_INT(air_rx.faults,air_fault==3);
+            LS_EQ_INT(air_rx.copied,air_fault==5);
+            if (air_fault==5) {
+                LS_EQ_INT(air_rx.inspected,8);
+                LS_EQ_INT(air_index,0);
+            }
             LS_EQ_INT(air_rx.mismatch,air_fault==4);
             unsigned kept=0;
             for (unsigned i=0;i<8;i++) {
-                bool reject=i%2==0 && air_fault!=5 &&
+                bool reject=i%2==0 &&
                             !(air_fault==3 && i>=2) && !(air_fault==4 && i==2);
                 if (mode==2 && reject) continue;
                 LS_CHECK(!memcmp(ms.q+kept*MODES_FRAME,fifo[i],MODES_FRAME));
@@ -112,6 +117,20 @@ LS_CASE(air_queue_verifies_commands_and_keeps_uncertain_frames)
             }
             LS_EQ_INT(count,kept);
             LS_CHECK(air_rx.last_kept);
+        }
+        if (air_fault==5) {
+            /* A bad echo or a reset after selecting the copy path must
+             * retain every unverified candidate. */
+            air_rx=(air_stats_t){.mode=2,.copied=true};
+            air_fault=2;
+            LS_EQ_INT(air_filter_locked(8),8);
+            LS_EQ_INT(air_rx.mismatch,8);
+            LS_CHECK(!memcmp(ms.q,fifo,sizeof fifo));
+            air_fault=5;
+            s_cop_loaded=false;
+            LS_EQ_INT(air_filter_locked(8),8);
+            LS_EQ_INT(air_rx.faults,1);
+            LS_CHECK(!memcmp(ms.q,fifo,sizeof fifo));
         }
         if (!air_fault) {
             /* Ends in noise. Do not give that RSSI to a previous kept frame. */

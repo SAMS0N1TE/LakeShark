@@ -45,9 +45,10 @@
 #include "radio_endpoint.h"
 #include "ls_radios.h"
 #include "ls_lora.h"
-#if LS_TV_RX_USB
+#if LS_W16_HOST
 #include "w16_tv.h"
 #include "tv_lab.h"
+#include "../../ls_wf_source.h"
 #endif
 
 #if LS_HAS_LORA
@@ -500,7 +501,29 @@ static void open_tv(bool on)
 { (void)on; for (int i = 0; i < ls_app_count(); i++) { const ls_app_t *a = ls_app_at(i); if (a && !strcmp(a->id, "tv")) { ls_app_open(i); return; } } }
 #endif
 
+#if LS_W16_HOST && !LS_TV_RX_USB
+static radio_state_t w16_read(void)
+{
+    const ls_w16_job_t j = ls_w16_job();
+    return j >= W16_JOB_MESH ? RS_BUSY : j == W16_JOB_READY ? RS_ON : ls_w16_plugged() ? RS_STARTING : RS_ABSENT;
+}
+static void w16_set(bool on) { (void)on; if (ls_w16_present()) ls_wf_source_w16_use(!ls_wf_source_w16()); }
+static const char *w16_state(void)
+{
+    switch (ls_w16_job()) {
+    case W16_JOB_SWEEP: return "sweeping";
+    case W16_JOB_MESH:  return "listening for the mesh";
+    case W16_JOB_READY: return ls_wf_source_w16() ? "sweeps for WATERFALL" : "steps in for the mesh";
+    default:            return ls_w16_plugged() ? "asking who it is" : "not plugged in";
+    }
+}
+static const char *w16_action(void) { return !ls_w16_present() ? "NOT PLUGGED IN" : ls_wf_source_w16() ? "BOARD SWEEPS" : "W16 SWEEPS"; }
+#endif
+
 static const radio_row_t ROWS[] = {
+#if LS_W16_HOST && !LS_TV_RX_USB
+    { "W16", "second sub-GHz receiver on USB", w16_read, w16_set, w16_state, w16_action },
+#endif
 #if LS_TV_RX_USB
     { "W16", "sub-GHz receiver on USB", w16_read, open_tv, w16_state, w16_action },
 #endif
@@ -944,7 +967,11 @@ static void draw_absent(tui_surface *sf, tui_rect a, int i)
 {
     const uint8_t at = i == s_sel ? lit(TUI_CYAN) : LS_ATTR_DIM;
     char t[80];
-    const bool usb = ROWS[i].set == rtl_set || ROWS[i].set == hackrf_set;
+    const bool usb = ROWS[i].set == rtl_set || ROWS[i].set == hackrf_set
+#if LS_W16_HOST && !LS_TV_RX_USB
+        || ROWS[i].set == w16_set
+#endif
+        ;
     const char *act = usb || ROWS[i].set == open_link || ROWS[i].set == svc_set ? ROWS[i].action_text() : "NOT FITTED";
     snprintf(t, sizeof(t), "%-12.12s %s", ls_tr(ROWS[i].name), ls_tr(act));
     tui_put_str(sf, a, a.x + 1, a.y, t, at);

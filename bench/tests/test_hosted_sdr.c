@@ -113,3 +113,34 @@ LS_CASE(scan_timeout_or_an_active_operation_cannot_lend)
     LS_CHECK(!held && !wifi_held);
     stuck = scanning = false;
 }
+
+static uint32_t trial_hz;
+static bool trial_pause;
+void cell_monitor_init(void) {}
+bool cell_monitor_c6_trial(uint32_t hz, bool consent)
+{
+    if (!cell_c6_lte_hz(hz)) return false;
+    trial_hz = hz;
+    trial_pause = consent;
+    return true;
+}
+bool cell_monitor_c6_trial_busy(void) { return trial_hz != 0; }
+void cell_monitor_c6_trial_stop(void) { trial_hz = 0; }
+
+LS_CASE(c6_trial_pauses_wireless_only_by_explicit_request)
+{
+    char *args[] = {"lte", "1960000", "pause"};
+    char *end[] = {"lte", "stop"};
+    ls_hosted_sdr_console(2, args);
+    LS_EQ_INT(trial_hz, 1960000000u);
+    LS_CHECK(!trial_pause);
+    ls_hosted_sdr_console(2, end);
+    LS_CHECK(!cell_monitor_c6_trial_busy());
+    ls_hosted_sdr_console(3, args);
+    LS_CHECK(trial_pause);
+    ls_hosted_sdr_console(2, end);
+    args[1] = "1960000junk";
+    ls_hosted_sdr_console(3, args);
+    LS_CHECK(!cell_monitor_c6_trial_busy());
+    LS_CHECK(esp_rom_crc32_le(0, (const uint8_t *)"123456789", 9) == UINT32_C(0xcbf43926));
+}

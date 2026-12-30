@@ -493,6 +493,8 @@ look changes.
 
 On a handheld, `lap_options_open` and `lap_picker_open` put the list over the lower half of the app or less. The app keeps drawing behind it. Keep reading the current frame in your draw handler and use the picker callbacks for selection. Drag the list title down to close, or use CLOSE or Esc. Desk forms keep their existing layout. The firmware handles placement and input for existing binaries without an SDK rebuild.
 
+In `lap_numpad_open`, the unit stays visible when the user deletes the whole value. The handheld keypad puts the cursor before the unit, where the next digit will go.
+
 A screen in a few calls:
 
 ```c

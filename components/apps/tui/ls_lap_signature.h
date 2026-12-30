@@ -10,6 +10,8 @@ bool ls_lap_signature_layout(const ls_lap_reader_t *r, size_t *elf_size, bool *p
 bool ls_lap_signature(const ls_lap_reader_t *r, ls_lap_verify_fn verify, void *ctx,
                       size_t *elf_size, bool *is_signed, char *why, size_t cap);
 #ifdef ESP_PLATFORM
+/* The same keys over a digest already made: a store module. */
+bool ls_lap_verify_hash(const uint8_t hash[32], const uint8_t *der, size_t der_size);
 bool ls_lap_verify_release(void *ctx, const ls_lap_reader_t *r, size_t elf_size, const uint8_t *der,
                            size_t der_size);
 #endif

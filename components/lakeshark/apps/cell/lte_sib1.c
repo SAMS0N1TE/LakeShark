@@ -514,6 +514,48 @@ static bool decode_grid(workspace_t *w,int sfn,int occasions,lte_sib1_memory_t *
 }
 
 #define MOST_COMBINED 24
+typedef struct { int offset[SYMBOLS], length[SYMBOLS], window; cx rotation; } prefix_t;
+
+static prefix_t prefix_plan(uint32_t rate,int cfo)
+{
+    prefix_t p={.window=(int)lround(rate/15000.),.rotation=cis(-TAU*cfo/15000.)};
+    for(int l=0;l<SYMBOLS;l++){
+        p.offset[l]=(int)lround((15360*(l/7)+2192*(l%7)+(l%7?16:0))*(rate/30.72e6));
+        p.length[l]=(int)((l%7?144:160)*(rate/30.72e6));
+    }
+    return p;
+}
+
+static float prefix_score(const uint8_t *iq,const prefix_t *prefix,int at,int stride)
+{
+    cx sum={0};float energy=0;
+    for(int l=0;l<SYMBOLS;l++) {
+        int base=at+prefix->offset[l];
+        for(int j=0;j<prefix->length[l];j+=stride) {
+            const uint8_t *p=iq+2*(base+j);
+            const uint8_t *tail=p+2*prefix->window;
+            cx a={p[0]-127.5f,p[1]-127.5f},b={tail[0]-127.5f,tail[1]-127.5f};
+            sum=add(sum,mul(b,cj(a)));energy+=power(a)+power(b);
+        }
+    }
+    return 2*mul(sum,prefix->rotation).r/(energy+1);
+}
+
+static double refine_subframe(const uint8_t *iq,size_t samples,uint32_t rate,double predicted,int cfo)
+{
+    const int anchor=(int)lround(predicted);
+    const int radius=(int)(rate/100000);  /* up to 10 us on either side */
+    const int room=(int)(samples-rate/1000)-2;
+    const prefix_t prefix=prefix_plan(rate,cfo);
+    int found=anchor;
+    float best=.15f;
+    for(int at=anchor-radius;at<=anchor+radius;at++){
+        if(at<0 || at>=room)continue;
+        float score=prefix_score(iq,&prefix,at,4);
+        if(score>best){best=score;found=at;}
+    }
+    return found==anchor?predicted:found;
+}
 static bool find(bool single,const uint8_t *iq,size_t samples,uint32_t rate,
                  const lte_sync_result_t *cell,const lte_mib_result_t *mib,double frame_start,
                  void *memory,lte_sib1_memory_t *kept,uint32_t channel,lte_sib1_result_t *out,
@@ -529,6 +571,7 @@ static bool find(bool single,const uint8_t *iq,size_t samples,uint32_t rate,
     int rb=mib->n_rb,ports=mib->antenna_ports;
     if((rb!=6 && rb!=15 && rb!=25 && rb!=50 && rb!=75 && rb!=100) || (ports!=1 && ports!=2 && ports!=4) ||
        mib->phich_resource<0 || mib->phich_resource>3)return false;
+    if(single && samples>rate/1000)frame_start=refine_subframe(iq,samples,rate,frame_start,cfo_hz);
     workspace_t *w=memory;memset(w,0,sizeof(*w));
     w->pci=pci;w->n_rb=rb;w->sc=12*rb;w->ports=ports;w->rate=rate;w->tdd=cell->tdd;
     w->phich_extended=mib->phich_duration;w->phich_resource=mib->phich_resource;
@@ -611,24 +654,6 @@ static void slice_symbol(workspace_t *w,const uint8_t *iq,uint32_t rate,double s
     }
 }
 
-/* Estimate integer timing from the repeated tail at the start of each symbol.
- * Allow a new delay and clock estimate on every hop. */
-typedef struct { int offset[SYMBOLS], length[SYMBOLS], window; cx rotation; } prefix_t;
-static float slice_prefix(const uint8_t *iq,const prefix_t *prefix,int at)
-{
-    cx sum={0};float energy=0;
-    for(int l=0;l<SYMBOLS;l++) {
-        int base=at+prefix->offset[l];
-        for(int j=0;j<prefix->length[l];j++) {
-            const uint8_t *p=iq+2*(base+j);
-            const uint8_t *tail=p+2*prefix->window;
-            cx a={p[0]-127.5f,p[1]-127.5f},b={tail[0]-127.5f,tail[1]-127.5f};
-            sum=add(sum,mul(b,cj(a)));energy+=power(a)+power(b);
-        }
-    }
-    return 2*mul(sum,prefix->rotation).r/(energy+1);
-}
-
 static float slice_pilots(workspace_t *w,int first,int end,cx *slope,cx *turn)
 {
     float energy=0;
@@ -667,17 +692,13 @@ bool lte_sib1_slice(void *memory,const uint8_t *iq,size_t samples,uint32_t rate,
        predicted+uncertainty+rate/1000.+4>samples)return false;
     /* Find the symbol phase first. Nearby symbols can have equally good CPs.
      * The pilots identify the correct symbol and subframe within the time bound. */
-    prefix_t prefix={.window=(int)(rate/15000),.rotation=cis(-TAU*cfo/15000.)};
-    for(int l=0;l<SYMBOLS;l++) {
-        prefix.offset[l]=(int)lround((15360*(l/7)+2192*(l%7)+(l%7?16:0))*(rate/30.72e6));
-        prefix.length[l]=(int)((l%7?144:160)*(rate/30.72e6));
-    }
+    const prefix_t prefix=prefix_plan(rate,cfo);
     int anchor=(int)lround(predicted),lo=anchor-uncertainty,hi=anchor+uncertainty;
     int half_symbol=(int)(rate/27000),start=anchor;
     float best_prefix=-INFINITY;
     for(int a=anchor-half_symbol;a<=anchor+half_symbol;a++) {
         if(a<lo || a>hi)continue;
-        float score=slice_prefix(iq,&prefix,a);
+        float score=prefix_score(iq,&prefix,a,1);
         if(score>best_prefix){best_prefix=score;start=a;}
     }
     float best=-1;
@@ -691,7 +712,7 @@ bool lte_sib1_slice(void *memory,const uint8_t *iq,size_t samples,uint32_t rate,
         int pick=at;
         for(int a=at-half_symbol/4;a<=at+half_symbol/4;a++) {
             if(a<lo || a>hi)continue;
-            float score=slice_prefix(iq,&prefix,a);
+            float score=prefix_score(iq,&prefix,a,1);
             if(score>refined){refined=score;pick=a;}
         }
         for(int l=0;l<SYMBOLS;l++)if(l%7==0 || l%7==4)

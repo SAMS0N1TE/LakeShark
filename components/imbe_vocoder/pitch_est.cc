@@ -60,6 +60,22 @@ void imbe_vocoder_impl::pitch_est_init(void)
 {
 	prev_pitch = prev_prev_pitch = 158; // 100
 	prev_e_p = prev_prev_e_p = 0;
+	e_p_first = 0;
+	e_p_ready[0] = e_p_ready[1] = e_p_ready[2] = false;
+}
+
+/* LakeShark: E(p) of the frame at frames_buf + slot * FRAME, worked out once.
+   A frame is looked at as the second one ahead, then as the next one, then as
+   the current one, with the same samples each time. encode() moves the slots. */
+const Word16 *imbe_vocoder_impl::e_p_of(Word16 *frames_buf, int slot)
+{
+	const int at = (e_p_first + slot) % 3;
+	if(!e_p_ready[at])
+	{
+		e_p(&frames_buf[slot * FRAME], e_p_kept[at]);
+		e_p_ready[at] = true;
+	}
+	return e_p_kept[at];
 }
 
 Word32 imbe_vocoder_impl::autocorr(Word16 *sigin, Word16 shift, Word16 scale_shift)
@@ -68,6 +84,16 @@ Word32 imbe_vocoder_impl::autocorr(Word16 *sigin, Word16 shift, Word16 scale_shi
 	Word16 i;
 
 	L_sum = 0;
+	if(scale_shift < 0)
+	{
+		/* LakeShark: e_p() has shown that no partial sum can saturate. */
+		const Word16 *a = sigin, *b = sigin + shift, *end = sigin + PITCH_EST_FRAME - shift;
+		for(; a + 4 <= end; a += 4, b += 4)
+			L_sum += a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+		while(a < end)
+			L_sum += *a++ * *b++;
+		return 2 * L_sum;
+	}
 	for(i = 0; i < PITCH_EST_FRAME - shift; i++)
 		L_sum = L_add(L_sum, L_shr(L_mult(sigin[i], sigin[i + shift]), scale_shift) );
 
@@ -107,10 +133,14 @@ void imbe_vocoder_impl::e_p(Word16 *sigin, Word16 *res_buf)
 	for(i = 0 ; i < PITCH_EST_FRAME; i++)
 		L_e0 = L_add(L_e0, L_shr( L_mult(sig_wndwed[i], sig_wndwed[i]), scale_shift));              // sum(s^2 * wi^4) 
 
+	/* LakeShark: every partial sum of 2ab is at most the sum of 2a^2, L_e0, so
+	   below MAX_32 the plain sum equals the saturating one. */
+	const Word16 plain = (scale_shift == 0 && L_e0 < MAX_32) ? -1 : scale_shift;
+
     // Calculate correlation for time shift in range 21...150 with step 0.5
 	// For integer shifts
 	for(tmp = 21, i = 0; tmp <= 150; tmp++, i += 2)
-		corr[i] = autocorr(sig_wndwed, tmp, scale_shift);
+		corr[i] = autocorr(sig_wndwed, tmp, plain);
 	// For intermediate shifts
 	for(i = 1; i < 258; i += 2)
 		corr[i] = L_shr( L_add(corr[i - 1], corr[i + 1]), 1);
@@ -171,7 +201,8 @@ void imbe_vocoder_impl::e_p(Word16 *sigin, Word16 *res_buf)
 
 void imbe_vocoder_impl::pitch_est(IMBE_PARAM *imbe_param, Word16 *frames_buf)
 {
-	Word16 e_p_arr0[203], e_p_arr1[203], e_p_arr2[203], e1p1_e2p2_est_save[203];
+	const Word16 *e_p_arr0, *e_p_arr1, *e_p_arr2;
+	Word16 e1p1_e2p2_est_save[203];
 	Word16 min_index, max_index, p, i, p_index;
 	UWord16 tmp=0, p_fp;
 	UWord32 UL_tmp;
@@ -180,7 +211,7 @@ void imbe_vocoder_impl::pitch_est(IMBE_PARAM *imbe_param, Word16 *frames_buf)
         Word16 e_p_arr2_min[203];
 
 	// Calculate E(p) function for current and two future frames
-	e_p(&frames_buf[0], e_p_arr0);
+	e_p_arr0 = e_p_of(frames_buf, 0);
 
 	// Look-Back Pitch Tracking
 	min_index = HI_BYTE(min_max_tbl[prev_pitch]);
@@ -209,8 +240,8 @@ void imbe_vocoder_impl::pitch_est(IMBE_PARAM *imbe_param, Word16 *frames_buf)
 	}
 
 	// Look-Ahead Pitch Tracking
-	e_p(&frames_buf[FRAME],     e_p_arr1);
-	e_p(&frames_buf[2 * FRAME], e_p_arr2);
+	e_p_arr1 = e_p_of(frames_buf, 1);
+	e_p_arr2 = e_p_of(frames_buf, 2);
 
 	p0_est = p0 = 0;
 	cef_est = e_p_arr0[p0] + e_p_arr1[p0] + e_p_arr2[p0];

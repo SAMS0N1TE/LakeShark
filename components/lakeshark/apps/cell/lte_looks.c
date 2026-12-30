@@ -54,11 +54,15 @@ unsigned lte_looks_add(lte_looks_t *l,const uint8_t *iq,size_t samples,double at
 {
     if(!l)return 0;
     if(!iq || !workspace || !isfinite(at_us) || samples<280 || samples>10240 ||
+       cfo_span<0 || cfo_span>80000 || cfo_centre<-80000 || cfo_centre>80000 ||
        (at_us>=0 && at_us+.001<l->end_us))return confirmed(l);
     lte_sync_seen_t seen[4];
     const lte_looks_cell_t *known=lte_looks_cell(l,0);
     if(known && cfo_span>NEAR){cfo_centre=known->cfo_hz;cfo_span=NEAR;}
     const int n=lte_sync_look(iq,samples,workspace,seen,4,yield,arg,duplex,cfo_centre,cfo_span);
+    l->pss_looks+=lte_sync_look_peaks(workspace)>0;
+    l->sss_looks+=n>0;
+    bool pbch=false;
     if(at_us>=0)l->end_us=at_us+samples/1.92;
     l->looks++;
     for(int i=0;i<n;i++) {
@@ -70,6 +74,7 @@ unsigned lte_looks_add(lte_looks_t *l,const uint8_t *iq,size_t samples,double at
         if(seen[i].sss_score>=c->score){c->score=seen[i].sss_score;c->cfo_hz=seen[i].cfo_hz;}
         lte_mib_result_t m;
         if(!lte_mib_once(iq,samples,c->pci,seen[i].frame_start,seen[i].cfo_hz,workspace,&m))continue;
+        pbch=true;
         if(c->mibs && (c->mib.n_rb!=m.n_rb || c->mib.antenna_ports!=m.antenna_ports || c->mib.phich_duration!=m.phich_duration ||
                        c->mib.phich_resource!=m.phich_resource)) {
             if(c->mibs>=SURE)continue;
@@ -81,6 +86,7 @@ unsigned lte_looks_add(lte_looks_t *l,const uint8_t *iq,size_t samples,double at
         }
         c->mib=m;c->mib_us=frame_us;c->mibs++;
     }
+    l->pbch_looks+=pbch;
     return confirmed(l);
 }
 const lte_looks_cell_t *lte_looks_cell(const lte_looks_t *l,unsigned k)

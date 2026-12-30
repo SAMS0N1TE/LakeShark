@@ -155,6 +155,21 @@ LS_CASE(foreground_hold_waits_for_the_mesh_on_its_radio)
     LS_CHECK(ls_radio_hold(m, false));
 }
 
+/* The waterfall's close runs on a worker (ls_wf_source_finish_close). */
+LS_CASE(a_worker_ends_the_hold_of_the_screen_it_closes_for)
+{
+    fresh();
+    ls_radio_t *m = ls_radio_main();
+    as(7);
+    (void)ls_radio_hold(m, true);
+    LS_CHECK(ls_radio_claimed(m));
+    as(8);
+    (void)ls_radio_hold(m, false);
+    LS_CHECK(ls_radio_claimed(m));          /* the worker's own, which it never had */
+    ls_radio_hold_end(m, (void *)(uintptr_t)7);
+    LS_CHECK(!ls_radio_claimed(m));
+}
+
 #if LS_RADIOS_LOCAL > 1
 LS_CASE(leases_on_two_radios_never_touch_each_other)
 {

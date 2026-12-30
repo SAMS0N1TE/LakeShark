@@ -179,6 +179,10 @@ bool *ds_follow(void);
 const int8_t *ds_cap_iq(int i, uint32_t *pairs);
 int  ds_cap_delete(int i);
 int  ds_cap_star(int i, bool on);       /* starring saves it */
+void ds_capture_signal(uint32_t hz);
+void ds_open_saved(uint32_t id);
+bool ds_take_signal_view(void);
+bool ds_receiving_signal(void);
 int  ds_cap_rename(int i, const char *name);
 int  ds_cap_override(int i, const ds_override_t *o);  /* reanalyses */
 int  ds_cap_reanalyse(int i);           /* clears the override too */

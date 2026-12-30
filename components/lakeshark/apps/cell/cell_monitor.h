@@ -89,6 +89,11 @@ void cell_monitor_stop_app(void);
  * the antenna. hz is on the raster of a band the receiver reaches. */
 /* Only after the operator agrees to pause wireless listeners. */
 bool cell_monitor_c6_foreground(bool nr, uint32_t hz);
+/* One C6-only diagnostic search without book writes. Pass consent only
+ * for an explicit request to pause background wireless listeners. */
+bool cell_monitor_c6_trial(uint32_t hz,bool consent);
+bool cell_monitor_c6_trial_busy(void);
+void cell_monitor_c6_trial_stop(void);
 bool cell_monitor_request_channel(uint32_t hz);
 void cell_monitor_stop(void);
 void cell_monitor_wait_stopped(void);

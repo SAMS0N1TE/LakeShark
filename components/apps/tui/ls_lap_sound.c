@@ -205,6 +205,8 @@ int lap_mic_open_voice(void) { return mic_open(true); }
 
 #if LAP_DEVICE && CONFIG_LS_TDP4_UNIVERSAL
 #include "audio/speech.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 /* The worker never holds an app pointer. One bounded scratch clip is
    shared by the device, identified by both app slot and launch epoch. */
 static EXT_RAM_BSS_ATTR int16_t rendered[SPEECH_RATE_HZ * 10];
@@ -222,10 +224,19 @@ int lap_voice_play(const int16_t *pcm,int n) {
     if(sent) audio_out_play_now();
     return sent;
 }
+/* The sound task holds the lock for a moment every pass. An app takes a busy
+   answer as a lost message, so wait it out here. */
+static bool clip_take(void) {
+    for(int i=0;i<20;i++) {
+        if(av_take(&lock)) return true;
+        vTaskDelay(1);
+    }
+    return false;
+}
 int lap_voice_prepare(const char *text) {
     char copy[81];
     if(!ls_lap_av_string(copy,sizeof copy,text) || !copy[0]) return LAP_IO_EINVAL;
-    if(!av_take(&lock)) return LAP_IO_EBUSY;
+    if(!clip_take()) return LAP_IO_EBUSY;
     int id=LAP_IO_EBUSY;
     if(!clip_id || speech_clip_result(&clip)) {
         clip_id=0;
@@ -244,7 +255,7 @@ int lap_voice_read(int h,int offset,int16_t *pcm,int n) {
     return ls_lap_clip_block(h,offset,pcm,n);
 }
 int ls_lap_clip_block(int h,int offset,int16_t *pcm,int n) {
-    if(!av_take(&lock)) return LAP_IO_EBUSY;
+    if(!clip_take()) return LAP_IO_EBUSY;
     int rc=LAP_IO_ECLOSED;
     if(h>0 && h==clip_id && clip_slot==ls_lap_context_index() && clip_epoch==atomic_load(&ls_lap_av_epoch)) {
         int len=speech_clip_result(&clip);
@@ -294,12 +305,9 @@ int lap_mic_read(int h, int16_t *pcm, int max, lap_operation_t *status) {
 /* The DMR producer reads the owner's FIFO into firmware memory. A zero
    length read validates a handle and begins the call: what the ring holds
    was captured before the key went down, and carrying it would leave the
-   codec that far behind the speaker for the whole transmission. An overrun
-   is counted, never fatal: dropped carries the running total so the
-   producer can make the gap good, the way lap_mic_read's status lets an
-   app that reads the microphone itself. */
-int ls_lap_dmr_mic_read(unsigned slot, unsigned epoch, int mic, int16_t *dst, int max,
-                        uint32_t *dropped) {
+   codec that far behind the speaker for the whole transmission. Lost samples
+   are counted, not an error: the receiver closing costs some every time. */
+int ls_lap_dmr_mic_read(unsigned slot, unsigned epoch, int mic, int16_t *dst, int max, unsigned *lost) {
     if (max < 0 || max > 320 || (max && !dst))
         return LAP_IO_EINVAL;
     if (slot >= LS_LAP_CONTEXTS || mic <= 0)
@@ -309,13 +317,12 @@ int ls_lap_dmr_mic_read(unsigned slot, unsigned epoch, int mic, int16_t *dst, in
 
     struct mic_capture *capture = &p4_mic_slots[slot];
     int n = LAP_IO_ECLOSED;
+    if (lost) *lost = capture->status.dropped;
     if (atomic_load(&ls_lap_av_actives[slot]) && epoch == atomic_load(&ls_lap_av_epochs[slot]) &&
         epoch == p4_epoch_slots[slot] && capture->id == mic && capture->voice &&
         atomic_load(&p4_mic_cancel_slots[slot]) != mic) {
         n = capture->status.error;
         if (!n) {
-            if (dropped)
-                *dropped = capture->status.dropped;
             if (capture->status.state == LAP_OPERATION_DONE)
                 n = LAP_IO_ECLOSED;
             else if (!max)

@@ -7,6 +7,7 @@ static struct {
     bool park, home, refresh, outgoing;
     unsigned since;
     const char *notice;
+    char ask[24];           /* the STORE sent this program here to be loaded */
 } mui;
 
 static void mod_start(mod_op_t op)
@@ -49,6 +50,7 @@ static void mod_enter(void)
 {
     mui.page=mui.focus=mui.n=0;
     mui.park=mui.home=false;
+    (void)ls_app_asked(mui.ask,sizeof(mui.ask));
     if (!mod_working()) mod_start(M_SCAN);
 }
 
@@ -286,6 +288,15 @@ static void mod_draw(tui_surface *sf,tui_rect a)
         mui.since=tick;
         if (library.present) ls_nvs_run(game_slot,NULL,0);
         else if (library.ready) strcpy(guest_title,"SLOT 2");
+        if (mui.ask[0]) {
+            /* Card files of a store program are "<id>-<version>.bin". */
+            const size_t len=strlen(mui.ask);
+            int at=library.count-1;
+            while (at>=0 && (strncmp(library.names[at],mui.ask,len) || library.names[at][len]!='-' ||
+                             library.names[at][len+1]<'0' || library.names[at][len+1]>'9')) --at;
+            mui.ask[0]=0;
+            if (at>=0) { mod_action(B_FILE+at); return; }
+        }
     }
     if (mui.park || mui.home || library.reviewed) {
         int half=(w-1)/2;

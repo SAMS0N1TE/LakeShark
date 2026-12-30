@@ -25,7 +25,7 @@
 
 enum { BY_SHELF, BY_NAME, BY_SIZE, BY_N };
 static const char *const BY[BY_N] = {"SHELF", "NAME", "SIZE"};
-enum { C_ALL, C_UPD, C_MINE, C_RADIO, C_FIELD, C_SYS, C_USER, C_N };
+enum { C_ALL, C_UPD, C_MINE, C_RADIO, C_FIELD, C_SYS, C_USER, C_MOD, C_N };
 
 EXT_RAM_BSS_ATTR static struct {
     int cat, sel, top, rows;        /* sel indexes vis[] */
@@ -44,7 +44,8 @@ EXT_RAM_BSS_ATTR static struct {
 } S;
 
 #define A(fg) TUI_ATTR((fg), TUI_BLACK)
-static const uint8_t GROUP_HUE[5] = {TUI_WHITE, TUI_GREEN, TUI_YELLOW, TUI_CYAN, TUI_MAGENTA};
+/* a module has no group: it is on a shelf of its own */
+static const uint8_t GROUP_HUE[5] = {TUI_BLUE | TUI_BRIGHT, TUI_GREEN, TUI_YELLOW, TUI_CYAN, TUI_MAGENTA};
 
 /* The shop: an awning, shelves of boxes, crates by the door. */
 static const char *const SHOP[7] = {
@@ -57,6 +58,18 @@ static const char *const SHOP[7] = {
     "[x][x]=========|___|====",
 };
 
+/* MODULES is the last shelf, there on boards that load them. */
+static int cats(void) { return ls_store_modules() ? C_N : C_MOD; }
+/* What OPEN opens: a module is put in slot 2 from the MODULES screen. */
+static const char *opens(const ls_store_app_t *a) { return a->module ? "modules" : a->id; }
+static const char *size_text(char *t, size_t n, uint64_t bytes)
+{
+    const unsigned tenths = (unsigned)(bytes * 10 / 1048576);
+    if (tenths >= 10) snprintf(t, n, "%u.%u MB", tenths / 10, tenths % 10);
+    else snprintf(t, n, "%u KB", (unsigned)((bytes + 1023) / 1024));
+    return t;
+}
+
 static ls_store_state_t state_of(int i, char *have) { return ls_store_state(i, have, 16); }
 
 static bool in_cat(int i)
@@ -68,6 +81,7 @@ static bool in_cat(int i)
     case C_UPD:  return st == LS_ST_UPDATE;
     case C_MINE: return have[0] != 0;
     case C_ALL:  return true;
+    case C_MOD:  return a->module;
     default:     return a->group == S.cat - C_RADIO + 1;
     }
 }
@@ -137,7 +151,8 @@ static primary_t primary(void)
     const ls_store_state_t st = state_of(i, have);
     if (st == LS_ST_NEW) return ACT_GET;
     if (st == LS_ST_UPDATE) return ACT_UPDATE;
-    return ls_app_by_id(ls_store_at(i)->id) ? ACT_OPEN : ACT_NONE;       /* on the board already: straight in */
+    if (ls_store_at(i)->module && !have[0]) return ACT_NONE;
+    return ls_app_by_id(opens(ls_store_at(i))) ? ACT_OPEN : ACT_NONE;       /* on the board already: straight in */
 }
 
 static bool can_remove(void)
@@ -164,7 +179,7 @@ static int buttons(ls_btn_t *b, const ls_store_status_t *st)
     const primary_t p = primary();
     const ls_store_app_t *a = picked(NULL);
     const bool asking = a && S.rm_until > esp_timer_get_time() && !strcmp(S.rm_id, a->id);
-    if (p == ACT_OPEN) b[n++] = (ls_btn_t){.label = "O OPEN", .value = a->ver, .key = 'o'};
+    if (p == ACT_OPEN) b[n++] = (ls_btn_t){.label = a->module ? "O LOAD" : "O OPEN", .value = a->module ? "MODULES" : a->ver, .key = 'o'};
     else if (p != ACT_NONE || !can_remove())
         b[n++] = (ls_btn_t){.label = p == ACT_UPDATE ? "U UPDATE" : "I GET", .value = a ? a->ver : "-",
                             .key = p == ACT_UPDATE ? 'u' : 'i', .dim = p == ACT_NONE};
@@ -203,7 +218,11 @@ static bool act(char k)
         else ls_keyboard_open("FIND AN APP", "", (int)sizeof(S.find) - 1, find_done);
         return true;
     case 's': S.sort = (S.sort + 1) % BY_N; S.sel = S.top = 0; S.free = false; return true;
-    case 'o': if (a && primary() == ACT_OPEN) ls_app_open_id(a->id); return true;
+    case 'o':
+        if (!a || primary() != ACT_OPEN) return true;
+        if (a->module) ls_app_ask(a->id);      /* MODULES goes straight to this one's review */
+        ls_app_open_id(opens(a));
+        return true;
     case 'i': case 'u': case '\r':
         if (k == '\r' && primary() == ACT_OPEN) return act('o');
         if (a) ls_store_install(a->id);   /* when it cannot, the worker says why */
@@ -286,7 +305,10 @@ static void draw_head(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
     tui_put_str(sf, info, info.x, y++, "terminalbay.com", ls_ink(LS_INK_ACCENT, A(TUI_CYAN | TUI_BRIGHT)));
     snprintf(t, sizeof(t), "%s%s", st->online ? "ONLINE" : "OFFLINE", st->loaded && !st->live ? " (kept)" : "");
     tui_put_str(sf, info, info.x, y++, t, ls_ink_hue(A(st->online ? TUI_GREEN | TUI_BRIGHT : TUI_YELLOW | TUI_BRIGHT)));
-    snprintf(t, sizeof(t), "%d apps", st->n);
+    int mods = 0;
+    for (int i = 0; i < ls_store_count(); i++) mods += ls_store_at(i)->module;
+    if (mods) snprintf(t, sizeof(t), "%d apps, %d mod", st->n - mods, mods);
+    else snprintf(t, sizeof(t), "%d apps", st->n);
     tui_put_str(sf, info, info.x, y++, t, ls_ink(LS_INK_STRONG, A(TUI_WHITE | TUI_BRIGHT)));
     snprintf(t, sizeof(t), "%d update%s", st->updates, st->updates == 1 ? "" : "s");
     tui_put_str(sf, info, info.x, y++, t, st->updates ? ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)) : LS_ATTR_DIM);
@@ -307,19 +329,21 @@ static void draw_head(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
 
 static void draw_tabs(tui_surface *sf, tui_rect r, int upd)
 {
-    static const char *const LONG[C_N] = {"ALL", "UPDATES", "INSTALLED", "RADIO", "FIELD", "SYSTEM", "USER"};
-    static const char *const SHORT[C_N] = {"ALL", "UPD", "MINE", "RADIO", "FIELD", "SYS", "USER"};
-    static const uint8_t HUE[C_N] = {TUI_WHITE, TUI_YELLOW, TUI_BLUE, TUI_GREEN, TUI_YELLOW, TUI_CYAN, TUI_MAGENTA};
+    static const char *const LONG[C_N] = {"ALL", "UPDATES", "INSTALLED", "RADIO", "FIELD", "SYSTEM", "USER", "MODULES"};
+    static const char *const SHORT[C_N] = {"ALL", "UPD", "MINE", "RADIO", "FIELD", "SYS", "USER", "MOD"};
+    static const uint8_t HUE[C_N] = {TUI_WHITE, TUI_YELLOW, TUI_BLUE, TUI_GREEN, TUI_YELLOW, TUI_CYAN, TUI_MAGENTA, TUI_BLUE};
+    const int shelves = cats();
     int need = 0;
-    for (int c = 0; c < C_N; c++) need += (int)strlen(LONG[c]) + 3;
+    for (int c = 0; c < C_N; c++) S.tab_x[c] = -100;
+    for (int c = 0; c < shelves; c++) need += (int)strlen(LONG[c]) + 3;
     const char *const *name = need + (upd ? 2 : 0) <= r.w ? LONG : SHORT;
     int gap = 0;                                 /* one between tabs, none where they would run off */
-    for (int c = 0; c < C_N; c++) gap += (int)strlen(name[c]) + 3;
+    for (int c = 0; c < shelves; c++) gap += (int)strlen(name[c]) + 3;
     gap = gap - 1 + (upd ? 2 + (upd > 9) : 0) <= r.w;
     tui_fill(sf, r, ' ', TUI_DEFAULT_ATTR);
     S.tab_y = r.y;
     int x = r.x;
-    for (int c = 0; c < C_N; c++) {
+    for (int c = 0; c < shelves; c++) {
         char t[16];
         snprintf(t, sizeof(t), c == C_UPD && upd ? " %s %d " : " %s ", name[c], upd);
         const int w = (int)strlen(t);
@@ -375,7 +399,7 @@ static void draw_list(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
     }
     const int rw = r.w - (S.nvis > S.rows ? 2 : 0);   /* room left for the shelf marker */
     uint32_t big = 1;
-    for (int i = 0; i < ls_store_count(); i++) if (ls_store_at(i)->size > big) big = ls_store_at(i)->size;
+    for (int i = 0; i < ls_store_count(); i++) if (!ls_store_at(i)->module && ls_store_at(i)->size > big) big = ls_store_at(i)->size;
     for (int k = 0; k < S.rows && S.top + k < S.nvis; k++) {
         const int i = S.vis[S.top + k];
         const ls_store_app_t *a = ls_store_at(i);
@@ -396,13 +420,13 @@ static void draw_list(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
         /* second line: what it is, its size, where it is from */
         const tui_rect l2 = tui_rect_make(r.x, y + 1, r.w, 1);
         char kb[16];
-        snprintf(kb, sizeof(kb), "%lu KB", (unsigned long)((a->size + 1023) / 1024));
+        size_text(kb, sizeof(kb), a->size);
         tui_put_str(sf, l2, r.x + 2, y + 1, a->sub[0] ? a->sub : a->cat, LS_ATTR_DIM);
         if (a->src) tui_put_str(sf, l2, r.x + rw - (int)strlen(kb) - 10, y + 1, "community", A(TUI_MAGENTA));
         tui_put_str(sf, l2, r.x + rw - (int)strlen(kb), y + 1, kb, LS_ATTR_DIM);
         /* its size beside the biggest app's */
         const int sub_w = (int)strlen(a->sub[0] ? a->sub : a->cat), bw = 10, sx = r.x + rw - 8 - (a->src ? 10 : 0) - bw;
-        if (sx > r.x + 2 + sub_w + 1) {
+        if (sx > r.x + 2 + sub_w + 1 && !a->module) {
             const int lit = (int)(((uint64_t)a->size * bw + big - 1) / big);
             const uint8_t hue = GROUP_HUE[a->group <= 4 ? a->group : 0];
             for (int c = 0; c < lit; c++) tui_put_char(sf, l2, sx + bw - 1 - c, y + 1, '=', A(hue));
@@ -443,17 +467,17 @@ static void draw_mine(tui_surface *sf, tui_rect r, int pick)
     bool in = false;
     char have[16], t[64];
     for (int i = 0; i < ls_store_count(); i++)
-        if (state_of(i, have), have[0]) { sum += ls_store_at(i)->size; n++; in |= i == pick; }
+        if (ls_store_at(i)->module == ls_store_at(pick)->module && (state_of(i, have), have[0])) { sum += ls_store_at(i)->size; n++; in |= i == pick; }
     const ls_store_app_t *p = ls_store_at(pick);
     const uint64_t all = sum + (in ? 0 : p->size);
     if (!all) return;
     tui_hline(sf, r, r.x, r.y, r.w, '-', LS_ATTR_FAINT);
-    tui_put_str(sf, r, r.x + 1, r.y, " ON THIS BOARD ", ls_ink_hue(A(TUI_CYAN | TUI_BRIGHT)));
+    tui_put_str(sf, r, r.x + 1, r.y, ls_store_at(pick)->module ? " ON THE CARD " : " ON THIS BOARD ", ls_ink_hue(A(TUI_CYAN | TUI_BRIGHT)));
     uint64_t at = 0;
     for (int i = 0; i < ls_store_count(); i++) {
         const ls_store_app_t *a = ls_store_at(i);
         state_of(i, have);
-        if (!have[0]) continue;
+        if (!have[0] || a->module != p->module) continue;
         const int x0 = (int)(at * (uint64_t)r.w / all), x1 = (int)((at + a->size) * (uint64_t)r.w / all);
         at += a->size;
         const uint8_t hue = GROUP_HUE[a->group <= 4 ? a->group : 0];
@@ -463,9 +487,10 @@ static void draw_mine(tui_surface *sf, tui_rect r, int pick)
     if (!in)      /* what GET would add */
         for (int x = (int)(at * (uint64_t)r.w / all); x < r.w; x++)
             tui_put_char(sf, r, r.x + x, r.y + 1, '.', A(TUI_WHITE | TUI_BRIGHT));
-    snprintf(t, sizeof(t), "%d apps  %lu KB", n, (unsigned long)((sum + 1023) / 1024));
+    char amount[16];
+    snprintf(t, sizeof(t), "%d %s%s  %s", n, p->module ? "module" : "app", n == 1 ? "" : "s", size_text(amount, sizeof(amount), sum));
     tui_put_str(sf, r, r.x, r.y + 2, t, A(TUI_WHITE | TUI_BRIGHT));
-    snprintf(t, sizeof(t), in ? "%lu KB of it" : "+%lu KB", (unsigned long)((p->size + 1023) / 1024));
+    snprintf(t, sizeof(t), in ? "%s of it" : "+%s", size_text(amount, sizeof(amount), p->size));
     tui_put_str(sf, r, r.x + r.w - (int)strlen(t), r.y + 2, t, ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)));
 }
 
@@ -500,7 +525,7 @@ static void draw_card(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
     int y = 0;
     snprintf(t, sizeof(t), have[0] ? "%s  (have %s)" : "%s", a->ver, have);
     ls_kv_col(sf, kv, y++, "VERSION", t, s == LS_ST_UPDATE ? ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)) : A(TUI_WHITE | TUI_BRIGHT), 10);
-    snprintf(t, sizeof(t), "%lu KB  %s", (unsigned long)((a->size + 1023) / 1024), a->cat);
+    snprintf(t, sizeof(t), "%s  %s", size_text(caps, sizeof(caps), a->size), a->cat);
     ls_kv_col(sf, kv, y++, "SIZE", t, A(TUI_WHITE), 10);
     if (a->src && a->publisher[0]) snprintf(t, sizeof(t), "%s (community)", a->publisher);
     else snprintf(t, sizeof(t), "%s", a->author[0] ? a->author : "LakeShark");
@@ -509,7 +534,8 @@ static void draw_card(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
     const ls_lap_info_t *l = cb == 0xFF ? ls_lap_by_id(a->id) : NULL;
     if (l && l->installed) cb = l->manifest.flags;     /* an older catalog: the copy on the card says */
     ls_store_caps_text(cb, caps, sizeof(caps));
-    ls_kv_col(sf, kv, y++, "USES", caps, cb != 0xFF && (cb & LAP_CAP_RADIO_TX) ? ls_ink_hue(A(TUI_RED | TUI_BRIGHT)) : A(TUI_GREEN), 10);
+    if (a->module) ls_kv_col(sf, kv, y++, "RUNS IN", "slot 2, by itself", A(TUI_YELLOW), 10);
+    else ls_kv_col(sf, kv, y++, "USES", caps, cb != 0xFF && (cb & LAP_CAP_RADIO_TX) ? ls_ink_hue(A(TUI_RED | TUI_BRIGHT)) : A(TUI_GREEN), 10);
     snprintf(t, sizeof(t), "%s%s", a->minfw[0] ? a->minfw : "any", s == LS_ST_NEEDS_FW ? "  NEWER THAN THIS" : "");
     ls_kv_col(sf, kv, y++, "FIRMWARE", t, s == LS_ST_NEEDS_FW ? ls_ink_hue(A(TUI_RED | TUI_BRIGHT)) : A(TUI_GREEN), 10);
     if (a->license[0]) ls_kv_col(sf, kv, y++, "LICENSE", a->license, LS_ATTR_DIM, 10);
@@ -576,11 +602,11 @@ static const char *message(const ls_store_status_t *st, uint8_t *at)
 #if LS_TUI_HAS_COMPACT
 /* The desk's menus and toolbar: a command is the key the handheld's key
    row answers to ('i' get, 'u' update, 'x' remove, 'a' all, 'r' reload),
-   or a shelf, '1'..'7'. */
+   or a shelf, '1'..'8'. */
 static EXT_RAM_BSS_ATTR ls_dui_appbar_t s_dbar;
 static EXT_RAM_BSS_ATTR ls_dui_hits_t s_dhits;
 static bool s_desk;
-static const char *const SHELF[C_N] = {"All", "Updates", "Installed", "Radio", "Field", "System", "User"};
+static const char *const SHELF[C_N] = {"All", "Updates", "Installed", "Radio", "Field", "System", "User", "Modules"};
 
 static void desk_menu(ls_dui_menu_t *m, int which)
 {
@@ -595,16 +621,16 @@ static void desk_menu(ls_dui_menu_t *m, int which)
         ls_dui_menu_item(m, "Update all", "A", 'a', 0);
         ls_dui_menu_item(m, "Reload the list", "R", 'r', 0);
     } else {
-        static const char *const K[C_N] = {"1", "2", "3", "4", "5", "6", "7"};
-        for (int c = 0; c < C_N; c++) ls_dui_menu_item(m, SHELF[c], K[c], '1' + c, S.cat == c ? LS_DUI_CHECK : 0);
+        static const char *const K[C_N] = {"1", "2", "3", "4", "5", "6", "7", "8"};
+        for (int c = 0; c < cats(); c++) ls_dui_menu_item(m, SHELF[c], K[c], '1' + c, S.cat == c ? LS_DUI_CHECK : 0);
     }
 }
 #endif
 
 static void draw_desk(tui_surface *sf, tui_rect area, const ls_store_status_t *st, const ls_btn_t *btn, int nb)
 {
-    static const char *const LONG[C_N] = {"ALL", "UPDATES", "INSTALLED", "RADIO", "FIELD", "SYSTEM", "USER"};
-    static const char *const SHORT[C_N] = {"ALL", "UPD", "MINE", "RADIO", "FIELD", "SYS", "USER"};
+    static const char *const LONG[C_N] = {"ALL", "UPDATES", "INSTALLED", "RADIO", "FIELD", "SYSTEM", "USER", "MODULES"};
+    static const char *const SHORT[C_N] = {"ALL", "UPD", "MINE", "RADIO", "FIELD", "SYS", "USER", "MOD"};
     tui_fill(sf, area, ' ', TUI_DEFAULT_ATTR);
 #if LS_TUI_HAS_COMPACT
     (void)btn; (void)nb; (void)LONG; (void)SHORT;
@@ -637,7 +663,8 @@ static void draw_desk(tui_surface *sf, tui_rect area, const ls_store_status_t *s
     const char *np[C_N];
     int need = 0;
     for (int c = 0; c < C_N; c++) need += (int)strlen(LONG[c]) + 4;
-    for (int c = 0; c < C_N; c++) {
+    const int shelves = cats();
+    for (int c = 0; c < shelves; c++) {
         const char *nm = need + 3 <= area.w ? LONG[c] : SHORT[c];
         if (c == C_UPD && st->updates) snprintf(names[c], sizeof(names[c]), "%s %d", nm, st->updates);
         else snprintf(names[c], sizeof(names[c]), "%s", nm);
@@ -645,9 +672,9 @@ static void draw_desk(tui_surface *sf, tui_rect area, const ls_store_status_t *s
     }
     int16_t tx[C_N], tw[C_N];
     const tui_rect tabs = tui_rect_make(area.x, area.y + 1, area.w, area.h - 1);
-    tui_rect page = ls_dui_tabs(sf, tabs, np, C_N, S.cat, tx, tw);
+    tui_rect page = ls_dui_tabs(sf, tabs, np, shelves, S.cat, tx, tw);
     S.tab_y = tabs.y;
-    for (int c = 0; c < C_N; c++) { S.tab_x[c] = tx[c] >= 0 ? tx[c] : -100; S.tab_w[c] = tw[c]; }
+    for (int c = 0; c < C_N; c++) { S.tab_x[c] = c < shelves && tx[c] >= 0 ? tx[c] : -100; S.tab_w[c] = tw[c]; }
     if (page.w < 20 || page.h < 6) return;
     page = tui_rect_make(page.x + 1, page.y, page.w - 2, page.h);
     if (page.h >= 30) {     /* tall: the shop front across the top */
@@ -681,7 +708,7 @@ static void sq_arrived(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
     const int full = st->total ? (int)((uint64_t)st->got * r.w / st->total) : 0;
     for (int x = 0; x < r.w; x++) tui_put_char(sf, r, r.x + x, r.y, x < full ? '=' : '.', x < full ? SQ_BRIGHT(TUI_GREEN) : LS_ATTR_FAINT);
 }
-static tui_rect s_sq_tab[C_N];
+static tui_rect s_sq_tab[C_MOD];      /* a square board has no slot 2 programs */
 static int s_sq_lap;            /* rows to a card of an app with no catalog row, or 0 */
 static void sq_shelf(tui_surface *sf, tui_rect a, const ls_store_status_t *st, bool online)
 {
@@ -691,15 +718,15 @@ static void sq_shelf(tui_surface *sf, tui_rect a, const ls_store_status_t *st, b
     if (gone && !st->loaded && !ls_lap_at(0)) {      /* no list, no apps, no way to fetch either */
         static const char *const HERE[][2] = { { "apps", "none on the card" }, { "catalog", "none kept" }, { "folder", "/sdcard/apps" } };
         sq_no_wifi_page(sf, a, HERE, 3);
-        for (int i = 0; i < C_N; i++) s_sq_tab[i] = tui_rect_make(0, 0, 0, 0);
+        for (int i = 0; i < C_MOD; i++) s_sq_tab[i] = tui_rect_make(0, 0, 0, 0);
         return;
     }
     char upd[8] = "";
     if (st->updates) snprintf(upd, sizeof(upd), "%d", st->updates > 99 ? 99 : st->updates);
-    const char *const labels[C_N] = {"ALL", "UPD", "MINE", "RAD", "FLD", "SYS", "USER"};
+    const char *const labels[C_MOD] = {"ALL", "UPD", "MINE", "RAD", "FLD", "SYS", "USER"};
     tui_rect row = tui_rect_make(a.x,a.y,a.w,SQ_TAB_ROWS);
-    for (int i=0;i<C_N;i++)
-        sq_slot(sf,row,C_N,i,&s_sq_tab[i],labels[i],i==1 ? upd : NULL,i==S.cat ? TUI_GREEN : TUI_CYAN,i==S.cat);
+    for (int i=0;i<C_MOD;i++)
+        sq_slot(sf,row,C_MOD,i,&s_sq_tab[i],labels[i],i==1 ? upd : NULL,i==S.cat ? TUI_GREEN : TUI_CYAN,i==S.cat);
     uint8_t hue = TUI_WHITE;
     if (gone) { snprintf(t, sizeof(t), "NO WI-FI ADD-ON"); hue = TUI_YELLOW; }
     else if (!online) { snprintf(t, sizeof(t), "NO WI-FI%s", st->loaded ? ", the list kept from last time" : ""); hue = TUI_YELLOW; }
@@ -910,7 +937,8 @@ static void draw(tui_surface *sf, tui_rect area)
 
 static void set_cat(int c)
 {
-    S.cat = (c + C_N) % C_N;
+    const int n = cats();
+    S.cat = (c + n) % n;
     S.sel = S.top = 0;
     S.free = false;
 }
@@ -918,7 +946,7 @@ static void set_cat(int c)
 #if LS_TUI_HAS_COMPACT
 static bool desk_run(int c)
 {
-    if (c >= '1' && c <= '7') { set_cat(c - '1'); return true; }
+    if (c >= '1' && c < '1' + cats()) { set_cat(c - '1'); return true; }
     return act((char)c);
 }
 #endif
@@ -947,7 +975,7 @@ static bool key(ls_tk_t k, char ch)
     case LS_TK_RIGHT: case LS_TK_TAB: set_cat(S.cat + 1); return true;
     case LS_TK_ENTER:      return act('\r');
     case LS_TK_CHAR:
-        if (ch >= '1' && ch <= '7') { set_cat(ch - '1'); return true; }
+        if (ch >= '1' && ch < '1' + cats()) { set_cat(ch - '1'); return true; }
         if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
         return act(ch);
     default: return false;
@@ -965,7 +993,7 @@ static bool sq_touch(int col, int row)
     if (what == 'o') { const ls_store_app_t *p = picked(NULL); if (p) ls_app_open_id(p->id); return true; }
     if (what) return act(what);
     if (S.page) return true;
-    const int c = sq_tab_hit(s_sq_tab, C_N, col, row);
+    const int c = sq_tab_hit(s_sq_tab, C_MOD, col, row);
     if (c >= 0) { set_cat(c); return true; }
     if (s_sq_lap && tui_rect_contains(S.list, col, row)) {
         const ls_lap_info_t *p = ls_lap_at(S.top + (row - S.list.y) / s_sq_lap);

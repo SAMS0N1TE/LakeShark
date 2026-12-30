@@ -39,22 +39,31 @@ static esp_err_t air_restore_locked(bool rx)
 
 static unsigned air_filter_locked(unsigned n)
 {
-    /* Run before the SPI read advances the FIFO. Packet RAM availability,
-     * alignment and wrap depend on ROM. Compare every echo, even after a
-     * successful start. An unrecognised layout or reset disables filtering. */
+    /* Direct packet RAM access depends on the ROM layout. For an unknown
+     * layout, use the documented FIFO read and send only the first four
+     * bytes to AIR1 through its tested command interface. Both paths check
+     * the echo and mask before dropping a candidate. */
     uint8_t answers[MODES_QMAX][8];
     uint32_t base, size;
     if (!air_rx.inspected && !air_rx.faults &&
         (lr20xx_read_reg32(0xF30028u,&base)!=ESP_OK ||
          lr20xx_read_reg32(0xF30030u,&size)!=ESP_OK ||
          (base!=0x6140 && base!=0x806140) || size!=232))
+        air_rx.copied=true;
+    if (air_rx.copied && lr20xx_read_rx_fifo(ms.q,n*MODES_FRAME)!=ESP_OK) {
         air_rx.faults++;
+        return MODES_QMAX+1;
+    }
     unsigned checked=0;
     int64_t start=esp_timer_get_time();
     for (;checked<n && !air_rx.faults;checked++) {
-        const uint8_t args[2]={1,(uint8_t)air_rx.offset};
+        uint8_t args[5]={1,(uint8_t)air_rx.offset};
+        if (air_rx.copied) {
+            args[0]=3;
+            memcpy(args+1,ms.q+checked*MODES_FRAME,4);
+        }
         if (!s_cop_loaded || s_cop_image!=&COP_AIR ||
-            cop_call_locked(args,2,answers[checked],8,20)!=ESP_OK) {
+            cop_call_locked(args,air_rx.copied?5:2,answers[checked],8,20)!=ESP_OK) {
             air_rx.faults++;
             break;
         }
@@ -63,7 +72,7 @@ static unsigned air_filter_locked(unsigned n)
     air_rx.command_us+=(uint32_t)(esp_timer_get_time()-start);
     /* ReadRxFifo is the only documented way to advance the hardware read
      * pointer without clearing pending arrivals. Preserve normal recovery. */
-    if (lr20xx_read_rx_fifo(ms.q,n*MODES_FRAME)!=ESP_OK) {
+    if (!air_rx.copied && lr20xx_read_rx_fifo(ms.q,n*MODES_FRAME)!=ESP_OK) {
         air_rx.faults++;
         return MODES_QMAX+1;
     }
@@ -100,9 +109,9 @@ LR_CMD air_command(int argc, char **argv)
     const unsigned requested=air_request;
     const air_stats_t s=air_rx;
     ls_lora_hw_unlock();
-    printf("experimental air next=%u session=%u checked=%lu mismatch=%lu rejected=%lu faults=%lu command_us=%lu polls=%lu poll_us=%lu\n",
+    printf("experimental air next=%u session=%u checked=%lu mismatch=%lu rejected=%lu faults=%lu command_us=%lu polls=%lu poll_us=%lu copied=%u\n",
            requested,s.mode,(unsigned long)s.inspected,(unsigned long)s.mismatch,
            (unsigned long)s.reject,(unsigned long)s.faults,(unsigned long)s.command_us,
-           (unsigned long)s.polls,(unsigned long)s.poll_us);
+           (unsigned long)s.polls,(unsigned long)s.poll_us,(unsigned)s.copied);
     return rc;
 }

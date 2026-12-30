@@ -1364,11 +1364,18 @@ LS_CASE(transition_deferred_request_and_cancel_keep_request_timestamp)
     ls_tui_router_draw(ls_tui_surface());
     ls_shim_time_advance(2000);
     ls_tui_transition_present(1000, 123, 200);
+    uint32_t first = 0, body = 0;
+    ls_tui_transition_first(1, &first, &body);
+    LS_EQ_INT(first, 52000);
+    LS_EQ_INT(body, 0);
     ls_anim_cancel();
     ls_shim_time_advance(10000);
     ls_tui_router_draw(ls_tui_surface());
     ls_shim_time_advance(3000);
     ls_tui_transition_present(1000, 456, 400);
+    ls_tui_transition_first(1, &first, &body);
+    LS_EQ_INT(first, 52000);
+    LS_EQ_INT(body, 65000);
     ls_tui_transition_t t[8];
     const int n = ls_tui_transitions(t);
     LS_CHECK(n > 0);

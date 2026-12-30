@@ -18,12 +18,14 @@ does not run are failures. `python app-sdk/tests/test_libraries.py --write` puts
 |---|---|---|---|
 | [lap_air_pairs](../lib/lap_air_pairs.h) | Check the first 16 bit pairs in an LR2021 1090 MHz reply | - | none |
 | [lap_air_rx](../lib/lap_air_rx.h) | Read FANET, ADS-L and PFLAA aircraft reports | 2.14 | `lap_air_rx_t` 144 B |
+| [lap_air_window](../lib/lap_air_window.h) | Count CRC-accepted frames and distinct aircraft in a [timed window](AIR_WINDOW.md) | - | `lap_air_window_t` 536 B |
 | [lap_c6_envelope](../lib/lap_c6_envelope.h) | Measure a burst envelope in a C6 sample buffer | - | caller's samples |
 | [lap_c6_panel](../lib/lap_c6_panel.h) | Draw and operate the C6 burst controls | 2.24 | 65,520 bytes for samples |
 | [lap_steer](../lib/lap_steer.h) | Use finger position to steer a ship and assist aiming | - | none |
 | [lap_rate](../lib/lap_rate.h) | Select a supported sample rate across gaps in the radio's ranges | 2.4 | none |
 | [lap_cell_csv](../lib/lap_cell_csv.h) | Format a cell record without coordinates ([example](CELLS.md#csv-rows-for-an-app-log)). The record type needs API 2.16. | - | none |
 | [lap_lte](../lib/lap_lte.h) | Check repeated LTE sync and broadcast data in a CU8 recording ([build notes](#short-lte-recordings)) | - | 249236 bytes of workspace |
+| [lap_meter](../lib/lap_meter.h) | Check [wireless M-Bus](METER_RX.md) frames and report the manufacturer, device type and encryption status | - | `lap_meter_metadata_t` 12 B plus the caller's packet |
 | [lap_last](../lib/lap_last.h) | Keep the previous results for up to eight settings on the card | 2.3 | `lap_last_t` 3.9 KB |
 | [lap_letters](../lib/lap_letters.h) | Draw call signs with distinct letters and digits | 1.0 | none |
 | [lap_pack](../lib/lap_pack.h) | Pack fields into a caller-supplied byte buffer | - | `lap_pack_t` 16 B |
@@ -65,6 +67,7 @@ does not run are failures. `python app-sdk/tests/test_libraries.py --write` puts
 | Library | What it does | API | Memory |
 |---|---|---|---|
 | [lap_sky](../lib/lap_sky.h) | Which way and how high to look for a drone or plane, and how near it will pass ([example](#lap_sky)) | - | none |
+| [lap_sgp4](../lib/lap_sgp4.h) | Predict [near-Earth satellite passes](SGP4.md) over an observing site | - | `lap_sgp4_t` 272 B per orbit and `lap_sgp4_scan_t` 160 B per search |
 | [lap_stars](../lib/lap_stars.h) | Sun, moon and stars over a place at any time, sunrise and sunset | - | `lap_star_t` 20 B a star |
 | [lap_spot](../lib/lap_spot.h) | Where a sender stands, from how loud it was along a drive or a walk ([example](#lap_spot)) | - | 4 KB to work in |
 | [lap_cross](../lib/lap_cross.h) | Where bearings from several places meet, and how far off that may be | - | none |

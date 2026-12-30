@@ -247,6 +247,10 @@ void tui_utf8_fold_str(char *s) {
 static char put_str_cell(const char **p) {
     const unsigned char *s = (const unsigned char *)*p;
     const unsigned char b = s[0];
+    if (b < 0x80) {
+        ++*p;
+        return (char)b;
+    }
     int n = (b >= 0xC2 && b <= 0xDF) ? 1
           : (b >= 0xE0 && b <= 0xEF) ? 2
           : (b >= 0xF0 && b <= 0xF4) ? 3 : 0;
@@ -289,26 +293,25 @@ void tui_put_str(tui_surface *s, tui_rect clip, int x, int y, const char *str,
     tui_rect c = clip_to_surface(s, clip);
     if (tui_rect_empty(c) || y < c.y || y >= c.y + c.h)
         return;
-    for (int cx = x; *str; cx++) {
-        if (cx >= c.x + c.w)
-            break;
-        const char ch = put_str_cell(&str);
-        if (cx < c.x)
-            continue;
-        tui_cell *cell = &s->back[y * s->w + cx];
-        cell->ch = ch;
-        cell->attr = attr; cell->face = 0;
+    const int end = c.x + c.w;
+    while (x < c.x && *str) {
+        (void)put_str_cell(&str);
+        ++x;
     }
+    if (x >= end || !*str) return;
+    tui_cell *cell = s->back + y * s->w + x;
+    const tui_cell *last = cell + (end - x);
+    for (; cell < last && *str; cell++)
+        *cell = (tui_cell){.ch = put_str_cell(&str), .attr = attr};
 }
 
 void tui_fill(tui_surface *s, tui_rect r, char ch, uint8_t attr) {
     tui_rect c = clip_to_surface(s, r);
+    if (c.w <= 0) return;
+    const tui_cell fill = {.ch = ch, .attr = attr};
     for (int y = c.y; y < c.y + c.h; y++) {
-        tui_cell *row = &s->back[y * s->w];
-        for (int x = c.x; x < c.x + c.w; x++) {
-            row[x].ch = ch;
-            row[x].attr = attr; row[x].face = 0;
-        }
+        tui_cell *row = &s->back[y * s->w + c.x];
+        for (int x = 0; x < c.w; x++) row[x] = fill;
     }
 }
 

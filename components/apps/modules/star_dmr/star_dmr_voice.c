@@ -152,6 +152,21 @@ int star_dmr_voice_write(star_dmr_voice_t *v, const int16_t *pcm, int n)
     return i;
 }
 
+bool star_dmr_voice_gap(star_dmr_voice_t *v, unsigned samples)
+{
+    static const int16_t quiet[160];
+    if (!v) return false;
+    if (samples > v->cfg.pcm_rate / 2) samples = v->cfg.pcm_rate / 2;
+    while (samples) {
+        const int n = samples > 160 ? 160 : (int)samples;
+        const int k = star_dmr_voice_write(v, quiet, n);
+        if (k < 0) return false;
+        if (k < n) break;                /* a full queue needs no filling */
+        samples -= (unsigned)n;
+    }
+    return true;
+}
+
 bool star_dmr_voice_finish(star_dmr_voice_t *v)
 {
     if (!v || !v->initialized || LOAD(v->fault)) return false;
@@ -218,8 +233,13 @@ star_dmr_result_t star_dmr_voice_next(star_dmr_voice_t *v, int64_t now, star_dmr
         return fail(v, STAR_DMR_TIMEOUT);
     if (now >= v->slot_us) return fail(v, STAR_DMR_LATE);
     if (v->slot_us - now > STAR_DMR_ARM_US) return STAR_DMR_WAIT;
-    if (v->bursts && !done && available < 3)
-        return v->slot_us - now > STAR_DMR_SETUP_US ? STAR_DMR_WAIT : fail(v, STAR_DMR_UNDERRUN);
+    if (v->bursts && !done && available < 3) {
+        /* A live call waits until 2 ms before the latest start of a burst,
+         * then sends what there is and fills the rest with silence. */
+        const int64_t left = v->slot_us - now;
+        if (left > STAR_DMR_SETUP_US + (v->cfg.live ? 2000 : 0)) return STAR_DMR_WAIT;
+        if (!v->cfg.live) return fail(v, STAR_DMR_UNDERRUN);
+    }
     if (v->slot_us - now < STAR_DMR_SETUP_US) return fail(v, STAR_DMR_LATE);
     p->slot_us = v->slot_us;
     p->launch_us = v->slot_us + BIT_START_US - v->cfg.launch_delay_us;

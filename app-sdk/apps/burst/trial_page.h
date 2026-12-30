@@ -82,7 +82,7 @@ static inline int trial_choose(const trial_t *t)
     return -1;
 }
 
-/* The rate a radio gives that is nearest `want`, within its own range. */
+#if defined(LAP_API_24)
 /* The rate to ask for, out of the stretches the radio really has: an RTL-SDR
    takes 225,001 to 300,000 or 900,001 and up, and refuses what lies between.
    A stretch that ends up to a twentieth short will do, else the next one up. */
@@ -98,12 +98,19 @@ static inline uint32_t trial_rate_of(const lap_radio_range_t *v, int n, uint32_t
     }
     return up ? up : top;
 }
+#endif
+
 static inline uint32_t trial_rate(int radio, const lap_radio_info_t *r, uint32_t want)
 {
     if (!(r->features & LAP_RXF_RATE)) return r->min_rate;
+#if defined(LAP_API_24)
     lap_radio_info2_t d = { .size = sizeof(d), .version = 2 };
     if (lap_radio_info2(radio, &d, sizeof(d)) == 0 && d.rate_count && d.rate_count <= LAP_RADIO_RANGES_MAX)
         return trial_rate_of(d.rates, d.rate_count, want);
+#else
+    /* API 2.2 only reports the outer limits. */
+    (void)radio;
+#endif
     return want < r->min_rate ? r->min_rate : want > r->max_rate ? r->max_rate : want;
 }
 

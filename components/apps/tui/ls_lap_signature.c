@@ -54,6 +54,12 @@ bool ls_lap_signature(const ls_lap_reader_t *r, ls_lap_verify_fn verify, void *c
 #include "esp_heap_caps.h"
 #include "ls_lap_keys.h"
 #include "mbedtls/sha256.h"
+bool ls_lap_verify_hash(const uint8_t hash[32], const uint8_t *der, size_t n) {
+    for (size_t i = 0; i < LS_LAP_PUBLIC_KEY_COUNT; i++)
+        if (ls_signature_verify(LS_LAP_PUBLIC_KEYS[i], hash, der, n))
+            return true;
+    return false;
+}
 bool ls_lap_verify_release(void *ctx, const ls_lap_reader_t *r, size_t size, const uint8_t *der,
                            size_t n) {
     (void)ctx;
@@ -74,11 +80,6 @@ bool ls_lap_verify_release(void *ctx, const ls_lap_reader_t *r, size_t size, con
     ok = ok && mbedtls_sha256_finish(&sha, hash) == 0;
     mbedtls_sha256_free(&sha);
     heap_caps_free(buf);
-    if (!ok)
-        return false;
-    for (size_t i = 0; i < LS_LAP_PUBLIC_KEY_COUNT; i++)
-        if (ls_signature_verify(LS_LAP_PUBLIC_KEYS[i], hash, der, n))
-            return true;
-    return false;
+    return ok && ls_lap_verify_hash(hash, der, n);
 }
 #endif

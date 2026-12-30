@@ -554,6 +554,10 @@ LS_CASE(wfm_rate_comparison)
             LS_EQ_STR(r->rt, "WEATHER AT NOON");
             LS_EQ_INT(r->pty, 6);
         }
+        if (db == 24) {
+            LS_CHECK(fabs(wfm_mpx_rds_hz(&s_mpx) - 3 * g.pilot_hz) < 10);
+            LS_CHECK(s_mpx.rds_level > 0.01f && s_mpx.rds_level < 0.1f);
+        }
     }
 }
 
@@ -567,6 +571,7 @@ LS_CASE(deemphasis_poles_and_retune)
         wfm_mpx_reset(&s_mpx);
         LS_EQ_INT(s_mpx.phase125, 0);
         LS_CHECK(!s_mpx.pilot && !s_mpx.rds.info.synced);
+        LS_CHECK(wfm_mpx_rds_hz(&s_mpx) == 0.0f && s_mpx.rds_level == 0.0f);
     }
 }
 

@@ -67,14 +67,15 @@ static struct {
    transmitted symbols, for looking at the eye by hand. Off by default. */
 #include "../../components/lakeshark/apps/p25/p25_sx_frontend.h"
 static FILE *s_dump, *sx_capture;
-static int16_t sx_sim[48000];
+enum { SX_RATE = 31250, SX_CAPACITY = (40000 + 960) * SX_RATE / 4800 };
+static int16_t sx_sim[SX_CAPACITY][2];
 static int sx_n;
 static p25_sx_frontend_t sx_frontend;
 
 void dsd_yield(void)
 {
     if (sx_capture || sx_n) {
-        int16_t raw[240], audio[4];
+        int16_t raw[240][2], audio[4];
         int n;
         if(sx_capture)n=(int)fread(raw,sizeof(*raw),240,sx_capture);
         else {
@@ -84,7 +85,7 @@ void dsd_yield(void)
         }
         if (!n) { exitflag=dsd_abort=1; return; }
         for(int k=0;k<n;k++) {
-            int count=p25_sx_demod(&sx_frontend,raw[k],audio);
+            int count=p25_sx_demod(&sx_frontend,raw[k][0],raw[k][1],audio);
             for(int j=0;j<count;j++)dsd_ring_push(&rx.ring,audio[j]);
         }
         rx.offset+=n;
@@ -122,7 +123,7 @@ void dsd_yield(void)
 static double now_s(void)
 {
     int queued = (rx.ring.write_idx - rx.ring.read_idx + DSD_SAMPLE_RING_SIZE) % DSD_SAMPLE_RING_SIZE;
-    if (sx_capture || sx_n) return (double)rx.offset / LAP_P25_SX_RATE - queued / 48000.0;
+    if (sx_capture || sx_n) return (double)rx.offset / SX_RATE - queued / 48000.0;
     if (rx.dib) return (double)rx.offset / 4800.0 - queued / 48000.0;
     return (double)rx.offset / 480000.0 - queued / 48000.0;
 }
@@ -294,31 +295,36 @@ static double exact_fraction(void)
 
 LS_CASE(sx_receiver)
 {
-    LS_CHECK(p25_sx_level(-130)==0 && p25_sx_level(-80)==0.5f && p25_sx_level(-25)==1);
-    p25_sx_frontend_t f={0};
+    p25_sx_frontend_t f;
+    p25_sx_init(&f);
+    LS_EQ_INT(p25_sx_level(&f),0);
     int total=0;
-    for(int k=0;k<LAP_P25_SX_RATE;k++) {
+    for(int k=0;k<SX_RATE;k++) {
         int16_t out[4];
-        int n=p25_sx_demod(&f,-16500,out);
-        LS_CHECK(n==3 || n==4);
+        int n=p25_sx_demod(&f,12000,0,out);
+        LS_CHECK(n==1 || n==2);
         total+=n;
     }
     LS_EQ_INT(total,48000);
+    LS_EQ_INT(p25_sx_level(&f),1);
     make_voice();
     for(int encrypted=0;encrypted<2;encrypted++) {
         p25_call_t call=clear_call();
         if(encrypted)call.algid=0x84;
         int n=p25_call_symbols(&call,s_voice,CALL_FRAMES,s_sym,40000);
         LS_CHECK(n>0);
-        sx_n=(n+960)*LAP_P25_SX_RATE/4800;
-        LS_CHECK(sx_n<48000);
+        sx_n=(n+960)*SX_RATE/4800;
+        LS_CHECK(sx_n<=SX_CAPACITY);
+        double phase=0;
         for(int k=0;k<sx_n;k++) {
-            int i=k*4800/LAP_P25_SX_RATE-480;
+            int i=k*4800/SX_RATE-480;
             int z=i<0 || i>=n?0:s_sym[i];
-            /* Four half-dB quantized levels with edge compression. */
-            sx_sim[k]=-16500+300*z-14*z*z;
+            /* The SX front end consumes complex samples at 31.25 kS/s. */
+            phase+=6.283185307179586*600*z/SX_RATE;
+            sx_sim[k][0]=(int16_t)lrint(12000*cos(phase));
+            sx_sim[k][1]=(int16_t)lrint(12000*sin(phase));
         }
-        sx_frontend=(p25_sx_frontend_t){0};
+        p25_sx_init(&sx_frontend);
         result_t r;
         receive(NULL,0,&r);
         sx_n=0;
@@ -329,10 +335,10 @@ LS_CASE(sx_receiver)
         if(encrypted)LS_EQ_INT(r.played,0);
         else LS_CHECK(r.played>=90);
     }
-    const char *name=getenv("LS_P25_SX_RAW");
+    const char *name=getenv("LS_P25_SX_IQ16");
     if (!name) return;
     sx_capture=fopen(name,"rb");
-    sx_frontend=(p25_sx_frontend_t){0};
+    p25_sx_init(&sx_frontend);
     LS_CHECK(sx_capture!=NULL);
     result_t result;
     receive(NULL,0,&result);

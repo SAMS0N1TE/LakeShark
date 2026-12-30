@@ -5540,6 +5540,8 @@ static int adsb_lr_cmd(int argc, char **argv)
     return 1;
 }
 
+#include "adsb_decode.h"
+
 /* `adsb chips` prints what the LR20xx Mode S session delivered: the last eight
    raw 28-byte chip frames with level and verdict, the counters, the trigger and
    decode rates, where in the frame the first invalid chip pair fell, and the
@@ -5547,6 +5549,18 @@ static int adsb_lr_cmd(int argc, char **argv)
    short critical section; it sends the chip nothing. */
 static int adsb_cmd(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "window")) {
+        const bool start = argc == 3 && !strcmp(argv[2], "start");
+        if ((argc != 2 && !start) || adsb_active_source() != ADSB_SRC_LORA) {
+            puts("adsb window [start] needs LR 1090 only");
+            return 1;
+        }
+        adsb_window_t w;
+        adsb_window_read(start, &w);
+        printf("adsb window us=%lu good=%lu aircraft=%lu overflow=%u\n",
+               (unsigned long)w.elapsed_us, (unsigned long)w.good, (unsigned long)w.aircraft, (unsigned)w.overflow);
+        return 0;
+    }
 #if CONFIG_LS_DEV_CONSOLE
     if (argc >= 2 && !strcmp(argv[1], "chips")) {
         if (argc >= 3 && !strcmp(argv[2], "reset")) {

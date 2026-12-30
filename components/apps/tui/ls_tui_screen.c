@@ -268,13 +268,24 @@ int ls_tui_transitions(ls_tui_transition_t out[8])
     return n;
 }
 
+void ls_tui_transition_first(int screen, uint32_t *first_us, uint32_t *body_us)
+{
+    TRANS_LOCK();
+    const ls_tui_transition_t *t = &s_trans[(s_trans_next + 7) % 8];
+    if (s_trans_count && t->to == screen && t->frames) {
+        *first_us = t->first_us;
+        *body_us = t->complete ? t->last_us : 0;
+    }
+    TRANS_UNLOCK();
+}
+
 void ls_tui_transition_present(uint32_t present_us, int cells, uint32_t sync_us)
 {
-    const int64_t now = esp_timer_get_time();
     TRANS_LOCK();
     if (s_trans_active >= 0 && s_trans[s_trans_active].to == s_current &&
         s_trans_draw_started) {
         ls_tui_transition_t *t = &s_trans[s_trans_active];
+        const int64_t now = esp_timer_get_time();
         const uint32_t elapsed = (uint32_t)(now - s_trans_requested);
         const uint32_t frame_us = (uint32_t)(now - s_trans_draw_started);
         if (!t->frames) t->first_us = elapsed;
@@ -1029,8 +1040,10 @@ void ls_tui_router_draw(tui_surface *sf)
         if (n >= 0) ls_tui_screen_show(n);
     }
     TRANS_LOCK();
-    s_trans_draw_started = esp_timer_get_time();
-    s_trans_body = false;
+    if (s_trans_active >= 0) {
+        s_trans_draw_started = esp_timer_get_time();
+        s_trans_body = false;
+    }
     TRANS_UNLOCK();
 #if defined(ESP_PLATFORM) && LS_HAS_CARTOCORE
     extern bool ls_cartocore_draw(tui_surface *sf);
@@ -1156,7 +1169,7 @@ void ls_tui_router_draw(tui_surface *sf)
     if (area.h > 0) ls_notify_draw(sf, area);
     pocket_draw(sf, cols, area);
     TRANS_LOCK();
-    s_trans_body = true;
+    if (s_trans_active >= 0) s_trans_body = true;
     TRANS_UNLOCK();
     draw_mic(sf, cols);
     /* Last, over everything: nothing is drawn where the glass has a hole. */

@@ -16,6 +16,7 @@
  * keypads and text boxes, and the status line.
  */
 #include "ds_ui.h"
+#include "lap_dissect.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -72,15 +73,18 @@ static void pick_layout(void)
 
 /* ---- selection ------------------------------------------------------------ */
 
+static void reset_capture_view(void)
+{
+    ui_at.msg = -1;
+    ui_at.zoom_first = ui_at.zoom_last = 0;
+    ui_at.card = 0;
+    ui_at.anchor = -1;
+}
+
 void ui_select_cap(int c)
 {
     if (c < 0 || c >= ds_caps()) return;
-    if (c != ds_sel()) {
-        ui_at.msg = -1;
-        ui_at.zoom_first = ui_at.zoom_last = 0;
-        ui_at.card = 0;
-        ui_at.anchor = -1;
-    }
+    if (c != ds_sel()) reset_capture_view();
     ds_select(c);
     const int p = ui_cap_proto();
     const ds_cap_t *k = ds_cap(c);
@@ -912,10 +916,25 @@ static void leave(void)
 
 static void draw(void)
 {
+    lap_launch_data_t launch;
+    if (lap_launch_data(&launch) > 0) {
+        uint32_t hz = lap_dissect_activation(&launch, LAP_DISSECT_CAPTURE_ACTION);
+        uint32_t id = lap_dissect_activation(&launch, LAP_DISSECT_OPEN_ACTION);
+        if (hz) {
+            ui_prefs()->page = PG_LISTEN;
+            ds_capture_signal(hz);
+        } else if (id) ds_open_saved(id);
+    }
     ds_tick();
-    noise_guard();
+    if (!ds_receiving_signal()) noise_guard();
     dialogs();
     pick_layout();
+    if (ds_take_signal_view()) {
+        reset_capture_view();
+        ui_select_cap(ds_sel());
+        ui_prefs()->page = PG_SIGNAL;
+        if (desk_now) desk_signal_view();
+    }
     lap_clear(DS_DIM);
     if (desk_now) desk_draw();
     else hand_draw();

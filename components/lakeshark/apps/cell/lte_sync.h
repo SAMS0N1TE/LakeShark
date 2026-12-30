@@ -43,6 +43,8 @@ bool lte_sync_find_cells(const uint8_t *iq,size_t samples,void *workspace,lte_sy
 typedef struct { int pci, half, frame_start, cfo_hz; float pss_score, sss_score; bool tdd; float sss_dbfs; } lte_sync_seen_t;
 int lte_sync_look(const uint8_t *iq,size_t samples,void *workspace,lte_sync_seen_t *out,int max,
                   lte_sync_yield_fn yield,void *arg,unsigned duplex,int fo_centre,int fo_span);
+/* Number of retained PSS candidates above threshold after a valid short look. */
+unsigned lte_sync_look_peaks(const void *workspace);
 /* Where the primary sync symbol comes every 5 ms, from the whole capture at
  * once: the half frames are added up, so a cell too weak to show in any one of
  * them still stands out. pos is that symbol's first sample modulo 9600, nid2

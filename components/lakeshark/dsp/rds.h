@@ -58,8 +58,8 @@ typedef struct {
     /* Sync search and tracking. */
     uint32_t reg;            /* last 26 bits                                */
     uint32_t nbits;          /* bits seen                                   */
-    uint32_t cand_at;        /* bit count of the last valid block in search */
-    int8_t   cand_blk;
+    uint8_t  sync_history[6 * 26]; /* recent exact offsets plus one        */
+    uint8_t  sync_pos;
     bool     synced;
     uint8_t  next_blk;       /* A..D expected next                          */
     uint8_t  bitpos;         /* bits into the current block                 */
@@ -68,12 +68,16 @@ typedef struct {
     uint16_t hist_bits;
     /* The group being assembled. */
     uint16_t blk[4];
-    uint8_t  ok;
+    uint8_t  ok, clean;
     /* PS and RT under construction. */
     char     ps_work[RDS_PS_LEN];
     uint8_t  ps_mask;
+    uint16_t ps_retry[RDS_PS_LEN / 2];
+    uint32_t ps_retry_mask;
     char     rt_work[RDS_RT_LEN];
     uint64_t rt_mask;        /* character cells received                    */
+    uint16_t rt_retry[RDS_RT_LEN / 2];
+    uint32_t rt_retry_mask;
     int8_t   rt_ab;
     int8_t   rt_end;         /* index of the 0x0D terminator, -1 none       */
     int8_t   rt_len_b;       /* 2B text is 32 long                          */

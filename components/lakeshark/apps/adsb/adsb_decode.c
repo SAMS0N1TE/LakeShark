@@ -15,6 +15,42 @@
 #include <math.h>
 #include <stdlib.h>
 #include "ls_cold.h"
+#include "../../../../app-sdk/lib/lap_air_window.h"
+#include "freertos/FreeRTOS.h"
+
+static portMUX_TYPE s_window_lock = portMUX_INITIALIZER_UNLOCKED;
+static EXT_RAM_BSS_ATTR lap_air_window_t s_window;
+static bool s_measuring;
+
+void adsb_window_read(bool start, adsb_window_t *out)
+{
+    portENTER_CRITICAL(&s_window_lock);
+    const int64_t now = esp_timer_get_time();
+    if (start) {
+        lap_air_window_start(&s_window, now, 60000000);
+        __atomic_store_n(&s_measuring, true, __ATOMIC_RELEASE);
+    }
+    const int64_t elapsed = now - s_window.start_us;
+    const bool done = s_window.duration_us && elapsed >= s_window.duration_us;
+    if (done) __atomic_store_n(&s_measuring, false, __ATOMIC_RELEASE);
+    *out = (adsb_window_t){done ? s_window.duration_us : s_window.duration_us ? (uint32_t)elapsed : 0,
+                           s_window.good, s_window.distinct, s_window.overflow};
+    portEXIT_CRITICAL(&s_window_lock);
+}
+
+static void count_frame(const struct mode_s_msg *mm)
+{
+    if (!__atomic_load_n(&s_measuring, __ATOMIC_ACQUIRE)) return;
+    uint32_t id = ((uint32_t)mm->aa1 << 16) | ((uint32_t)mm->aa2 << 8) | mm->aa3;
+    if (mm->msgtype == 18 && (!mm->me_ok || mm->addr_nonicao)) id = 0;
+    const int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_window_lock);
+    lap_air_window_add(&s_window, now, id);
+    if (now >= s_window.start_us + s_window.duration_us)
+        __atomic_store_n(&s_measuring, false, __ATOMIC_RELEASE);
+    portEXIT_CRITICAL(&s_window_lock);
+}
+
 
 static const char *TAG = "adsb_decode";
 
@@ -689,6 +725,7 @@ adsb_frame_result_t adsb_on_bytes(const uint8_t *msg, int nbytes, int level10, i
     mm.have_level = have_level;
 
     /* Count rejected CRCs at receiver level before any aircraft lookup. */
+    if (mm.crcok && !adsb_state_replay()) count_frame(&mm);
     adsb_decode_on_message(&mm);
     return mm.crcok ? ADSB_FRAME_OK : ADSB_FRAME_BAD_CRC;
 }

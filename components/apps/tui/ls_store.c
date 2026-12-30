@@ -4,6 +4,7 @@
 #include "ls_store.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,7 @@
 #include "ls_fetch.h"
 #include "ls_lap.h"
 #include "ls_lap_ble_peripheral.h"
+#include "ls_lap_signature.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -28,8 +30,15 @@
 #define PS_ALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define PS_FREE(p) heap_caps_free(p)
 extern esp_err_t ls_wifi_sta_ensure(void);   /* main/ls_wifi.h */
+#ifndef LS_MODULE_BUILD
 static SemaphoreHandle_t s_mx, s_wake;
-static StaticSemaphore_t s_mx_buf, s_wake_buf;
+static StaticSemaphore_t s_mx_buf, s_wake_buf; /* mod-lint: ok native build only */
+#else
+extern SemaphoreHandle_t ls_store_mutex, ls_store_wake;
+#define s_mx ls_store_mutex
+#define s_wake ls_store_wake
+extern ls_store_app_t ls_store_apps[LS_STORE_MAX];
+#endif
 static TaskHandle_t s_task;
 #else
 #define PS_ALLOC(n) malloc(n)
@@ -41,25 +50,33 @@ int ls_store_host_installed(const char *id, char *have, int cap);   /* bench shi
 #endif
 #endif
 
-#define SRC_N 2
+#define SRC_N 3
+#define SRC_MOD 2       /* slot 2 programs, on boards that can load them */
 static const char *const CAT_URL[SRC_N] = {"https://terminalbay.com/apps/catalog.json",
-                                           "https://apps.terminalbay.com/catalog.json"};
-static const char *const BASE[SRC_N] = {"https://terminalbay.com/", "https://apps.terminalbay.com/"};
+                                           "https://apps.terminalbay.com/catalog.json",
+                                           "https://terminalbay.com/apps/modules.json"};
+static const char *const BASE[SRC_N] = {"https://terminalbay.com/", "https://apps.terminalbay.com/", "https://terminalbay.com/"};
 #ifdef ESP_PLATFORM
 #define CARD_HOME "/sdcard/lakeshark"
+#define MOD_DIR "/sdcard/modules"
 #else
 #define CARD_HOME "build/lssim_sdcard/lakeshark"
+#define MOD_DIR "build/lssim_sdcard/modules"
 #endif
 #define KEEP_DIR CARD_HOME "/store"
 #define DL_TMP "/sdcard/apps/.store-dl"     /* ls_fetch writes under /sdcard only */
+#define MOD_TMP MOD_DIR "/.store-dl"
 #define CAT_CAP (256u * 1024u)
+#define MOD_MAX 0x5c0000u                   /* slot 2 */
 #define JOBS 8
 
 enum { J_REFRESH = 1, J_INSTALL, J_REMOVE };
 typedef struct { uint8_t op; char id[32]; } job_t;
 
 EXT_RAM_BSS_ATTR static struct {
+#ifndef LS_MODULE_BUILD
     ls_store_app_t apps[LS_STORE_MAX];
+#endif
     int n;
     bool opened, loaded, live, busy, msg_bad;
     ls_store_phase_t phase;
@@ -70,15 +87,20 @@ EXT_RAM_BSS_ATTR static struct {
     ls_store_app_t *stage;      /* refresh only */
     int sn;
 } S;
+#ifdef LS_MODULE_BUILD
+#define APPS ls_store_apps
+#else
+#define APPS S.apps
 LS_PLAIN_STATIC(S.apps);
+#endif
 
 /* ------------------------------------------------------------ locking -- */
 
 static void init(void)
 {
-#ifdef ESP_PLATFORM
-    if (!s_mx) s_mx = xSemaphoreCreateMutexStatic(&s_mx_buf);
-    if (!s_wake) s_wake = xSemaphoreCreateBinaryStatic(&s_wake_buf);
+#if defined(ESP_PLATFORM) && !defined(LS_MODULE_BUILD)
+    if (!s_mx) s_mx = xSemaphoreCreateMutexStatic(&s_mx_buf); /* mod-lint: ok native build only */
+    if (!s_wake) s_wake = xSemaphoreCreateBinaryStatic(&s_wake_buf); /* mod-lint: ok native build only */
 #endif
 }
 void ls_store_lock(void)
@@ -104,11 +126,11 @@ static void say(bool bad, const char *fmt, const char *a, const char *b)
 /* ------------------------------------------------------------ queries -- */
 
 int ls_store_count(void) { return S.n; }
-const ls_store_app_t *ls_store_at(int i) { return i >= 0 && i < S.n ? &S.apps[i] : NULL; }
+const ls_store_app_t *ls_store_at(int i) { return i >= 0 && i < S.n ? &APPS[i] : NULL; }
 int ls_store_find(const char *id)
 {
     for (int i = 0; id && i < S.n; i++)
-        if (!strcmp(S.apps[i].id, id)) return i;
+        if (!strcmp(APPS[i].id, id)) return i;
     return -1;
 }
 
@@ -152,6 +174,13 @@ static uint32_t lacking(const ls_store_app_t *a)
     const uint32_t fixed = LAP_HW_BLE_ADVERTISER | LAP_HW_GATT_SERVER | LAP_HW_HID_DEVICE;
     return a->hardware & fixed & ~ls_lap_peripheral_built();
 }
+bool ls_store_modules(void)
+{
+#ifndef ESP_PLATFORM
+    if (getenv("LSSIM_MODULES")) return true;
+#endif
+    return ls_app_by_id("modules") != NULL;
+}
 const char *ls_store_lacks(const ls_store_app_t *a) { return lacking(a) ? "Bluetooth sending" : ""; }
 
 static bool installed(const char *id, char *have, int cap)
@@ -171,9 +200,10 @@ ls_store_state_t ls_store_state(int i, char *have, int cap)
     have[0] = 0;
     const ls_store_app_t *a = ls_store_at(i);
     if (!a) return LS_ST_NEW;
-    if (installed(a->id, have, cap))
+    if (a->module) snprintf(have, cap, "%s", a->have);
+    if (a->module ? have[0] : installed(a->id, have, cap))
         return ls_store_ver_cmp(a->ver, have) <= 0 ? LS_ST_INSTALLED : lacking(a) ? LS_ST_NOT_HERE : fw_ok(a) ? LS_ST_UPDATE : LS_ST_NEEDS_FW;
-    if (ls_app_by_id(a->id)) return LS_ST_BUILTIN;
+    if (!a->module && ls_app_by_id(a->id)) return LS_ST_BUILTIN;
     return lacking(a) ? LS_ST_NOT_HERE : fw_ok(a) ? LS_ST_NEW : LS_ST_NEEDS_FW;
 }
 
@@ -274,6 +304,30 @@ static uint8_t group_of(const char *g, uint8_t caps, const char *cat)
          : !strcmp(cat, "tools") ? LS_APP_GROUP_SYSTEM : LS_APP_GROUP_USER;
 }
 
+/* Card files of module `id` are "<id>-<version>.bin". The newest version goes
+   to `have`; with `drop` every other one than `keep` is deleted. */
+static void mod_files(const char *id, char have[16], bool drop, const char *keep)
+{
+    if (have) have[0] = 0;
+    DIR *d = opendir(MOD_DIR);
+    if (!d) return;
+    const size_t n = strlen(id);
+    for (struct dirent *e; (e = readdir(d));) {
+        const char *v = e->d_name + n + 1;
+        const size_t len = strlen(e->d_name);
+        char ver[16], path[96];
+        if (len < n + 6 || len > n + 20 || strncmp(e->d_name, id, n) || v[-1] != '-' || strcmp(e->d_name + len - 4, ".bin")) continue;
+        snprintf(ver, sizeof(ver), "%.*s", (int)(len - n - 5), v);
+        if (!isdigit((unsigned char)ver[0]) || !plain(ver, ".")) continue;
+        if (have && (!have[0] || ls_store_ver_cmp(ver, have) > 0)) snprintf(have, 16, "%s", ver);
+        if (drop && strcmp(ver, keep)) {
+            snprintf(path, sizeof(path), MOD_DIR "/%s", e->d_name);
+            remove(path);
+        }
+    }
+    closedir(d);
+}
+
 static int stage_find(const char *id)
 {
     for (int i = 0; i < S.sn; i++)
@@ -291,7 +345,7 @@ static void parse_one(const cells_jparser *p, int o, int src)
     field(p, o, "sha256", sha, sizeof(sha));
     const double size = fnum(p, o, "size", 0);
     if (!plain(a->id, "_.-") || strlen(a->id) > 31 || !plain(a->file, "_.-/") || a->file[0] == '/' ||
-        strlen(sha) != 64 || size < 52 || size > LS_LAP_MAX_BYTES || stage_find(a->id) >= 0)
+        strlen(sha) != 64 || size < 52 || size > (src == SRC_MOD ? MOD_MAX : LS_LAP_MAX_BYTES) || stage_find(a->id) >= 0)
         return;
     for (int i = 0; i < 32; i++) {
         char h[3] = {sha[i * 2], sha[i * 2 + 1], 0};
@@ -299,11 +353,21 @@ static void parse_one(const cells_jparser *p, int o, int src)
         a->sha[i] = (uint8_t)strtoul(h, NULL, 16);
     }
     a->size = (uint32_t)size;
-    a->src = (uint8_t)src;
+    a->module = src == SRC_MOD;
+    a->src = src == 1;
     field(p, o, "name", a->name, sizeof(a->name));
     if (!a->name[0]) snprintf(a->name, sizeof(a->name), "%.15s", a->id);
     field(p, o, "sub", a->sub, sizeof(a->sub));
     field(p, o, "version", a->ver, sizeof(a->ver));
+    if (a->module) {
+        char hex[2 * sizeof(a->sig) + 1];
+        field(p, o, "signature", hex, sizeof(hex));
+        const size_t n = strlen(hex) / 2;
+        for (size_t i = 0; i < n; i++) a->sig[i] = (uint8_t)strtoul((char[3]){hex[2 * i], hex[2 * i + 1], 0}, NULL, 16);
+        a->sig_len = (uint8_t)n;
+        if (!isdigit((unsigned char)a->ver[0]) || !plain(a->ver, ".")) return;     /* it is part of the file's name */
+        mod_files(a->id, a->have, false, NULL);
+    }
     field(p, o, "author", a->author, sizeof(a->author));
     field(p, o, "min_firmware", a->minfw, sizeof(a->minfw));
     field(p, o, "category", a->cat, sizeof(a->cat));
@@ -320,7 +384,7 @@ static void parse_one(const cells_jparser *p, int o, int src)
     field(p, o, "status", tmp, sizeof(tmp));
     a->wip = !strcmp(tmp, "wip");
     field(p, o, "group", tmp, sizeof(tmp));
-    a->group = group_of(tmp, a->caps, a->cat);
+    a->group = a->module ? 0 : group_of(tmp, a->caps, a->cat);
     int at = cells_jget(p, o, "icon_art");
     if (at >= 0 && p->t[at].type == '[')
         for (unsigned k = 0, e = (unsigned)at + 1; k < p->t[at].count && k < 6; k++, e = p->t[e].next)
@@ -360,7 +424,7 @@ static void parse(char *buf, unsigned len, int src)
     if (!tok) return;
     cells_jparser p = {buf, len, 0, tok, 0, cap};
     if (cells_jparse(&p)) {
-        const int apps = cells_jget(&p, 0, "apps");
+        const int apps = cells_jget(&p, 0, src == SRC_MOD ? "modules" : "apps");
         if (apps >= 0 && tok[apps].type == '[')
             for (unsigned k = 0, e = (unsigned)apps + 1; k < tok[apps].count && S.sn < LS_STORE_MAX;
                  k++, e = tok[e].next)
@@ -371,7 +435,10 @@ static void parse(char *buf, unsigned len, int src)
 
 /* --------------------------------------------------------------- jobs -- */
 
-static void keep_path(int src, char *out, size_t cap) { snprintf(out, cap, KEEP_DIR "/catalog%d.json", src); }
+static void keep_path(int src, char *out, size_t cap)
+{
+    snprintf(out, cap, src == SRC_MOD ? CARD_HOME "/modules.json" : KEEP_DIR "/catalog%d.json", src);
+}
 
 /* The kept list is replaced whole or not at all: a full card or a power cut must not leave half of it. */
 static void keep_write(const char *path, const char *buf, uint32_t len)
@@ -398,6 +465,7 @@ static void do_refresh(void)
     const bool online = net_up();
     int live = 0, kept = 0;
     for (int src = 0; src < SRC_N; src++) {
+        if (src == SRC_MOD && !ls_store_modules()) break;
         char path[sizeof KEEP_DIR + 20];
         uint32_t len = 0;
         keep_path(src, path, sizeof(path));
@@ -411,7 +479,7 @@ static void do_refresh(void)
             buf[len] = 0;
             parse(buf, len, src);
             if (S.sn > before) {
-                live++;
+                live += src != SRC_MOD;
                 mkdir(CARD_HOME, 0777);
                 mkdir(KEEP_DIR, 0777);
                 keep_write(path, buf, len);
@@ -426,7 +494,7 @@ static void do_refresh(void)
     }
     if (live || kept) {
         ls_store_lock();
-        memcpy(S.apps, S.stage, sizeof(ls_store_app_t) * (size_t)S.sn);
+        memcpy(APPS, S.stage, sizeof(ls_store_app_t) * (size_t)S.sn);
         S.n = S.sn;
         S.loaded = true;
         S.live = live > 0;
@@ -448,6 +516,41 @@ static void progress(uint32_t got, uint32_t total, void *ctx)
     if (total) S.total = total;
 }
 
+static void mod_look(const char *id)
+{
+    char have[16];
+    mod_files(id, have, false, NULL);
+    ls_store_lock();
+    const int i = ls_store_find(id);
+    if (i >= 0) snprintf(APPS[i].have, sizeof(APPS[i].have), "%s", have);
+    ls_store_unlock();
+}
+
+/* A module goes to the card and no further: MODULES checks the image again
+   and puts it in slot 2 when the user loads it. */
+static void get_module(const ls_store_app_t *a)
+{
+    char url[128], dest[96];
+#ifdef ESP_PLATFORM
+    if (!ls_lap_verify_hash(a->sha, a->sig, a->sig_len)) { say(true, "%s is not signed: not installed.", a->name, 0); return; }
+#endif
+    mkdir(MOD_DIR, 0777);
+    snprintf(url, sizeof(url), "%s%s", BASE[SRC_MOD], a->file);
+    snprintf(dest, sizeof(dest), MOD_DIR "/%s-%s.bin", a->id, a->ver);
+    S.phase = LS_SJ_DOWNLOAD;
+    S.got = 0;
+    S.total = a->size;
+    const ls_fetch_req_t q = {.url = url, .dest = MOD_TMP, .bytes = a->size, .max_bytes = MOD_MAX,
+                              .sha256 = a->sha, .timeout_s = 900, .progress = progress};
+    const ls_fetch_result_t r = ls_fetch_run(&q, NULL, NULL);
+    if (r != LS_FETCH_OK) { say(true, "Download failed: %s.", ls_fetch_result_text(r), 0); return; }
+    remove(dest);
+    if (rename(MOD_TMP, dest)) { remove(MOD_TMP); say(true, "%s: the card would not take the file.", a->name, 0); return; }
+    mod_files(a->id, NULL, true, a->ver);      /* the version it replaces */
+    mod_look(a->id);
+    say(false, "%s is on the card. MODULES loads it.", a->name, 0);
+}
+
 static void do_install(const char *id)
 {
     char have[16], why[96], url[128], dest[96];
@@ -455,7 +558,7 @@ static void do_install(const char *id)
     const int i = ls_store_find(id);
     ls_store_app_t a;
     ls_store_state_t st = LS_ST_NEW;
-    if (i >= 0) { a = S.apps[i]; st = ls_store_state(i, have, sizeof(have)); }
+    if (i >= 0) { a = APPS[i]; st = ls_store_state(i, have, sizeof(have)); }
     ls_store_unlock();
     if (i < 0) { say(true, "%s is not in the catalog.", id, 0); return; }
     if (st == LS_ST_BUILTIN) { say(true, "%s is a built-in app's name.", a.name, 0); return; }
@@ -470,6 +573,7 @@ static void do_install(const char *id)
     }
 #endif
     if (!net_up()) { say(true, "No Wi-Fi: join one in LINK, or install from the desktop.", 0, 0); return; }
+    if (a.module) { get_module(&a); return; }
 #ifdef ESP_PLATFORM
     const ls_lap_info_t *in = ls_lap_by_id(a.id);
     if (in && in->installed && !strncmp(in->path, "/spiffs/", 8)) {   /* the loader refuses it too */
@@ -515,7 +619,13 @@ static void do_remove(const char *id)
     char why[64];
     S.phase = LS_SJ_REMOVE;
     const int i = ls_store_find(id);
-    const char *name = i >= 0 ? S.apps[i].name : id;
+    const char *name = i >= 0 ? APPS[i].name : id;
+    if (i >= 0 && APPS[i].module) {
+        mod_files(id, NULL, true, "");
+        mod_look(id);
+        say(APPS[i].have[0], APPS[i].have[0] ? "%s not removed: the card refused." : "Removed %s from the card.", name, 0);
+        return;
+    }
     if (ls_lap_remove(id, false, why, sizeof(why))) say(false, why[0] ? "%s %s." : "Removed %s.", name, why);
     else say(true, "%s not removed: %s.", name, why);
 }
@@ -563,6 +673,15 @@ static bool queue(int op, const char *id)
         const job_t *q = &S.q[(S.qh + k) % JOBS];
         if (q->op == op && !strcmp(q->id, id ? id : "")) { ls_store_unlock(); return true; }
     }
+#ifdef ESP_PLATFORM
+    if (ok && !s_task) {
+        TaskHandle_t task = NULL;
+        ok = xTaskCreatePinnedToCoreWithCaps(worker, "ls_store", 16384, NULL, 2, &task, tskNO_AFFINITY,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
+        if (ok) __atomic_store_n(&s_task, task, __ATOMIC_RELEASE);
+        else say(true, "Could not start the store worker.", 0, 0);
+    }
+#endif
     if (ok) {
         job_t *q = &S.q[(S.qh + S.qn) % JOBS];
         q->op = (uint8_t)op;
@@ -572,12 +691,6 @@ static bool queue(int op, const char *id)
     ls_store_unlock();
     if (!ok) return false;
 #ifdef ESP_PLATFORM
-    if (!s_task && xTaskCreatePinnedToCoreWithCaps(worker, "ls_store", 16384, NULL, 2, &s_task, tskNO_AFFINITY,
-                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-        s_task = NULL;
-        say(true, "Could not start the store worker.", 0, 0);
-        return false;
-    }
     xSemaphoreGive(s_wake);
 #else
     while (run_one()) {}
@@ -594,7 +707,7 @@ int ls_store_update_all(void)
     int n = 0;
     char have[16];
     for (int i = 0; i < S.n; i++)
-        if (ls_store_state(i, have, sizeof(have)) == LS_ST_UPDATE) n += queue(J_INSTALL, S.apps[i].id);
+        if (ls_store_state(i, have, sizeof(have)) == LS_ST_UPDATE) n += queue(J_INSTALL, APPS[i].id);
     return n;
 }
 
@@ -625,7 +738,7 @@ void ls_store_sim_job(const char *id, uint32_t got, uint32_t total)
 static void wait_jobs(void)
 {
     uint32_t last = 0;
-    for (int t = 0; t < 3000 && (S.busy || S.qn); t++) {
+    for (int t = 0; t < 9000 && (S.busy || S.qn); t++) {
         vTaskDelay(pdMS_TO_TICKS(100));
         if (S.phase == LS_SJ_DOWNLOAD && S.total && t % 20 == 0 && S.got != last) {
             last = S.got;
@@ -635,7 +748,7 @@ static void wait_jobs(void)
     printf("STORE %s %s\n", S.msg_bad ? "ERR" : "OK", S.msg);
 }
 
-static int command(int argc, char **argv)
+int ls_store_console(int argc, char **argv)
 {
     static const char *const ST[] = {"new", "installed", "update", "needs-fw", "builtin", "not-this-board"};
     const char *v = argc > 1 ? argv[1] : "list";
@@ -647,7 +760,7 @@ static int command(int argc, char **argv)
         for (int i = 0; i < S.n; i++) {
             char line[200], have[16], caps[24];
             ls_store_lock();   /* a row at a time: the UI keeps drawing while the console prints */
-            const ls_store_app_t *a = &S.apps[i];
+            const ls_store_app_t *a = &APPS[i];
             const ls_store_state_t st = ls_store_state(i, have, sizeof(have));
             ls_store_caps_text(a->caps, caps, sizeof(caps));
             snprintf(line, sizeof(line), "STORE app id=%s version=%s have=%s state=%s size=%lu min=%s src=%s caps=%s",
@@ -673,11 +786,18 @@ static int command(int argc, char **argv)
     return 0;
 }
 
+#ifdef LS_MODULE_BUILD
+bool ls_packs_release(void)
+{
+    return !__atomic_load_n(&s_task, __ATOMIC_ACQUIRE);
+}
+#else
 void ls_store_console_register(void)
 {
     init();
     const esp_console_cmd_t cmd = {.command = "store", .help = "App store: list|refresh|install <id>|update|remove <id>",
-                                   .func = command};
+                                   .func = ls_store_console};
     esp_console_cmd_register(&cmd);
 }
+#endif
 #endif

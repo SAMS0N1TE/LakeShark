@@ -86,6 +86,14 @@
 #define LS_TV_RX_USB   0
 #endif
 
+/* A W16 on the USB host port: the CoreP4X's only sub-GHz radio, or a second
+   receiver beside the T-Display-P4's own (the "w16" module). */
+#if LS_TV_RX_USB || (defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4 && defined(CONFIG_LS_APP_MODULES) && CONFIG_LS_APP_MODULES)
+#define LS_W16_HOST 1
+#else
+#define LS_W16_HOST 0
+#endif
+
 /* The screen dims and goes dark on its own out of the box (the T-Display);
    other compact boards leave that to the user. */
 #if defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4

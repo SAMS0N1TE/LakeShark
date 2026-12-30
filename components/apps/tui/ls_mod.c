@@ -40,6 +40,7 @@
 #include "ls_tui_ui.h"
 #include "ls_mod_config.h"
 #include "ls_mod_refs.h"
+#include "ls_mod_unpack.h"
 #include "mbedtls/sha256.h"
 
 #define MOD_DIR_INTERNAL "/spiffs/apps"
@@ -65,6 +66,7 @@ typedef struct {
                            3 "preload": "wanted": only after ls_mod_want asked for it */
     uint32_t mem;       /* what it takes once linked */
     const char *stays;  /* why it is never taken out of memory; NULL: it may be */
+    uint32_t elf_size;  /* decoded ELF size, 0 if the stored file is already an ELF */
 } ls_mod_info_t;
 typedef struct {
     uint8_t mod, ordinal;
@@ -529,8 +531,11 @@ static bool trim(size_t bytes, size_t piece, uint32_t idle_ms, int only, bool ur
 /* The file and its image are in memory together, each in one piece. */
 #define LOAD_SPARE (256u * 1024u)
 static void room_for(int m) {
-    const size_t all = LS_MODS[m].size + LS_MODS[m].mem + LOAD_SPARE;
-    const size_t piece = LS_MODS[m].mem > LS_MODS[m].size ? LS_MODS[m].mem : LS_MODS[m].size;
+    const ls_mod_info_t *info = &LS_MODS[m];
+    const size_t elf = info->elf_size ? info->elf_size : info->size;
+    const size_t other = info->elf_size && info->size > info->mem ? info->size : info->mem;
+    const size_t all = elf + other + LOAD_SPARE;
+    const size_t piece = other > elf ? other : elf;
     if (FREE_PSRAM() < all || PIECE_PSRAM() < piece + 4096u)
         trim(all, piece + 4096u, 0, -1, true, 8000);
 }
@@ -622,6 +627,22 @@ static bool load_locked(int m, bool finish) {
         return false;
     }
     const int64_t t1 = esp_timer_get_time();
+    const size_t elf_size = info->elf_size ? info->elf_size : info->size;
+    if (info->elf_size) {
+        uint8_t *elf = ls_mem_plain(heap_caps_malloc(elf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        tinfl_decompressor *state = heap_caps_malloc(sizeof(*state), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        const bool unpacked = elf && state && ls_mod_unpack(state, j.data, j.size, elf, elf_size);
+        const bool unpack_room = elf && state;
+        heap_caps_free(state);
+        heap_caps_free(j.data);
+        if (!unpacked) {
+            snprintf(mods[m].why, sizeof(mods[m].why), "%s", unpack_room ? "bad packed module" : "no memory for ELF");
+            heap_caps_free(elf);
+            mods[m].state = M_FAILED;
+            return false;
+        }
+        j.data = elf;
+    }
     s_missing[0] = 0;
     /* Every failure says why on the screen, in `mod` and in the log: the
        preflight names a missing symbol or a relocation the loader would skip
@@ -629,7 +650,7 @@ static bool load_locked(int m, bool finish) {
        memory/timeout problem. */
     char why[sizeof(mods[m].why)] = "";
     int link = -1;
-    const bool placed = ls_lap_preflight_module(j.data, info->size, resolve, why, sizeof(why)) &&
+    const bool placed = ls_lap_preflight_module(j.data, elf_size, resolve, why, sizeof(why)) &&
                         (link = ls_lap_link_module(&mods[m].elf, j.data, resolve, why, sizeof(why))) == 0;
     const bool linked = placed && absent_to_null(&mods[m].elf, j.data, why, sizeof(why));
     if (linked)
@@ -1304,7 +1325,8 @@ static void preload_task(void *arg) {
             continue;
         if (LS_MODS[m].preload == 1 && !mods[m].resident && !on_home())
             continue;                       /* an app was opened: the next quiet spell finishes */
-        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < LS_MODS[m].size + PRELOAD_PSRAM_SPARE) {
+        const ls_mod_info_t *info = &LS_MODS[m];
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < info->size + info->elf_size + PRELOAD_PSRAM_SPARE) {
             ESP_LOGW("mod", "%s not preloaded: PSRAM is short; it loads when opened", LS_MODS[m].id);
             s_preload_done = true;          /* not again every second */
             mods[m].resident = false;

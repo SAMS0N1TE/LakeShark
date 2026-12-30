@@ -42,6 +42,7 @@ extern const ls_tui_screen_t ls_scr_rec;
 extern const ls_tui_screen_t ls_scr_gps;
 extern const ls_tui_screen_t ls_scr_journal;
 extern void ls_scr_journal_rec_view(void);
+extern uint32_t ls_scr_subghz_raw_hz(void);
 static bool gps_view;
 /* What each radio records, by the RADIO picker's numbers. Three capture raw
    signal through SUB-GHZ - pulses from the RTL-SDR and the CC1101, FSK from
@@ -749,7 +750,8 @@ static void recorder_sources(void)
     if(why){recorder_refusal(why);return;}
     recorder_notice[0]=0;
     MESH_ROW[0].detail = recorder_mesh ? "selected" : "CSV of what MeshCore hears";
-    ls_rsel_open_with(LS_RSEL_REC,recorder_source_done,MESH_ROW,1,recorder_mesh_done);
+    const uint32_t hz = recorder_child() == &ls_scr_subghz ? ls_scr_subghz_raw_hz() : 0;
+    ls_rsel_open_with_capture(LS_RSEL_REC,recorder_source_done,MESH_ROW,1,recorder_mesh_done,hz);
 }
 static int pending_page=-1;
 extern void ls_scr_subghz_host(void (*radio)(void), void (*files)(void));

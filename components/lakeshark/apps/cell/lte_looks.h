@@ -36,6 +36,7 @@ typedef struct {
 typedef struct {
     double end_us;                      /* end of the last timed look */
     unsigned looks, n;                  /* taken on this channel; entries, sure or not */
+    unsigned pss_looks, sss_looks, pbch_looks; /* threshold crossings, SSS matches, PBCH CRCs */
     lte_looks_cell_t cell[LTE_LOOKS_CELLS];
 } lte_looks_t;
 void lte_looks_begin(lte_looks_t *l);

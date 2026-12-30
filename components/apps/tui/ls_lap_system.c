@@ -8,6 +8,9 @@
 #include "ls_picker.h"
 #include "ls_lap_kit.h"
 #include "../../../app-sdk/include/lakeshark_ui.h"
+#include "../../../app-sdk/include/lap_dissect.h"
+#include "ls_app.h"
+#include "desk/ls_desk.h"
 #include "esp_timer.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -46,9 +49,7 @@ extern void ls_picker_note(const char *) __attribute__((weak));
 #if defined(ESP_PLATFORM) && !defined(LS_LAP_HOST_TEST)
 #define DEVICE 1
 #include "ls_notify.h"
-#include "ls_app.h"
 #include "ls_rterm.h"
-#include "desk/ls_desk.h"
 #else
 #define DEVICE 0
 #endif
@@ -264,6 +265,55 @@ int lap_launch_data(lap_launch_data_t *out) {
     if (!launch.pending||strcmp(launch.owner,ctx()->id)) return 0;
     if (tick_ms()-launch.when>60000) { launch.pending=false; return 0; }
     *out=launch.data; launch.pending=false; return 1;
+}
+
+/* Card apps use their normal loader, including its existing permission checks. */
+#if !DEVICE
+extern bool ls_app_open_id(const char *) __attribute__((weak));
+extern bool ls_desk_enabled(void) __attribute__((weak));
+extern int ls_desk_open_app(const char *) __attribute__((weak));
+#endif
+bool ls_lap_system_dissect(int action, uint32_t value)
+{
+    if (!value || (action != LAP_DISSECT_CAPTURE_ACTION && action != LAP_DISSECT_OPEN_ACTION)) return false;
+    memset(&launch, 0, sizeof(launch));
+    strcpy(launch.owner, LAP_DISSECT_ID);
+    launch.pending = true;
+    launch.when = tick_ms();
+    launch.data = (lap_launch_data_t){.size = sizeof(launch.data), .version = 1,
+                                      .action = action, .data_len = 4};
+    for (unsigned i = 0; i < 4; ++i) launch.data.data[i] = (uint8_t)(value >> (8 * i));
+#if !DEVICE
+    const char *sim = getenv("LAPSIM");
+    const char *app_id = sim && !strcmp(sim, LAP_DISSECT_ID) ? "lap" : launch.owner;
+    if (ls_desk_enabled && ls_desk_open_app && ls_desk_enabled()) {
+        if (ls_desk_open_app(app_id) >= 0) return true;
+    } else if (ls_app_open_id && ls_app_open_id(app_id)) return true;
+#else
+#if defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME
+    if (ls_desk_enabled()) {
+        if (ls_desk_open_app(launch.owner) >= 0) return true;
+    } else
+#endif
+    if (ls_app_open_id(launch.owner)) return true;
+#endif
+    launch.pending = false;
+    return false;
+}
+
+bool ls_lap_system_open_dissect(const char *path)
+{
+    const size_t prefix = sizeof(LAP_DISSECT_CAP_DIR) - 1;
+    if (strncmp(path, LAP_DISSECT_CAP_DIR, prefix)) return false;
+    path += prefix;
+    if (*path < '1' || *path > '9') return false;
+    uint32_t id = 0;
+    while (*path >= '0' && *path <= '9') {
+        const unsigned digit = (unsigned)(*path++ - '0');
+        if (id > (UINT32_MAX - digit) / 10) return false;
+        id = id * 10 + digit;
+    }
+    return !strcasecmp(path, ".lsc") && ls_lap_system_dissect(LAP_DISSECT_OPEN_ACTION, id);
 }
 
 /* Path grant checks are repeated by the worker; never trust a cached stat.

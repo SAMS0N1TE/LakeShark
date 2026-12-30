@@ -46,6 +46,24 @@ static inline float wrap01(float p)
     return p;
 }
 
+static void reset_rds(wfm_mpx_t *m)
+{
+    memset(m->ri, 0, sizeof(m->ri));
+    memset(m->rq, 0, sizeof(m->rq));
+    memset(m->zi, 0, sizeof(m->zi));
+    memset(m->zq, 0, sizeof(m->zq));
+    m->zpos = 0;
+    m->cph = m->cfr = 0.0f;
+    m->cpow = 1e-6f;
+    memset(m->acc, 0, sizeof(m->acc));
+    memset(m->en, 0, sizeof(m->en));
+    for (int k = 0; k < WFM_RDS_PHASES; ++k) m->prevq[k] = 0.0f;
+    m->best = 0;
+    m->last_sym = 0;
+    m->rds_level = 0.0f;
+    rds_reset(&m->rds);
+}
+
 LS_COLD void wfm_mpx_reset(wfm_mpx_t *m)
 {
     m->fr0 = PILOT_HZ / (float)WFM_MPX_RATE;
@@ -60,23 +78,10 @@ LS_COLD void wfm_mpx_reset(wfm_mpx_t *m)
     m->pos = 0;
     memset(m->sum, 0, sizeof(m->sum));
     memset(m->dif, 0, sizeof(m->dif));
-    memset(m->ri, 0, sizeof(m->ri));
-    memset(m->rq, 0, sizeof(m->rq));
     m->de_l = m->de_r = 0.0f;
     m->lvl_l = m->lvl_r = 0.0f;
     m->pilot_level = 0.0f;
-    memset(m->zi, 0, sizeof(m->zi));
-    memset(m->zq, 0, sizeof(m->zq));
-    m->zpos = 0;
-    m->cph = m->cfr = 0.0f;
-    m->cpow = 1e-6f;
-    memset(m->acc, 0, sizeof(m->acc));
-    memset(m->en, 0, sizeof(m->en));
-    for (int k = 0; k < WFM_RDS_PHASES; ++k) m->prevq[k] = 0.0f;
-    m->best = 0;
-    m->last_sym = 0;
-    m->rds_level = 0.0f;
-    rds_reset(&m->rds);
+    reset_rds(m);
 }
 
 LS_COLD void wfm_mpx_init(wfm_mpx_t *m)
@@ -123,7 +128,12 @@ void wfm_mpx_set_rds(wfm_mpx_t *m, bool on)
 {
     if (m->rds_on == on) return;
     m->rds_on = on;
-    if (!on) rds_reset(&m->rds);
+    if (!on) reset_rds(m);
+}
+
+float wfm_mpx_rds_hz(const wfm_mpx_t *m)
+{
+    return m->rds.info.synced ? 3.0f * WFM_MPX_RATE * m->fr + WFM_MPX_OUT * m->cfr : 0.0f;
 }
 
 void wfm_mpx_set_mono(wfm_mpx_t *m, bool mono) { m->force_mono = mono; }
@@ -151,8 +161,8 @@ static void rds_sample(wfm_mpx_t *m, float re, float im, float bitph)
     m->cph = wrap01(m->cph + m->cfr + COSTAS_ALPHA * err);
     m->rds_level = sqrtf(m->cpow);
 
-    /* Sixteen integrate-and-dump filters, one per bit phase: + over the
-       first half of the biphase symbol, - over the second. */
+    /* Emit at the selected phase's wrap. Phase zero and the last phase
+       can wrap in the same sample; choose the next phase after both. */
     for (int k = 0; k < WFM_RDS_PHASES; ++k) {
         const float q = wrap01(bitph - (float)k * (1.0f / WFM_RDS_PHASES));
         if (q < m->prevq[k]) {
@@ -160,13 +170,13 @@ static void rds_sample(wfm_mpx_t *m, float re, float im, float bitph)
             m->en[k] += (1.0f / 64.0f) * (fabsf(a) - m->en[k]);
             if (k == m->best) {
                 const int sym = a > 0.0f;
-                rds_push_bit(&m->rds, sym ^ m->last_sym);
+                const int bit = sym ^ m->last_sym;
                 m->last_sym = sym;
+                if (m->on_rds_bit) m->on_rds_bit(m->rds_bit_user, bit);
+                rds_push_bit(&m->rds, bit);
             }
             m->acc[k] = 0.0f;
             if (k == WFM_RDS_PHASES - 1) {
-                /* Change phase only on a clear margin, and only between bits
-                   of the current one, so no bit is doubled or dropped. */
                 int b = m->best;
                 for (int j = 0; j < WFM_RDS_PHASES; ++j) if (m->en[j] > m->en[b]) b = j;
                 if (b != m->best && m->en[b] > 1.25f * m->en[m->best]) m->best = b;

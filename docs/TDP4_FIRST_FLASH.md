@@ -53,6 +53,12 @@ A digest detects corruption. It cannot establish who wrote a module. Native firm
 
 **For module authors** build with PSRAM enabled, including startup initialization, even for a tiny diagnostic. This LR uses hex PSRAM at 200 MHz. A guest built without PSRAM can disable its controller clocks and crash the next warm boot into LakeShark. Use the example sdkconfig.defaults in the source kit. Test the return to Home on the target hardware before distributing a module. The file check cannot verify this runtime behavior.
 
+### Modules from the store
+
+STORE has a **MODULES** shelf on boards that can load them. **Get** downloads a module into /modules on the card over Wi-Fi and checks its signature and SHA-256 before the file gets its name. **Load** opens the library, where the file goes through the same checks as one you copied by hand. The store page on the site offers the same list, and with the board connected over USB its Install button has the board do the download. Remove deletes the file from the card and leaves slot 2 alone.
+
+A listing is a folder with a module.json and the image. `python app-sdk/modules.py --key STORE.pem --out SITE_DIR DIR` checks the image, signs it and writes apps/modules.json with the files next to it. The fields are described at the top of that script.
+
 ### Recovery and updates
 
 The library operates on the expanded T-Display AMOLED layout when LakeShark is confirmed in ota_0. Once an update has passed its startup checks, the previous LakeShark copy in slot 2 is a spare and a module can load over it. Unknown applications and pending trials stay protected. When a Wi-Fi update finds a module in slot 2, pinned or not, UPDATE asks before it touches the slot. **Park** saves a verified copy to SD and carries on with the install, and **Keep** leaves both the module and the current build in place.

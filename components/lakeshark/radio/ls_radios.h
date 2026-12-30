@@ -77,6 +77,9 @@ ls_radio_t    *ls_radio_for_job(ls_radio_job_t job);
 void           ls_radio_job_bind(ls_radio_job_t job, bool (*running)(void), void (*wake)(void));
 
 bool ls_radio_hold(ls_radio_t *r, bool on);
+/* Ends the hold another task took: a worker that closes a receiver for the
+   screen that opened it. hold(false) there would end only the worker's own. */
+void ls_radio_hold_end(ls_radio_t *r, void *task);
 bool ls_radio_held(ls_radio_t *r);
 bool ls_radio_hold_bg(ls_radio_t *r, bool on);
 bool ls_radio_wanted(ls_radio_t *r);

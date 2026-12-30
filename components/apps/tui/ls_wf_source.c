@@ -16,6 +16,10 @@
 
 #include "esp_timer.h"
 #include "esp_attr.h"
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
 #include <stdio.h>
 
 #include "ls_waterfall.h"
@@ -59,6 +63,7 @@ static bool s_chip_owned, s_chip_off;
 #ifdef ESP_PLATFORM
 enum { CLOSE_CHIP = 1, CLOSE_IQ = 2, CLOSE_MESH = 4 };
 static atomic_uint s_close;
+static void *s_close_task;       /* who took the mesh's radio: the screen, not the worker that closes */
 extern void ls_tui_radio_wake(void) __attribute__((weak));
 #endif
 
@@ -98,14 +103,17 @@ static bool lr_only(void)
     return hw.present[LS_RSEL_LORA] && hw.lora_lr20xx &&
            !hw.present[LS_RSEL_SDR_RTL] && !hw.present[LS_RSEL_SDR_HACKRF];
 }
-#if LS_HAS_SLIDES
+#if LS_HAS_SLIDES || LS_W16_HOST
 #pragma weak ls_w16_spec_ask
 #pragma weak ls_w16_spec_stop
 #pragma weak ls_w16_spec_read
 #pragma weak ls_w16_present
 bool ls_w16_present(void);
 static bool s_w16_on;
-bool ls_wf_source_w16(void) { return ls_w16_spec_ask && ls_w16_present && ls_w16_present() && !ls_lora_present(); }
+/* Beside the board's own radio the W16 sweeps only when RADIOS says so; the
+   board's radio then stays with the mesh. */
+static bool s_w16_use;
+bool ls_wf_source_w16(void) { return ls_w16_spec_ask && ls_w16_present && ls_w16_present() && (s_w16_use || !ls_lora_present()); }
 #else
 bool ls_wf_source_w16(void) { return false; }
 #endif
@@ -358,7 +366,7 @@ static bool band_changes_rx(int rx, int want)
 }
 #define FM_BAND_N ((int)(sizeof(FM_BANDS) / sizeof(FM_BANDS[0])))
 
-#if LS_HAS_SLIDES
+#if LS_HAS_SLIDES || LS_W16_HOST
 /* The W16: no more than 200 MHz a survey, and its aerials are for 915 MHz and
    2.4 GHz, so those come first, the quick ones on top. */
 static const wf_band_t W16_BANDS[] = {
@@ -376,7 +384,7 @@ static const wf_band_t W16_BANDS[] = {
 #endif
 static const wf_band_t *band_table(ls_wf_src_t src, int *n)
 {
-#if LS_HAS_SLIDES
+#if LS_HAS_SLIDES || LS_W16_HOST
     if (src == LS_WF_SRC_LORA && ls_wf_source_w16()) { *n = sizeof(W16_BANDS) / sizeof(W16_BANDS[0]); return W16_BANDS; }
 #endif
     switch (src) {
@@ -1040,7 +1048,7 @@ static void swept_scale(const float *db, int n)
     }
 }
 
-#if LS_HAS_SLIDES
+#if LS_HAS_SLIDES || LS_W16_HOST
 static uint32_t s_w16_serial;
 static bool pump_w16(void)
 {
@@ -1078,7 +1086,7 @@ static bool pump_w16(void)
 
 static bool pump_lora(void)
 {
-#if LS_HAS_SLIDES
+#if LS_HAS_SLIDES || LS_W16_HOST
     if (ls_wf_source_w16()) return pump_w16();
 #endif
     uint32_t hz = 0, span = 125000;
@@ -1164,7 +1172,7 @@ static bool pump_lora(void)
 
 static void lora_stop(void)
 {
-#if LS_HAS_SLIDES
+#if LS_HAS_SLIDES || LS_W16_HOST
     if (s_w16_on) { s_w16_on = false; s_w16_serial = 0; ls_w16_spec_stop(); }
 #endif
     if (s_lora_held) s_dbg_stops++;
@@ -1180,6 +1188,18 @@ static void lora_stop(void)
     }
     s_lora_owned = false;
     s_lora_row_t0 = 0;
+}
+
+void ls_wf_source_w16_use(bool on)
+{
+#if LS_HAS_SLIDES || LS_W16_HOST
+    if (s_w16_use == on) return;
+    lora_stop();
+    s_lora_band_set = false;         /* the two take different spans */
+    s_w16_use = on;
+#else
+    (void)on;
+#endif
 }
 
 extern bool ls_scr_labs_tune_marker(uint32_t hz);
@@ -1246,7 +1266,7 @@ static bool tune_marker(ls_wf_owner_t owner,uint32_t hz)
         return fm_marker(hz);
     }
     if(owner==LS_WF_OWNER_LORA) {
-#if LS_HAS_SLIDES
+#if LS_HAS_SLIDES || LS_W16_HOST
         if (ls_wf_source_w16()) {
             /* The W16 surveys a span. Its next complete pass is the readback. */
             const uint32_t half = (s_lora_max_hz - s_lora_min_hz) / 2;
@@ -1362,6 +1382,7 @@ void ls_wf_source_release(void)
         const unsigned close = (s_chip_owned ? CLOSE_CHIP : 0) | (s_lr_owned ? CLOSE_IQ : 0) |
                                (s_lora_held ? CLOSE_MESH : 0);
         s_chip_owned = s_lr_owned = s_lora_held = false;
+        if (close & CLOSE_MESH) s_close_task = xTaskGetCurrentTaskHandle();
         atomic_fetch_or(&s_close,close);
         if (ls_tui_radio_wake) ls_tui_radio_wake();
     }
@@ -1380,7 +1401,7 @@ bool ls_wf_source_finish_close(void)
         lr_wf_stop_if(NULL,WF_LR_TAG);
         if (rx_lr_bind) rx_lr_bind(RX_FALLS,false);
     }
-    if (close & CLOSE_MESH) ls_mesh_radio_hold(false);
+    if (close & CLOSE_MESH) ls_mesh_radio_hold_end(s_close_task);
     if (close) atomic_fetch_and(&s_close,~close);
 #endif
     return ls_wf_source_close_pending();

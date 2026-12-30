@@ -3819,7 +3819,7 @@ static bool console_start(bool full)
 #if defined(LS_BOARD_PANEL_RUNTIME)
         ls_panel_ws_register_console();
 #endif
-#if LS_TV_RX_USB
+#if LS_W16_HOST
         extern void ls_w16_register_console(void);
         ls_w16_register_console();
 #endif

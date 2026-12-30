@@ -2597,7 +2597,7 @@ static bool key(ls_tk_t k, char ch)
 #endif
     if(k==LS_TK_CHAR && (ch=='='||ch=='+'||ch=='-')) {zoom_by(ch=='-'?-1:1);return true;}
     if(k==LS_TK_CHAR && (ch=='f'||ch=='F')) {follow_set(ls_follow_next(follow_mode()));return true;}
-    if(k==LS_TK_CHAR && (ch=='r'||ch=='R')) {ls_rsel_open(LS_RSEL_ADSB,radio_chosen);return true;}
+    if(k==LS_TK_CHAR && (ch=='r'||ch=='R')) {ls_rsel_open_capture(LS_RSEL_ADSB,radio_chosen,1090000000u);return true;}
     if(k==LS_TK_CHAR && (ch=='x'||ch=='X') && s_radios_key.w && ls_radios_open) {ls_radios_open();return true;}
     if(k==LS_TK_CHAR && ls_opt_key(&CTX_ADSB,ch)) return true;
     if(k==LS_TK_CHAR && (ch=='v'||ch=='V')) {s_radar_only=!s_radar_only;s_side=s_detail=false;return true;}

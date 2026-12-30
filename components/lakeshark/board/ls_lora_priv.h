@@ -144,6 +144,9 @@ uint32_t ls_lora_hw_spi_bytes(void);
 esp_err_t ls_lora_hw_capture_fast(bool enable);
 /* If acquired, release with ls_lora_hw_capture_fast(false) under the same lock. */
 bool ls_lora_hw_pram_begin(void);
+/* Before one short command with a start time: the next transfers go from the
+   CPU registers and never wait for a cache sync. End as for capture_fast. */
+bool ls_lora_hw_launch_begin(void);
 bool ls_lora_hw_stream_begin(void);
 void ls_lora_hw_stream_write(uint32_t first, uint32_t second, unsigned bytes);
 void ls_lora_hw_stream_end(void);

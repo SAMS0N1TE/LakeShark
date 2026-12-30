@@ -15,6 +15,7 @@
 #include "esp_attr.h"
 #include "esp_hosted_misc.h"
 #include "esp_log.h"
+#include "esp_rom_crc.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -25,6 +26,10 @@
 #include "c6_sdr.h"
 #include "c6_client.h"
 #include "tui/ls_wireless.h"
+#if !CONFIG_LS_LR2021_ONLY
+#include "cell_c6.h"
+#include "cell_monitor.h"
+#endif
 
 extern bool ls_hosted_promisc_on(void);      /* ls_hosted_promisc.c */
 
@@ -139,19 +144,27 @@ void ls_hosted_sdr_start(void)
 
 /* Explicit serial request, same arbitration, framing and reader as apps.
    No RF transmit. A single look is enough to check the whole path. */
-static void sample(int argc, char **argv)
+static void sample(int argc, char **argv, bool raw)
 {
-    const unsigned n = argc > 1 ? strtoul(argv[1], NULL, 10) : 4;
+    const unsigned n = argc > 1 ? strtoul(argv[1], NULL, 10) : raw ? LAP_C6_PAIRS : 4;
     const unsigned rate = argc > 2 ? strtoul(argv[2], NULL, 10) : 16;
     const unsigned khz = argc > 3 ? strtoul(argv[3], NULL, 10) : 2440000;
     const int gain = argc > 4 ? atoi(argv[4]) : -1;
-    const unsigned count = argc > 5 ? strtoul(argv[5], NULL, 10) : 1;
-    const unsigned step = argc > 6 ? strtoul(argv[6], NULL, 10) : 0;
-    const int delay = argc > 7 ? atoi(argv[7]) : 0;
+    const unsigned count = !raw && argc > 5 ? strtoul(argv[5], NULL, 10) : 1;
+    const unsigned step = !raw && argc > 6 ? strtoul(argv[6], NULL, 10) : 0;
+    const int delay = !raw && argc > 7 ? atoi(argv[7]) : 0;
+    const bool consent = !raw || (argc == 6 && !strcmp(argv[5], "pause"));
+#if !CONFIG_LS_LR2021_ONLY
+    if (raw && (argc < 4 || (argc > 5 && !consent) || khz > 2700000 || !cell_c6_lte_hz(khz * 1000u))) {
+        puts("c6 sdr raw pairs MS/s downlink_kHz [gain [pause]]");
+        return;
+    }
+#endif
     if (!n || n > LAP_C6_PAIRS || n % 4 || (rate != 16 && rate != 40 && rate != 80) ||
         khz < 1950000 || !count || count > 32 || khz + (uint64_t)step * (count - 1) > 2700000 ||
         gain < -1 || gain > 79 || delay < -500000 || delay > 500000) {
-        puts("c6 sdr sample [pairs [MS/s [kHz [gain [count [step_kHz [schedule_us]]]]]]]");
+        puts(raw ? "c6 sdr raw pairs MS/s downlink_kHz [gain [pause]]" :
+                   "c6 sdr sample [pairs [MS/s [kHz [gain [count [step_kHz [schedule_us]]]]]]]");
         return;
     }
     int16_t *iq = heap_caps_malloc(4 * n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -166,10 +179,11 @@ static void sample(int argc, char **argv)
     if (!e && step) e = ls_radio_iq_sweep(h, cfg.center_hz, step*1000, count);
     if (!e) e = ls_c6_sdr_limit(n, count);
     if (!e) {
-        ls_c6_sdr_consent();
+        if (consent) ls_c6_sdr_consent();
         e = ls_radio_iq_start(h);
     }
     uint32_t target = 0;
+    bool have_raw = false;
     for (unsigned k = 0; !e && k < count + !!delay; ++k) {
         size_t got = 0;
         ls_radio_look_t l;
@@ -198,8 +212,28 @@ static void sample(int argc, char **argv)
             target = l.device_us + delay;
             e = ls_radio_iq_timing(h, true, target, count > 1 ? 100000 : 0, 0);
         } else if (target) target += 100000;
+        have_raw = raw;
     }
     if (h) ls_radio_release(h);
+    if (have_raw) {
+        const uint8_t *bytes = (const uint8_t *)iq;
+        const unsigned length = n * 4;
+        printf("C6RAW BEGIN %u %08" PRIx32 "\n", length, esp_rom_crc32_le(0, bytes, length));
+        static const char hex[] = "0123456789abcdef";
+        for (unsigned at = 0; at < length;) {
+            char line[129];
+            unsigned chunk = length-at < 64 ? length-at : 64;
+            for (unsigned i = 0; i < chunk; i++) {
+                unsigned b = bytes[at+i];
+                line[2*i] = hex[b>>4];
+                line[2*i+1] = hex[b&15];
+            }
+            line[2*chunk] = '\0';
+            printf("C6RAW %u %s\n", at, line);
+            at += chunk;
+        }
+        puts("C6RAW END");
+    }
     heap_caps_free(iq);
     printf("sample result=%d\n", e);
 }
@@ -207,7 +241,28 @@ static void sample(int argc, char **argv)
 void ls_hosted_sdr_console(int argc, char **argv)
 {
     const char *word = argc ? argv[0] : "";
-    if (!strcmp(word, "sample")) sample(argc, argv);
+    if (!strcmp(word, "sample")) sample(argc, argv, false);
+#if !CONFIG_LS_LR2021_ONLY
+    if (!strcmp(word, "raw")) {
+        sample(argc, argv, true);
+        return;
+    }
+    if (!strcmp(word, "lte")) {
+        if (argc == 2 && !strcmp(argv[1], "stop")) cell_monitor_c6_trial_stop();
+        else if (argc == 2 || (argc == 3 && !strcmp(argv[2], "pause"))) {
+            char *end;
+            unsigned long khz = strtoul(argv[1], &end, 10);
+            bool started = false;
+            if (*argv[1] && !*end && khz >= 1950000 && khz <= 2700000) {
+                cell_monitor_init();
+                started = cell_monitor_c6_trial(khz * 1000u, argc == 3);
+            }
+            printf("C6 trial started=%d\n", started);
+        }
+        printf("C6 trial busy=%d\n", cell_monitor_c6_trial_busy());
+        return;
+    }
+#endif
     if (!strcmp(word, "keep")) {
         const ls_radio_err_t e = ls_c6_sdr_confirm();
         printf("c6 sdr: %s\n", e == LS_RADIO_OK ? "this coprocessor image stays" : "not confirmed, the old image comes back");

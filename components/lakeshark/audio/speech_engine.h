@@ -61,7 +61,16 @@ void speech_engine_reader(bool (*fn)(const char *word, char *ipa, unsigned cap))
 /* What the engine's own table and rules make of a word. */
 bool speech_engine_rules(const char *word, char *ipa, unsigned cap);
 
-const char *speech_voice_name(speech_voice_t voice);
+static inline const char *speech_voice_name(speech_voice_t voice)
+{
+    switch (voice) {
+    case SPEECH_VOICE_GLITCH: return "glitch";
+    case SPEECH_VOICE_DARK:   return "dark";
+    case SPEECH_VOICE_FEMALE: return "female";
+    case SPEECH_VOICE_CALM:   return "calm";
+    default:                  return "?";
+    }
+}
 
 #ifdef __cplusplus
 }

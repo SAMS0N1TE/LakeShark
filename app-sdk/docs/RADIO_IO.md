@@ -596,10 +596,18 @@ Arguments and replies use ASCII. Check the return value before reading a reply. 
 | `mem0` through `mem11` | WFM preset in that RECEIVER memory, Hz and optional name. Empty for other modes or unused slots. Use SAVE on the station page for shared presets or `lap_file_write` for private ones. |
 | `50`, `75`, `default` | Override the audio time constant for this WFM session or return to the saved setting. |
 | `pilot` | Two flags for 19 kHz pilot lock and stereo decoding. The speaker uses the mono sum. |
-| `ps`, `pty`, `text` | Station name, programme type number and regional label, or RadioText. These require RDS sync. A message may be incomplete. |
+| `ps`, `pty`, `text` | Complete eight-character station name, programme type number and regional label, or RadioText. These require RDS sync. The name can assemble across repeat transmissions. RadioText grows as contiguous characters arrive and starts over when its message flag or group format changes. |
 | `errors` | Counts of clean, corrected and rejected RDS blocks. |
 
 Select a hit and wait for RDS. The search dwell is shorter than a full station name. On LR2021 the 250 kS/s path uses a 192 kHz filter, so modulation near the channel edges can lose sidebands. The decoder reports pilot lock but stays mono on LR. The 256 kS/s RTL-SDR and HackRF inputs support stereo separation when locked. All three use the same RDS block checks and burst correction.
+
+PTY is carried in block B of every group. PS needs all four addresses in type 0 groups, and RadioText needs the payload blocks of type 2 groups. Both accept clean words on the first observation and require a matching repeat when the address or payload needed correction. A RadioText format or message flag change needs a clean block B. A valid PTY and even block sync can precede either text field. Some stations omit RadioText.
+
+Include `lap_fm_rds.h` and call `lap_fm_rds_errors(&errors)` for a typed counter snapshot from the `errors` action. The counters include blocks checked during sync, so the ratio of rejected blocks to total checked blocks covers the tracked periods. Corrected blocks can maintain framing even when their payload is withheld on a noisy channel. A receiver retune or reset starts the counters over.
+
+The bench console's `bcast` report includes `RDS57`. Its level is the estimated RMS around the 57 kHz subcarrier in millionths of full FM deviation and includes in-band noise. The frequency estimate uses the decoder's sample clock and is zero during sync acquisition. The type mask and RadioText completion flag describe the received groups.
+
+`bcast rdsbits start` arms a ten-second metadata capture. Once complete, `bcast rdsbits read` returns hex-encoded bytes, MSB first, between the `RDSBITS` row prefix and the `RDSBITS end` marker. A retune or receiver shutdown discards the capture. Keep live captures private. The host `test_fm_rds_recovery --capture` check takes the decoded bytes and reports block counters, bits observed while synced, sync acquisitions and field presence.
 
 To compare sample rates, run `test_wfm_rds` in the host bench. Its four-second synthetic station has the same programme and noise seed at both rates. At 12 dB carrier-to-noise ratio the 250 kS/s decoder recovered 41 RDS groups against 44 at 256 kS/s. A separate 250 kS/s run with a model 192 kHz filter recovered 42. All three decoded the name, programme type and RadioText at 12, 18 and 24 dB. None recovered the name or text at 6 dB. These results describe this waveform. The filter model does not measure the LR2021 response or predict antenna sensitivity.
 

@@ -267,3 +267,27 @@ LS_CASE(uat_positions_are_checked_the_same_way)
 }
 #include "air_pram.h"
 #include "air_session.h"
+#include "../../app-sdk/lib/lap_air_window.h"
+
+LS_CASE(air_window_counts_each_address_once)
+{
+    lap_air_window_t w;
+    lap_air_window_start(&w, 100, 60000000);
+    lap_air_window_add(&w, 99, 3);
+    lap_air_window_add(&w, 100, 1);
+    lap_air_window_add(&w, 101, 1);
+    lap_air_window_add(&w, 102, 0);
+    lap_air_window_add(&w, 60000099, 2);
+    lap_air_window_add(&w, 60000100, 3);
+    LS_EQ_INT(w.good, 4);
+    LS_EQ_INT(w.distinct, 2);
+    lap_air_window_start(&w, 0, 1000);
+    for (unsigned i = 1; i <= 128; ++i) lap_air_window_add(&w, i, i);
+    lap_air_window_add(&w, 200, 128);
+    LS_CHECK(!w.overflow);
+    lap_air_window_add(&w, 201, 129);
+    LS_CHECK(w.overflow);
+    LS_EQ_INT(w.distinct, 128);
+    LS_EQ_INT(w.good, 130);
+}
+

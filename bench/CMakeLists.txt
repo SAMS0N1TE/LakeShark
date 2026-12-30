@@ -3166,6 +3166,13 @@ target_include_directories(test_tui_contrast PRIVATE ${LS_TUI_APP_INCLUDES})
 
 ls_add_test(test_fm_tone ${APP}/fm/fm_tone.c)
 ls_add_test(test_fm_am ${APP}/fm/fm_dsp.c)
+add_executable(test_fm_rds_recovery tests/test_fm_rds_recovery.c
+    ${FW}/components/lakeshark/dsp/wfm_mpx.c ${FW}/components/lakeshark/dsp/rds.c)
+target_include_directories(test_fm_rds_recovery PRIVATE ${FW}/app-sdk/include
+    ${FW}/app-sdk/lib ${FW}/components/lakeshark/dsp)
+target_compile_options(test_fm_rds_recovery PRIVATE -UNDEBUG)
+target_link_libraries(test_fm_rds_recovery m)
+add_test(NAME test_fm_rds_recovery COMMAND test_fm_rds_recovery)
 ls_add_test(test_wfm_rds ${APP}/fm/fm_dsp.c ${FW}/components/lakeshark/dsp/wfm_mpx.c
     ${FW}/components/lakeshark/dsp/rds.c)
 # A diagnostic, like p25_iq_replay: an FM-rate IQ capture through NFM and POCSAG.
@@ -3952,6 +3959,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME test_mod_room COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_room.py")
     add_test(NAME test_wd_cell_search COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wd_cell_search.py")
     add_test(NAME test_mod_fetch COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_fetch.py")
+    add_test(NAME test_module_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_module_pack.py")
     add_test(NAME test_mod_unload COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_unload.py")
     add_test(NAME test_mod_stacks COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_stacks.py")
     add_test(NAME test_heap_slices COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_heap_slices.py")
@@ -3960,6 +3968,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME test_static_tasks COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_static_tasks.py")
     add_test(NAME test_plain_check COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_plain_check.py")
     add_test(NAME test_app_holders COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_app_holders.py")
+    add_test(NAME test_modules_list COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_modules_list.py")
     add_test(NAME test_wrap_check COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wrap_check.py")
     add_test(NAME test_console_upload_rows COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_console_upload_rows.py")
     add_test(NAME test_audio_reinit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audio_reinit.py")
@@ -4024,7 +4033,7 @@ target_include_directories(test_wireless_backend PRIVATE shims/hosted_fake ${FW}
 target_compile_definitions(test_wireless_backend PRIVATE CONFIG_LS_C6_LINK=1 CONFIG_LS_BLE_HEAD=1)
 
 ls_add_test(test_hosted_sdr ${FW}/components/lakeshark/radio/radio_endpoint.c)
-target_include_directories(test_hosted_sdr PRIVATE shims/hosted_fake ${FW}/main ${FW}/components/apps ${LS_TUI_APP_INCLUDES})
+target_include_directories(test_hosted_sdr PRIVATE shims/hosted_fake ${APP}/cell ${FW}/main ${FW}/components/apps ${LS_TUI_APP_INCLUDES})
 target_compile_definitions(test_hosted_sdr PRIVATE CONFIG_LS_BLE_HEAD=1)
 
 add_test(NAME test_gps_ui COMMAND ${Python3_EXECUTABLE}
@@ -5193,6 +5202,22 @@ target_compile_definitions(test_lap_services26_nano PRIVATE CONFIG_LS_LAP_SERVIC
 add_test(NAME test_lap_services26_nano COMMAND test_lap_services26_nano)
 add_test(NAME test_lap_services26_examples COMMAND ${Python3_EXECUTABLE} ${FW}/app-sdk/tests/test_services26.py)
 set_tests_properties(test_lap_services26_examples PROPERTIES ENVIRONMENT "LS_BENCH_BUILD=${CMAKE_CURRENT_BINARY_DIR}")
+set(LSSIM_RASTER_BASELINE "" CACHE FILEPATH "Earlier simulator for the pixel comparison")
+if(LSSIM_RASTER_BASELINE)
+    add_test(NAME test_tui_key_raster COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tui_key_raster.py"
+        "${LSSIM_RASTER_BASELINE}" $<TARGET_FILE:lssim> "${CMAKE_CURRENT_BINARY_DIR}/key-raster")
+endif()
+if(EXISTS "${FW}/app-sdk/lib/lap_meter.c")
+    add_executable(test_meter_rx tests/test_meter_rx.c ${FW}/app-sdk/lib/lap_meter.c)
+    target_include_directories(test_meter_rx PRIVATE ${FW}/app-sdk/include ${FW}/app-sdk/lib)
+    target_compile_options(test_meter_rx PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+    add_test(NAME test_meter_rx COMMAND test_meter_rx)
+endif()
+add_test(NAME test_pullup_numpad_paint COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pullup_numpad_paint.py" $<TARGET_FILE:lssim>)
+add_test(NAME test_signal_capture_path COMMAND "${Python3_EXECUTABLE}" "${FW}/app-sdk/tests/test_signal_capture_path.py")
+add_test(NAME test_native_capture_routes COMMAND "${Python3_EXECUTABLE}" "${FW}/app-sdk/tests/test_native_capture_routes.py")
+set_tests_properties(test_signal_capture_path test_native_capture_routes PROPERTIES ENVIRONMENT "LS_PATH_SIM=$<TARGET_FILE:lssim>")
 # API 2.7 capture over lssim: TAP (wide and handheld, heavy traffic) and the
 # WIFI WATCH / WIFI SURVEY apps on generated pcapng files.
 add_test(NAME test_lap_capture27 COMMAND ${Python3_EXECUTABLE} ${FW}/app-sdk/tests/test_capture27.py)

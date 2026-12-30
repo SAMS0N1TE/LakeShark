@@ -110,6 +110,9 @@ typedef struct {
 } ls_tui_transition_t;
 int ls_tui_transitions(ls_tui_transition_t out[8]);
 void ls_tui_transition_present(uint32_t present_us, int cells, uint32_t sync_us);
+/* Last transition into this screen. Zero means the corresponding present
+   has yet to reach the framebuffer. The body excludes the opening splash. */
+void ls_tui_transition_first(int screen, uint32_t *first_us, uint32_t *body_us);
 
 /* Slide controls (ls_slide.h): press a key of the app's deck by its row; the
    screen showing; and whether something covers it or has it locked. */

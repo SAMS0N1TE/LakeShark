@@ -223,6 +223,7 @@ const char *det_source_name(unsigned source);
 const char *det_category_name(unsigned category);
 const char *det_label(const det_event_t *e);
 bool det_emergency(const det_event_t *e);
+void det_mesh_summary(const det_event_t *e, char *out, size_t cap);
 void det_describe(const det_event_t *e, char *out, size_t cap);
 void det_speech(const det_event_t *e, char *out, size_t cap);
 /* One JSONL record for the SD log: metadata only, no address or position. */

@@ -10,7 +10,13 @@
    Installs go through ls_fetch (size + SHA-256 from the catalog) and then the
    lap loader's own checks (signature by a store key, manifest, preflight)
    before the file replaces anything: ls_lap_install_file(). Unsigned files
-   are refused. All jobs run on one worker task (PSRAM stack). */
+   are refused. All jobs run on one worker task (PSRAM stack).
+
+   Modules are whole programs that run from slot 2 in place of LakeShark, and
+   the MODULES screen loads them from /sdcard/modules. Their list is
+   https://terminalbay.com/apps/modules.json, read only on a board that has
+   that screen. An entry carries a signature by a store key over its SHA-256;
+   GET puts the checked file on the card and leaves slot 2 alone. */
 #ifndef LS_STORE_H
 #define LS_STORE_H
 #include <stdbool.h>
@@ -51,6 +57,9 @@ typedef struct {
     uint8_t caps;           /* LAP_CAP_* bits; 0xFF when the catalog does not say */
     uint8_t src;            /* 0 LakeShark, 1 community */
     uint8_t color, wip;
+    bool module;            /* a slot 2 program, not an app */
+    uint8_t sig_len, sig[72];   /* modules: DER signature of sha */
+    char have[16];          /* modules: the version on the card, "" for none */
 } ls_store_app_t;
 
 typedef enum { LS_SJ_IDLE = 0, LS_SJ_FETCH, LS_SJ_DOWNLOAD, LS_SJ_VERIFY, LS_SJ_REMOVE } ls_store_phase_t;
@@ -82,6 +91,8 @@ void ls_store_status(ls_store_status_t *out);
 /* State of entry i, and what is on the card (ver "" when not installed). */
 /* What a board lacks for an LS_ST_NOT_HERE app: "Bluetooth sending". */
 const char *ls_store_lacks(const ls_store_app_t *a);
+/* This board can load modules, so the store lists them. */
+bool ls_store_modules(void);
 ls_store_state_t ls_store_state(int i, char *have, int cap);
 /* This firmware's version, as min_firmware is compared against it. */
 const char *ls_store_fw(void);

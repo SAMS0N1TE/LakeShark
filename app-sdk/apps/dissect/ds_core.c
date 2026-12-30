@@ -1,4 +1,5 @@
 #include "ds_core.h"
+#include "lap_dissect.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -17,7 +18,7 @@ typedef struct {
     uint32_t bandwidth;
     uint32_t align[DS_MSG_MAX];
     uint32_t level;              /* live: mean power of the loud stretch (IQ8 units), 0 unknown */
-    bool save_iq, save_info, persisted, reload, iq_written, iq_touched, live;
+    bool save_iq, save_info, persisted, reload, iq_written, iq_touched, live, bundled;
     int8_t move_to;              /* -2 automatic, -1 new, otherwise chosen protocol */
 } capture_t;
 
@@ -64,6 +65,11 @@ static uint32_t last_overflows;
    (the mesh took the radio to send, a restart found it still busy) DISSECT
    asks again every second instead of going quiet. */
 static bool want_listen;
+static struct {
+    uint32_t request_hz, open_id, deadline, previous_hz;
+    int previous_radio;
+    bool active, show, receive_only;
+} signal;
 static uint32_t listen_retry_at;
 #define LISTEN_RETRY_MS 1000u
 /* The radio LISTEN runs on, by name: the board's list can move under a saved
@@ -138,10 +144,11 @@ static bool tx_busy(void)
     return send_status.state >= DS_TX_ARMING && send_status.state <= DS_TX_HEARING;
 }
 
-static void save_protocol(int p)
+static void save_protocol(int p, bool automatic)
 {
     for (int i = 0; i < ncaps; ++i) {
         capture_t *e = captures[i];
+        if (automatic && e->persisted && (signal.receive_only || e->bundled)) continue;
         if (e->cap.proto == p && (e->cap.mark & DS_MARK_STAR)) e->save_info = true;
     }
 }
@@ -506,6 +513,12 @@ void ds_listen_stop(void)
     want_listen = false;
     tx.resume = false;
     stop_session(&listening);
+    if (signal.active) {
+        settings.listen.center_hz = signal.previous_hz;
+        settings.rx = (int8_t)signal.previous_radio;
+        rx_name[0] = 0;
+        signal.active = false;
+    }
 }
 
 int ds_listen_apply(void)
@@ -628,6 +641,7 @@ static void arrivals(int h, uint32_t bandwidth)
     ds_cap_t *c = &e->cap;
     c->meta = m;
     e->live = h == listening;
+    e->bundled = e->live && signal.active;
     e->bandwidth = bandwidth;
     c->pairs = m.pairs > DS_PAIRS_MAX ? DS_PAIRS_MAX : m.pairs;
     if (c->pairs < m.pairs) c->mark |= DS_MARK_PARTIAL;
@@ -728,10 +742,20 @@ static void read_burst(void)
         c->err = (int16_t)(r < 0 ? r : LAP_SIG_ENOSIGNAL);
         release_iq(c);
         reader = (burst_read_t){0};
+        if (signal.active) {
+            ds_listen_stop();
+            post(DS_NOTE_WARN, "could not read the signal", 0, NULL);
+        }
     } else if ((reader.offset += (uint32_t)r) == c->pairs) {
         trim_to_signal(reader.entry);
-        c->stage = settings.auto_analyse ? DS_ST_ESTIMATE : DS_ST_QUEUED;
+        const bool one = reader.entry->bundled;
+        c->stage = settings.auto_analyse || one ? DS_ST_ESTIMATE : DS_ST_QUEUED;
         reader = (burst_read_t){0};
+        if (one) {
+            ds_listen_stop();
+            follow = false;
+            signal.show = true;
+        }
     }
 }
 
@@ -947,7 +971,7 @@ static void decode(capture_t *e)
             (unsigned long)c->id, c->sig.mod, (unsigned)c->sig.baud, (int)c->sig.offset_hz,
             c->proto, (unsigned long)c->ndec);
 #endif
-    if (e->cap.mark & DS_MARK_STAR) e->save_info = true;
+    if ((e->cap.mark & DS_MARK_STAR) && !e->bundled && !signal.receive_only) e->save_info = true;
     recount(c->proto);
 }
 
@@ -959,7 +983,7 @@ int ds_proto_rename(int p, const char *name)
     protocol_t *z = protocol(p);
     if (!z || !name) return DS_EINVAL;
     snprintf(z->proto.name, sizeof(z->proto.name), "%s", name);
-    save_protocol(p);
+    save_protocol(p, false);
     return 0;
 }
 
@@ -976,7 +1000,7 @@ int ds_proto_chain(int p, int chain)
         e->cap.stage = DS_ST_DECODE;
     }
     recount(p);
-    save_protocol(p);
+    save_protocol(p, false);
     return 0;
 }
 
@@ -1131,7 +1155,7 @@ int ds_field_add(int p, uint8_t type, uint16_t start, uint16_t end)
     lap_sig_field_t f = {.type = type, .show = field_show(type), .crc = -1, .start = start, .end = end};
     if (!z || !valid_field(&f)) return DS_EINVAL;
     int r = insert_field(&z->proto, &f, "", true);
-    if (r >= 0) { z->refresh = true; save_protocol(p); }
+    if (r >= 0) { z->refresh = true; save_protocol(p, false); }
     return r;
 }
 
@@ -1147,7 +1171,7 @@ int ds_field_set(int p, int f, const lap_sig_field_t *field)
     erase_field(&z->proto, f);
     insert_field(&z->proto, &copy, name, true);
     z->refresh = true;
-    save_protocol(p);
+    save_protocol(p, false);
     return 0;
 }
 
@@ -1157,7 +1181,7 @@ int ds_field_name(int p, int f, const char *name)
     if (!z || !name || f < 0 || f >= z->proto.nfield) return DS_EINVAL;
     snprintf(z->proto.field_name[f], sizeof(z->proto.field_name[f]), "%s", name);
     z->proto.manual |= (uint16_t)(1u << f);
-    save_protocol(p);
+    save_protocol(p, false);
     return 0;
 }
 
@@ -1167,7 +1191,7 @@ int ds_field_remove(int p, int f)
     if (!z || f < 0 || f >= z->proto.nfield) return DS_EINVAL;
     erase_field(&z->proto, f);
     z->refresh = true;
-    save_protocol(p);
+    save_protocol(p, false);
     return 0;
 }
 
@@ -1249,7 +1273,7 @@ static void refresh_fields(int p, bool find)
                     }
                     if (!covered) insert_field(q, &found[f], "", false);
                 }
-                save_protocol(p);
+                save_protocol(p, true);
             }
         }
     }
@@ -1456,6 +1480,10 @@ static uint32_t encoded_size(const lap_sig_chain_t *chain, uint32_t n)
 
 static int prepare_send(int ci, int m, lap_bits_config_t *cfg, const uint8_t **bits, char *why, size_t cap)
 {
+    if (signal.receive_only || (entry(ci) && entry(ci)->bundled)) {
+        snprintf(why, cap, "receive-only capture");
+        return DS_ECANTSEND;
+    }
     const ds_cap_t *c = ds_cap(ci);
     const ds_radio_t *r = ds_radio(settings.tx);
     uint32_t n = m == -1 && edit.entry == entry(ci) ? ds_edit_bits(bits) : ds_msg_bits(ci, m, bits);
@@ -1937,17 +1965,21 @@ static bool send_tick(void)
 enum {
     FILE_IDLE, FILE_DATA, FILE_APPDIR, FILE_FILES, FILE_CAPDIR, FILE_LIST, FILE_LOAD_INFO, FILE_LOAD_IQ,
     FILE_SAVE_IQ, FILE_SAVE_INFO, FILE_REMOVE_INFO, FILE_REMOVE_IQ, FILE_EXPORT,
-    FILE_IMPORT_COPY, FILE_IMPORT_STAGE, FILE_IMPORT_CLEAN
+    FILE_IMPORT_COPY, FILE_IMPORT_STAGE, FILE_IMPORT_CLEAN, FILE_BUNDLE_START
 };
+
+/* The first byte creates the file, samples start at 4096, then the facts
+   are written at byte 1. An interrupted first save has no readable header. */
+#define DS_BUNDLE_HEAD LAP_DISSECT_HEADER_BYTES
 
 static struct {
     int state, job;
     uint32_t id, offset, count;
-    uint32_t remove[DS_CAP_MAX];
+    struct { uint32_t id; bool bundled; } remove[DS_CAP_MAX];
     unsigned nremove, nload, iload;
-    bool ready;
+    bool ready, bundled;
     lap_sd_entry_t list[256];
-    uint32_t load[DS_CAP_MAX];
+    struct { uint32_t id; bool bundled; } load[DS_CAP_MAX];
     char text[4096];
     uint8_t iq_chunk[2u * DS_CHUNK_PAIRS];
     struct {
@@ -2041,6 +2073,12 @@ static size_t write_sidecar(const capture_t *e)
         o->center, o->tolerance, (unsigned long)o->noise_sq, o->pause_symbols);
     n = add_text(files.text, n, sizeof(files.text), "mark %lu\n",
                  (unsigned long)(c->mark & (DS_MARK_CHECK | DS_MARK_EDITED | DS_MARK_PARTIAL)));
+    if (e->bundled) {
+        n = add_text(files.text, n, sizeof(files.text), "facts %u %u %d %u %lu %d\n",
+                     c->sig.mod, baud_milli(c->sig.baud), (int)c->sig.offset_hz,
+                     c->nmsg, (unsigned long)c->ndec, c->err);
+        if (c->clock[0]) n = add_text(files.text, n, sizeof(files.text), "clock %s\n", c->clock);
+    }
     const protocol_t *z = protocol(c->proto);
     if (!z) return n;
     const ds_proto_t *p = &z->proto;
@@ -2109,6 +2147,8 @@ static bool read_sidecar(capture_t *e, int count)
         else next = line + strlen(line);
         int64_t a[10];
         if (!strncmp(line, "name ", 5)) name_read(line + 5, c->name, sizeof(c->name));
+        else if (!strncmp(line, "clock ", 6) && strlen(line + 6) == 8)
+            memcpy(c->clock, line + 6, 9);
         else if (!strncmp(line, "capture ", 8)) {
             line += 8;
             if (!numbers(&line, a, 10) || a[0] <= 0 || a[0] > INT64_C(6000000000) ||
@@ -2172,11 +2212,12 @@ static bool read_sidecar(capture_t *e, int count)
     return true;
 }
 
-static bool queue_remove(uint32_t id)
+static bool queue_remove(const capture_t *e)
 {
-    for (unsigned i = 0; i < files.nremove; ++i) if (files.remove[i] == id) return true;
+    for (unsigned i = 0; i < files.nremove; ++i) if (files.remove[i].id == e->cap.id) return true;
     if (files.nremove == DS_CAP_MAX) return false;
-    files.remove[files.nremove++] = id;
+    files.remove[files.nremove].id = e->cap.id;
+    files.remove[files.nremove++].bundled = e->bundled;
     return true;
 }
 
@@ -2184,7 +2225,7 @@ int ds_cap_delete(int i)
 {
     capture_t *e = entry(i);
     if (!e) return DS_EINVAL;
-    if ((e->persisted || e->iq_touched) && !queue_remove(e->cap.id)) return DS_EBUSY;
+    if ((e->persisted || e->iq_touched) && !queue_remove(e)) return DS_EBUSY;
     forget(i);
     return 0;
 }
@@ -2201,6 +2242,10 @@ int ds_cap_star(int i, bool on)
     char t[64];
     const unsigned long id = (unsigned long)e->cap.id;
     if (on) {
+        if (e->bundled && e->cap.stage != DS_ST_DONE && e->cap.stage != DS_ST_FAILED) {
+            post(DS_NOTE_INFO, "wait for DISSECT to finish measuring", 0, NULL);
+            return DS_ENOTREADY;
+        }
         if (e->cap.stage == DS_ST_READING) {
             snprintf(t, sizeof(t), "#%lu is still being read, keep it in a moment", id);
             post(DS_NOTE_WARN, t, 0, NULL);
@@ -2212,7 +2257,7 @@ int ds_cap_star(int i, bool on)
             return DS_ENOTREADY;
         }
         for (unsigned j = 0; j < files.nremove; ++j)
-            if (files.remove[j] == e->cap.id) {
+            if (files.remove[j].id == e->cap.id) {
                 snprintf(t, sizeof(t), "#%lu is being removed from the card, try again", id);
                 post(DS_NOTE_WARN, t, 0, NULL);
                 return DS_EBUSY;
@@ -2220,10 +2265,10 @@ int ds_cap_star(int i, bool on)
         e->cap.mark |= DS_MARK_STAR;
         e->save_iq = !e->persisted;
         e->save_info = true;
-        snprintf(t, sizeof(t), "#%lu kept: on the card, back next open", id);
-        post(DS_NOTE_GOOD, t, 0, NULL);
+        snprintf(t, sizeof(t), "saving capture #%lu", id);
+        post(DS_NOTE_INFO, t, 0, NULL);
     } else {
-        if ((e->persisted || e->iq_touched) && !queue_remove(e->cap.id)) {
+        if ((e->persisted || e->iq_touched) && !queue_remove(e)) {
             snprintf(t, sizeof(t), "#%lu is still being written, try again", id);
             post(DS_NOTE_WARN, t, 0, NULL);
             return DS_EBUSY;
@@ -2629,12 +2674,14 @@ static void load_list(int n)
         char *at = files.list[i].name;
         char *end;
         unsigned long id = strtoul(at, &end, 10);
-        if (files.list[i].dir || !id || id > UINT32_MAX || end == at || strcmp(end, ".txt")) continue;
+        const bool bundled = !strcmp(end, ".lsc");
+        if (files.list[i].dir || !id || id >= UINT32_MAX || end == at || (!bundled && strcmp(end, ".txt"))) continue;
         if ((uint32_t)id > next_id) next_id = (uint32_t)id;
         if (files.nload == DS_CAP_MAX) continue;
         unsigned j = files.nload++;
-        while (j && files.load[j - 1] > id) { files.load[j] = files.load[j - 1]; --j; }
-        files.load[j] = (uint32_t)id;
+        while (j && files.load[j - 1].id > id) { files.load[j] = files.load[j - 1]; --j; }
+        files.load[j].id = (uint32_t)id;
+        files.load[j].bundled = bundled;
     }
 }
 
@@ -2652,10 +2699,22 @@ static void file_result(int r)
         files.ready = true;
         break;
     case FILE_LOAD_INFO:
-        ++files.iload;
         if (ok && !e && (e = new_capture(files.id)) != NULL) {
-            if (!read_sidecar(e, r)) forget(index_of(e));
-            else if (selected < 0) selected = index_of(e);
+            e->bundled = files.bundled;
+            if (files.bundled)
+                r = r == DS_BUNDLE_HEAD ? (int)strnlen(files.text, sizeof(files.text)) : 0;
+            if (!read_sidecar(e, r)) {
+                forget(index_of(e));
+                e = NULL;
+            } else if (selected < 0) selected = index_of(e);
+        }
+        if (signal.open_id == files.id && files.bundled) {
+            signal.open_id = 0;
+            if (e) {
+                selected = index_of(e);
+                follow = false;
+                signal.show = true;
+            } else post(DS_NOTE_WARN, "could not open the saved capture", 0, NULL);
         }
         break;
     case FILE_LOAD_IQ:
@@ -2673,6 +2732,14 @@ static void file_result(int r)
             }
         }
         break;
+    case FILE_BUNDLE_START:
+        if (ok && r == 1 && e && (e->cap.mark & DS_MARK_STAR)) {
+            files.state = FILE_SAVE_IQ;
+            return;
+        }
+        /* The same recovery applies to the placeholder and the samples. */
+        ok = false;
+        /* fall through */
     case FILE_SAVE_IQ:
         if (e && (e->cap.mark & DS_MARK_STAR)) {
             if (ok && (uint32_t)r == files.count && files.offset + files.count < 2u * e->cap.pairs) {
@@ -2694,17 +2761,17 @@ static void file_result(int r)
             if (ok && (uint32_t)r == files.count && (e->cap.mark & DS_MARK_STAR)) {
                 e->persisted = true;
                 post(DS_NOTE_GOOD, "capture kept on the card", 0, NULL);
-            } else if (!ok) post(DS_NOTE_WARN, "could not save capture details", 0, NULL);
+            } else if (!ok || (uint32_t)r != files.count) post(DS_NOTE_WARN, "could not save capture details", 0, NULL);
         }
         break;
     case FILE_REMOVE_INFO:
-        if (ok || r == LAP_SD_ENOENT) { files.state = FILE_REMOVE_IQ; return; }
+        if (!files.remove[0].bundled && (ok || r == LAP_SD_ENOENT)) { files.state = FILE_REMOVE_IQ; return; }
+        if (ok || r == LAP_SD_ENOENT) goto removed;
         post(DS_NOTE_WARN, "could not remove the kept capture", 0, NULL);
-        /* Leave the I/Q when the sidecar could not be removed. */
-        /* fall through */
+        break;
     case FILE_REMOVE_IQ:
+    removed:
         if (e) e->persisted = e->iq_written = e->iq_touched = false;
-        memmove(files.remove, files.remove + 1, (--files.nremove) * sizeof(*files.remove));
         break;
     case FILE_EXPORT:
         if (!ok || (uint32_t)r != files.count) {
@@ -2726,6 +2793,8 @@ static void file_result(int r)
         files.import.clean = false;
         break;
     }
+    if (files.state == FILE_REMOVE_INFO || files.state == FILE_REMOVE_IQ)
+        memmove(files.remove, files.remove + 1, (--files.nremove) * sizeof(*files.remove));
     files.state = FILE_IDLE;
     files.id = files.offset = 0;
 }
@@ -2789,12 +2858,20 @@ static void choose_file_work(void)
 {
     if (files.nremove) {
         files.state = FILE_REMOVE_INFO;
-        files.id = files.remove[0];
+        files.id = files.remove[0].id;
+        return;
+    }
+    if (signal.open_id) {
+        files.state = FILE_LOAD_INFO;
+        files.id = signal.open_id;
+        files.bundled = true;
         return;
     }
     if (files.iload < files.nload) {
+        unsigned next = files.iload++;
         files.state = FILE_LOAD_INFO;
-        files.id = files.load[files.iload];
+        files.id = files.load[next].id;
+        files.bundled = files.load[next].bundled;
         return;
     }
     if (files.import.pending) { files.state = FILE_IMPORT_COPY; return; }
@@ -2804,8 +2881,18 @@ static void choose_file_work(void)
         capture_t *e = captures[i];
         if (e->reload) { files.state = FILE_LOAD_IQ; files.id = e->cap.id; return; }
         if (!(e->cap.mark & DS_MARK_STAR)) continue;
-        if (e->save_iq && e->cap.iq) { files.state = FILE_SAVE_IQ; files.id = e->cap.id; return; }
-        if (e->save_info && (e->persisted || e->iq_written)) { files.state = FILE_SAVE_INFO; files.id = e->cap.id; return; }
+        if (e->save_iq && e->cap.iq) {
+            files.state = e->bundled ? FILE_BUNDLE_START : FILE_SAVE_IQ;
+            files.id = e->cap.id;
+            return;
+        }
+        if (e->save_info && (e->persisted || e->iq_written)) {
+            const protocol_t *p = protocol(e->cap.proto);
+            if (e->bundled && ((e->cap.stage != DS_ST_DONE && e->cap.stage != DS_ST_FAILED) || (p && p->find))) continue;
+            files.state = FILE_SAVE_INFO;
+            files.id = e->cap.id;
+            return;
+        }
     }
 }
 
@@ -2818,7 +2905,7 @@ static void settings_tick(void)
         settings_job = -1;
     }
     uint32_t now = lap_millis();
-    if (!files.ready || now - settings_at < 1500u) return;
+    if (!files.ready || signal.active || now - settings_at < 1500u) return;
     settings_at = now;
     settings.last_id = next_id;
     settings.last_proto_id = next_proto_id;
@@ -2861,8 +2948,8 @@ static bool file_tick(void)
     case FILE_CAPDIR: r = lap_sd_mkdir(DS_CAPDIR); break;
     case FILE_LIST: r = lap_sd_list(DS_CAPDIR, files.list, sizeof(files.list) / sizeof(*files.list)); break;
     case FILE_LOAD_INFO:
-        cap_path(path, sizeof(path), files.id, "txt");
-        r = lap_sd_read(path, 0, files.text, sizeof(files.text) - 1);
+        cap_path(path, sizeof(path), files.id, files.bundled ? "lsc" : "txt");
+        r = lap_sd_read(path, 0, files.text, files.bundled ? DS_BUNDLE_HEAD : sizeof(files.text) - 1);
         break;
     case FILE_LOAD_IQ:
         if (!e) { files.state = FILE_IDLE; return false; }
@@ -2870,15 +2957,25 @@ static bool file_tick(void)
             e->cap.iq = allocate_iq(e->cap.pairs, e);
             if (!e->cap.iq) { file_result(LAP_SD_EIO); return true; }
         }
-        cap_path(path, sizeof(path), files.id, "iq");
+        cap_path(path, sizeof(path), files.id, e->bundled ? "lsc" : "iq");
         files.count = 2u * chunk(e->cap.pairs - files.offset / 2u);
-        r = lap_sd_read(path, files.offset, files.iq_chunk, files.count);
+        r = lap_sd_read(path, files.offset + (e->bundled ? DS_BUNDLE_HEAD : 0), files.iq_chunk, files.count);
+        break;
+    case FILE_BUNDLE_START:
+        if (!e || !(e->cap.mark & DS_MARK_STAR)) { file_result(LAP_SD_ENOENT); return false; }
+        cap_path(path, sizeof(path), files.id, "lsc");
+        r = lap_sd_write(path, 0, "D", 1);
+        if (r >= 0) {
+            e->iq_touched = true;
+            e->cap.mark |= DS_MARK_SAVING;
+        }
         break;
     case FILE_SAVE_IQ:
         if (!e || !(e->cap.mark & DS_MARK_STAR)) { file_result(LAP_SD_ENOENT); return false; }
-        cap_path(path, sizeof(path), files.id, "iq");
+        cap_path(path, sizeof(path), files.id, e->bundled ? "lsc" : "iq");
         files.count = 2u * chunk(e->cap.pairs - files.offset / 2u);
-        r = lap_sd_write(path, files.offset, e->cap.iq + files.offset, files.count);
+        r = lap_sd_write(path, files.offset + (e->bundled ? DS_BUNDLE_HEAD : 0),
+                         e->cap.iq + files.offset, files.count);
         if (r >= 0) {
             e->iq_touched = true;
             e->cap.mark |= DS_MARK_SAVING;
@@ -2886,15 +2983,20 @@ static bool file_tick(void)
         break;
     case FILE_SAVE_INFO:
         if (!e || !(e->cap.mark & DS_MARK_STAR)) { file_result(LAP_SD_ENOENT); return false; }
-        cap_path(path, sizeof(path), files.id, "txt");
+        cap_path(path, sizeof(path), files.id, e->bundled ? "lsc" : "txt");
         files.count = (uint32_t)write_sidecar(e);
-        r = lap_sd_write(path, 0, files.text, files.count);
+        if (e->bundled) {
+            memset(files.text + files.count, 0, DS_BUNDLE_HEAD - files.count);
+            files.count = DS_BUNDLE_HEAD - 1;
+            r = lap_sd_write(path, 1, files.text + 1, files.count);
+        } else r = lap_sd_write(path, 0, files.text, files.count);
         if (r != LAP_SD_EBUSY) e->save_info = false;
         if (r >= 0) e->cap.mark |= DS_MARK_SAVING;
         break;
     case FILE_REMOVE_INFO:
     case FILE_REMOVE_IQ:
-        cap_path(path, sizeof(path), files.id, files.state == FILE_REMOVE_INFO ? "txt" : "iq");
+        cap_path(path, sizeof(path), files.id, files.remove[0].bundled ? "lsc" :
+                 files.state == FILE_REMOVE_INFO ? "txt" : "iq");
         r = lap_sd_remove(path);
         break;
     case FILE_EXPORT:
@@ -2986,6 +3088,67 @@ static void listen_tick(void)
     }
 }
 
+void ds_capture_signal(uint32_t hz)
+{
+    if (tx_busy()) { post(DS_NOTE_WARN, "DISSECT is busy", 0, NULL); return; }
+    ds_listen_stop();
+    signal.receive_only = true;
+    signal.open_id = 0;
+    signal.request_hz = hz;
+    follow = true;
+    post(DS_NOTE_INFO, "arming one receive-only capture", 0, NULL);
+}
+
+void ds_open_saved(uint32_t id)
+{
+    if (tx_busy()) { post(DS_NOTE_WARN, "DISSECT is busy", 0, NULL); return; }
+    ds_listen_stop();
+    signal.receive_only = true;
+    signal.request_hz = 0;
+    signal.open_id = id;
+    post(DS_NOTE_INFO, "opening saved capture", 0, NULL);
+}
+
+bool ds_take_signal_view(void)
+{
+    const bool show = signal.show;
+    signal.show = false;
+    return show;
+}
+
+bool ds_receiving_signal(void) { return signal.active || signal.request_hz; }
+
+static void signal_tick(void)
+{
+    if (signal.active && expired(signal.deadline)) {
+        ds_listen_stop();
+        post(DS_NOTE_WARN, "no complete burst in 15 seconds", 0, NULL);
+    }
+    if (!files.ready || !signal.request_hz) return;
+
+    const uint32_t hz = signal.request_hz;
+    signal.request_hz = 0;
+    int radio = -1;
+    for (int i = 0; i < nradios; ++i) {
+        const ds_radio_t *r = ds_radio(i);
+        if (!r->can_listen || hz < r->info.min_hz || hz > r->info.max_hz) continue;
+        if (radio < 0 || (ds_radio(radio)->info.busy && !r->info.busy)) radio = i;
+        if (i == settings.rx && !r->info.busy) { radio = i; break; }
+    }
+    if (radio < 0) {
+        post(DS_NOTE_WARN, "no burst receiver covers that frequency", 0, NULL);
+        return;
+    }
+    signal.previous_hz = settings.listen.center_hz;
+    signal.previous_radio = settings.rx;
+    signal.deadline = lap_millis() + 15000;
+    signal.active = true;
+    settings.listen.center_hz = hz;
+    settings.rx = (int8_t)radio;
+    if (ds_listen_start() < 0) ds_listen_stop();
+    else post(DS_NOTE_INFO, "waiting for one burst", 0, NULL);
+}
+
 #ifdef DISSECT_SIM_TEST
 static void sim_test(void)
 {
@@ -3058,6 +3221,7 @@ static void sim_test(void)
 
 void ds_init(void)
 {
+    memset(&signal, 0, sizeof(signal));
     settings = (settings_t){
         .listen = {.center_hz = 433920000u, .gain_tenths_db = LAP_GAIN_AUTO, .trigger_tenths_db = 30,
                    .pre_ms = 10, .hang_ms = 12, .max_ms = 600},
@@ -3096,6 +3260,7 @@ void ds_tick(void)
         refresh_radios();
         radio_at = now;
     }
+    signal_tick();
     listen_tick();
     refresh_work();
     if (send_tick()) goto end;

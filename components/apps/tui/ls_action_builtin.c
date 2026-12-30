@@ -1,6 +1,8 @@
 /* The built-in action set. */
 
 #include "ls_action.h"
+#include "ls_lap_system.h"
+#include "../../../app-sdk/include/lap_dissect.h"
 #include "scan_engine.h"
 #include "ls_tui_screen.h"
 #include "ls_waterfall.h"
@@ -656,11 +658,26 @@ static ls_act_status_t a_mesh_advert(const ls_args_t *in, ls_val_t *out)
     return LS_ACT_OK;
 }
 
+extern bool ls_lap_system_dissect(int, uint32_t) __attribute__((weak));
+static ls_act_status_t a_signal_capture(const ls_args_t *in, ls_val_t *out)
+{
+    const int64_t hz = in->v[0].i;
+    if (hz <= 0 || hz > UINT32_MAX) return LS_ACT_BADARG;
+    if (ls_lap_system_dissect && ls_lap_system_dissect(LAP_DISSECT_CAPTURE_ACTION, (uint32_t)hz))
+        return LS_ACT_OK;
+    out->kind = LS_VAL_TEXT;
+    out->s = "DISSECT is unavailable";
+    return LS_ACT_UNAVAILABLE;
+}
+
 void ls_action_register_builtin(void)
 {
     static bool done;
     if (done) return;
     done = true;
+
+    ls_action_register("signal.capture", "i", LS_CAP_UI | LS_CAP_TUNE, a_signal_capture,
+                       "Open DISSECT for one receive-only capture at a frequency in Hz");
 
     ls_action_register("gps.on",         "b", LS_CAP_POWER, a_gps_on,
                        LS_TEXT(t_ls_action_builtin_bring_the_gps_receiver, "bring the GPS receiver up or take it down"));

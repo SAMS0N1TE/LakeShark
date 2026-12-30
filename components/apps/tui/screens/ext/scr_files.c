@@ -382,6 +382,7 @@ static void open_text(void)
     s_view = VIEW_TEXT;
 }
 
+extern bool ls_lap_system_open_dissect(const char *) __attribute__((weak));
 static void open_selected(void)
 {
     if (s_selected >= s_count) return;
@@ -404,6 +405,11 @@ static void open_selected(void)
     }
     if (!join_path(s_open_path, sizeof(s_open_path), s_path, e->name)) return;
     s_feedback[0] = 0;
+    if (!strcasecmp(ext_of(e->name), "lsc")) {
+        if (!ls_lap_system_open_dissect || !ls_lap_system_open_dissect(s_open_path + sizeof(ROOT)))
+            snprintf(s_feedback, sizeof(s_feedback), "DISSECT could not open this capture");
+        return;
+    }
     if (!strcasecmp(ext_of(e->name), "sub")) {
         struct stat st;
         if (stat(s_open_path, &st) != 0 || st.st_size > JOB_MAX_BYTES) {

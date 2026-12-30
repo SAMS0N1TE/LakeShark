@@ -366,10 +366,18 @@ static bool has_ext(const char *path, const char *const *exts)
 /* A file opens in the app that plays or shows it: sound in MUSIC, anything
    else in the SD CARD app with the file selected (its own viewers take over
    from there). False when nothing on this board can. */
+extern bool ls_lap_system_open_dissect(const char *) __attribute__((weak));
 bool dk_sys_open_file(const char *path)
 {
     static const char *const AUDIO[] = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", NULL};
     if (!path) return false;
+    static const char *const CAPTURE[] = {".lsc", NULL};
+    if (has_ext(path, CAPTURE)) {
+        const char *root = dk_sys_card_root();
+        const size_t len = strlen(root);
+        return ls_lap_system_open_dissect && !strncmp(path, root, len) && path[len] == '/' &&
+               ls_lap_system_open_dissect(path + len + 1);
+    }
     if (has_ext(path, AUDIO) && ls_scr_music_play_file && ls_app_by_id("music")) {
         if (ls_desk_open_app("music") < 0) return false;
         return ls_scr_music_play_file && ls_scr_music_play_file(path);

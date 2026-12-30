@@ -17,7 +17,12 @@ typedef int esp_app_desc_t;
 #define EXT_RAM_BSS_ATTR
 #define LS_ATTR_FAINT 8
 #define ls_ink(role,attr) (attr)
-#define ls_nvs_run(job,data,len) ((void)0)
+#define ESP_OK 0
+static int ls_nvs_run(int job,void *data,int len) { return ESP_OK; }
+#define game_slot 0
+#define game_start() assert(0)
+#define game_note NULL
+#define ls_app_open_id(id) assert(0)
 #define ls_fill_dither(sf,r,kind,hue) tui_fill(sf,r,'.',hue)
 static unsigned now;
 #define esp_timer_get_time() ((uint64_t)now*85000)
@@ -26,6 +31,10 @@ static char guest_title[16]="LONG TITLE 1234";
 #define guest_broken(d) false
 ''' + store[store.index('#define MOD_ROOT'):store.index('/* A guest is locked')] + \
     ui[ui.index('typedef enum'):ui.index('static void mod_start')] + \
+    r'''
+static int jobs;
+static void mod_start(mod_op_t op) { ++jobs; library.op=op; }
+''' + ui[ui.index('static void mod_action'):ui.index('static bool mod_touch')] + \
     ui[ui.index('#define MC_TITLE'):ui.index('static void mod_register')] + r'''
 static tui_cell back[140*80],front[140*80];
 static tui_surface sf;
@@ -102,6 +111,28 @@ int main(void) {
         library.reviewed=library.spare=false;
         library.ready=library.present=true;
     }
+    /* A STORE request waits for the scan and opens one matching preview. */
+    tui_rect a=tui_rect_make(2,2,90,48);
+    library.count=3;
+    strcpy(library.names[0],"demo-1.0.bin");
+    strcpy(library.names[1],"demo-more-2.0.bin");
+    strcpy(library.names[2],"demox-2.0.bin");
+    strcpy(mui.ask,"demo");
+    mui.refresh=mod_busy=true;
+    library.op=M_SCAN;
+    check(a);
+    assert(!jobs && mui.ask[0]);
+    mod_busy=false;
+    check(a);
+    assert(jobs==1 && library.op==M_PREVIEW && !strcmp(library.file,library.names[0]));
+    assert(!mui.ask[0]);
+    mui.refresh=true;
+    check(a);
+    assert(jobs==1);
+    strcpy(mui.ask,"absent");
+    mui.refresh=true;
+    check(a);
+    assert(!mui.ask[0] && jobs==1);
     printf("%d module frames OK, 8 screen sizes, all page counts, pin states, reviews and transfers\n",frames);
 }
 '''

@@ -292,13 +292,36 @@ static size_t c4fm_render(c4fm_t *c, int16_t *out, size_t max, bool flush)
     const float scale = 600.0f / DEV_HZ * 32767.0f;
     const int64_t n = atomic_load(&c->n);
     size_t m = 0;
-    while (m < max) {
-        const int64_t q = c->k * SYM_RATE / OUT_RATE, r = c->k * SYM_RATE % OUT_RATE;
+    /* symbol and phase of sample k: divided out once, then carried along */
+    int64_t q = c->k * SYM_RATE / OUT_RATE;
+    int r = (int)(c->k * SYM_RATE % OUT_RATE);
+    for (; m < max; r += SYM_RATE) {
+        while (r >= OUT_RATE) { r -= OUT_RATE; q++; }
         const int64_t centre = q - (r * 2 < OUT_RATE ? 1 : 0);        /* floor(q + r/rate - 0.5) */
         const float v = (float)(q - centre) + (float)r / OUT_RATE - 0.5f;  /* from centre's peak */
         if (!flush && centre + PULSE_SPAN >= n) break;
         if (flush && centre - PULSE_SPAN > n) break;
         float acc = 0;
+#if OUT_RATE == 16000
+        /* Ten sample phases in all: their pulse values are looked up once. */
+        static float tap[10][2 * PULSE_SPAN + 1];
+        static bool tapped;
+        if (!tapped) {
+            for (int a = 0; a < 10; a++) {
+                const float at = (a < 5 ? 1.0f : 0.0f) + (float)(a * 1600) / OUT_RATE - 0.5f;
+                for (int d = -PULSE_SPAN; d <= PULSE_SPAN; d++) {
+                    const int i = (int)lrintf((at - d) * PULSE_SPS) + PULSE_SPAN * PULSE_SPS;
+                    tap[a][d + PULSE_SPAN] = i >= 0 && i < PULSE_LEN ? s_pulse[i] : 0.0f;
+                }
+            }
+            tapped = true;
+        }
+        if (centre >= PULSE_SPAN && centre + PULSE_SPAN < n) {
+            const float *t = tap[r / 1600];
+            const unsigned from = (unsigned)(centre - PULSE_SPAN);
+            for (int d = 0; d <= 2 * PULSE_SPAN; d++) acc += c->ring[(from + (unsigned)d) % C4FM_RING] * t[d];
+        } else
+#endif
         for (int d = -PULSE_SPAN; d <= PULSE_SPAN; d++) {
             const int64_t s = centre + d;
             if (s < 0 || s >= n) continue;
@@ -330,8 +353,9 @@ static void rd_bits(rd_t *r, char *b, int nbits)
     for (int i = 0; i < nbits; i += 2) { const int d = rd_data(r); b[i] = (char)(d >> 1 & 1); b[i + 1] = (char)(d & 1); }
 }
 
-/* One IMBE frame through mbelib's FEC: the 88 bits, and the bits it fixed. */
-static int rd_imbe(rd_t *r, uint8_t out[IMBE_BYTES])
+/* One IMBE frame through mbelib's FEC: the 88 bits, and the bits it fixed
+   in all, and in the first word alone. */
+static int rd_imbe_split(rd_t *r, uint8_t out[IMBE_BYTES], int *first)
 {
     char fr[8][23], d88[88];
     for (int j = 0; j < 72; j++) {
@@ -339,12 +363,18 @@ static int rd_imbe(rd_t *r, uint8_t out[IMBE_BYTES])
         fr[iW[j]][iX[j]] = (char)(d >> 1 & 1);
         fr[iY[j]][iZ[j]] = (char)(d & 1);
     }
-    int fixed = mbe_eccImbe7200x4400C0(fr);
+    int fixed = *first = mbe_eccImbe7200x4400C0(fr);
     mbe_demodulateImbe7200x4400Data(fr);
     fixed += mbe_eccImbe7200x4400Data(fr, d88);
     memset(out, 0, IMBE_BYTES);
     for (int b = 0; b < 88; b++) if (d88[b] & 1) out[b >> 3] |= (uint8_t)(0x80 >> (b & 7));
     return fixed;
+}
+
+static inline int rd_imbe(rd_t *r, uint8_t out[IMBE_BYTES])
+{
+    int first;
+    return rd_imbe_split(r, out, &first);
 }
 
 static void rd_hamm(rd_t *r, char w[6], int *bad)

@@ -288,7 +288,7 @@ static unsigned share(const det_event_t *e, int64_t now) {
     else if (!lap_mesh_channel_private(s.d->prefs.mesh_chan, NULL, 0)) note = DET_NOTE_NO_CHANNEL;
     else {
         char sum[DET_ALERT_SUMMARY];
-        det_describe(e, sum, sizeof(sum));
+        det_mesh_summary(e, sum, sizeof(sum));
         const uint8_t flags = (e->test ? DET_ALERT_F_TEST : 0) | (det_emergency(e) ? DET_ALERT_F_EMERG : 0);
         const int g = det_alert_gate(&s.gate, det_alert_hash(sum), now);
         if (g == DET_ALERT_REPEAT) note = DET_NOTE_REPEAT;

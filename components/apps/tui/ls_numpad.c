@@ -170,13 +170,15 @@ void ls_numpad_draw(tui_surface *sf, tui_rect area)
     ls_panel_box(sf, box, NULL, TUI_GREEN | TUI_BRIGHT);
     {
         char line[32];
-        snprintf(line, sizeof(line), "%s %s", s_buf, s_unit);
+        const char *value = !s_len && *s_unit ? " " : s_buf;
+        snprintf(line, sizeof(line), "%s %s", value, s_unit);
         const int n = (int)strlen(line);
-        tui_put_str(sf, box, box.x + (box.w - n) / 2, box.y + 1, line,
+        const int x = box.x + (box.w - n) / 2;
+        tui_put_str(sf, box, x, box.y + 1, line,
                     A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
 
         if (!s_len)
-            tui_put_char(sf, box, box.x + box.w / 2, box.y + 1,
+            tui_put_char(sf, box, *s_unit ? x : box.x + box.w / 2, box.y + 1,
                          LS_TUI_BLOCK_FULL, A(TUI_GREEN, TUI_BLACK));
     }
 

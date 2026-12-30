@@ -555,7 +555,8 @@ static const char *fold_type(const fold_ent_t *e)
     static const struct { const char *ext, *what; } T[] = {
         {"txt", "Text"}, {"csv", "Table"}, {"log", "Log"}, {"json", "Data"}, {"wav", "Sound"}, {"mp3", "Music"},
         {"flac", "Music"}, {"ogg", "Music"}, {"bmp", "Picture"}, {"png", "Picture"}, {"jpg", "Picture"},
-        {"bin", "Binary"}, {"iq", "I/Q capture"}, {"cu8", "I/Q capture"}, {"pmtiles", "Map"}, {"lap", "App"},
+        {"bin", "Binary"}, {"iq", "I/Q capture"}, {"cu8", "I/Q capture"}, {"lsc", "Capture"},
+        {"pmtiles", "Map"}, {"lap", "App"},
     };
     if (dot) for (unsigned i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (!strcasecmp(dot + 1, T[i].ext)) return T[i].what;
     return "File";

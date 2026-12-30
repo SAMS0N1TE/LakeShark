@@ -9,12 +9,16 @@
      bcast wx              FM to SAME on the strongest NOAA weather channel
      bcast sstv on|off     the SSTV decoder on LISTEN/AM audio
      bcast rds on|off      the RDS demodulator in WFM
+     bcast rdsbits start   capture received RDS bits for the bench
+     bcast rdsbits read    print the finished capture, MSB first
      bcast mono on|off     force mono in WFM */
 #include <stdio.h>
 #include <string.h>
 
 #include "fm_bcast.h"
 #include "fm_state.h"
+#include "fm_wfm.h"
+#include "esp_attr.h"
 #include "lakeshark_backend.h"
 #include "scan_engine.h"
 #include "ls_textpack.h"
@@ -35,14 +39,17 @@ static void show(void)
     LS_PRINTF(t_fm_bcast_cmd_fm_mode_d_freq, "FM mode=%d freq=%lu iq=%luB/s noise=%d level=%d sq=%d\n",
               (int)FM.mode, (unsigned long)FM.freq_hz, (unsigned long)FM.iq_bytes_sec,
               (int)(FM.noise * 1000.0f), (int)(FM.iq_level * 1000.0f), (int)FM.squelch_open);
-    if (w.running)
+    if (w.running) {
         LS_PRINTF(t_fm_bcast_cmd_wfm_s_pilot_d, "WFM %s pilot=%d%% L=%.2f R=%.2f RDS %s PI=%04X PS=[%s] PTY=%u RT=[%s] CT=%s groups=%lu ok=%lu fixed=%lu bad=%lu\n",
                w.stereo ? "STEREO" : "mono", (int)(w.pilot_level * 100.0f + 0.5f), w.lvl_l, w.lvl_r,
                w.rds.synced ? "sync" : "hunt", w.rds.pi, w.rds.ps, w.rds.pty, w.rds.rt,
                w.rds.ct_valid ? "yes" : "no", (unsigned long)w.rds.groups,
                (unsigned long)w.rds.blocks_ok, (unsigned long)w.rds.blocks_fixed,
                (unsigned long)w.rds.blocks_bad);
-    else printf("WFM idle\n");
+        printf("RDS57 level=%u (x1000000) hz=%.1f types=%04X rt_complete=%d\n",
+               (unsigned)(w.rds_level * 1000000.0f + 0.5f), (double)w.rds_hz,
+               (unsigned)w.rds.type_seen, w.rds.rt_complete);
+    } else printf("WFM idle\n");
     if (a.preset) {
         const air_preset_t *p = air_preset(a.preset);
         LS_PRINTF(t_fm_bcast_cmd_scan_s_phase_d, "SCAN %s phase=%d lo=%lu listen=%lu carrier=%d held=%d sweeps=%lu (%lu ms) win=%d/%d guard=%s hits=%d locked=%d images=%lu\n",
@@ -71,10 +78,43 @@ static void show(void)
 
 static bool on_word(const char *w) { return w && (!strcmp(w, "on") || !strcmp(w, "1")); }
 
+static int capture(const char *verb)
+{
+    static EXT_RAM_BSS_ATTR uint8_t bits[FM_RDS_CAPTURE_BYTES];
+    if (verb && !strcmp(verb, "start")) {
+        fm_wfm_status_t w;
+        fm_wfm_status(&w);
+        if (FM.mode == FM_MODE_WFM && w.running && w.hz == FM.freq_hz && !fm_band_busy() &&
+            !fm_bcast_opt(FM_BC_RDS_OFF) && fm_wfm_capture_arm()) {
+            printf("RDSBITS armed\n");
+            return 0;
+        }
+    } else if (verb && !strcmp(verb, "read")) {
+        if (fm_wfm_capture_read(bits)) {
+            static const char hex[] = "0123456789abcdef";
+            for (unsigned i = 0; i < sizeof(bits); i += 32) {
+                char row[65];
+                unsigned j = 0;
+                for (; j < 32 && i + j < sizeof(bits); ++j) {
+                    row[2 * j] = hex[bits[i + j] >> 4];
+                    row[2 * j + 1] = hex[bits[i + j] & 15];
+                }
+                row[2 * j] = 0;
+                printf("RDSBITS %s\n", row);
+            }
+            printf("RDSBITS end\n");
+            return 0;
+        }
+    }
+    printf("RDSBITS unavailable\n");
+    return 1;
+}
+
 int fm_bcast_command(int argc, char **argv)
 {
     if (argc < 2) { show(); return 0; }
     const char *v = argc > 2 ? argv[2] : NULL;
+    if (!strcmp(argv[1], "rdsbits")) return capture(v);
     if (!strcmp(argv[1], "air")) {
         for (unsigned i = 0; v && i < sizeof(AIR_WORDS) / sizeof(AIR_WORDS[0]); ++i) {
             if (strcmp(v, AIR_WORDS[i].word)) continue;

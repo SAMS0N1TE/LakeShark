@@ -164,7 +164,8 @@ bool rec_active(void) { return s_rec; }
 bool ls_ota_working(void) { return s_ota; }
 uint32_t ls_console_quiet_ms(void) { return s_quiet; }
 #define ls_rsel_untrack_in(p, n) ((void)0)
-typedef struct { char id[8]; uint32_t size, mem; uint8_t preload; const char *stays; } info_t;
+typedef struct { char id[8]; uint32_t size, mem; uint8_t preload; const char *stays; uint32_t elf_size; } info_t;
+typedef info_t ls_mod_info_t;
 static info_t LS_MODS[N];
 static atomic_uint users[N];
 #define LS_MOD_COUNT N

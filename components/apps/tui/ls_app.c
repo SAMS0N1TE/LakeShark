@@ -188,6 +188,16 @@ void ls_app_open(int index)
     ls_tui_screen_show(s_screen_index[index]);
 }
 
+/* UI task only. */
+static char s_ask[24];
+void ls_app_ask(const char *what) { snprintf(s_ask, sizeof(s_ask), "%s", what ? what : ""); }
+bool ls_app_asked(char *out, int cap)
+{
+    snprintf(out, (size_t)cap, "%s", s_ask);
+    s_ask[0] = 0;
+    return out[0] != 0;
+}
+
 bool ls_app_open_id(const char *id)
 {
     const ls_app_t *app = ls_app_by_id(id);

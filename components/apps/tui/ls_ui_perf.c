@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 
+extern void ls_tui_transition_first(int, uint32_t *, uint32_t *) __attribute__((weak));
+
 void ls_ui_perf_sample(ls_ui_perf_ring_t *r, uint64_t us)
 {
     r->value[r->next] = us >= 6553500 ? UINT16_MAX : (uint16_t)((us + 50) / 100);
@@ -77,6 +79,8 @@ bool ls_ui_open_frame(ls_ui_open_t *o, int screen, const uint32_t part_us[4], co
                       uint32_t frame)
 {
     if (o->screen != screen || !o->frames) { memset(o, 0, sizeof(*o)); o->screen = screen; }
+    if (!o->body_present_us && ls_tui_transition_first)
+        ls_tui_transition_first(screen, &o->first_present_us, &o->body_present_us);
     if (o->frames >= LS_UI_OPEN_FRAMES) return false;
     o->frames++;
     const uint32_t us = part_us[0] + part_us[1] + part_us[2] + part_us[3];
@@ -100,13 +104,16 @@ void ls_ui_open_line(const ls_ui_open_t *o, const char *screen, char *out, size_
                      screen, o->longest, o->frames, MS(o->us), MS(o->part_us[0]), MS(o->part_us[1]),
                      MS(o->part_us[2]), MS(o->part_us[3]));
 #undef MS
+#define PUT(...) do { if (n > 0 && (size_t)n < cap) n += snprintf(out + n, cap - (size_t)n, __VA_ARGS__); } while (0)
+    if (o->first_present_us)
+        PUT(" | first_present_us=%lu body_present_us=%lu",
+            (unsigned long)o->first_present_us, (unsigned long)o->body_present_us);
     for (int c = 0; c < 2; c++) {
         const ls_ui_who_t *w = &o->who[c];
-#define PUT(...) do { if (n > 0 && (size_t)n < cap) n += snprintf(out + n, cap - (size_t)n, __VA_ARGS__); } while (0)
         PUT(" | core %d", c);
         for (unsigned i = 0; i < w->n && i < LS_UI_WHO_N; i++) PUT(" %.15s %u", w->who[i].name, w->who[i].ms);
         if (w->other_ms) PUT(" other %u", w->other_ms);
         if (w->flash_ms) PUT(" flash %u", w->flash_ms);
-#undef PUT
     }
+#undef PUT
 }

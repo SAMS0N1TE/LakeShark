@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -21,6 +22,10 @@
 #include <unistd.h>
 
 static const char *TAG = "speech";
+
+#if CONFIG_LS_APP_MODULES && CONFIG_LS_TDP4_UNIVERSAL && !CONFIG_LS_APP_MODULES_SMALL && !CONFIG_COMPILER_CXX_EXCEPTIONS
+#define SPEECH_MODULE 1
+#endif
 
 /* 12.2 KB of parameter tracks per second of speech; 64 KB holds a
    five-second sentence. Longer sentences are split, not refused. */
@@ -103,6 +108,18 @@ static bool speech_breathe(speech_job_t *j, int64_t now)
     }
     return true;
 }
+
+#ifdef SPEECH_MODULE
+/* Only the speech worker initializes the synthesizer. A low-priority boot
+   attempt overlaps the rest of startup. Retry if the module was installed
+   after boot or if there was too little memory at the first attempt. */
+static bool prepare_synth(void)
+{
+    static bool ready;
+    if (!ready) ready = speech_engine_init() == SPEECH_ENGINE_OK;
+    return ready;
+}
+#endif
 
 static bool speech_sink(const int16_t *pcm, int n, void *ctx)
 {
@@ -199,11 +216,15 @@ static speech_result_t speak_one(const speech_req_t *r)
         }
         else if (by_pack == VOICE_SAY_DONE) s_stats.pack_spoken++;
     }
-    speech_engine_clear_words(clear);
-    speech_engine_reader(clear ? word_reader_word : NULL);
     if (by_pack != VOICE_SAY_NO) {
         rc = by_pack == VOICE_SAY_DONE ? SPEECH_ENGINE_OK : SPEECH_ENGINE_STOPPED;
+#ifdef SPEECH_MODULE
+    } else if (!prepare_synth()) {
+        rc = SPEECH_ENGINE_NO_MEMORY;
+#endif
     } else {
+        speech_engine_clear_words(clear);
+        speech_engine_reader(clear ? word_reader_word : NULL);
         /* Words take more room than the text they come from: a sentence at a time. */
         char part[240];
         const char *p = text;
@@ -329,6 +350,9 @@ static bool next_alert(speech_req_t *r, bool *waiting)
 static void speech_task(void *arg)
 {
     (void)arg;
+#ifdef SPEECH_MODULE
+    if (!prepare_synth()) ESP_LOGW(TAG, "speech module unavailable at worker start");
+#endif
     static speech_req_t r;
     bool rest = true, waiting;
     uint32_t last = 0;
@@ -347,7 +371,11 @@ static void speech_task(void *arg)
             if (!r.text[0] && !r.long_text) continue;
         }
         rest = false;
+        /* Someone waits to send a clip. At the lowest priority a 5 s message
+           took a minute beside a LoRa SDR receiver. */
+        if (r.clip) vTaskPrioritySet(NULL, SPEECH_PRIO_BEHIND);
         const speech_result_t res = speak_one(&r);
+        if (r.clip) vTaskPrioritySet(NULL, SPEECH_PRIO);
         if (r.clip) {
             speech_clip_t *c = r.clip;
             r.clip = NULL;
@@ -370,11 +398,13 @@ esp_err_t speech_init(void)
 
     /* Everything below is PSRAM; this proves it stays that way. */
     const size_t internal_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+#ifndef SPEECH_MODULE
     const int rc = speech_engine_init();
     if (rc != SPEECH_ENGINE_OK) {
         ESP_LOGW(TAG, "engine init failed (%d); speech off", rc);
         return ESP_ERR_NO_MEM;
     }
+#endif
     s_arena = heap_caps_malloc(SPEECH_ARENA_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_q = xQueueCreateWithCaps(SPEECH_QUEUE_LEN, sizeof(speech_req_t),
                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

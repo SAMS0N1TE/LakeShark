@@ -73,7 +73,8 @@ typedef struct {
     bool  pilot, stereo;
     float pilot_level;       /* pilot injection, full deviation = 1        */
     float lvl_l, lvl_r;      /* audio level per channel, 0..1              */
-    float rds_level;
+    float rds_level;         /* RMS near 57 kHz, full deviation = 1       */
+    float rds_hz;            /* subcarrier estimate while RDS is synced  */
     rds_info_t rds;
 } fm_wfm_status_t;
 

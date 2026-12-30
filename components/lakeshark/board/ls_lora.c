@@ -549,6 +549,19 @@ static ls_lora_chip_t s_fitted = LS_LORA_CHIP_NONE;
 static const char *s_fitted_name = "none";
 static uint32_t s_fitted_caps;
 
+bool ls_lora_hw_launch_begin(void)
+{
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
+    if (s_chip != LS_LORA_CHIP_SX126X) return ls_lora_hw_pram_begin();
+    /* An SX126x stays busy after a chip select without a command in it. */
+    spi_transaction_t status = { .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA, .length = 16,
+                                 .tx_data = { 0xC0, 0 } };
+    return s_fast_cpu && !s_capture_fast && capture_bus_with_prime(true, 2000000u, &status) == ESP_OK;
+#else
+    return false;
+#endif
+}
+
 static void tx_route_settle(void)
 {
     if (!s_ops->is_transmitting || !s_ops->is_transmitting()) ls_board_hw_antenna_tx_end();

@@ -1080,6 +1080,10 @@ static void go(int p)
     if (V) { V->polled = 0; if (V->wf_of != page) ls_pwf_release(&V->wf); }
 }
 static void radio_chosen(ls_rsel_radio_t r) { go(r == LS_RSEL_NFC ? PG_NFC : r == LS_RSEL_NRF24 ? PG_24 : PG_SUB); }
+static void open_radio(void)
+{
+    ls_rsel_open_capture(LS_RSEL_MIXRF, radio_chosen, page == PG_SUB ? hold_hz : 0);
+}
 static void hold_at(uint32_t hz)
 {
     const bool ok = (hz >= 300000000 && hz <= 348000000) || (hz >= 387000000 && hz <= 464000000) || (hz >= 779000000 && hz <= 928000000);
@@ -1182,7 +1186,7 @@ static void o_do(const ls_opt_t *o)
     if (o->arg == OA_CARDS) cards_open();
     else if (o->arg == OA_MARK) mark();
     else if (o->arg == OA_PROBE) { ls_mixrf_probe(); say("Looking at the radios again"); }
-    else if (o->arg == OA_RADIO) ls_rsel_open(LS_RSEL_MIXRF, radio_chosen);
+    else if (o->arg == OA_RADIO) open_radio();
     else { char t[8]; snprintf(t, sizeof(t), "%06lX", (unsigned long)pkt_addr); ls_keyboard_open("PACKET ADDRESS, 6 HEX DIGITS", t, 6, pkt_addr_typed); }
 }
 static const ls_opt_t OPT[] = {
@@ -1457,7 +1461,7 @@ static bool key(ls_tk_t k, char c)
     page_keys(b);
     for (int i = 0; i < KEYS; i++) if (b[i].key == c) { if (!b[i].dim) press(i); return true; }
     if (c == 'x') { act_pause(); return true; }
-    if (c == 'r') { ls_rsel_open(LS_RSEL_MIXRF, radio_chosen); return true; }
+    if (c == 'r') { open_radio(); return true; }
     return ls_opt_key(&CTX, c);
 }
 static bool touch(int x, int y)

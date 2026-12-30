@@ -64,7 +64,10 @@ static void esp_rom_delay_us(uint32_t us) { advance(us); }
 static void vTaskDelay(unsigned ticks) { advance(ticks * 1000u); }
 static bool ls_lora_hw_locked_by_me(void) { return f.locked; }
 static bool ls_lora_hw_try_lock(void) { assert(!f.locked); return f.locked = true; }
-static void ls_lora_hw_unlock(void) { assert(f.locked); f.locked = false; }
+static bool s_direct, s_no_direct;
+static bool ls_lora_hw_launch_begin(void) { assert(f.locked && !s_direct); return s_direct = !s_no_direct; }
+static esp_err_t ls_lora_hw_capture_fast(bool on) { assert(!on && s_direct); s_direct = false; return ESP_OK; }
+static void ls_lora_hw_unlock(void) { assert(f.locked && !s_direct); f.locked = false; }
 static bool ls_lora_hw_wait_not_busy(int ms) { (void)ms; return !f.busy; }
 static int ls_lora_hw_busy_level(void) { return f.busy; }
 static bool bound_locked(void) { return f.wired; }
@@ -90,6 +93,7 @@ static int ls_tx_protect(int which, int power, bool continuous, uint32_t budget,
 
 static esp_err_t ls_lora_hw_transfer_bytes(const uint8_t *tx, uint8_t *rx, size_t n)
 {
+    assert(s_direct == !s_no_direct);          /* the start never waits for a cache sync */
     assert(!rx && f.routed && f.xosc && !f.keyed && f.loaded == f.length);
     assert(f.length == LS_DMR_RADIO_PACKET_BYTES && !f.done && !f.timeout);
     if (s_chip == LS_LORA_CHIP_SX126X) assert(n == 4 && tx[0] == OP_SET_TX);
@@ -110,6 +114,7 @@ static esp_err_t ls_lora_hw_transfer_bytes(const uint8_t *tx, uint8_t *rx, size_
 
 static esp_err_t ls_lora_hw_transmit(const spi_transaction_t *transaction)
 {
+    assert(!s_direct);
     const uint8_t *bytes = transaction->tx_buffer;
     assert(transaction->length == (LS_DMR_RADIO_PACKET_BYTES + 2u) * 8u);
     assert(bytes[0] == OP_WRITE_BUFFER && !bytes[1] && !f.keyed);

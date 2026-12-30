@@ -41,6 +41,8 @@ extern "C" {
 #define WFM_RDS_TAPS    25
 #define WFM_RDS_PHASES  16
 
+typedef void (*wfm_rds_bit_fn)(void *user, int bit);
+
 typedef struct {
     float tab[256 + 65];                  /* sin, a quarter extra for cos  */
     float w2[WFM_MPX_DECIM][2];           /* sinc^2 decimator weights      */
@@ -75,12 +77,17 @@ typedef struct {
     int   last_sym;
     float rds_level;         /* RDS injection seen by the Costas arm       */
     rds_t rds;
+    wfm_rds_bit_fn on_rds_bit; /* optional tap before the block decoder    */
+    void *rds_bit_user;
 } wfm_mpx_t;
 
 void wfm_mpx_init(wfm_mpx_t *m);
 /* After a retune: PLL, filters and the RDS card start over. */
 void wfm_mpx_reset(wfm_mpx_t *m);
 void wfm_mpx_set_rds(wfm_mpx_t *m, bool on);
+/* Estimate of the locked subcarrier on the decoder's sample clock. Zero
+   during acquisition or while disabled. */
+float wfm_mpx_rds_hz(const wfm_mpx_t *m);
 void wfm_mpx_deemphasis(wfm_mpx_t *m, bool us50);
 /* Signed phase increments, pi = 16384. Counts and history span calls. */
 int wfm_mpx_250(wfm_mpx_t *m, const int16_t *disc, int n,

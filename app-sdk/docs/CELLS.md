@@ -149,3 +149,23 @@ For isolated 1.92 MS/s bursts, call `lte_looks_begin` once per channel and
 `lte_looks_add` for each independent burst in timestamp order.
 
 See [short LTE recordings](LIBRARIES.md#short-lte-recordings) for offline analysis.
+
+### Independent C6 bursts
+
+Keep the acquisition time of each burst on the radio clock. A 16,380-pair
+burst at 16 MS/s spans 1,023.75 microseconds. LTE primary sync repeats every
+5 milliseconds, so change the capture phase between bursts. Leave gaps
+between their timestamps even if the reads finish close together.
+
+Convert each signed I,Q burst with `lap_lte_c6_cu8(iq, pairs, bytes, capacity)`.
+The output takes two bytes per pair. A zero result means invalid input.
+Otherwise the result is the gain relative to full scale after both DC offsets
+are removed. The helper uses a common gain to preserve the relative amplitude
+of the I and Q lanes. Check for clipping before conversion.
+
+Use `lte_resample_u8` to extract the 1.92 MS/s centre channel. Add
+`lte_resample_input_position(0, 16000000) / 16.0` microseconds to the
+timestamp before calling `lte_looks_add`. For level comparisons subtract
+20 times the base-10 logarithm of the product of both conversion gains
+from the reported dBFS. Read the resampler gain before reusing its workspace.
+Use the original wide samples for system information outside the centre channel.

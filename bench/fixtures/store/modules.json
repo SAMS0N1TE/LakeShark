@@ -1,0 +1,53 @@
+{
+ "schema": 1,
+ "modules": [
+  {
+   "id": "engine3d",
+   "name": "ENGINE 3D",
+   "sub": "full screen 3D engine",
+   "version": "1.2.0",
+   "author": "LakeShark",
+   "category": "module",
+   "license": "GPL-3.0",
+   "color": 3,
+   "description": "A sample for the bench. Runs on its own from slot 2 with the whole board to itself. Hold the side key for three seconds to come back to LakeShark.",
+   "size": 5636096,
+   "sha256": "abababababababababababababababababababababababababababababababab",
+   "signature": "3000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "file": "apps/modules/engine3d-1.2.0.bin",
+   "min_firmware": "2.20.0",
+   "icon_art": [
+    "  ______  ",
+    " /     /| ",
+    "/_____/ | ",
+    "|     | / ",
+    "|_____|/  ",
+    "  slot 2  "
+   ]
+  },
+  {
+   "id": "scope",
+   "name": "WIDE SCOPE",
+   "sub": "bench oscilloscope",
+   "version": "0.9.1",
+   "author": "LakeShark",
+   "category": "module",
+   "license": "GPL-3.0",
+   "color": 2,
+   "description": "A sample for the bench. A scope that needs all of the memory, loaded in place of LakeShark.",
+   "size": 1310720,
+   "sha256": "abababababababababababababababababababababababababababababababab",
+   "signature": "3000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "file": "apps/modules/scope-0.9.1.bin",
+   "min_firmware": "2.20.0",
+   "icon_art": [
+    "   __     ",
+    "  /  \\    ",
+    " /    \\   ",
+    "-      \\ -",
+    "        v ",
+    "          "
+   ]
+  }
+ ]
+}

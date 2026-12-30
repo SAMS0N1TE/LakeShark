@@ -14,6 +14,8 @@ void ls_lap_system_wake(void (*wake)(void));
 void ls_lap_system_input(unsigned kind, int w, int h);
 bool ls_lap_system_picker_active(void);
 bool ls_lap_system_activate(int notification, int action);
+bool ls_lap_system_dissect(int action, uint32_t value);
+bool ls_lap_system_open_dissect(const char *card_relative);
 /* ROUTINES asks app `id` for `word`: true when its mailbox took it. */
 bool ls_lap_rule_send(const char *id, const char *word);
 bool ls_lap_system_script(const char *command);

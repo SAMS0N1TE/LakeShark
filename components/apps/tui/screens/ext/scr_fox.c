@@ -88,7 +88,7 @@ static bool mo(unsigned bit) { return ((MO_DEFAULT ^ s_mo_flip) & bit) != 0; }
 static ls_df_fit_t s_fit;
 static ls_df_estimate_t s_est;
 static ls_dfs_t s_src = SIM_SOURCE;
-static bool s_src_chosen, s_on;
+static bool s_src_chosen, s_on, s_tuned;
 static uint32_t s_hz = 146565000;        /* the usual two-metre fox frequency */
 static int s_method = LS_DF_FIT;
 static float s_heading = NAN, s_level = NAN;
@@ -216,14 +216,18 @@ static void radio_sim(int row)
 static void open_radio(void)
 {
     static const ls_rsel_extra_t X[] = { { "SIMULATED FOX", "test TX" } };
-    ls_rsel_open_with(LS_RSEL_FIND, radio_done, X, 1, radio_sim);
+    const bool tuned = s_tuned && s_on &&
+                       (s_src == LS_DFS_RTL || s_src == LS_DFS_HACKRF ||
+                        s_src == LS_DFS_LORA || s_src == LS_DFS_CC1101) &&
+                       ls_dfs_in_range(s_src, s_hz);
+    ls_rsel_open_with_capture(LS_RSEL_FIND, radio_done, X, 1, radio_sim, tuned ? s_hz : 0);
 }
 
 static void tune_done(double mhz)
 {
     const uint32_t hz = (uint32_t)lround(mhz * 1e6);
     if (s_src != SIM_SOURCE && !ls_dfs_in_range(s_src, hz)) { say(LS_TEXT(t_scr_fox_that_radio_does_not, "That radio does not tune there")); return; }
-    s_hz = hz; forget_turn(); other_radio();
+    s_hz = hz; s_tuned = s_src != SIM_SOURCE; forget_turn(); other_radio();
     if (s_on && s_src != SIM_SOURCE) ls_dfs_set_channels(0, &s_hz, 1, 300);
 }
 
@@ -1190,7 +1194,10 @@ static void enter(void)
         if (s_src != SIM_SOURCE && ls_dfs_unavailable(s_src)) s_src = SIM_SOURCE;
         /* A simulated position set on the console means a simulated hunt. */
         if (ls_rfsim_mode() != LS_RFSIM_OFF) s_src = SIM_SOURCE;
-        if (s_src == LS_DFS_LORA && !ls_dfs_in_range(s_src, s_hz)) s_hz = 433920000;
+        if (s_src == LS_DFS_LORA && !ls_dfs_in_range(s_src, s_hz)) {
+            s_hz = 433920000;
+            s_tuned = false;
+        }
     }
     listen();
 }

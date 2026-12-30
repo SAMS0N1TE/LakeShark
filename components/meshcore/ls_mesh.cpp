@@ -192,7 +192,11 @@ static const ls_radio_lora_t *W16(void) { return ls_w16_lora(); }
 #else
 static const ls_radio_lora_t *W16(void) { return nullptr; }
 #endif
-static const ls_radio_lora_t *ML(void) { const ls_radio_lora_t *w = W16(); return w ? w : ls_radio_lora(mesh_radio()); }
+/* A board with its own radio and a W16 on USB: while an app has the radio the
+   mesh goes on listening through the W16. Set and cleared by the mesh task
+   alone, between two rounds of its loop, so one round has one radio. */
+static const ls_radio_lora_t *volatile s_ears;
+static const ls_radio_lora_t *ML(void) { const ls_radio_lora_t *w = s_ears; if (!w) w = W16(); return w ? w : ls_radio_lora(mesh_radio()); }
 extern "C" bool ls_mesh_listen_only(void) { return W16() != nullptr; }
 /* MeshCore and Meshtastic nodes always send a checksum. A packet that says it
    has none went through the chip unchecked, so it is noise or damage: it counts
@@ -1451,7 +1455,8 @@ public:
     void queueOutbound(mesh::Packet *p, uint8_t pri, uint32_t at) override
     { if (!qadd(_send, p, pri, at)) free(p); }
     mesh::Packet *getNextOutbound(uint32_t now) override { return s_outbound_packet = qget(_send, now); }
-    int getOutboundCount(uint32_t now) const override { return qbefore(_send, now); }
+    /* A send refused is a packet lost, so they wait for the board's radio. */
+    int getOutboundCount(uint32_t now) const override { return s_ears ? 0 : qbefore(_send, now); }
     int getOutboundTotal() const override { return _send.num; }
     int getFreeCount() const override { return _unused.num; }
     bool pending() const { return _send.num || _rx.num; }
@@ -2182,10 +2187,42 @@ static TickType_t mesh_wait_ticks()
     return ticks ? ticks : 1;
 }
 
+#if LS_W16_HOST && !LS_TV_RX_USB
+extern "C" bool ls_tv_running(void) __attribute__((weak));
+static void ears_close(void);
+static bool ears_open(int64_t held_us)
+{
+    if (s_ears) {
+        if (!ls_tv_running || !ls_tv_running()) return true;
+        ears_close();                            /* LAKE TV wants the board quiet */
+        return false;
+    }
+    /* A scan or a page that borrows the radio for a moment is not worth it. */
+    if (held_us < 1500000 || !s_mesh_lora_cfg_valid || share_on() || (ls_tv_running && ls_tv_running())) return false;
+    const ls_radio_lora_t *w = ls_w16_lora();
+    if (!w || w->configure(&s_mesh_lora_cfg) != ESP_OK) return false;
+    s_ears = w;
+    s_rx_retry_us = 0;
+    ESP_LOGI(TAG, "the W16 listens for the mesh meanwhile");
+    return true;
+}
+static void ears_close(void)
+{
+    const ls_radio_lora_t *w = s_ears;
+    s_ears = nullptr;
+    if (w) w->park();
+}
+#else
+static bool ears_open(int64_t) { return false; }
+static void ears_close(void) { }
+#endif
+static bool board_fsk(void) { return (s_ears ? ls_radio_lora(mesh_radio()) : ML())->fsk_active(); }
+
 static void mesh_task(void *arg)
 {
     (void)arg;
     ESP_LOGI(TAG, "background task up");
+    int64_t held_at = 0;
     while (!s_stop) {
         /* Held: the radio belongs to somebody else. Everything that
            touches it is skipped - the dispatcher, the advert timer and the
@@ -2195,9 +2232,13 @@ static void mesh_task(void *arg)
         inspect_service();
         ls_radio_t *const mr = mesh_radio();
         ls_radio_reap(mr);
-        if (ls_radio_claimed(mr) || ML()->fsk_active()) {
+        const bool away = ls_radio_claimed(mr) || board_fsk();
+        if (away) {
             ls_radio_paused(mr, true);
+            if (!s_was_held) held_at = esp_timer_get_time();
             s_was_held = true;
+        }
+        if (away && !ears_open(esp_timer_get_time() - held_at)) {
             msglog_service();
             peerlog_service();
             mesh_stats_publish();
@@ -2206,9 +2247,10 @@ static void mesh_task(void *arg)
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
             continue;
         }
-        ls_radio_paused(mr, false);
-        if (s_was_held) {
+        if (!away) ls_radio_paused(mr, false);
+        if (!away && s_was_held) {
             s_was_held = false;
+            ears_close();
             if (s_mesh_lora_cfg_valid) {
                 const esp_err_t e = ML()->configure(&s_mesh_lora_cfg);
                 if (e != ESP_OK) ESP_LOGW(TAG, "radio back, settings not restored: %s", esp_err_to_name(e));
@@ -2227,7 +2269,8 @@ static void mesh_task(void *arg)
         s_mesh->loop();
         decltype(s_outbox) outgoing;
         portENTER_CRITICAL(&s_outbox_lock);
-        outgoing=s_outbox;s_outbox.expires=0;
+        outgoing=s_outbox;
+        if (s_ears) outgoing.expires = 0; else s_outbox.expires = 0;    /* kept until it can be sent */
         portEXIT_CRITICAL(&s_outbox_lock);
         if(outgoing.expires>esp_timer_get_time())
             (void)ls_mesh_send_dm_id(outgoing.id,outgoing.text);
@@ -2237,7 +2280,7 @@ static void mesh_task(void *arg)
            a neighbour that has never heard you cannot route to you. Off by
            default, because it transmits, and it does nothing at all while
            the transmitter is disarmed. */
-        if (s_radio_cfg.advert_secs && ls_mesh_tx_enabled()) {
+        if (s_radio_cfg.advert_secs && ls_mesh_tx_enabled() && !s_ears) {
             const int64_t now_a = esp_timer_get_time();
             if (s_advert_next_us == 0)
                 s_advert_next_us = now_a + (int64_t)s_radio_cfg.advert_secs * 1000000;
@@ -2268,6 +2311,7 @@ static void mesh_task(void *arg)
         mesh_stats_publish();
         ulTaskNotifyTake(pdTRUE, mesh_wait_ticks());
     }
+    ears_close();
     s_mesh->inspect_cancel();
     portENTER_CRITICAL(&s_inspect_lock);
     s_inspect_queued = false;
@@ -2442,6 +2486,7 @@ extern "C" bool ls_mesh_running(void) { return s_task != nullptr && !s_stop; }
 
 extern "C" bool ls_mesh_radio_held(void) { return ls_radio_held(ls_radio_main()); }
 extern "C" bool ls_mesh_radio_hold(bool on) { return ls_radio_hold(ls_radio_main(), on); }
+extern "C" void ls_mesh_radio_hold_end(void *task) { ls_radio_hold_end(ls_radio_main(), task); }
 extern "C" bool ls_mesh_radio_hold_bg(bool on) { return ls_radio_hold_bg(ls_radio_main(), on); }
 extern "C" bool ls_mesh_radio_hold_svc(bool on) { return ls_radio_hold_svc(ls_radio_main(), on); }
 extern "C" bool ls_mesh_radio_held_svc(void) { return ls_radio_held_svc(ls_radio_main()); }
@@ -2578,7 +2623,8 @@ static void mesh_stats_fill(ls_mesh_stats_t *out)
     out->running     = s_task != nullptr && !s_stop;
     out->held        = radio_away();
     out->on_air      = s_on_air;
-    out->receiving   = out->running && !out->held && ML()->is_receiving();
+    out->ears        = s_ears != nullptr;
+    out->receiving   = out->running && (!out->held || out->ears) && ML()->is_receiving();
     out->rx_fault    = s_rx_fault;
     out->radio_ready = ML()->cfg() != nullptr;
     out->loops       = s_loops;
@@ -3344,6 +3390,7 @@ extern "C" void ls_mesh_diagnostics(void)
         const bool blocked = ls_radio_blocked(mr), held = ls_radio_occupant_paused(mr);
         printf("mesh: radio hold fg=%u bg=%u blocked=%d paused=%d send_done=%d", fg.count, bg.count,
                blocked, held, ML()->send_done());
+        if (s_ears) printf(" W16 listens meanwhile, on air=%d", s_ears->is_receiving());
         for (unsigned i = 0; i < fg.count && i < 8; i++) printf(" fg:%s", pcTaskGetName((TaskHandle_t)fg.task[i]));
         for (unsigned i = 0; i < bg.count && i < 8; i++) printf(" bg:%s", pcTaskGetName((TaskHandle_t)bg.task[i]));
         printf("\n");
@@ -3504,6 +3551,7 @@ extern "C" uint32_t ls_mesh_now(void) { return 0; }
 extern "C" bool ls_mesh_peer_at(int rank, ls_mesh_peer_t *out)
 { (void)rank; (void)out; return false; }
 extern "C" bool ls_mesh_radio_hold(bool on) { (void)on; return false; }
+extern "C" void ls_mesh_radio_hold_end(void *) { }
 extern "C" bool ls_mesh_radio_held(void) { return false; }
 extern "C" bool ls_mesh_radio_hold_bg(bool on) { (void)on; return false; }
 extern "C" bool ls_mesh_radio_hold_svc(bool on) { (void)on; return false; }

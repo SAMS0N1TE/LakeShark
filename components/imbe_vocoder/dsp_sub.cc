@@ -192,17 +192,17 @@ void imbe_vocoder_impl::fft_init(void)
 
 void imbe_vocoder_impl::fft(Word16 *datam1, Word16 nn, Word16 isign)
 {
-	Word16 n, mmax, m, j, istep, i;
+	int n, mmax, m, j, istep, i;
 	Word16 wr, wi, temp1;
 	Word32 L_tempr, L_tempi;
 	Word16 *data;
-	Word32 L_temp1, L_temp2;
+	Word32 L_temp1;
 	Word16 index, index_step;
 
 	//  Use pointer indexed from 1 instead of 0	
 	data = &datam1[-1];
 
-	n = shl(nn,1);
+	n = nn << 1;
 	j = 1;
 	for( i = 1; i < n; i+=2 ) 
 	{
@@ -214,10 +214,10 @@ void imbe_vocoder_impl::fft(Word16 *datam1, Word16 nn, Word16 isign)
 		m = nn;
 		while ( m >= 2 && j > m ) 
 		{
-			j = sub(j,m);
-			m = shr(m,1);
+			j -= m;
+			m >>= 1;
 		}
-		j = add(j,m);
+		j += m;
 	}
 	mmax = 2;
 
@@ -226,7 +226,7 @@ void imbe_vocoder_impl::fft(Word16 *datam1, Word16 nn, Word16 isign)
 
 	while ( n > mmax) 
 	{
-		istep = shl(mmax,1);  // istep = 2 * mmax 
+		istep = mmax << 1;  // istep = 2 * mmax 
 
 		index = 0;
 		index_step = shr(index_step,1);
@@ -239,16 +239,13 @@ void imbe_vocoder_impl::fft(Word16 *datam1, Word16 nn, Word16 isign)
 			{
 				j = i + mmax;
 
+				/* LakeShark: the twiddles never reach -32768, so neither product
+				   nor their sum can saturate: the plain forms are the same. */
 				// tempr = wr * data[j] - wi * data[j+1] 
-				L_temp1 = L_shr(L_mult(wr,data[j]),1);
-				L_temp2 = L_shr(L_mult(wi,data[j+1]),1);
-				L_tempr = L_sub(L_temp1,L_temp2);
+				L_tempr = wr * data[j] - wi * data[j+1];
 
 				// tempi = wr * data[j+1] + wi * data[j] 
-				L_temp1 = L_shr(L_mult(wr,data[j+1]),1);
-				L_temp2 = L_shr(L_mult(wi,data[j]),1);
-				L_tempi = L_add(L_temp1,L_temp2);
-
+				L_tempi = wr * data[j+1] + wi * data[j];
 
 				// data[j] = data[i] - tempr 
 				L_temp1 = L_shr(L_deposit_h(data[i]),1);

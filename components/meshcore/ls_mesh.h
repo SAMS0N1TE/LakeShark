@@ -20,6 +20,7 @@ typedef struct {
     bool     tx_enabled;
     bool     held, receiving, rx_fault, on_air;
     bool     radio_ready;
+    bool     ears;            /* held, but a W16 on USB goes on listening   */
     uint32_t rx_packets;      /* raw frames the radio handed up            */
     uint32_t rx_bad;          /* CRC or header errors                      */
     uint32_t tx_packets;
@@ -203,6 +204,7 @@ int ls_mesh_forget_peer(const char *id);
 /* Each calling task holds one lease. Repeated requests poll that lease;
    releases remove only that task, and the first foreground holder owns RF. */
 bool ls_mesh_radio_hold(bool on);
+void ls_mesh_radio_hold_end(void *task);   /* the hold that `task` took */
 bool ls_mesh_radio_held(void);
 /* A receiver that keeps the radio in the background (P25 or ADS-B on the
    LoRa chip) holds it with ls_mesh_radio_hold_bg, which answers whether it
