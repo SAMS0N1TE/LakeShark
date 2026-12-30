@@ -292,8 +292,14 @@ int lap_mic_read(int h, int16_t *pcm, int max, lap_operation_t *status) {
 }
 #if defined(ESP_PLATFORM) && CONFIG_LS_TDP4_UNIVERSAL
 /* The DMR producer reads the owner's FIFO into firmware memory. A zero
-   length read validates a handle before the producer starts. */
-int ls_lap_dmr_mic_read(unsigned slot, unsigned epoch, int mic, int16_t *dst, int max) {
+   length read validates a handle and begins the call: what the ring holds
+   was captured before the key went down, and carrying it would leave the
+   codec that far behind the speaker for the whole transmission. An overrun
+   is counted, never fatal: dropped carries the running total so the
+   producer can make the gap good, the way lap_mic_read's status lets an
+   app that reads the microphone itself. */
+int ls_lap_dmr_mic_read(unsigned slot, unsigned epoch, int mic, int16_t *dst, int max,
+                        uint32_t *dropped) {
     if (max < 0 || max > 320 || (max && !dst))
         return LAP_IO_EINVAL;
     if (slot >= LS_LAP_CONTEXTS || mic <= 0)
@@ -308,10 +314,12 @@ int ls_lap_dmr_mic_read(unsigned slot, unsigned epoch, int mic, int16_t *dst, in
         atomic_load(&p4_mic_cancel_slots[slot]) != mic) {
         n = capture->status.error;
         if (!n) {
+            if (dropped)
+                *dropped = capture->status.dropped;
             if (capture->status.state == LAP_OPERATION_DONE)
                 n = LAP_IO_ECLOSED;
-            else if (capture->status.dropped)
-                n = LAP_IO_EIO;
+            else if (!max)
+                capture->tail = capture->head;
             else {
                 unsigned count = capture->head - capture->tail;
                 n = count < (unsigned)max ? (int)count : max;
