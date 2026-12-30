@@ -8,6 +8,7 @@
 #endif
 #include "../../lakeshark/board/ls_dmr_worker.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "freertos/idf_additions.h"
 enum { DMR_BENCH_FORMAT=61, DMR_CLIP_MAX=10*LAP_AUDIO_RATE };
 _Static_assert(DMR_CLIP_MAX<=STAR_DMR_QUEUE*320,"short DMR queue");
@@ -24,12 +25,14 @@ typedef struct {
     atomic_uint refreshed_ms;
     atomic_bool release,producer_done,stop,primed;
     uint32_t tuned;
-    uint64_t deadline;
+    uint64_t deadline,began;
+    uint32_t filled;         /* samples of silence put in for capture overruns */
+    unsigned why;            /* the producer's own reason for stopping */
     star_dmr_voice_t voice;
     int16_t pcm[];
 } dmr_job_t;
 
-extern int ls_lap_dmr_mic_read(unsigned,unsigned,int,int16_t *,int);
+extern int ls_lap_dmr_mic_read(unsigned,unsigned,int,int16_t *,int,uint32_t *);
 /* Published only while the TX handle owns the physical slot. Control calls
  * use the IO lock. Neither task borrows a pointer into card memory. */
 static dmr_job_t *dmr_active[LS_LAP_CONTEXTS];
@@ -39,9 +42,13 @@ static bool dmr_permit(void *context,uint32_t hz)
     dmr_job_t *j=context;
     uint64_t now=now_us();
     if(j->mic) {
+        /* The hold is a dead man's switch, not a frame clock: a drawing
+           loop that misses a few frames under the transmitter's own load
+           must not end the call. Three quarters of a second still stops
+           it long before the thirty second limit. */
         bool releasing=atomic_load(&j->release);
         unsigned age=(unsigned)(now/1000)-atomic_load(&j->refreshed_ms);
-        if(age>(releasing?1000u:250u) && age<0x80000000u) return false;
+        if(age>(releasing?1000u:750u) && age<0x80000000u) return false;
     }
     return hz==j->tuned && now<j->deadline &&
            atomic_load(&ls_lap_av_epochs[j->slot])==j->epoch &&
@@ -68,8 +75,11 @@ static void dmr_encode_mic(void *context)
 {
     dmr_job_t *j=context;
     int16_t pcm[320];
+    uint32_t seen=0;                     /* overruns already made good */
+    bool first=true;
     while(!atomic_load(&j->stop) && !star_dmr_voice_fault(&j->voice)) {
         if(!dmr_permit(j,j->tuned)) {
+            j->why=STAR_DMR_CANCELLED;
             star_dmr_voice_abort(&j->voice,STAR_DMR_CANCELLED);
             break;
         }
@@ -78,11 +88,30 @@ static void dmr_encode_mic(void *context)
                 star_dmr_voice_abort(&j->voice,STAR_DMR_CODEC);
             break;
         }
-        int n=ls_lap_dmr_mic_read(j->slot,j->epoch,j->mic,pcm,320);
+        uint32_t dropped=seen;
+        int n=ls_lap_dmr_mic_read(j->slot,j->epoch,j->mic,pcm,320,&dropped);
         if(atomic_load(&j->release)) continue; /* close may race the last read */
         if(n<0) {
+            j->why=STAR_DMR_UNDERRUN;
             star_dmr_voice_abort(&j->voice,STAR_DMR_UNDERRUN);
             break;
+        }
+        if(first) {seen=dropped;first=false;}  /* what fell before the key went down */
+        /* The capture ring overran while the codec was busy. Speak the gap
+           as silence: the speech keeps its own clock and the queue keeps
+           the lead the consumer counts on. A long gap is cut short, since
+           making it good in full would only put the codec further behind. */
+        if(dropped!=seen) {
+            static const int16_t quiet[320]={0};
+            unsigned missed=dropped-seen;
+            j->filled+=missed;
+            seen=dropped;
+            if(missed>4u*320u) missed=4u*320u;
+            while(missed) {
+                const int k=missed>320u?320:(int)missed;
+                if(star_dmr_voice_write(&j->voice,quiet,k)!=k) break;
+                missed-=(unsigned)k;
+            }
         }
         if(!n) {vTaskDelay(1);continue;}
         if(j->gain!=100) for(int i=0;i<n;i++) {
@@ -90,6 +119,7 @@ static void dmr_encode_mic(void *context)
             pcm[i]=sample>32767?32767:sample< -32768?-32768:sample;
         }
         if(star_dmr_voice_write(&j->voice,pcm,n)!=n) {
+            j->why=STAR_DMR_CODEC;
             star_dmr_voice_abort(&j->voice,STAR_DMR_CODEC);
             break;
         }
@@ -160,6 +190,12 @@ done:
         atomic_store(&j->stop,true);
         while(!atomic_load(&j->producer_done)) vTaskDelay(1);
     }
+    if(j->mic)
+        ESP_LOG_LEVEL(e?ESP_LOG_WARN:ESP_LOG_INFO,"dmr",
+                      "ptt %s e=%d fault=%d why=%u encoded=%u bursts=%u padded=%u filled=%u in %u ms",
+                      e?"failed":"sent",e,(int)star_dmr_voice_fault(&j->voice),j->why,
+                      j->voice.encoded,j->voice.bursts,j->voice.padded,
+                      (unsigned)j->filled,(unsigned)((now_us()-j->began)/1000));
     dmr_done(j,e);
     vTaskDeleteWithCaps(NULL);
 }
@@ -242,7 +278,7 @@ int ls_lap_dmr_ptt(int op,const lap_dmr_ptt_t *p)
     }
     if(op==LAP_DMR_PTT_BEGIN) {
         if(p->tx) return LAP_RX_EINVAL;
-        int e=ls_lap_dmr_mic_read(slot,epoch,p->mic,NULL,0);
+        int e=ls_lap_dmr_mic_read(slot,epoch,p->mic,NULL,0,NULL);
         if(e<0) return e==LAP_IO_EBUSY?LAP_RX_EBUSY:e;
         return dmr_start(&p->config,slot,epoch,p->mic,p->gain);
     }
@@ -277,6 +313,7 @@ static int dmr_start(const lap_dmr_bench_t *b,unsigned slot,unsigned epoch,int m
     j->tuned=r.kind==LAP_RADIO_KIND_LR2021?ls_lap_lr_tx_hz(b->hz,settings_get_lr_fcorr_ppb()):b->hz;
     j->mic=mic;j->gain=gain;
     j->deadline=now_us()+(mic?STAR_DMR_TX_LIMIT_US+1500000u:15000000u);
+    j->began=now_us();j->filled=0;j->why=STAR_DMR_OK;
     atomic_init(&j->refreshed_ms,(unsigned)(now_us()/1000));
     atomic_init(&j->release,false);
     atomic_init(&j->producer_done,false);
