@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tdp4-paper-20261211.png"><img src="docs/screenshots/devices/tdp4-ink-20261211.png" width="100%" alt="LILYGO T-Display-P4"></picture></a>
-      <br><a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><strong>LILYGO T-Display-P4</strong></a><br>3.7.0 stable
+      <br><a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><strong>LILYGO T-Display-P4</strong></a><br>3.7.1 stable
     </td>
     <td width="50%" align="center" valign="top">
       <a href="https://terminalbay.com/?m=lakeshark&board=tbeamnode"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tbeam-1w2-line-dark-20261211.png"><img src="docs/screenshots/devices/tbeam-1w2-line-20261211.png" width="100%" alt="LILYGO T-Beam 1W2, front and back"></picture></a>
@@ -164,6 +164,10 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 </p>
 
 <h2 align="center">What's New</h2>
+
+**3.7.1** is for the T-Display-P4. TALK, a two-way voice app in STORE, uses the onboard LR2021 or SX1262 for FM, P25, DMR, FLRC, GFSK and LoRa voice. Its experimental LS-SL mode carries 700 bit/s speech on a frequency-hopping MSK carrier, and a shared passphrase encrypts the LS-SL, LoRa, FLRC and GFSK calls with AES-256.
+
+FALLS takes typed frequencies and named sweep ranges on the LR2021, SX1262 and RTL-SDR. SX1262 boards decode raw I/Q without a dongle, which adds narrow FM, pagers, APRS, AIS, weather alerts, radiosondes, Z-Wave and Wi-SUN. LR2021 boards decode DECT base stations, and METERS reads European Wireless M-Bus. The [release notes](https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.7.1) list the rest, including the known limits.
 
 **3.7** runs on the M5Stack CoreP4X for the first time, a pocket board with a square touch screen. Swipe down from the top for volume, brightness and shortcuts. HOME's pages turn with a swipe, and a swipe in from the left edge goes back. You can change or turn off each one in SETTINGS > SCROLL.
 
