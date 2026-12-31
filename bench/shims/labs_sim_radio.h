@@ -12,6 +12,9 @@ int  lr20xx_zb_hop(unsigned ch);
 int  lr20xx_zb_stop(void);
 bool lr20xx_zb_read(lr20xx_zb_frame_t *f);
 int  lr20xx_get_rssi_inst(float *dbm);
+/* DECT: `n` bytes of the carrier's bits from bit `from` of its time; its level. */
+void  labs_sim_dect_bits(uint32_t hz, int64_t from, uint8_t *d, size_t n);
+float labs_sim_dect_level(uint32_t hz, int64_t us);
 #include "ls_lora_watch.h"
 typedef struct { uint32_t hz, bw_hz; uint8_t sf; } lr20xx_chip_chan_t;
 /* The next packet due on one of these channels (`only` >= 0: that one). */

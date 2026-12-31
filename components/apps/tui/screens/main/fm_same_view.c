@@ -106,17 +106,24 @@ static int wx_speaker_get(const ls_opt_t *o) { (void)o; return fm_bcast_wx_audio
 static void wx_speaker_set(const ls_opt_t *o, int v) { (void)o; fm_bcast_set_wx_audio(v); }
 static const ls_opt_t options[] = {
     { .label = "MY LOCATIONS", .kind = LS_OPT_MENU, .sub = &location_options },
-    { .label = "ONLY MY LOCATIONS", .kind = LS_OPT_TOGGLE, .arg = 0, .get = option_get, .set = option_set },
-    { .label = "INCLUDE TESTS", .kind = LS_OPT_TOGGLE, .arg = 1, .get = option_get, .set = option_set },
+    { .label = "ONLY MINE", .kind = LS_OPT_TOGGLE, .arg = 0, .get = option_get, .set = option_set },
+    { .label = "TESTS", .kind = LS_OPT_TOGGLE, .arg = 1, .get = option_get, .set = option_set },
     { .label = "LOG TO SD", .kind = LS_OPT_TOGGLE, .arg = 2, .get = option_get, .set = option_set },
-    { .label = "WEATHER CHANNEL", .kind = LS_OPT_CYCLE, .names = WX_NAMES, .n = 7, .step = 1,
+    { .label = "CHANNEL", .kind = LS_OPT_CYCLE, .names = WX_NAMES, .n = 7, .step = 1,
       .get = wx_channel_get, .set = wx_channel_set },
     { .label = "FIND STRONGEST", .kind = LS_OPT_ACTION, .radios = LS_OPT_SDR, .act = wx_find },
-    { .label = "WEATHER SPEAKER", .kind = LS_OPT_CYCLE, .names = WX_SPEAKER, .n = 3,
+    { .label = "SPEAKER", .kind = LS_OPT_CYCLE, .names = WX_SPEAKER, .n = 3,
       .get = wx_speaker_get, .set = wx_speaker_set },
 };
+/* The square face has these three as keys. */
+static tui_rect s_wx_bar;
+static bool on_page(const ls_opt_t *o)
+{
+    return ls_tui_is_square() && s_wx_bar.h > 0 &&
+           (o->act == wx_find || o->get == wx_channel_get || o->get == wx_speaker_get);
+}
 static const ls_opt_ctx_t fm_same_options = {
-    .name = "SAME", .job = LS_RSEL_FM, LS_OPT_ROWS(options)
+    .page_has = on_page, .name = "SAME", .job = LS_RSEL_FM, LS_OPT_ROWS(options)
 };
 const ls_opt_ctx_t *fm_same_settings(void) { return &fm_same_options; }
 static void move(int step)
@@ -288,7 +295,6 @@ static void draw_one(tui_surface *sf, tui_rect r)
    go with them, then the alerts heard. */
 static ls_sq_list_t s_sq;
 static ls_sq_key_t s_wx_key[3];
-static tui_rect s_wx_bar;
 static void sq_issued(const same_alert_t *p, char *out, size_t n)
 {
     time_t now;

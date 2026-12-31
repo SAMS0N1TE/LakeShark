@@ -219,6 +219,23 @@ int main(void)
         check(inside == 1 && end == 1 && m <= 2, "each is named once");
         lap_cw_close(c);
     }
+    /* The old envelope reader's call, slow keying and weak signal cases
+       now go through the same IQ path as MORSE. */
+    static const struct { int wpm; const char *msg; } calls[] = {
+        {20, "CQ CQ DE Q1AW"}, {8, "TEST TEST"}, {12, "PARIS PARIS PARIS"}, {20, "SOS SOS SOS"}
+    };
+    rs = 88172645463325252ull;
+    for (int i = 0; i < 4; i++) {
+        const int snr = i == 3 ? 4 : 24;
+        set(&K[0], 7000, snr, 48000);
+        const double end = put(&K[0], 1.5, calls[i].msg, calls[i].wpm, 0);
+        c = play(48000, end + 4, 1);
+        const lap_cw_station_t *station = near(c, 7000);
+        check(!strcmp(text(station), calls[i].msg), calls[i].msg);
+        check(station && lround(station->wpm) == calls[i].wpm, "keying speed");
+        check(station && fabs(station->snr_db - snr) < 1, "SNR in 500 Hz");
+        lap_cw_close(c);
+    }
     printf(failed ? "%d FAILED\n" : "all good\n", failed);
     return failed != 0;
 }

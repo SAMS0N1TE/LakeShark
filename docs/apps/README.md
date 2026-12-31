@@ -36,7 +36,7 @@ UNLOCK.
 | [NFC](NFC.md) | Identify and read MIFARE Classic cards you own, view blocks and save a capture. Opens from MIX-RF | NFC reader (keyboard board) |
 | [DRONES](DRONES.md) | Bluetooth Remote ID drones and their operators. In the WARDRIVE folder | Bluetooth |
 | [DIGI](DIGI.md) | Decode FT8, FT4 and WSPR from HF sideband audio, with signal, timing, distance and a WHERE ring | HF receiver in FM: RTL-SDR or HackRF |
-| [METERS](METERS.md) | List Itron ERT utility meters on 902 to 928 MHz with reading and use per hour. In the LABS folder | RTL-SDR, HackRF or LR2021 |
+| [METERS](METERS.md) | List utility meters: US ERT on 902 to 928 MHz with reading and use per hour, or European Wireless M-Bus on 868 MHz. In the LABS folder | RTL-SDR, HackRF or LR2021; SX1262 or LR2021 for Europe |
 
 ## FIELD
 

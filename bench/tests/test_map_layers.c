@@ -215,6 +215,10 @@ LS_CASE(labels_keep_their_slot_and_wait_after_an_overlay_collision)
 void ls_picker_set_detail(int i,const char *text) { (void)i;(void)text; }
 void ls_picker_group(const char *name) { (void)name; }
 void ls_picker_options(int depth,bool settings) { (void)depth; (void)settings; }
+void ls_picker_as(ls_pick_kind_t kind) { (void)kind; }
+void ls_picker_kind(int row, ls_pick_kind_t kind, bool active) { (void)row; (void)kind; (void)active; }
+void ls_picker_select(int row) { (void)row; }
+bool ls_tui_compact(void) { return false; }
 bool ls_layer_menu(int base,int selected) { (void)base;(void)selected;return true; }
 static int64_t test_now=1000000000;
 int64_t esp_timer_get_time(void) { return test_now; }

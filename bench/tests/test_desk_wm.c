@@ -29,6 +29,7 @@ static int s_cols = 160, s_rows = 45;
 void ls_slide_want(int side) { (void)side; }          /* the slide sheets, not linked here */
 void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; }
 bool ls_tui_image_now(tui_rect *cells, const uint16_t **src, int *w, int *h, uint32_t *serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; return false; }
+ls_tui_plot_t *ls_tui_plot(tui_rect cells, int w, int h) { (void)cells; (void)w; (void)h; return NULL; }
 void ls_tui_image_ring(tui_rect cells, const uint16_t *src, int w, int h, int x0, int y0, int dx, int dy, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)x0; (void)y0; (void)dx; (void)dy; (void)serial; }
 void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch)
 {

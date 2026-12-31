@@ -131,7 +131,7 @@ def policy(n):
     if n in ('lap_net_info', 'lap_ping_start', 'lap_ping_next', 'lap_ping_stop', 'lap_dns_resolve', 'lap_dns_result', 'lap_arp_probe', 'lap_arp_table'):
         cap = None if n == 'lap_ping_stop' else 'LAP_CAP_NETWORK'
         status, reason = 'faked', 'Shared handle limits, validation and worker lifecycle over a fixed LAN (192.0.2.0/24, board .2, hosts .1 .3 .10 .23 .42; outside addresses four hops away; names resolve to fixed addresses). LAPSIM_SCRIPT netdown=1 and dnsfail=1 inject failures. Board ICMP, ARP and DNS go through lwIP and need a joined network to verify.'
-    if n == 'lap_radio_features' or n.startswith(('lap_lrscan_', 'lap_zb_', 'lap_sweep_')):
+    if n == 'lap_radio_features' or n.startswith(('lap_lrscan_', 'lap_zb_', 'lap_sweep_', 'lap_band_')):
         cap = 'LAP_CAP_RADIO_RX'
         status, reason = 'limited', 'Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.'
     # API 2.15: the keyboard's CC1101, nRF24 and NFC front end.

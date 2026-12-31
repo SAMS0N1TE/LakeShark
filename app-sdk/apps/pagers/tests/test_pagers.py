@@ -10,6 +10,7 @@ import unittest
 import make_fixtures as gen
 
 APP = Path(__file__).resolve().parents[1]
+LIB = APP.parents[1] / "lib"
 
 class Decodes(unittest.TestCase):
     @classmethod
@@ -79,8 +80,8 @@ class Decodes(unittest.TestCase):
         fixture = Path(self.temp.name)/"scan.iq16"
         fixture.write_bytes(bytes(4*(gen.RATE*18//10)) + 2*gen.pocsag())
         subprocess.run([os.environ.get("CC","gcc"),"-std=gnu11","-O2","-Werror=frame-larger-than=6144",
-                        "-I",str(APP.parents[1]/"include"),*(str(APP/f) for f in
-                        ("tests/scan.c","channels.c","receiver.c","iq.c","pocsag.c","flex.c")),
+                        "-I",str(APP.parents[1]/"include"),"-I",str(LIB),str(LIB/"lap_fft.c"),str(LIB/"lap_pager.c"),
+                        *(str(APP/f) for f in ("tests/scan.c","channels.c","receiver.c")),
                         "-lm","-o",str(exe)],check=True)
         subprocess.run([str(exe),str(fixture)],check=True)
 
@@ -97,8 +98,8 @@ class Decodes(unittest.TestCase):
         batch = Path(self.temp.name)/"batch.bin"
         batch.write_bytes(bytes(~b & 255 for w in words for b in w.to_bytes(4, "big")))
         subprocess.run([os.environ.get("CC","gcc"),"-std=gnu11","-O2","-Werror=frame-larger-than=6144",
-                        "-I",str(APP.parents[1]/"include"),*(str(APP/f) for f in
-                        ("tests/chip.c","channels.c","receiver.c","iq.c","pocsag.c","flex.c")),
+                        "-I",str(APP.parents[1]/"include"),"-I",str(LIB),str(LIB/"lap_fft.c"),str(LIB/"lap_pager.c"),
+                        *(str(APP/f) for f in ("tests/chip.c","channels.c","receiver.c")),
                         "-lm","-o",str(exe)],check=True)
         subprocess.run([str(exe),str(batch)],check=True)
 

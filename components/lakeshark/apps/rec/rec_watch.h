@@ -483,6 +483,7 @@ typedef struct {
     uint32_t bitrate, deviation_hz, sync_word;
     uint16_t preamble_bits;
     uint8_t  confidence, agreed, tried;
+    uint8_t  packet_bytes;    /* after sync_word, measured from I/Q; 0 not known */
     char     note[56];
     bool     valid;
 } rec_learn_t;

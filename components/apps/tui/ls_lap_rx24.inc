@@ -26,7 +26,7 @@
 #define RX24_TAPS 127u
 #define RX24_PAYLOAD 256u
 #define RX24_PI 3.14159265358979323846f
-#define RX24_LR ((1u<<LAP_DEC_FM)|(1u<<LAP_DEC_AM)|(1u<<LAP_DEC_POCSAG)|(1u<<LAP_DEC_FLEX)|(1u<<LAP_DEC_APRS)|(1u<<LAP_DEC_ACARS)|(1u<<LAP_DEC_SAME))
+#define RX24_LR ((1u<<LAP_DEC_FM)|(1u<<LAP_DEC_AM)|(1u<<LAP_DEC_POCSAG)|(1u<<LAP_DEC_FLEX)|(1u<<LAP_DEC_APRS)|(1u<<LAP_DEC_ACARS)|(1u<<LAP_DEC_SAME)|(1u<<LAP_DEC_AIS))
 #define RX24_DECODERS ((1u<<LAP_DEC_FM)|(1u<<LAP_DEC_AM)|(1u<<LAP_DEC_USB)|(1u<<LAP_DEC_LSB)|(1u<<LAP_DEC_CW)|(1u<<LAP_DEC_POCSAG)|(1u<<LAP_DEC_APRS)|(1u<<LAP_DEC_ACARS)|(1u<<LAP_DEC_AIS)|(1u<<LAP_DEC_ADSB)|(1u<<LAP_DEC_SAME)|(1u<<LAP_DEC_P25)|(1u<<LAP_DEC_FLEX)|(1u<<LAP_DEC_WFM))
 
 typedef struct {
@@ -497,7 +497,10 @@ static void rx24_decode(rx24_t *x, const int16_t *iq, unsigned n) {
         unsigned discarded=total-keep;
         memmove(x->mag,x->mag+discarded,keep*sizeof(uint16_t));
         x->mag_start=next>discarded ? next-discarded : 0; x->mag_carry=keep;
-    } else if (d==LAP_DEC_AIS) ais_process(x->ais,x->u8,n*2);
+    } else if (d==LAP_DEC_AIS) {
+        if (x->current.rate==AIS_CHIP_RATE) ais_process_s16(x->ais,iq,n);
+        else ais_process(x->ais,x->u8,n*2);
+    }
     else if (d==LAP_DEC_AM && x->current.rate==125000) {
         int count=fm_lr_demod_am(&x->lr_fm,&x->fm,(const uint8_t *)iq,n*4,x->pcm,1100);
         if (count) ls_lap_audio_tap(x->pcm,count);

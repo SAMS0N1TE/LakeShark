@@ -1,5 +1,6 @@
 /* The sheets behind the four edges. See ls_slide_ui.h and ls_slide.h. */
 #include "ls_slide_ui.h"
+#include "ls_lock.h"
 #include "../../lakeshark/core/ls_mem_plain.h"
 
 #if LS_HAS_SLIDES
@@ -27,6 +28,8 @@
 #include "ls_sheet.h"
 #include "ls_key_ink.h"
 #include "ls_theme.h"
+#include "ls_board.h"
+#include "ls_board_hw.h"
 #include "ls_tray.h"
 #include "ls_tui.h"
 #include "ls_tui_inset.h"
@@ -55,7 +58,7 @@ extern const ls_tui_screen_t ls_scr_home;
 #define GLASS(side) ((side) < LS_SLIDE_LEFT)      /* the side tabs are clear, their words on smoke */
 #define RECENTS 3
 
-typedef enum { H_NONE, H_DECK, H_KEY, H_GO, H_SIDE, H_VOLUME, H_BRIGHT, H_MUTE, H_ROTATE, H_DARK, H_LOCK, H_THEME, H_DIM } hit_kind_t;
+typedef enum { H_NONE, H_DECK, H_KEY, H_GO, H_SIDE, H_VOLUME, H_BRIGHT, H_MUTE, H_ROTATE, H_DARK, H_LOCK, H_THEME, H_ANTENNA, H_DIM } hit_kind_t;
 /* One thing on a top or bottom sheet: a key, a fader or a line of words. */
 typedef struct {
     tui_rect r;                       /* px, as the glass is held */
@@ -242,7 +245,6 @@ static inline tui_rect native(tui_rect r) { return r; }
 /* ------------------------------------------------------------- drawing */
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
-static int s_bottom_start;
 static void arrived(void);
 
 /* A glass about as high as it is wide has no rows to spare for a curtain. Its
@@ -513,6 +515,33 @@ static tui_rect between(int i, int n, int first, int room, int y, int h)
     r.h = h;
     return r;
 }
+/* A board with a switch between two antennas has it here; the others have
+   nothing to switch and keep THEME. */
+#ifdef LS_BOARD_XL_RF_SW_VCTL
+static int64_t s_ant_busy_us;                    /* the radio was sending: the switch stayed */
+static void antenna_key(tui_rect r)
+{
+    const bool ext = ls_board_hw_antenna_is_external();
+    const bool busy = s_ant_busy_us && esp_timer_get_time() - s_ant_busy_us < 2000000;
+    key(r, H_ANTENNA, 0, LS_MARK_ANTENNA, ls_tr(busy ? "BUSY" : ext ? "EXT ANT" : "INT ANT"), NULL, ext)->hue = busy ? TUI_YELLOW : ext ? TUI_RED : TUI_CYAN;
+}
+/* As in RADIOS, and kept. AUTO would turn the choice round again on the next
+   tune, so choosing by hand ends it. */
+static void antenna_swap(void)
+{
+    const bool ext = !ls_board_hw_antenna_is_external();
+    if (ls_board_hw_antenna_external(ext) != ESP_OK) { s_ant_busy_us = esp_timer_get_time(); return; }
+    s_ant_busy_us = 0;
+    settings_set_antenna_external(ext);
+    if (ls_board_hw_antenna_auto()) {
+        ls_board_hw_antenna_set_types(ls_board_hw_antenna_type(0), ls_board_hw_antenna_type(1), false);
+        settings_set_rec("ant_au", 0);
+    }
+}
+#else
+static void antenna_key(tui_rect r) { key(r, H_THEME, 0, LS_MARK_THEME, ls_tr("THEME"), NULL, false)->hue = TUI_CYAN; }
+static void antenna_swap(void) { }
+#endif
 /* The drop-down: brightness under one thumb, volume under the other, the
    whole width of the sheet between them, and the keys in that. */
 static void lay_top(void)
@@ -547,7 +576,7 @@ static void lay_top(void)
     key(between(1, across, first, room, y, kh), H_DARK, 0, LS_MARK_MOON, ls_tr("SLEEP"), NULL, false)->hue = TUI_CYAN;
     if (large) y += kh + keys_gap();
     key(between(2 % across, across, first, room, y, kh), H_LOCK, 0, LS_MARK_LOCK, ls_tr("LOCK"), NULL, false)->hue = TUI_CYAN;
-    key(between(3 % across, across, first, room, y, kh), H_THEME, 0, LS_MARK_THEME, ls_tr("THEME"), NULL, false)->hue = TUI_CYAN;
+    antenna_key(between(3 % across, across, first, room, y, kh));
     if (rows < 3) for (int i = 0; i < 4; i++) {
         tui_rect r = between(i, 4, first, room, y, kh);
         r.y += r.h;
@@ -852,7 +881,7 @@ static void side_act(int side)
     else if (!strcmp(id, LS_SIDE_PAGE)) (void)send(LS_TK_TAB, 0);
     else if (!strcmp(id, LS_SIDE_OPTIONS)) (void)send(LS_TK_CHAR, 'o');
     else if (!strcmp(id, LS_SIDE_MUTE)) audio_toggle_mute();
-    else if (!strcmp(id, LS_SIDE_DARK)) display_ctl_set_off(true);
+    else if (!strcmp(id, LS_SIDE_DARK)) { ls_lock_now(); display_ctl_set_off(true); }
     else if (!strcmp(id, LS_SIDE_LOCK)) ls_tui_pocket_set(true);
     else {
         const ls_app_t *a = !strcmp(id, LS_SIDE_LAST) ? last_app() : ls_app_by_id(id);
@@ -1481,7 +1510,7 @@ static void prepare(int side)
     step_is(0);
     S.pic.hem = GLASS(side) ? s_hem : NULL;
     S.pic.fringe = fringe();
-    if (side == LS_SLIDE_BOTTOM) S.bottom_page=s_bottom_start;
+    if (side == LS_SLIDE_BOTTOM) S.bottom_page=0;
     S.pic.shadow = 0;
     S.pic.top = S.shown ? S.lip : 0;
     S.pic.hem_step = S.cw;                       /* the panel's own way along the edge may be the reader's backwards */
@@ -1519,14 +1548,6 @@ static void prepare(int side)
     step_is(2);
 }
 
-static int s_bottom_return;
-static void return_bottom_options(void)
-{
-    s_bottom_start=s_bottom_return;
-    ls_slide_go(LS_SLIDE_BOTTOM);
-    s_bottom_start=0;
-}
-
 static bool open_bottom_options(bool only)
 {
     const int n=collect();
@@ -1537,14 +1558,12 @@ static bool open_bottom_options(bool only)
     if (index==n && !fallback) return false;
 
     const ctl_t option=s_ctl[index];
-    s_bottom_return=S.bottom_page;
     place(0);
     S.target=-1;
     arrived();
     if (fallback) send(LS_TK_CHAR,fallback);
     else if (option.tk) send(option.tk,option.ch);
     else ls_tui_router_deck(option.row);
-    if (!only && ls_picker_active()) ls_picker_back(return_bottom_options);
     return true;
 }
 
@@ -1797,8 +1816,9 @@ static void act(const part_t *h)
     case H_MUTE: audio_toggle_mute(); break;
     case H_ROTATE: settings_set_auto_rotate(!settings_get_auto_rotate()); break;
     case H_THEME: ls_tui_set_theme(ls_tui_theme_next(ls_tui_get_theme())); break;
+    case H_ANTENNA: antenna_swap(); break;
     case H_LOCK: ls_slide_go(LS_SLIDE_NONE); ls_tui_pocket_set(true); return;
-    case H_DARK: ls_slide_go(LS_SLIDE_NONE); display_ctl_set_off(true); return;
+    case H_DARK: ls_slide_go(LS_SLIDE_NONE); ls_lock_now(); display_ctl_set_off(true); return;
     default: break;
     }
     /* A key that opened a list, a keypad or another screen: get out of its

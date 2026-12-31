@@ -55,9 +55,9 @@ class MenuChecks(unittest.TestCase):
         keys.extend(f"layout-hit {i}" for i in range(8, 16))
         self.assertEqual(self.check(keys, 8), [])
         self.assertIn("duplicate menu target", self.check(keys[:-1]+["layout-hit 13"], 8))
-        self.assertIn("menu takes 4 taps", self.check(keys+["layout-option 4 0 2\\tGAIN"], 8))
-        deep = ["layout-menu keys 8 8 1 3 14 0 0", "layout-route choice", *keys[1:]]
-        self.assertIn("menu takes 4 taps", self.check(deep, 8))
+        self.assertIn("menu takes 5 taps", self.check(keys+["layout-option 5 0 2\\tGAIN"], 8))
+        deep = ["layout-menu keys 8 8 1 4 14 0 0", "layout-route choice", *keys[1:]]
+        self.assertIn("menu takes 5 taps", self.check(deep, 8))
 
     def test_last_page_starts_after_two_full_pages(self):
         last = ["layout-menu keys 21 5 3 1 14 2 16"] + [f"layout-hit {i}" for i in range(16,21)]

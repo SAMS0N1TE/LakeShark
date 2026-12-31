@@ -5,9 +5,12 @@
    four bands share, with Bluetooth (turn), or by every source (all); or sweeps
    with a made-up 10 MHz video link in them and nothing beside it (wide); or
    the sample links and those sweeps (every); or as turn, once the app that
-   LSSIM_LORA_HOLDER names has let go of the LoRa radio (held), or all but Remote ID (lent). */
+   LSSIM_LORA_HOLDER names has let go of the LoRa radio (held), or all but Remote ID (lent).
+   LSSIM_DV: a C6 whose looks hold a home's air (home), or that and a 10 MHz video link at 2414 MHz (link). */
 #include "ls_drone_watch.h"
 #include "ls_mesh.h"
+#include "ls_drone_video.h"
+#include "../fixtures/ofdm_scene.h"
 #include "esp_timer.h"
 #include <stdlib.h>
 #include <string.h>
@@ -60,9 +63,36 @@ unsigned ls_drone_watch_fake_entries(ls_drone_watch_entry_t *out, unsigned cap)
     return n;
 }
 
+/* What the page's own search has reported. */
+static ls_drone_watch_entry_t s_video[2];
+void ls_drone_watch_video24(unsigned key, uint64_t hz, float db, const char *channel, int64_t us)
+{
+    ls_drone_watch_entry_t *e = !s_video[0].id || s_video[0].id == key ? &s_video[0] : &s_video[1];
+    e->first_us = e->id == key ? e->first_us : us;
+    e->id = key; e->source = LS_DW_VIDEO24; e->confidence = LS_DW_LIKELY; e->trend = LS_DW_STEADY;
+    e->centre_hz = hz; e->band_mhz = (unsigned)(hz / 1000000); e->rssi_dbm = e->peak_dbm = db; e->last_us = us;
+    snprintf(e->channel, sizeof(e->channel), "%s", channel);
+    if (e->history_count == LS_DW_HISTORY) memmove(e->history, e->history + 1, sizeof(e->history[0]) * --e->history_count);
+    e->history[e->history_count].us = us;
+    e->history[e->history_count++].dbm = db;
+}
+int lssim_dv_look(const ls_dv_plan_t *p, int16_t *iq, lap_c6_look_t *l)
+{
+    static const air_sender_t S[] = { { AIR_LINK10, 2414, 9, .8 }, { AIR_AX, 2437, 12, .4 }, { AIR_WIFI, 2462, 6, .4 }, { AIR_BT, 0, 6, .3 } };
+    static unsigned number;
+    const char *dv = getenv("LSSIM_DV");
+    if (!dv) return 0;
+    const bool link = !strcmp(dv, "link");
+    *l = (lap_c6_look_t){ .number = ++number, .pairs = 16380, .step = number % p->steps, .rate_hz = p->rate_hz };
+    l->center_hz = p->centre_hz + l->step * p->step_hz;
+    air_scene(S + !link, 4 - !link, l->center_hz / 1e6, l->rate_hz, false, 16380, iq);
+    return 1;
+}
 size_t ls_drone_watch_snapshot(ls_drone_watch_entry_t *out, size_t cap)
 {
-    return ls_drone_watch_fake_entries(out, (unsigned)cap);
+    size_t n = ls_drone_watch_fake_entries(out, (unsigned)cap);
+    for (int i = 0; i < 2 && s_on; i++) if (s_video[i].id && n < cap) out[n++] = s_video[i];
+    return n;
 }
 bool ls_drone_watch_status(ls_drone_watch_status_t *out)
 {
@@ -135,5 +165,6 @@ bool ls_drone_watch_read(uint64_t id, ls_drone_watch_entry_t *out)
     const unsigned n = ls_drone_watch_fake_entries(all, LS_DW_ENTRIES);
     s_on = was;
     for (unsigned i = 0; i < n; i++) if (all[i].id == id) { *out = all[i]; return true; }
+    for (int i = 0; i < 2; i++) if (s_video[i].id == id && id) { *out = s_video[i]; return true; }
     return false;
 }

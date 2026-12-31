@@ -203,9 +203,9 @@ static void log_options(void)
     ls_picker_open("BOOT LOG", log_option);
     ls_picker_add("BOOT", S.tab ? "BEFORE" : "THIS ONE");
     ls_picker_stepper(0, log_step);
-    ls_picker_add("NEXT WARNING", "Error or warning");
-    ls_picker_add("SAVE TO CARD", NULL);
-    if (pc_can_save()) ls_picker_add("SAVE TO PC", NULL);
+    ls_picker_add("NEXT WARNING", "Error or warning"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("SAVE TO CARD", NULL); ls_picker_as(LS_PICK_DO);
+    if (pc_can_save()) { ls_picker_add("SAVE TO PC", NULL); ls_picker_as(LS_PICK_DO); }
 }
 
 static bool act(char key)

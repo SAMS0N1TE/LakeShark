@@ -326,6 +326,10 @@ static void register_view_action(void);
 static void rescan(void);
 static void open_options(void);
 static void open_style(void);
+/* The OPTIONS row a list came from; -1 when a key on the map opened it. */
+static int s_opt_at=-1;
+static void options_again(void);
+static void list_back(void) { if(s_opt_at>=0) ls_picker_back(options_again); }
 static bool marks_notice(ls_notice_t *out);
 static bool cartocore_view(void);
 
@@ -375,6 +379,7 @@ static ls_act_status_t a_map_files(const ls_args_t *in, ls_val_t *out)
             const bool states=!strcmp(s_archives[i]+sizeof(MAP_DIR),"cells");
             ls_picker_add(states?"DOWNLOADED STATES":s_archives[i]+sizeof(MAP_DIR),states?"states":NULL);
         }
+        list_back();
         if(!s_archive_n) ls_picker_empty_reason(LS_TEXT(t_scr_map_no_cached_ctile_list, "No cached .ctile list; reopen after map loads"));
         out->kind=LS_VAL_TEXT;out->s="choose a map";return LS_ACT_OK;
     }
@@ -394,6 +399,7 @@ static ls_act_status_t a_map_files(const ls_args_t *in, ls_val_t *out)
     }
     qsort(s_archives, s_archive_n, sizeof(s_archives[0]), archive_order);
     ls_picker_open("SD MAPS", pick_archive);
+    list_back();
     for (int i = 0; i < s_archive_n; i++) {
         const char *error = cartocore_view()?NULL:ls_map_check_archive(s_archives[i]);
         const char *current = ls_map_archive();
@@ -4604,6 +4610,7 @@ static ls_act_status_t a_map_find(const ls_args_t *in, ls_val_t *out)
     (void)in;
     s_ngoto = 0;
     ls_picker_open("GO TO", goto_pick);
+    list_back();
     goto_add(255,0,0,0,NULL,"SEARCH PLACES",NULL);
     goto_add(254,0,0,0,NULL,"COORDINATES",NULL);
     if(s_receiver_fresh) goto_add(0,0,s_receiver.lat_deg,s_receiver.lon_deg,NULL,"RECEIVER","GPS");
@@ -4747,12 +4754,14 @@ static void rename_done(const char *text)
     if (ok) save_or_say();
 }
 
+static void open_edit(void);
 static void icon_done(int i)
 {
     if (ls_marks_set_icon(s_edit_index, i)) save_or_say();
+    open_edit();
+    ls_picker_select(3);
 }
 
-static void open_edit(void);
 static void open_marks(void);
 static void open_lines(void);
 static bool s_clear_marks;
@@ -4762,15 +4771,16 @@ static void delete_confirm(int i)
     if(s_clear_marks) ls_marks_clear();
     else if(s_edit_kind==SEL_MARK) ls_marks_delete(s_edit_index);
     else ls_sketch_delete(s_edit_index);
-    select_none();save_or_say();open_options();
+    select_none();save_or_say();options_again();
 }
-static void confirm_nav(int i,int dir) { if(dir<0) { if(s_clear_marks) open_options();else open_edit(); } else delete_confirm(i); }
+static void confirm_nav(int i,int dir) { if(dir<0) { if(s_clear_marks) options_again();else open_edit(); } else delete_confirm(i); }
 static void confirm_delete(bool all)
 {
     s_clear_marks=all;
     ls_picker_open(all ? "CLEAR ALL MARKERS?" : "DELETE SELECTED ITEM?",delete_confirm);
     ls_picker_add("YES, DELETE",all ? "pins only" : NULL);
-    ls_picker_back(all ? open_options : open_edit);ls_picker_navigation(confirm_nav);
+    ls_picker_as(LS_PICK_ERASE);
+    ls_picker_back(all ? options_again : open_edit);ls_picker_navigation(confirm_nav);
 }
 
 static EXT_RAM_BSS_ATTR ls_share_rx_t s_share_rx;
@@ -4922,6 +4932,8 @@ static void edit_done(int i)
                 snprintf(lab, sizeof(lab), "%c  %s", ls_mark_icon_char(k), ls_mark_icon_name(k));
                 ls_picker_add(lab, k == m->icon ? "current" : "");
             }
+            ls_picker_select(m->icon);
+            ls_picker_back(open_edit);
             break;
         case 4: {
             char body[96];
@@ -4967,26 +4979,28 @@ static void open_edit(void)
         s_edit_kind = SEL_MARK;
         s_edit_index = s_sel_index;
         ls_picker_open(ls_marks_at(s_sel_index)->name, edit_done);
-        ls_picker_add("Go to it", NULL);
-        ls_picker_add(LS_TEXT(t_scr_map_navigate_with_compass, "Navigate with COMPASS"), NULL);
-        ls_picker_add("Rename", "");
-        ls_picker_add("Change symbol", ls_mark_icon_name(ls_marks_at(s_sel_index)->icon));
-        ls_picker_add("Save to NOTES", NULL);
-        ls_picker_add("DELETE", NULL);
-        ls_picker_add("MOVE HERE", NULL);
-        ls_picker_add("SEND over MeshCore",ls_mesh_tx_enabled() ? "enabled" : "disarmed");
-        ls_picker_add("SAVE received item",ls_marks_at(s_sel_index)->origin.received ? "received" : "local");
+        ls_picker_options(1, true);
+        ls_picker_add("Go to it", NULL); ls_picker_as(LS_PICK_DO);
+        ls_picker_add(LS_TEXT(t_scr_map_navigate_with_compass, "Navigate with COMPASS"), NULL); ls_picker_as(LS_PICK_DO);
+        ls_picker_add("Rename", NULL); ls_picker_as(LS_PICK_DO);
+        ls_picker_add("Symbol", ls_mark_icon_name(ls_marks_at(s_sel_index)->icon));
+        ls_picker_add("Save to NOTES", NULL); ls_picker_as(LS_PICK_DO);
+        ls_picker_add("DELETE", NULL); ls_picker_as(LS_PICK_ERASE);
+        ls_picker_add("MOVE HERE", NULL); ls_picker_as(LS_PICK_DO);
+        ls_picker_add("SEND over MeshCore",ls_mesh_tx_enabled() ? "enabled" : "disarmed"); ls_picker_as(LS_PICK_OPEN);
+        ls_picker_add("SAVE received item",ls_marks_at(s_sel_index)->origin.received ? "received" : "local"); ls_picker_as(LS_PICK_DO);
         ls_picker_back(open_marks);ls_picker_navigation(edit_nav);
     } else if (s_sel == SEL_LINE && ls_sketch_at(s_sel_index)) {
         s_edit_kind = SEL_LINE;
         s_edit_index = s_sel_index;
         ls_picker_open(ls_sketch_at(s_sel_index)->name, edit_done);
-        ls_picker_add("Go to its start", NULL);
-        ls_picker_add("Rename", "");
-        ls_picker_add("Save to NOTES", NULL);
-        ls_picker_add("DELETE", NULL);
-        ls_picker_add("SEND over MeshCore",ls_mesh_tx_enabled() ? "enabled" : "disarmed");
-        ls_picker_add("SAVE received item",ls_sketch_at(s_sel_index)->origin.received ? "received" : "local");
+        ls_picker_options(1, true);
+        ls_picker_add("Go to its start", NULL); ls_picker_as(LS_PICK_DO);
+        ls_picker_add("Rename", NULL); ls_picker_as(LS_PICK_DO);
+        ls_picker_add("Save to NOTES", NULL); ls_picker_as(LS_PICK_DO);
+        ls_picker_add("DELETE", NULL); ls_picker_as(LS_PICK_ERASE);
+        ls_picker_add("SEND over MeshCore",ls_mesh_tx_enabled() ? "enabled" : "disarmed"); ls_picker_as(LS_PICK_OPEN);
+        ls_picker_add("SAVE received item",ls_sketch_at(s_sel_index)->origin.received ? "received" : "local"); ls_picker_as(LS_PICK_DO);
         ls_picker_back(open_lines);ls_picker_navigation(edit_nav);
     }
 }
@@ -5017,15 +5031,23 @@ static const struct { uint32_t bit; const char *name; const char *what; } LAYER_
 };
 #define N_LAYER_ROWS ((int)(sizeof(LAYER_ROWS) / sizeof(LAYER_ROWS[0])))
 
+/* A desk list has room to say what the layer is; a key says on or off. */
+static void layer_row(int i)
+{
+    const bool on=layer_shown(LAYER_ROWS[i].bit);
+    char d[LS_PICKER_DETAIL];
+    if (ls_tui_compact()) snprintf(d,sizeof(d),"%s  %s",on?"[ON] ":"[off]",LAYER_ROWS[i].what);
+    else snprintf(d,sizeof(d),on?"on":"off");
+    ls_picker_set_detail(i,d);
+    ls_picker_kind(i,LS_PICK_SWITCH,on);
+}
 static void layer_pick(int i)
 {
     if(i>=N_LAYER_ROWS) { ls_layer_menu(N_LAYER_ROWS,i);return; }
     if (i < 0 || i >= N_LAYER_ROWS) return;
     if (LAYER_ROWS[i].bit == MAP_RID_RX) map_rid_rx(!s_rid_rx);
     else layers_set(s_layers ^ LAYER_ROWS[i].bit);
-    char d[LS_PICKER_DETAIL];
-    snprintf(d,sizeof(d),"%s  %s",layer_shown(LAYER_ROWS[i].bit)?"[ON] ":"[off]",LAYER_ROWS[i].what);
-    ls_picker_set_detail(i,d);
+    layer_row(i);
 }
 
 static ls_act_status_t a_map_layers(const ls_args_t *in, ls_val_t *out)
@@ -5033,11 +5055,10 @@ static ls_act_status_t a_map_layers(const ls_args_t *in, ls_val_t *out)
     (void)in;
     ls_picker_open("LAYERS", layer_pick);
     ls_picker_options(0,true);
-    ls_picker_keep_open();ls_picker_back(open_options);
+    ls_picker_keep_open();list_back();
     for (int i = 0; i < N_LAYER_ROWS; i++) {
-        char d[LS_PICKER_DETAIL];
-        snprintf(d, sizeof(d), "%s  %s", layer_shown(LAYER_ROWS[i].bit) ? "[ON] " : "[off]", LAYER_ROWS[i].what);
-        ls_picker_add(LAYER_ROWS[i].name, d);
+        ls_picker_add(LAYER_ROWS[i].name, NULL);
+        layer_row(i);
         const uint32_t bit=LAYER_ROWS[i].bit;
         const char *group=bit==MAP_RID_RX || (bit & (L_AIR|L_TRAILS|L_VECTORS|L_BLOCKS|L_NOLABEL|L_DRONE_HIDE)) ? "AIR" :
                           bit & (L_MESH|L_LINKS|L_SONDE|L_AIS|L_APRS) ? "STATIONS" : "GROUND";
@@ -5194,49 +5215,62 @@ static void palette_load(void)
     s_source = v2 && src < SRC__COUNT ? (map_source_t)src : SRC_AUTO;
 }
 
-/* Theme, palettes, five drawing styles, then the local edge mode. */
-enum { ROW_PALETTES = 1, ROW_LOOKS = ROW_PALETTES + N_PALETTES, ROW_END = ROW_LOOKS + LOOK__COUNT };
-
+/* The theme's colours, then the palettes. */
 static void style_pick(int i)
 {
     const char *what;
     if (i == 0) {
         s_palette = STYLE_THEME;
         what = "colours follow the TUI theme";
-    } else if (i >= ROW_PALETTES && i < ROW_LOOKS) {
-        s_palette = palette_style(i - ROW_PALETTES);
-        what = PALETTES[i - ROW_PALETTES].what;
-    } else if (i >= ROW_LOOKS && i < ROW_END) {
-        s_look = (map_look_t)LOOK_ORDER[i - ROW_LOOKS];
-        what = LOOK_WHAT[s_look];
-    } else if (i == ROW_END) {
-        s_crisp = !s_crisp;
-        ls_carto_map_crisp(s_crisp);
-        what = s_crisp ? "Local map edges: crisp" : "Local map edges: smooth";
+    } else if (i > 0 && i <= N_PALETTES) {
+        s_palette = palette_style(i - 1);
+        what = PALETTES[i - 1].what;
     } else return;
     layers_set(s_layers);
     engine_update();
     say(what);
+    if (s_opt_at >= 0) options_again();
+}
+
+/* LOOK: how the picture is filled. */
+static void look_pick(int i)
+{
+    if (i < 0 || i >= LOOK__COUNT) return;
+    s_look = (map_look_t)LOOK_ORDER[i];
+    layers_set(s_layers);
+    engine_update();
+    say(LOOK_WHAT[s_look]);
+    if (s_opt_at >= 0) options_again();
+}
+static void open_look(void)
+{
+    ls_picker_open("MAP LOOK", look_pick);
+    list_back();
+    for (int k = 0; k < LOOK__COUNT; k++) {
+        ls_picker_add(look_word((map_look_t)LOOK_ORDER[k]), NULL);
+        if (LOOK_ORDER[k] == s_look) ls_picker_select(k);
+    }
+}
+static void edges_flip(void)
+{
+    s_crisp = !s_crisp;
+    ls_carto_map_crisp(s_crisp);
+    layers_set(s_layers);
+    engine_update();
+    options_again();
 }
 
 static ls_act_status_t a_map_style(const ls_args_t *in, ls_val_t *out)
 {
     (void)in;
     ls_picker_open("MAP STYLE", style_pick);
-    ls_picker_back(open_options);
+    list_back();
     const int own = style_palette(s_palette);
-    ls_picker_add("Theme colours", own < 0 ? "on" : NULL);
-    for (int i = 0; i < N_PALETTES; i++)
-        ls_picker_add(PALETTES[i].name, i == own ? "on" : NULL);
-    for (int k = 0; k < LOOK__COUNT; k++) {
-        const int i = LOOK_ORDER[k];
-        char lab[LS_PICKER_TEXT];
-        snprintf(lab, sizeof(lab), i == LOOK_DETAILED ? "Draw: Detailed" : "Draw: %s", LOOK_NAME[i]);
-        ls_picker_add(lab, i == (int)s_look ? "on" : NULL);
-    }
-    ls_picker_add("Edges", s_crisp ? "crisp" : "smooth");
+    ls_picker_add("Theme colours", NULL);
+    for (int i = 0; i < N_PALETTES; i++) ls_picker_add(PALETTES[i].name, NULL);
+    ls_picker_select(own < 0 ? 0 : own + 1);
     out->kind = LS_VAL_TEXT;
-    out->s = "colours, and how the map is drawn";
+    out->s = "map colours";
     return LS_ACT_OK;
 }
 
@@ -5410,7 +5444,7 @@ static ls_act_status_t a_map_route(const ls_args_t *in, ls_val_t *out)
         closedir(d);
     }
     qsort(s_routes,s_route_n,sizeof(s_routes[0]),archive_order);
-    ls_picker_open("ROUTE",route_pick);
+    ls_picker_open("ROUTE",route_pick);list_back();
     ls_picker_add("BACKTRACK",NULL);
     for (int i=0;i<s_route_n;i++) ls_picker_add(s_routes[i]+sizeof(ROUTE_DIR),"follow GPX");
     out->kind=LS_VAL_TEXT;out->s="GPX: SD /lakeshark/routes; or BACKTRACK";
@@ -5419,10 +5453,10 @@ static ls_act_status_t a_map_route(const ls_args_t *in, ls_val_t *out)
 static void open_style(void) { ls_val_t out;a_map_style(NULL,&out); }
 static void mark_pick(int i) { if(ls_marks_at(i)) { select_mark(SEL_MARK,i);open_edit(); } }
 static void line_pick(int i) { if(ls_sketch_at(i)) { select_mark(SEL_LINE,i);open_edit(); } }
-static void marks_nav(int i,int dir) { if(dir<0) open_options();else mark_pick(i); }
-static void lines_nav(int i,int dir) { if(dir<0) open_options();else line_pick(i); }
+static void marks_nav(int i,int dir) { if(dir<0) options_again();else mark_pick(i); }
+static void lines_nav(int i,int dir) { if(dir<0) options_again();else line_pick(i); }
 static void open_marks(void) {
-    ls_picker_open("MARKERS",mark_pick);ls_picker_back(open_options);ls_picker_navigation(marks_nav);
+    ls_picker_open("MARKERS",mark_pick);ls_picker_back(options_again);ls_picker_navigation(marks_nav);
     for(int i=0;i<ls_marks_count();i++) {
         const ls_mark_t *m=ls_marks_at(i);
         ls_picker_add(m->name,m->origin.received ? "received" : NULL);
@@ -5430,7 +5464,7 @@ static void open_marks(void) {
     ls_picker_empty_reason(LS_TEXT(t_scr_map_k_places_a_marker, "K places a marker at the crosshair"));
 }
 static void open_lines(void) {
-    ls_picker_open("LINES / ROUTES",line_pick);ls_picker_back(open_options);ls_picker_navigation(lines_nav);
+    ls_picker_open("LINES / ROUTES",line_pick);ls_picker_back(options_again);ls_picker_navigation(lines_nav);
     for(int i=0;i<ls_sketch_count();i++) {
         const ls_sketch_t *l=ls_sketch_at(i);
         ls_picker_add(l->name,l->origin.received ? "received" : NULL);
@@ -5488,9 +5522,9 @@ static void open_source(void)
 {
     char d[LS_PICKER_DETAIL];
     ls_picker_open("MAP SOURCE", source_pick);
-    ls_picker_back(open_options);
-    for (int i = 0; i < SRC__COUNT; i++)
-        ls_picker_add(SOURCE_NAME[i], i == (int)s_source ? "on" : NULL);
+    ls_picker_back(options_again);
+    for (int i = 0; i < SRC__COUNT; i++) ls_picker_add(SOURCE_NAME[i], NULL);
+    ls_picker_select(s_source);
     ls_maptiles_stats_t st;
     ls_maptiles_stats(&st);
     if (st.job) snprintf(d, sizeof(d), "%u%%", (unsigned)(st.job_total ? 100ULL * st.job_done / st.job_total : 0));
@@ -5501,21 +5535,21 @@ static void open_source(void)
         if (tiles > LS_MAPTILES_AREA_MAX) snprintf(d, sizeof(d), "zoom in");
         else snprintf(d, sizeof(d), "%u tiles", (unsigned)tiles);
     }
-    ls_picker_add(st.job ? "Stop download" : "Download this area", d);
+    ls_picker_add(st.job ? "Stop download" : "Download this area", d); ls_picker_as(LS_PICK_DO);
     const char *arch = ls_map_archive();
     const char *leaf = arch ? strrchr(arch, '/') : NULL;
-    ls_picker_add(LS_TEXT(t_scr_map_map_file_on_the, "Map file on the card"), leaf ? "selected" : NULL);
-    ls_picker_add("Tile manager", NULL);
+    ls_picker_add(LS_TEXT(t_scr_map_map_file_on_the, "Map file on the card"), leaf ? "selected" : NULL); ls_picker_as(LS_PICK_OPEN);
+    ls_picker_add("Tile manager", NULL); ls_picker_as(LS_PICK_DO);
 }
 static void go_home_set(void)
 {
     ls_val_t out;
     ls_action_call("map.home",&(ls_args_t){0},&out,LS_CAP_TUNE|LS_CAP_POWER);
 }
-static void open_guidance(void) { ls_opt_open(ls_route_options());ls_opt_back(open_options); }
+static void open_guidance(void) { ls_opt_open(ls_route_options());ls_opt_back("MAP", options_again); }
 static void clear_marks(void) { confirm_delete(true); }
 static void save_marks(void) { save_or_say(); }
-static void cover_again(void) { s_cover_lat=999;cover_update();open_options(); }
+static void cover_again(void) { s_cover_lat=999;cover_update();options_again(); }
 /* Going somewhere first, then what is drawn, then what is kept. */
 static void draw_fence(void)
 {
@@ -5535,12 +5569,14 @@ static void photo_pick(int i)
     if(!i) mix_drop();
     else if(s_look==LOOK_BLOCKS || s_look==LOOK_DOTS) say("Choose LINES, FILLED or DETAILED for pictures");
     else say("Card JPEGs over vectors where available");
+    options_again();
 }
 static void photo_open(void)
 {
     ls_picker_open("CARD PICTURES",photo_pick);
-    ls_picker_back(open_options);
-    for(int i=0;i<4;i++) ls_picker_add(PHOTOS[i],(unsigned)i==((s_layers&L_PHOTO)>>19)?"selected":NULL);
+    ls_picker_back(options_again);
+    for(int i=0;i<4;i++) ls_picker_add(PHOTOS[i],NULL);
+    ls_picker_select((s_layers&L_PHOTO)>>19);
 }
 
 static void layout_toggle(void)
@@ -5568,29 +5604,31 @@ static void replay_start(void)
     }
 }
 
-static const struct { char group; const char *name; void (*go)(void); ls_act_fn act; } OPTIONS[]={
-    {'f', "Go to",NULL,a_map_find},
-    {'l', "Layers",NULL,a_map_layers},
-    {'p', "My GPS",NULL,a_map_gps},
-    {'u', "Route",NULL,a_map_route},
-    {'d', "Draw line",NULL,a_map_draw},
-    {'v', "Look",NULL,a_map_view},
-    {'s', "Style",open_style,NULL},
-    {'l', "Source",open_source,NULL},
-    {'k', "Markers",open_marks,NULL},
-    {'k', "Lines",open_lines,NULL},
-    {'h', "Set home",go_home_set,NULL},
-    {'u', "Guidance",open_guidance,NULL},
-    {'l', "Restart aircraft outline",cover_again,NULL},
-    {'k', "Save markers again",save_marks,NULL},
-    {'k', "Clear all markers",clear_marks,NULL},
-    {'o', "Layout",layout_toggle,NULL},
-    {'d', "Fence",draw_fence,NULL},
-    {'l', "Card pictures",photo_open,NULL},
-    {'f', "Map files",NULL,a_map_files},
-    {'y', "MEASURE",measure_start,NULL},
-    {'j', "REPLAY",replay_start,NULL},
+/* key: the map's own key for it, where the map shows that key. */
+static const struct { char key; uint8_t kind; const char *name; void (*go)(void); ls_act_fn act; } OPTIONS[]={
+    {'v', LS_PICK_SET,  "Look",open_look,NULL},
+    {'s', LS_PICK_SET,  "Style",open_style,NULL},
+    {0,   LS_PICK_SET,  "Edges",edges_flip,NULL},
+    {0,   LS_PICK_SET,  "Card pictures",photo_open,NULL},
+    {0,   LS_PICK_SET,  "Layout",layout_toggle,NULL},
+    {'f', LS_PICK_OPEN, "Go to",NULL,a_map_find},
+    {'l', LS_PICK_OPEN, "Layers",NULL,a_map_layers},
+    {0,   LS_PICK_OPEN, "Source",open_source,NULL},
+    {0,   LS_PICK_OPEN, "Markers",open_marks,NULL},
+    {0,   LS_PICK_OPEN, "Lines",open_lines,NULL},
+    {'u', LS_PICK_OPEN, "Route",NULL,a_map_route},
+    {0,   LS_PICK_OPEN, "Guidance",open_guidance,NULL},
+    {'h', LS_PICK_OPEN, "Set home",go_home_set,NULL},
+    {'p', LS_PICK_DO,   "My GPS",NULL,a_map_gps},
+    {'d', LS_PICK_DO,   "Draw line",NULL,a_map_draw},
+    {0,   LS_PICK_DO,   "Fence",draw_fence,NULL},
+    {'y', LS_PICK_DO,   "MEASURE",measure_start,NULL},
+    {'w', LS_PICK_DO,   "REPLAY",replay_start,NULL},
+    {0,   LS_PICK_DO,   "Save markers",save_marks,NULL},
+    {0,   LS_PICK_ERASE,"Clear range",cover_again,NULL},
+    {0,   LS_PICK_ERASE,"Clear all markers",clear_marks,NULL},
 };
+#define N_OPTIONS ((int)(sizeof OPTIONS/sizeof *OPTIONS))
 
 static const char *option_value(unsigned i, char *buf, size_t size)
 {
@@ -5605,7 +5643,8 @@ static const char *option_value(unsigned i, char *buf, size_t size)
         snprintf(buf, size, "%d on", count);
         return buf;
     }
-    if (act == a_map_view) return look_word(s_look);
+    if (go == open_look) return look_word(s_look);
+    if (go == edges_flip) return s_crisp ? "crisp" : "smooth";
     if (go == open_style) {
         const int pal = style_palette(s_palette);
         return pal < 0 ? "theme" : PALETTES[pal].name;
@@ -5637,59 +5676,87 @@ static const char *option_value(unsigned i, char *buf, size_t size)
     return NULL;
 }
 
-static char option_keys[16];
-static int option_count;
-static void options_pick(int i) {
-    if (i >= 0 && i < option_count) {
-        if (ls_sketch_drawing()) {
-            ls_val_t out;
-            switch (option_keys[i]) {
-            case 'a': a_map_draw_add(NULL,&out); break;
-            case 'u': a_map_draw_undo(NULL,&out); break;
-            case 'o': a_map_draw_done(NULL,&out); break;
-            case 'c': a_map_draw_cancel(NULL,&out); break;
-            }
-        } else context_command(option_keys[i]);
-        return;
-    }
-    i -= option_count;
-    if(i<0 || i>=(int)(sizeof OPTIONS/sizeof *OPTIONS)) return;
+static uint8_t option_rows[N_OPTIONS];
+static void options_pick(int i)
+{
+    if(i<0 || i>=N_OPTIONS) return;
+    s_opt_at=option_rows[i];
     ls_val_t out;
-    if(OPTIONS[i].go) OPTIONS[i].go();
-    else OPTIONS[i].act(NULL,&out);
-    if (OPTIONS[i].act == a_map_draw || OPTIONS[i].go == draw_fence) panel_set(false);
+    if(OPTIONS[s_opt_at].go) OPTIONS[s_opt_at].go();
+    else OPTIONS[s_opt_at].act(NULL,&out);
+    if (OPTIONS[s_opt_at].act == a_map_draw || OPTIONS[s_opt_at].go == draw_fence) panel_set(false);
 }
 static void options_nav(int i,int dir) { if(dir>0) options_pick(i);else ls_picker_close(); }
-static void open_options(void) {
+/* The panel has these keys; without it, the row under the map. */
+static bool option_on_page(char key)
+{
+    if (!key) return false;
+    if (panel.enabled) return strchr("vsflpudh",key)!=NULL;
+    int n;
+    const ls_quick_t *q=quick_table(&n);
+    if (s_controls_hidden || s_sel!=SEL_NONE || ls_sketch_drawing()) return false;
+    for (int i=0;i<n;i++) if (q[i].key==key) return true;
+    return false;
+}
+static void map_options(void)
+{
     ls_picker_open("MAP OPTIONS",options_pick);
-    option_count=0;
-    bool grouped=false;
-    if (panel.enabled && square_keys()) {
-        int n, actions=0;
-        const ls_quick_t *q=quick_table(&n);
-        /* When the extra commands would force numeric sections, leave
-           FINISH and the other actions on the first page. */
-        for (int i=0;i<n;i++) if (!strchr("=-gy",q[i].key)) actions++;
-        grouped=actions+(int)(sizeof OPTIONS/sizeof *OPTIONS)-(ls_kit()?0:2)>24;
-        for (int i=0;i<n && option_count<16;i++) {
-            if (strchr("=-gy",q[i].key)) continue;
-            ls_picker_add(q[i].label,NULL);
-            if (grouped) ls_picker_group(q[i].label);
-            option_keys[option_count++]=q[i].key;
-        }
-    }
-    for(unsigned i=0;i<sizeof OPTIONS/sizeof *OPTIONS;i++) {
+    ls_picker_options(0,true);
+    int n=0;
+    for(int i=0;i<N_OPTIONS;i++) {
         if (!ls_kit() && (OPTIONS[i].go==measure_start || OPTIONS[i].go==replay_start)) continue;
+        if (option_on_page(OPTIONS[i].key)) continue;
         char value[16];
         ls_picker_add(OPTIONS[i].name, option_value(i, value, sizeof(value)));
-        if (grouped) {
-            char group=OPTIONS[i].group;
-            ls_picker_group(strchr("puh",group) ? "NAVIGATE" :
-                            strchr("dk",group) ? "MARKS" :
-                            strchr("lvso",group) ? "DISPLAY" : "TOOLS");
-        }
+        ls_picker_as((ls_pick_kind_t)OPTIONS[i].kind);
+        option_rows[n++]=(uint8_t)i;
     }
     ls_picker_navigation(options_nav);
+}
+
+/* A line being drawn, a thing picked or a ruler has its own keys here: the
+   panel shows only the map's. */
+static char item_keys[16];
+static int item_count;
+static void item_pick(int i)
+{
+    if (i==item_count) { map_options();ls_picker_back(open_options);return; }
+    if (i<0 || i>item_count) return;
+    if (ls_sketch_drawing()) {
+        ls_val_t out;
+        switch (item_keys[i]) {
+        case 'a': a_map_draw_add(NULL,&out); break;
+        case 'u': a_map_draw_undo(NULL,&out); break;
+        case 'o': a_map_draw_done(NULL,&out); break;
+        case 'c': a_map_draw_cancel(NULL,&out); break;
+        }
+    } else context_command(item_keys[i]);
+}
+static void item_nav(int i,int dir) { if(dir>0) item_pick(i);else ls_picker_close(); }
+static void open_options(void)
+{
+    if (!panel.enabled || !square_keys()) { map_options();return; }
+    int n;
+    const ls_quick_t *q=quick_table(&n);
+    ls_picker_open(ls_sketch_drawing() ? "DRAW LINE" : "MAP ITEM",item_pick);
+    ls_picker_options(0,true);
+    item_count=0;
+    for (int i=0;i<n && item_count<16;i++) {
+        if (strchr("=-gy",q[i].key)) continue;
+        ls_picker_add(q[i].label,NULL);
+        ls_picker_as(q[i].key==(ls_sketch_drawing() ? 'c' : 'v') ? LS_PICK_ERASE : q[i].key=='e' ? LS_PICK_SET : LS_PICK_DO);
+        item_keys[item_count++]=q[i].key;
+    }
+    ls_picker_add("MAP OPTIONS",NULL);
+    ls_picker_as(LS_PICK_OPEN);
+    ls_picker_navigation(item_nav);
+}
+static void options_again(void)
+{
+    const int at=s_opt_at;
+    map_options();
+    if (panel.enabled && square_keys()) ls_picker_back(open_options);
+    for (int i=0;i<N_OPTIONS;i++) if (at>=0 && option_rows[i]==at) { ls_picker_select(i);break; }
 }
 static ls_act_status_t a_route_options(const ls_args_t *in, ls_val_t *out)
 {
@@ -6412,8 +6479,7 @@ static bool pinch(int cw,int ch)
     return true;
 }
 
-/* Grid and lists use the same palette indices as the symbols on the map.
-   Use the same groups in the lower lists and on the panel. */
+/* The panel's keys use the same palette indices as the symbols on the map. */
 static uint8_t panel_ink(char action)
 {
     switch (action) {
@@ -6425,25 +6491,6 @@ static uint8_t panel_ink(char action)
     case 'j': return TUI_WHITE | TUI_BRIGHT;
     default: return TUI_WHITE;
     }
-}
-
-static uint8_t list_ink(int i)
-{
-    if (ls_picker_is(options_pick)) {
-        if (i < 0) return panel_ink('o');
-        if (i < option_count) return panel_ink(ls_sketch_drawing() ? 'd' : 'j');
-        return panel_ink(OPTIONS[i-option_count].group);
-    }
-    if (ls_picker_is(layer_pick) && i >= 0 && i < N_LAYER_ROWS) {
-        if (LAYER_ROWS[i].bit == L_ROUTE) return panel_ink('u');
-        if (LAYER_ROWS[i].bit == L_MARKS) return panel_ink('k');
-    }
-    if (ls_picker_is(route_pick)) return panel_ink('u');
-    if (ls_picker_is(goto_pick)) return panel_ink('f');
-    if (ls_picker_is(mark_pick) || ls_picker_is(line_pick)) return panel_ink('k');
-    if (ls_picker_is(layer_pick) || ls_picker_is(style_pick) ||
-        ls_picker_is(source_pick) || ls_picker_is(photo_pick)) return panel_ink('s');
-    return panel_ink('h');
 }
 
 static int panel_top(void)
@@ -6570,7 +6617,7 @@ static void panel_draw(tui_surface *sf)
     const int top=panel_top();
     tui_rect r=tui_rect_make(panel.area.x,top,panel.area.w,panel.depth+1);
     if (panel.list) {
-        ls_picker_dock(r,list_ink);
+        ls_picker_dock(r);
         return;
     }
     const int64_t at = esp_timer_get_time();
@@ -6610,6 +6657,7 @@ static void panel_draw(tui_surface *sf)
 static void panel_press(int i)
 {
     char k = panel_key(i);
+    s_opt_at = -1;
     if (k == 'x') panel_set(false);
     else if (k == 'j') {
         context_command('j');
@@ -7834,6 +7882,7 @@ static bool key(ls_tk_t k, char ch)
         else controls_toggle();
         return true;
     }
+    s_opt_at = -1;
     int nq = 0;
     const ls_quick_t *quick = quick_table(&nq);
     if (k == LS_TK_CHAR && ls_quick_key(ch, quick, nq, ls_quick_grant_builtin(), NULL))

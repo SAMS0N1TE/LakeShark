@@ -104,6 +104,15 @@ typedef struct {
 bool ls_mixrf_tag_read(void); // one selection, hold one tag at antenna
 bool ls_mixrf_tag_write(const uint8_t *ndef, size_t len); // raw NDEF message, copied
 bool ls_mixrf_tag(ls_mixrf_tag_t *out); // last result, even on error
+/* A module's own search and its own work on one tag, both on the worker, which
+   holds the chip. look replaces the card poll while it is set and answers like
+   it: atqa any number that stays the same for a tag, 0 for nobody; it leaves
+   operation control at 0x81. job runs once, tag_busy until it is back. */
+typedef struct ls_nfc_suite_io ls_mixrf_nfc_io_t;
+typedef bool (*ls_mixrf_look_t)(const ls_mixrf_nfc_io_t *io, uint16_t *atqa, bool *sent, bool *error, uint8_t *level);
+typedef void (*ls_mixrf_job_t)(const ls_mixrf_nfc_io_t *io);
+void ls_mixrf_nfc_look(ls_mixrf_look_t look); // NULL: the card poll
+bool ls_mixrf_nfc_job(ls_mixrf_job_t job);
 bool ls_mixrf_start(void);
 /* Keyboard fitted: the T-MixRF powered and deselected, off the LoRa bus (issue 34). */
 void ls_mixrf_park(void);

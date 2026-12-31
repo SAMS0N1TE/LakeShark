@@ -1151,10 +1151,10 @@ static void open_save(void)
     if (app_freq("p25.freq", &hz)) ls_freq_mhz_text(hz, p25, sizeof(p25));
     if (selected()) snprintf(sel, sizeof(sel), "%s", selected()->name);
     ls_picker_open(LS_TEXT(t_scr_freqs_save_title, "SAVE INTO MINE"), save_done);
-    ls_picker_add("TYPE A FREQUENCY", "then its mode and name");
-    ls_picker_add("WHAT FM IS ON", fm);
-    ls_picker_add("WHAT P25 IS ON", p25);
-    ls_picker_add("COPY THIS ONE", sel);
+    ls_picker_add("TYPE A FREQUENCY", "then its mode and name"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("WHAT FM IS ON", fm); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("WHAT P25 IS ON", p25); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("COPY THIS ONE", sel); ls_picker_as(LS_PICK_DO);
 }
 
 /* ---- BANK: which bank, and getting files in and out ----------------- */
@@ -1225,7 +1225,7 @@ static void open_bank(void)
         ls_picker_add(bank_label(i), detail);
     }
     ls_picker_add("BUILT-IN", "the starter set, no card needed");
-    ls_picker_add("IMPORT A FILE", "CHIRP, SDR++, gqrx, .lscan");
+    ls_picker_add("IMPORT A FILE", "CHIRP, SDR++, gqrx, .lscan"); ls_picker_as(LS_PICK_DO);
     const int w = ls_freqs_which();
     ls_picker_select(w == LS_FREQS_ALL ? 0 : w == LS_FREQS_BUILTIN ? ls_freqs_banks() + 1 : w + 1);
 }
@@ -1264,12 +1264,15 @@ static void rename_done(const char *text)
     snprintf(e.name, sizeof(e.name), "%s", text);
     edit_with(&e);
 }
+static void open_options(void);
 static void remode_done(int i)
 {
     if (!selected() || i < 0 || i >= LS_FM__COUNT) return;
     ls_freq_t e = *selected();
     e.mode = (uint8_t)i;
     edit_with(&e);
+    open_options();
+    ls_picker_select(O_MODE);
 }
 static void refreq_done(double mhz)
 {
@@ -1299,7 +1302,11 @@ static void load_scanner(void)
 }
 /* SORT lists the four orders: stepping one and closing OPTIONS took two
    trips to reach NAME from AS LISTED. */
-static void sort_done(int i) { if (i >= 0 && i < LS_FS__COUNT) { s_f.sort = (uint8_t)i; changed(); } }
+static void sort_done(int i)
+{
+    if (i >= 0 && i < LS_FS__COUNT) { s_f.sort = (uint8_t)i; changed(); }
+    open_options();
+}
 static void options_done(int i)
 {
     const ls_freq_t *e = selected();
@@ -1309,6 +1316,7 @@ static void options_done(int i)
         for (int s = 0; s < LS_FS__COUNT; s++)
             ls_picker_add(ls_freq_sort_name(s), s == LS_FS_NEAR && !s_fix ? "No GPS fix" : "");
         ls_picker_select(s_f.sort);
+        ls_picker_back(open_options);
         break;
     case O_RENAME: if (e) ls_keyboard_open("NAME", e->name, LS_FREQ_NAME - 1, rename_done); break;
     case O_MODE:
@@ -1316,6 +1324,7 @@ static void options_done(int i)
         ls_picker_open("MODE", remode_done);
         for (int m = 0; m < LS_FM__COUNT; m++) ls_picker_add(ls_freq_mode_name(m), "");
         ls_picker_select(e->mode);
+        ls_picker_back(open_options);
         break;
     case O_FREQ: if (e) ls_numpad_open("FREQUENCY", "MHz", e->hz / 1e6, refreq_done); break;
     case O_COPY: if (e) { s_new = *e; snprintf(s_new.group, sizeof(s_new.group), "MINE"); saved(); } break;
@@ -1344,17 +1353,19 @@ static void open_options(void)
     const bool file = e && e->bank != LS_FREQ_BANK_BUILTIN;
     const char *no = e ? "built-in: COPY first" : "nothing selected";
     ls_picker_open("OPTIONS", options_done);
+    ls_picker_options(0, true);
     ls_picker_add("SORT", ls_freq_sort_name(s_f.sort));
     ls_picker_add("RENAME", file ? e->name : no);
     ls_picker_add("CHANGE MODE", file ? ls_freq_mode_name(e->mode) : no);
     ls_picker_add("CHANGE FREQUENCY", file ? "type it" : no);
-    ls_picker_add("COPY TO MINE", e ? "keep it in mine.csv" : no);
-    ls_picker_add("DELETE", file ? "from its file, asks twice" : no);
-    ls_picker_add("LOAD INTO SCANNER", "replaces FM's scan list");
-    ls_picker_add("EXPORT VIEW: CSV", "freqs/export");
-    ls_picker_add("EXPORT VIEW: SCANNER", "freqs/export, .lscan");
-    ls_picker_add("RELOAD THE CARD", "after editing files");
-    ls_picker_add("CLEAR FILTERS", "band, group, near, find");
+    ls_picker_add("COPY TO MINE", e ? "keep it in mine.csv" : no); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("DELETE", file ? "from its file, asks twice" : no); ls_picker_as(LS_PICK_ERASE);
+    ls_picker_add("LOAD INTO SCANNER", "replaces FM's scan list"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("EXPORT VIEW: CSV", "freqs/export"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("EXPORT VIEW: SCANNER", "freqs/export, .lscan"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("RELOAD THE CARD", "after editing files"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("CLEAR FILTERS", "band, group, near, find"); ls_picker_as(LS_PICK_ERASE);
+    for (int i = O_RENAME; i <= O_DELETE; i++) ls_picker_off(i, i == O_COPY ? !e : !file);
 }
 
 static void action(int i)

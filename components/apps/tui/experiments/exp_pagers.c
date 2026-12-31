@@ -33,6 +33,7 @@
 #include "exp_views.h"
 #include "pager_iq.h"
 #include "pager_iq_radio.h"
+#include "lr_wf_session.h"
 #include "pocsag.h"
 #include "ls_rx_head.h"
 #include "rx_pocsag.h"
@@ -613,8 +614,12 @@ static bool pagers_start(char *why, size_t n)
     if (!(caps & LS_LORA_CAP_FSK)) { LS_SNPUTS(t_exp_pagers_no_fsk_receiver_on, why, n, "No FSK receiver on this chip"); return false; }
     if (!(caps & LS_LORA_CAP_RSSI_INST)) { LS_SNPUTS(t_exp_pagers_this_chip_gives_no, why, n, "This chip gives no RSSI reading"); return false; }
 
-    const int method = s_once_method >= 0 ? s_once_method : s_set_method;
+    int method = s_once_method >= 0 ? s_once_method : s_set_method;
     s_once_method = -1;
+    /* The SX1262 has no stream receiver. Its I/Q does the same work on one
+       POCSAG channel: all three rates, either polarity, no sync to guess. */
+    if (method != 1 && lr_wf_sx() && (s_once_hz || s_set_plan == PGR_PLAN_N) &&
+        !pgr_probe_is_flex(s_once_hz ? s_once_probe : s_set_probe)) method = 3;
     s_iq_on = method == 3;
     if (s_iq_on && ((!s_once_hz && s_set_plan != PGR_PLAN_N) ||
         pgr_probe_is_flex(s_once_hz ? s_once_probe : s_set_probe))) {
@@ -1357,7 +1362,7 @@ static const ls_opt_t OPTS[] = {
       .lo = MHZ_LO, .hi = MHZ_HI, .unit = "MHz, one channel", .show = o_show_freq },
     { .label = "DWELL", .kind = LS_OPT_NUMBER, .num = o_dwell, .set_num = o_set_dwell,
       .lo = 2, .hi = 60, .unit = "seconds on a live channel", .show = o_show_dwell },
-    { .label = "MESSAGE TEXT", .kind = LS_OPT_TOGGLE, .names = TEXT_NAMES, .get = o_text, .set = o_set_text },
+    { .label = "SHOW TEXT", .kind = LS_OPT_TOGGLE, .names = TEXT_NAMES, .get = o_text, .set = o_set_text },
     { .label = "PROBE", .kind = LS_OPT_CYCLE, .names = PROBE_NAMES, .n = PGR_N_PROBES + 1,
       .get = o_probe, .set = o_set_probe },
     { .label = "RECEIVE", .kind = LS_OPT_CYCLE, .names = METHOD_NAMES, .n = 4,

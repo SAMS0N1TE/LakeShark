@@ -7,7 +7,7 @@
 
 typedef enum {
     LAP_DRONE_ELRS900, LAP_DRONE_ELRS24, LAP_DRONE_HOPPER900, LAP_DRONE_WIDE24,
-    LAP_DRONE_ANALOG58, LAP_DRONE_RID, LAP_DRONE_GEAR
+    LAP_DRONE_ANALOG58, LAP_DRONE_RID, LAP_DRONE_GEAR, LAP_DRONE_VIDEO24
 } lap_drone_source_t;
 typedef enum { LAP_DRONE_IDENTIFIED, LAP_DRONE_PROBABLE, LAP_DRONE_UNKNOWN } lap_drone_group_t;
 
@@ -16,7 +16,7 @@ static inline lap_drone_group_t lap_drone_group(lap_drone_source_t src, bool bas
 {
     if (src == LAP_DRONE_RID) return basic_id ? LAP_DRONE_IDENTIFIED : LAP_DRONE_UNKNOWN;
     if (src == LAP_DRONE_GEAR) return LAP_DRONE_PROBABLE;
-    if (src == LAP_DRONE_WIDE24 || (unsigned)src > LAP_DRONE_GEAR) return LAP_DRONE_UNKNOWN;
+    if (src == LAP_DRONE_WIDE24 || (unsigned)src > LAP_DRONE_VIDEO24) return LAP_DRONE_UNKNOWN;
     return link ? LAP_DRONE_PROBABLE : LAP_DRONE_UNKNOWN;
 }
 
@@ -37,6 +37,7 @@ static inline const char *lap_drone_reason(lap_drone_source_t src, lap_drone_gro
     case LAP_DRONE_ELRS24: return "LoRa at one steady speed";
     case LAP_DRONE_HOPPER900: return "bursts hopping at an even pace";
     case LAP_DRONE_ANALOG58: return "line rate of a video picture";
+    case LAP_DRONE_VIDEO24: return "15 kHz OFDM, as video links use";
     default: return "no matching link pattern";
     }
 }

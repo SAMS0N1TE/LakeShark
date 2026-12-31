@@ -558,6 +558,15 @@ void det_drone_watch(det_t *d, const det_obs_t *o, int64_t now) {
     emit_policy(d, e, now, custom ? 0 : DET_RULES);
 }
 
+int det_signal_word(const det_rule_t *r, const det_signal_t *s) {
+    if (!(s->source & (DET_POCSAG | DET_MESH_ALERT))) return -1;
+    char up[sizeof(s->text)];
+    size_t n = 0;
+    for (; n + 1 < sizeof(up) && s->text[n]; n++) up[n] = (char)upper((unsigned char)s->text[n]);
+    up[n] = 0;
+    for (unsigned i = 0; i < r->words; i++) if (strstr(up, r->word[i])) return (int)i;
+    return -1;
+}
 /* Signal predicates, ANDed, each only on the sources it describes. A pager
    match keeps the word that matched, never the page. */
 static bool sig_match(const det_rule_t *r, const det_signal_t *s, det_event_t *e) {
@@ -576,19 +585,13 @@ static bool sig_match(const det_rule_t *r, const det_signal_t *s, det_event_t *e
     if ((m & DET_SIG_EMERG) && (!(src & (DET_P25 | DET_MESH_ALERT)) || !(s->flag & 1))) return false;
     if ((m & DET_SIG_EVENT) && (src != DET_MESH_PEER || !(r->events & (1u << s->kind)))) return false;
     if (m & DET_SIG_WORDS) {
-        if (!(src & (DET_POCSAG | DET_MESH_ALERT))) return false;
-        char up[sizeof(s->text)];
-        size_t n = 0;
-        for (; n + 1 < sizeof(up) && s->text[n]; n++) up[n] = (char)upper((unsigned char)s->text[n]);
-        up[n] = 0;
-        unsigned i = 0;
-        while (i < r->words && !strstr(up, r->word[i])) i++;
-        if (i == r->words) return false;
+        const int i = det_signal_word(r, s);
+        if (i < 0) return false;
         if (src == DET_POCSAG) snprintf(e->text, sizeof(e->text), "%s", r->word[i]);
     }
     return true;
 }
-static uint64_t sig_entity(const det_signal_t *s) {
+uint64_t det_signal_key(const det_signal_t *s) {
     uint64_t k = s->source == DET_P25 ? ((uint64_t)s->a << 32 | s->b) : s->source == DET_REC ? s->b
                : s->source == DET_CATCH ? s->a / 25000 : s->a;
     for (const char *p = s->who; *p; p++) k = (k ^ (uint8_t)*p) * UINT64_C(1099511628211);
@@ -609,7 +612,7 @@ void det_signal(det_t *d, const det_signal_t *s, int64_t now) {
     memcpy(e->name, s->name, sizeof(e->name) - 1);
     if (s->source != DET_POCSAG) snprintf(e->text, sizeof(e->text), "%s", s->text);
     if (s->source == DET_MESH_ALERT) { e->distance_x10_km = s->distance_x10_km; e->bearing = s->bearing; }
-    const uint64_t entity = sig_entity(s);
+    const uint64_t entity = det_signal_key(s);
     e->entity = entity;
     bool matched = false;
     for (unsigned i = 0; i < d->n_rules; i++) {
@@ -654,6 +657,7 @@ bool det_air_match(const det_rule_t *r, const det_air_t *a) {
     if (r->air_mask & DET_AIR_ALT) { if (a->altitude_ft == INT32_MIN || a->altitude_ft >= r->air_alt_below_ft) return false; }
     return true;
 }
+uint64_t det_air_key(const det_air_t *a) { return (UINT64_C(0xADB5) << 32 | a->icao) * UINT64_C(0x9E3779B97F4A7C15); }
 void det_air(det_t *d, const det_air_t *a, int64_t now) {
     /* Once a second per aircraft. */
     int slot = -1, oldest = 0;
@@ -668,7 +672,7 @@ void det_air(det_t *d, const det_air_t *a, int64_t now) {
     d->observations++;
     if (!(d->sources & DET_ADSB)) return;
     det_event_t *e = fresh(d, DET_ADSB, now);
-    const uint64_t entity = (UINT64_C(0xADB5) << 32 | a->icao) * UINT64_C(0x9E3779B97F4A7C15);
+    const uint64_t entity = det_air_key(a);
     e->entity = entity; e->icao = a->icao; e->emergency = a->emergency; e->air_category = a->category;
     e->squawk = a->squawk; e->distance_x10_km = a->distance_x10_km; e->altitude_ft = a->altitude_ft;
     memcpy(e->callsign, a->callsign, sizeof(e->callsign));
@@ -729,6 +733,7 @@ bool det_emergency(const det_event_t *e) {
     return e->source == DET_ADSB ? det_air_alarm(e->squawk, e->emergency)
                                  : (e->source & (DET_P25 | DET_MESH_ALERT)) && (e->emergency & 1);
 }
+/* Only fixed labels go on the air. The detailed observation stays local. */
 void det_mesh_summary(const det_event_t *e, char *out, size_t cap) {
     snprintf(out, cap, "%s%s", det_label(e), det_emergency(e) ? " EMERGENCY" : " alert");
 }

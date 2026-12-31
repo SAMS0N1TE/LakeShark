@@ -36,7 +36,7 @@
 extern "C" {
 #endif
 
-#define LS_FLOOR_BINS_MAX  256
+#define LS_FLOOR_BINS_MAX  512
 #define LS_FLOOR_LEARN_MAX 16
 
 typedef struct {
@@ -45,6 +45,7 @@ typedef struct {
     int   dwell;     /* frames over the gate before a bin is a hit, >= 1       */
     float hyst_db;   /* a hit ends below gate - hyst_db                        */
     float dev_k;     /* the gate is at least dev_k times the bin's scatter     */
+    float most_db;   /* no floor is learned above this level; 0 for no limit   */
 } ls_floor_cfg_t;
 
 typedef struct {
@@ -68,6 +69,10 @@ typedef struct {
    press is in one pass at most, so one pass is enough to be a hit. */
 extern const ls_floor_cfg_t LS_FLOOR_IQ;
 extern const ls_floor_cfg_t LS_FLOOR_SWEEP;
+/* The SX1262's I/Q, whose noise has one known level (ls_floor_ground): a
+   floor over it is a carrier that was there first, and stays one. */
+#define LS_FLOOR_SX_DB (-60.0f)
+extern const ls_floor_cfg_t LS_FLOOR_SX;
 
 void  ls_floor_init(ls_floor_t *f, const ls_floor_cfg_t *cfg);
 /* Forget what was learned (a retune, another band); keeps the settings. */
@@ -106,6 +111,14 @@ void  ls_floor_view(ls_floor_t *f, const float *db, float *out, int n,
 #define LS_FLOOR_IQ_WINDOW_DB 40.0f
 #define LS_FLOOR_IQ_EDGE_DB   12.0f
 int   ls_floor_iq_row(ls_floor_t *f, float *bins, int n, float gate_db);
+
+/* A receiver that hears signs only has one total power, so its whole row
+   sinks when a carrier keys on and rises when it stops. Shifts `bins` (0..1
+   over 100 dB, as above) so the row's own ground is at LS_FLOOR_SX_DB. Noise
+   alone reads `noise_db`; a row that is higher all over is a wide signal, and
+   what it has over 3 dB is left in it, unless a line 20 dB over the rest says
+   that the receiver made that ground itself. Returns the ground, in dBFS. */
+float ls_floor_ground(float *bins, int n, float noise_db);
 
 #ifdef __cplusplus
 }

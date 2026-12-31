@@ -33,6 +33,7 @@ static uint32_t s_lo, s_hi;
 static int s_begins, s_rows;
 static bool s_fail_pass;
 
+ls_lora_chip_t ls_lora_fitted(void) { return LS_LORA_CHIP_LR20XX; }
 uint32_t ls_lora_caps(void) { return s_caps; }
 /* A LoRa configuration, which a sweep wants to hand the part back to. */
 static ls_lora_cfg_t s_lora_cfg;

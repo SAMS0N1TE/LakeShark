@@ -30,6 +30,7 @@
 #include "ls_mixrf.h"
 #include "ls_mixrf_control.h"
 #include "ls_nfc.h"
+#include "nfc_tags.h"
 #include "esp_timer.h"
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
@@ -93,7 +94,7 @@ typedef struct {
     int ncaught;
     ls_mixrf_packet_t pkt[16];
     int npkt;
-    ls_mixrf_tag_t tag;
+    nfct_card_t card;                   /* the last one read, whole: its page is drawn while the next is read */
     bool have_tag, card_was;
     ls_pwf_t wf;
     int wf_of;                              /* the page the picture belongs to */
@@ -173,6 +174,7 @@ static void run(void)
         if (page == PG_24 && packets_on) ls_mixrf_packets(pkt_ch, pkt_addr, pkt_len, true);
         else ls_mixrf_scan(true);
     }
+    nfct_search(page == PG_NFC);
     if (wants_nfc() && s->nfc) ls_mixrf_nfc_auto(true);
 }
 /* Everything new since the last look, ten times a second. */
@@ -188,6 +190,10 @@ static void poll(void)
         const bool other = !V->have_sp || sp.first_hz != V->sp.first_hz || sp.step_hz != V->sp.step_hz || sp.bins != V->sp.bins;
         V->sp = sp;
         V->have_sp = true;
+        if (other) {                            /* another band: its lines and its quiet level start again */
+            V->ground = 0;
+            if (V->wf.img && V->wf_of == PG_SUB) ls_pwf_clear(&V->wf);
+        }
         for (int i = 0; i < sp.bins && i < SPAN_N; i++) {
             const float v = sp.dbm2[i] / 2.0f;
             V->top[i] = other || v > V->top[i] ? v : V->top[i] - 0.4f;
@@ -206,10 +212,11 @@ static void poll(void)
         V->caught[0] = V->burst.ms;
         if (V->ncaught < 48) V->ncaught++;
     }
-    V->have_tag = ls_mixrf_tag(&V->tag);
+    const nfct_card_t *c = nfct_card();
+    if (c && (!V->have_tag || c->tag.ms != V->card.tag.ms)) { V->card = *c; V->have_tag = true; }
     /* a card that has just come is read once, by itself */
     const bool here = V->st.card_present && page == PG_NFC;
-    if (here && !V->card_was && !V->st.tag_busy && !ls_mixrf_tag_read()) return;
+    if (here && !V->card_was && !V->st.tag_busy && !nfct_read()) return;
     V->card_was = here;
 }
 /* The loudest bin of the last sweeps, held so it does not flicker, and how
@@ -309,7 +316,7 @@ static void fall(tui_surface *sf, tui_rect r, int owner, int bins)
     if (fresh) {
         ls_pwf_clear(&V->wf);
         if (owner == PG_24) ls_pwf_axis_even(&V->wf, 0, bins - 1);
-        else ls_pwf_axis_lerp(&V->wf, 0, bins - 1);
+        else ls_pwf_axis_points(&V->wf, 0, bins - 1);
         V->wf_of = owner;
         V->wf_key = 0;
         if (owner == PG_24) {
@@ -925,8 +932,49 @@ static void draw_24(tui_surface *sf, tui_rect r)
 
 static const char *card_name(void)
 {
-    if (V->have_tag && V->tag.type[0]) return V->tag.type;
+    if (V->have_tag && V->card.tag.uid_len) return V->card.tag.type;
     return "NFC CARD";
+}
+/* One line on the card: a name in grey, its value in blue, and so on. */
+static void fact(tui_surface *sf, tui_rect c, int y, int *x, const char *name, const char *value)
+{
+    *x += put(sf, c, *x, y, LS_ATTR_DIM, "%s ", name);
+    *x += put(sf, c, *x, y, B(TUI_CYAN), "%s", value) + 1;
+}
+static const char *hexes(char *out, size_t cap, const uint8_t *p, unsigned n, const char *gap)
+{
+    size_t at = 0;
+    out[0] = 0;
+    for (unsigned i = 0; i < n && at + 4 < cap; i++) at += (size_t)snprintf(out + at, cap - at, "%02X%s", p[i], i + 1 < n ? gap : "");
+    return out;
+}
+/* What this technology says of itself, on the two lines under the number. */
+static void card_facts(tui_surface *sf, tui_rect c)
+{
+    const nfct_card_t *d = &V->card;
+    const int one = c.y + c.h - 3, two = c.y + c.h - 2;
+    char v[40];
+    int x = c.x + 2, z = x;
+    if (d->family == NFCT_PRIVATE) return;
+    if (d->tech == NFCT_A) {
+        if (d->ats_len) fact(sf, c, one, &x, "ATS", hexes(v, sizeof(v), d->ats, d->ats_len > (c.w - 8) / 2 ? (unsigned)(c.w - 8) / 2 : d->ats_len, ""));
+        snprintf(v, sizeof(v), "%04X", d->tag.atqa); fact(sf, c, two, &z, "ATQA", v);
+        snprintf(v, sizeof(v), "%02X", d->tag.sak); fact(sf, c, two, &z, "SAK", v);
+        if (d->tag.capacity) put(sf, c, z, two, LS_ATTR_DIM, "%u bytes", d->tag.capacity);
+    } else if (d->tech == NFCT_B) {
+        fact(sf, c, one, &x, "APPLICATION", hexes(v, sizeof(v), d->app, 4, ""));
+        fact(sf, c, two, &z, "PROTOCOL", hexes(v, sizeof(v), d->proto, 3, ""));
+        if (d->tag.capacity) put(sf, c, z, two, LS_ATTR_DIM, "%u bytes", d->tag.capacity);
+    } else if (d->tech == NFCT_F) {
+        fact(sf, c, one, &x, "PMM", hexes(v, sizeof(v), d->pmm, 8, ""));
+        snprintf(v, sizeof(v), "%04X", d->system); fact(sf, c, two, &z, "SYSTEM", v);
+        put(sf, c, z, two, LS_ATTR_DIM, "%u kbit/s", d->kbit);
+    } else if (d->tech == NFCT_V) {
+        if (d->unit) { snprintf(v, sizeof(v), "%u x %u", d->units, d->unit); fact(sf, c, one, &x, "BLOCKS", v); }
+        snprintf(v, sizeof(v), "%02X", d->afi); fact(sf, c, two, &z, "AFI", v);
+        snprintf(v, sizeof(v), "%02X", d->dsfid); fact(sf, c, two, &z, "DSFID", v);
+        snprintf(v, sizeof(v), "%02X", d->icref); fact(sf, c, two, &z, "IC", v);
+    }
 }
 static void loop_glass(tui_surface *sf, tui_rect r)
 {
@@ -953,10 +1001,10 @@ static void loop_glass(tui_surface *sf, tui_rect r)
     /* the loop's two ends run down to the chip */
     tui_put_str(sf, in, in.x + in.w / 2 - 3, in.y + in.h - 1, "||  ||", A(TUI_MAGENTA));
     const tui_rect mid = tui_rect_make(in.x + rings * 2 + 1, in.y + rings, in.w - rings * 4 - 2, in.h - 1 - rings * 2);
-    const bool have = V->have_tag && V->tag.uid_len;
-    if (f != 2 && !have) {
+    const bool have = V->have_tag && V->card.tag.uid_len;
+    if (!s->nfc || (f != 2 && !have)) {
         if (!s->nfc || f) {
-            say_state(sf, mid, !s->nfc ? "The keyboard's reader does not answer" : "A reader is powering this loop", !s->nfc ? NULL : "Its field is on now");
+            say_state(sf, mid, !s->nfc ? "The reader does not answer" : "A reader powers this loop", !s->nfc ? NULL : "Its field is on now");
             return;
         }
         /* nobody there: what the loop has looked for and met so far */
@@ -983,19 +1031,22 @@ static void loop_glass(tui_surface *sf, tui_rect r)
     snprintf(name, sizeof(name), "%s", card_name());
     tui_put_str(sf, c, c.x + 2, c.y + 1, name, f == 2 ? B(TUI_GREEN) : A(TUI_GREEN));
     put_r(sf, c, c.x + c.w - 2, c.y + 1, f == 2 ? B(TUI_GREEN) : LS_ATTR_FAINT, ")))");
+    if (have && c.h >= 7) put_r(sf, c, c.x + c.w - 2, c.y + 2, f == 2 ? B(TUI_YELLOW) : A(TUI_YELLOW), nfct_tech(V->card.tech));
     if (c.h >= 9) {
         tui_put_str(sf, c, c.x + 2, c.y + 3, "[=|=]", A(TUI_YELLOW)); tui_put_str(sf, c, c.x + 2, c.y + 4, "[=|=]", A(TUI_YELLOW));
     }
     char uid[36] = "";
-    if (have) for (int i = 0; i < V->tag.uid_len && i < 10; i++) snprintf(uid + strlen(uid), sizeof(uid) - strlen(uid), "%02X ", V->tag.uid[i]);
-    else snprintf(uid, sizeof(uid), "READ shows its number");
-    tui_put_str(sf, c, c.x + 2, c.y + c.h - 4, uid, have ? B(TUI_WHITE) : LS_ATTR_DIM);
+    /* NFC-V says its number backwards: it is written from its E0 on */
+    if (have && V->card.family == NFCT_PRIVATE) return;
     if (have) {
-        int x = c.x + 2;
-        x += put(sf, c, x, c.y + c.h - 2, LS_ATTR_DIM, "ATQA "); x += put(sf, c, x, c.y + c.h - 2, B(TUI_CYAN), "%04X", V->tag.atqa) + 1;
-        x += put(sf, c, x, c.y + c.h - 2, LS_ATTR_DIM, "SAK "); x += put(sf, c, x, c.y + c.h - 2, B(TUI_CYAN), "%02X", V->tag.sak) + 1;
-        if (V->tag.capacity) put(sf, c, x, c.y + c.h - 2, LS_ATTR_DIM, "%u bytes", V->tag.capacity);
-    }
+        const uint8_t *id = V->card.tag.uid;
+        const unsigned n = V->card.tag.uid_len > 10 ? 10 : V->card.tag.uid_len;
+        uint8_t turned[10];
+        for (unsigned i = 0; i < n; i++) turned[i] = V->card.tech == NFCT_V ? id[n - 1 - i] : id[i];
+        hexes(uid, sizeof(uid), turned, n, (int)n * 3 - 1 > c.w - 4 ? "" : " ");
+    } else snprintf(uid, sizeof(uid), "READ shows its number");
+    tui_put_str(sf, c, c.x + 2, c.y + c.h - 4, uid, have ? B(TUI_WHITE) : LS_ATTR_DIM);
+    if (have) card_facts(sf, c);
 }
 /* One record as words: a link, a text, or its type and size. */
 static uint8_t record_words(const ls_nfc_ndef_record_t *rec, char *out, size_t cap)
@@ -1019,13 +1070,13 @@ static uint8_t record_words(const ls_nfc_ndef_record_t *rec, char *out, size_t c
 static void contents(tui_surface *sf, tui_rect r)
 {
     if (r.h < 5) return;
-    const bool held = V->have_tag && V->tag.uid_len;
+    const bool held = V->have_tag && V->card.tag.uid_len;
     ls_panel_box(sf, r, held ? "WHAT IT HOLDS" : "ON THE LOOP", TUI_MAGENTA);
     const tui_rect in = tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 2);
     if (!held) {
         nfc_trace(sf, tui_rect_make(in.x, in.y, in.w, in.h - 1));
         const int f = field_now();
-        const char *w = V->st.tag_busy ? "Hold it still" : V->have_tag && V->tag.status[0] ? V->tag.status : f == 2 ? "Card here" : f ? "Reader field here" : "Quiet";
+        const char *w = V->st.tag_busy ? "Hold it still" : V->have_tag && V->card.tag.status[0] ? V->card.tag.status : f == 2 ? "Card here" : f ? "Reader field here" : "Quiet";
         put(sf, in, in.x, in.y + in.h - 1, f ? B(TUI_GREEN) : LS_ATTR_DIM, "%s", w);
         char t[24];
         snprintf(t, sizeof(t), "%lu events", (unsigned long)(V->st.nfc_events + V->st.card_hits));
@@ -1033,10 +1084,10 @@ static void contents(tui_surface *sf, tui_rect r)
         return;
     }
     int y = in.y;
-    if (V->tag.len) {
+    if (V->card.tag.len) {
         ls_nfc_ndef_record_t rec[4];
         size_t n = 0;
-        ls_ndef_parse(V->tag.ndef, V->tag.len, rec, 4, &n);
+        ls_ndef_parse(V->card.tag.ndef, V->card.tag.len, rec, 4, &n);
         for (size_t i = 0; i < n && y < in.y + in.h - 2; i++) {
             char words[160];
             const uint8_t at = record_words(&rec[i], words, sizeof(words));
@@ -1047,14 +1098,14 @@ static void contents(tui_surface *sf, tui_rect r)
             }
         }
         y++;
-        for (unsigned k = 0; k < V->tag.len && y < in.y + in.h - 1; y++) {
+        for (unsigned k = 0; k < V->card.tag.len && y < in.y + in.h - 1; y++) {
             int x = in.x + put(sf, in, in.x, y, LS_ATTR_FAINT, "%02X  ", k);
             const unsigned per = in.w >= 52 ? 16 : 12;
-            for (unsigned i = 0; i < per && k < V->tag.len; i++, k++)
-                x += put(sf, in, x, y, V->tag.ndef[k] >= 32 && V->tag.ndef[k] < 127 ? B(TUI_GREEN) : A(TUI_GREEN), "%02X ", V->tag.ndef[k]);
+            for (unsigned i = 0; i < per && k < V->card.tag.len; i++, k++)
+                x += put(sf, in, x, y, V->card.tag.ndef[k] >= 32 && V->card.tag.ndef[k] < 127 ? B(TUI_GREEN) : A(TUI_GREEN), "%02X ", V->card.tag.ndef[k]);
         }
-    } else say_state(sf, in, V->tag.writable ? "Empty, ready to write" : "No message on it", NULL);
-    put(sf, in, in.x, in.y + in.h - 1, V->tag.writable ? B(TUI_GREEN) : LS_ATTR_DIM, "%s", V->tag.status);
+    } else { say_state(sf, in, V->card.tag.writable ? "Empty, ready to write" : V->card.tag.status, NULL); return; }
+    put(sf, in, in.x, in.y + in.h - 1, V->card.tag.writable ? B(TUI_GREEN) : LS_ATTR_DIM, "%s", V->card.tag.status);
 }
 static void draw_nfc(tui_surface *sf, tui_rect r)
 {
@@ -1106,8 +1157,15 @@ static void tag_typed(const char *s)
     if (http || https) { s += https ? 8 : 7; n = strlen(s); m[at++] = (uint8_t)(n + 1); m[at++] = 'U'; m[at++] = https ? 4 : 3; }
     else { m[at++] = (uint8_t)(n + 3); m[at++] = 'T'; m[at++] = 2; m[at++] = 'e'; m[at++] = 'n'; }
     memcpy(m + at, s, n);
-    if (ls_mixrf_tag_write(m, at + n)) say("Writing, hold the tag still");
-    else say("%s", V && V->tag.status[0] ? V->tag.status : "The tag cannot be written now");
+    if (nfct_write(m, at + n)) say("Writing, hold the tag still");
+    else if (V && V->have_tag && V->card.tag.writable && at + n > V->card.tag.capacity) say("Too long, this tag has room for %u bytes", V->card.tag.capacity);
+    else say("The tag cannot be written now");
+}
+static void save_card(void)
+{
+    char t[64];
+    nfct_save(t, sizeof(t));
+    say("%s", t);
 }
 static void cards_open(void)
 {
@@ -1123,7 +1181,7 @@ static void mark(void)
     bool ok = false;
     if (page == PG_NFC || (page == PG_DECK && field_now())) {
         snprintf(text, sizeof(text), "NFC: %s. %s", field_now() == 2 ? "card on the loop" : field_now() ? "reader field present" : "nothing on the loop",
-                 V->have_tag && V->tag.uid_len ? card_name() : "");
+                 V->have_tag && V->card.tag.uid_len ? card_name() : "");
         ok = ls_field_mark_radio("NFC observation", text, LS_FIELD_NFC, 13560000, 0);
     } else if (page == PG_24 && V->nrow) {
         int peak = 0;
@@ -1159,7 +1217,7 @@ static const char *const RATE_NAMES[] = {"1200", "3800", "9600", "38400"};
 static const uint32_t RATES[] = {1200, 3800, 9600, 38400};
 static const char *const PWR_NAMES[] = {"-10 dBm", "0 dBm", "+5 dBm", "+10 dBm"};
 static const int8_t PWR[] = {-10, 0, 5, 10};
-enum { OA_CARDS, OA_MARK, OA_PROBE, OA_RADIO, OA_ADDR };
+enum { OA_SAVE, OA_CARDS, OA_MARK, OA_PROBE, OA_RADIO, OA_ADDR };
 static int o_get(const ls_opt_t *o)
 {
     switch (o->arg) {
@@ -1183,23 +1241,26 @@ static void o_set(const ls_opt_t *o, int v)
 static void o_do(const ls_opt_t *o)
 {
     if (!V) return;
-    if (o->arg == OA_CARDS) cards_open();
+    if (o->arg == OA_SAVE) save_card();
+    else if (o->arg == OA_CARDS) cards_open();
     else if (o->arg == OA_MARK) mark();
     else if (o->arg == OA_PROBE) { ls_mixrf_probe(); say("Looking at the radios again"); }
     else if (o->arg == OA_RADIO) open_radio();
     else { char t[8]; snprintf(t, sizeof(t), "%06lX", (unsigned long)pkt_addr); ls_keyboard_open("PACKET ADDRESS, 6 HEX DIGITS", t, 6, pkt_addr_typed); }
 }
+static void o_addr(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%06lX", (unsigned long)pkt_addr); }
 static const ls_opt_t OPT[] = {
-    {.label = "BAND", .kind = LS_OPT_CYCLE, .names = BAND_NAMES, .n = BANDS, .arg = 0, .get = o_get, .set = o_set},
-    {.label = "HOLD AS", .kind = LS_OPT_CYCLE, .names = MOD_NAMES, .n = 2, .arg = 1, .get = o_get, .set = o_set},
-    {.label = "HOLD WIDTH", .kind = LS_OPT_CYCLE, .names = BW_NAMES, .n = 4, .arg = 2, .get = o_get, .set = o_set},
+    {.label = "BAND", .kind = LS_OPT_CYCLE, .page_key = 'b', .names = BAND_NAMES, .n = BANDS, .arg = 0, .get = o_get, .set = o_set},
+    {.label = "MODULATION", .kind = LS_OPT_CYCLE, .names = MOD_NAMES, .n = 2, .arg = 1, .get = o_get, .set = o_set},
+    {.label = "RX WIDTH", .kind = LS_OPT_CYCLE, .names = BW_NAMES, .n = 4, .arg = 2, .get = o_get, .set = o_set},
     {.label = "DATA RATE", .kind = LS_OPT_CYCLE, .names = RATE_NAMES, .n = 4, .arg = 3, .get = o_get, .set = o_set},
     {.label = "SEND POWER", .kind = LS_OPT_CYCLE, .names = PWR_NAMES, .n = 4, .arg = 4, .get = o_get, .set = o_set},
-    {.label = "PACKET ADDRESS", .kind = LS_OPT_ACTION, .arg = OA_ADDR, .act = o_do, .leaves = true},
-    {.label = "CARD BLOCKS", .kind = LS_OPT_ACTION, .arg = OA_CARDS, .act = o_do, .leaves = true},
-    {.label = "MARK IN NOTES", .kind = LS_OPT_ACTION, .arg = OA_MARK, .act = o_do},
+    {.label = "ADDRESS", .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .arg = OA_ADDR, .act = o_do, .show = o_addr, .leaves = true},
+    {.label = "SAVE CARD", .kind = LS_OPT_ACTION, .page_key = 's', .arg = OA_SAVE, .act = o_do},
+    {.label = "CARD BLOCKS", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .arg = OA_CARDS, .act = o_do, .leaves = true},
+    {.label = "MARK IN NOTES", .kind = LS_OPT_ACTION, .page_key = 'j', .arg = OA_MARK, .act = o_do},
     {.label = "LOOK FOR RADIOS", .kind = LS_OPT_ACTION, .arg = OA_PROBE, .act = o_do},
-    {.label = "RADIO", .kind = LS_OPT_ACTION, .arg = OA_RADIO, .act = o_do, .leaves = true}};
+    {.label = "RADIO", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .arg = OA_RADIO, .act = o_do, .leaves = true}};
 static const ls_opt_ctx_t CTX = {.name = "MIX-RF", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT), .tag = "RADIOS"};
 
 /* ---- keys: four on the bar, per page --------------------------------------- */
@@ -1236,7 +1297,7 @@ static void page_keys(ls_btn_t k[KEYS])
         k[1] = KEY("CHANNEL", kv[1], 't', false, !s->nrf);
     } else {
         k[0] = KEY("READ", s->tag_busy ? "hold still" : "card", 'r', s->tag_busy, !s->nfc || s->tag_busy);
-        k[1] = KEY("WRITE", "text, link", 'w', false, !s->nfc || s->tag_busy || !V->have_tag || !V->tag.writable);
+        k[1] = KEY("WRITE", "message", 'w', false, !s->nfc || s->tag_busy || !V->have_tag || !V->card.tag.writable);
     }
 }
 static void press(int i)
@@ -1258,7 +1319,7 @@ static void press(int i)
     } else if (page == PG_24) {
         if (i == 0) { packets_on = !packets_on; paused = false; }
         else ls_numpad_open("PACKET CHANNEL", "MHz", 2400.0 + pkt_ch, pkt_ch_typed);
-    } else if (i == 0) { if (!ls_mixrf_tag_read()) say("%s", V->st.status); }
+    } else if (i == 0) { if (!nfct_read()) say("%s", V->st.status); }
     else ls_keyboard_open_lower("WRITE TO THE TAG: TEXT OR A LINK", "", 200, tag_typed);
 }
 
@@ -1413,6 +1474,7 @@ static void leave(void)
 {
     card_suite = false;
     ls_mixrf_stop();
+    nfct_search(false);
     ls_field_watch(false);
     if (!V) return;
     ls_pwf_release(&V->wf);
@@ -1455,6 +1517,7 @@ static bool key(ls_tk_t k, char c)
     if (c == 'v') { go(page + 1); return true; }
     if (c == 'c') { cards_open(); return true; }
     if (c == 'j') { mark(); return true; }
+    if (c == 's' && page == PG_NFC) { save_card(); return true; }
     if (c == 'p') { ls_mixrf_probe(); return true; }
     if (c == 'f') { ls_numpad_open("FREQUENCY", "MHz", hold_hz ? hold_hz / 1e6 : 433.92, hold_typed); go(PG_SUB); return true; }
     ls_btn_t b[KEYS];

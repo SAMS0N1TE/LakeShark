@@ -9,6 +9,7 @@
 #include "cell_report.h"
 #include "rec_catch.h"
 #include "rtlsdr_dev.h"
+#include "rx_gain.h"
 #include "usb_boot_retry.h"
 #include "usb_port_cycle.h"
 #include "rtl-sdr.h"
@@ -46,6 +47,8 @@ void ls_hackrf_snap(void) { (void)not_here("hackrf"); }
 int rtl_adapter_port_attached(void) { return 0; }
 int rtl_adapter_hf_path(void) { return 0; }
 bool rtl_adapter_blog_v4(void) { return false; }
+void rtl_adapter_hop_mode(bool on) { (void)on; }
+rx_meter_t *rx_rtl_meter(void) { return NULL; }
 bool rtl_adapter_port_reset_possible(void) { return false; }
 usb_port_cycle_result_t rtl_adapter_port_reset(void) { return USB_PORT_CYCLE_NOTHING; }
 void rtlsdr_dev_teardown(void) {}

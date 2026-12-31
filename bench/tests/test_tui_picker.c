@@ -379,12 +379,12 @@ LS_CASE(gps_intervals_keep_their_units_on_square_and_tall_panels)
 LS_CASE(narrow_options_keep_whole_captions_and_distinguish_catch)
 {
     static const struct { const char *name, *value, *caption; } options[] = {
-        {"WATCH THE AIR", "off", "WATCH AIR\noff\n"},
-        {"CATCH bursts", "RTL spots, LoRa decodes", "CATCH\nrtl / lora\n"},
-        {"Catch", ">", "CATCH OPTS\n"},
+        {"AUTO SCAN", "off", "AUTO SCAN\noff\n"},
+        {"CATCH bursts", "off", "CATCH\noff\n"},
         {"RELOAD THE CARD", "after editing files", "RELOAD SD\nfile edits\n"},
         {"CLEAR", "meters not pinned or named", "CLEAR\nunmarked\n"},
         {"Control survey", "tap to start", "SURVEY\nstart\n"},
+        {"Catch", "", "CATCH\n>\n"},
     };
     const int count=sizeof(options)/sizeof(*options);
     tray_width=47;
@@ -392,7 +392,7 @@ LS_CASE(narrow_options_keep_whole_captions_and_distinguish_catch)
     ls_picker_open("OPTIONS",on_done);
     ls_picker_options(0,true);
     for (int i=0;i<count;i++) ls_picker_add(options[i].name,options[i].value);
-    ls_picker_option(2,true,false,false);
+    ls_picker_kind(count-1,LS_PICK_OPEN,false);
     tui_rect keys[32]={0};
     panel();
     LS_EQ_INT(faces(keys),count);
@@ -402,6 +402,89 @@ LS_CASE(narrow_options_keep_whole_captions_and_distinguish_catch)
         LS_EQ_STR(text,options[i].caption);
     }
     ls_picker_close();
+}
+
+LS_CASE(keys_take_colour_and_order_from_their_kind)
+{
+    static const struct { const char *name, *value, *caption; ls_pick_kind_t kind; uint8_t hue; } rows[] = {
+        {"CLEAR", "", "CLEAR\n", LS_PICK_ERASE, TUI_RED},
+        {"SEND", "", "SEND\n", LS_PICK_DO, TUI_YELLOW},
+        {"SOURCE", "", "SOURCE\n>\n", LS_PICK_OPEN, TUI_MAGENTA},
+        {"STEREO", "on", "STEREO\non\n", LS_PICK_SWITCH, TUI_CYAN},
+        {"BAND", "FM", "BAND\nfm\n", LS_PICK_SET, TUI_CYAN},
+        {"TONE", "NFM", "TONE\nnfm\n", LS_PICK_SET, TUI_CYAN},
+        /* the picker's own words never decide the colour */
+        {"CLEAR ALL", "", "CLEAR ALL\n", LS_PICK_DO, TUI_YELLOW},
+    };
+    static const int order[]={4,5,3,2,1,6,0};
+    const int count=sizeof(rows)/sizeof(*rows);
+    for (int wide=0;wide<2;wide++) {
+        tray_width=wide?52:47; tray_height=wide?70:27;
+        ls_picker_open("OPTIONS",on_done);
+        ls_picker_options(0,true);
+        ls_picker_keep_open();
+        for (int i=0;i<count;i++) {
+            ls_picker_add(rows[i].name,rows[i].value);
+            ls_picker_as(rows[i].kind);
+        }
+        tui_rect keys[32]={0};
+        panel();
+        LS_EQ_INT(faces(keys),count);
+        for (int i=0;i<count;i++) {
+            char text[120];
+            face_text(keys[i],text);
+            LS_EQ_STR(text,rows[order[i]].caption);
+            LS_EQ_INT(TUI_ATTR_FG(tray_back[keys[i].y*tray_width+keys[i].x].attr)&7,rows[order[i]].hue);
+            tap_face(keys[i]);
+            LS_EQ_INT(s_chosen,order[i]);
+        }
+        ls_picker_close();
+    }
+}
+
+static void went_back(void) { s_chosen=-2; }
+LS_CASE(back_is_the_first_key_and_only_below_another_list)
+{
+    tray_width=47; tray_height=27;
+    tui_rect keys[32]={0};
+    char text[120];
+    ls_picker_open("OPTIONS",on_done);
+    ls_picker_options(0,true);
+    ls_picker_add("BAND","FM");
+    panel(); LS_EQ_INT(faces(keys),1);
+    face_text(keys[0],text); LS_EQ_STR(text,"BAND\nfm\n");
+    ls_picker_open("OPTIONS > SOURCE",on_done);
+    ls_picker_options(1,true);
+    ls_picker_back(went_back);
+    ls_picker_add("BAND","FM");
+    panel(); LS_EQ_INT(faces(keys),2);
+    face_text(keys[0],text); LS_EQ_STR(text,"BACK\n");
+    LS_EQ_INT(TUI_ATTR_FG(tray_back[keys[0].y*47+keys[0].x].attr)&7,TUI_GREEN);
+    tap_face(keys[0]); LS_EQ_INT(s_chosen,-2);
+    ls_picker_close();
+}
+
+LS_CASE(a_sheet_is_as_tall_as_its_keys)
+{
+    /* Two rows at the most on this wide glass. test_options_rules.py has the
+       other two. */
+    tray_width=118; tray_height=31;
+    int columns=0;
+    for (int n=1;n<=20;n++) {
+        ls_picker_open("OPTIONS",on_done);
+        ls_picker_options(0,true);
+        for (int i=0;i<n;i++) ls_picker_add("BAND","ON");
+        tui_rect keys[32]={0};
+        panel();
+        const int count=faces(keys);
+        int rows=1;
+        for (int i=1;i<count;i++) if (keys[i].y!=keys[i-1].y) rows++;
+        if (rows==1) { LS_EQ_INT(count,n); columns=n; }
+        else { LS_EQ_INT(rows,2); LS_EQ_INT(count,n<2*columns?n:2*columns); }
+        LS_EQ_INT(keys[count-1].y+keys[0].h,tray_height);
+        ls_picker_close();
+    }
+    LS_CHECK(columns>=4);
 }
 
 LS_CASE(opening_a_tray_keeps_the_picture_above_it)
@@ -495,9 +578,10 @@ LS_CASE(grouped_rows_keep_the_selected_value_and_the_back_cell)
     ls_picker_select(38);
     tui_rect keys[32];
     panel(); LS_EQ_INT(faces(keys),3);
-    const int first_x=keys[0].x, first_y=keys[0].y;
+    const int first_x=keys[0].x;
     tap_face(keys[2]);
     panel();
+    const int first_y=ls_picker_body_top();   /* BACK, right below the title */
     const int count=faces(keys);
     LS_EQ_INT(count,7);
     LS_EQ_INT(keys[0].x,first_x);

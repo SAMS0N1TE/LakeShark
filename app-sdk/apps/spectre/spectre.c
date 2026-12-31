@@ -1,40 +1,50 @@
-/* SPECTRE: a small spectrum analyser on any radio the board has.
+/* SPECTRE: what a piece of spectrum does while nobody looks at it.
  *
- * SDK 2.4 typed radio controls and configurable spectrum:
- * lap_radio_list and lap_rx_open with LAP_RX_SPECTRUM_ONLY (the board does
- * the FFT; the app never handles I/Q), lap_rx_spectrum_read for the averaged
- * lines. Its own face is the braille trace with peak hold; everything else
- * is the board's: the waterfall under it (lap_wf_*, with the board's
- * palettes and DISPLAY settings), the annunciator rail, the ASCII meter,
- * the tap keys along the bottom, the RADIO list, the TUNE keypad and one
- * layered OPTIONS list. The trace moves only when a new line arrives, so a
- * stopped radio is a still screen.
+ * CLOUD draws every level heard at every frequency, coloured by how often it
+ * was there (lap_cloud): a carrier is a white line, the noise a green band, and
+ * a signal that came once stays as a magenta ghost. Under it, how much of the
+ * time each frequency was used, 0.1 to 100 %. SITTING is everything since the
+ * start on one page however long it gets (lap_film). SIGNALS counts each one:
+ * how many times it came, how long it stayed, how wide it is.
  *
- * Taps: the trace or the waterfall centres that frequency (with the marker
- * on, a tap on the trace moves the marker there); a PEAKS row picks it; the
- * keys pick the radio, step the tuning or the marker, type a frequency, hold
- * peaks, mark, save and open OPTIONS.
- * Keys: r radio, , . step (or LEFT/RIGHT), t tune, h hold, m marker, k peak,
- * p peaks page, s save, l log, x clear, o options, UP/DOWN gain. */
+ * SDK 2.4 typed radio controls and configurable spectrum: the board does the
+ * FFT, the app never handles I/Q. Only time spent listening to a frequency
+ * counts for it: tuning on starts what is new at nothing and keeps the rest.
+ *
+ * Taps: a page's name; a place on a picture, which picks the strongest thing
+ * under the finger; a signal in the list.
+ * Keys: p next page, , . step (or LEFT/RIGHT), t tune, m marker, c centre it,
+ * k peak, v order of the list, x start over, s save, l log, r radio, o options,
+ * UP/DOWN gain. */
 #include "lakeshark_app.h"
 #include "lakeshark_ui.h"
+#include "lap_tabs.h"
+#include "lap_cloud.h"
+#include "lap_film.h"
+#include "lap_look.h"
+#include "lap_plot.h"
+#include "lap_rxwhy.h"
 #include "sp_core.h"
 #include <math.h>
+#include <stddef.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define A(fg) LAP_ATTR((fg), LAP_BLACK)
-#define BINS_MAX 256
 #define FFT_MAX 2048
-#define SAVE_SCHEMA 1u
+#define SAVE_SCHEMA 3u
+#define LEVELS 120                   /* the cloud: 1 dB each, from under the floor up */
+#define FILM_BINS 256
+#define FILM_SLOTS 240
+#define KEYS_MOST 10
 #define PEAKS_CAP 8192
 #define LOG_CAP 12288
-#define KEYS_SPECTRUM 10
-#define KEYS_PEAKS 7
+#define WF_BINS 512          /* a whole number of the FFT's in each; boards before API 2.25 take 256 */
+#define WF_EVERY_MS 95u              /* ten lines a second, however many looks there are */
 
-enum { PAGE_SPECTRUM, PAGE_PEAKS };
+enum { PAGE_LIVE, PAGE_CLOUD, PAGE_SITTING, PAGE_SIGNALS, PAGES };
 enum { MK_OFF, MK_ON, MK_DELTA };
 enum { MOVE_BIN, MOVE_CELL, MOVE_STEP };
 enum { OP_TRACE, OP_PEAKS, OP_LOG, OP_N };
@@ -63,9 +73,11 @@ static struct {
     int nradios, radio, h;
     uint64_t center;
     int gain;                        /* tenths of a dB, or LAP_GAIN_AUTO */
-    bool hold;
+    bool hold;                       /* LIVE keeps the highest of every frequency */
+    bool now_line;                   /* CLOUD draws the line of now over what was */
     int step;                        /* STEP choice */
-    int range_db;                    /* the trace's height in dB */
+    int range_db;                    /* the picture's height in dB, 0: by itself */
+    int span_i, memory, looks;       /* SPAN, REMEMBER, looks a second */
     uint32_t seq;
     lap_radio_info2_t info;
     lap_spectrum_config_t fft_cfg;
@@ -74,21 +86,39 @@ static struct {
     bool fft_ready;
     int command, ppm;
 
-    float floor_db;
-    char why[48];
+    char why[64];
     lap_rx_config_t cfg;
+    uint32_t let_go_ms;         /* when our own last session was closed */
+    bool settling;              /* it still holds the radio */
     lap_rx_status_t st;
-    float *line, *peak;              /* BINS_MAX each */
-    lap_wf_line_t wf;
-    int bins;
-    float peak_db;
-    uint64_t peak_hz;
-    char key_text[8][16];
-    lap_btn_t keys[KEYS_SPECTRUM];
+    lap_cloud_t cloud;
+    lap_film_t film;
+    void *mem;
+    int mem_bins;
+    uint32_t mem_span;
+    bool no_mem;
+    int64_t grid;                    /* the span's first bin, counted from 0 Hz */
+    float top_db;
+    float often[FFT_MAX];            /* share of the time over the floor by the set dB */
+    int64_t since;                   /* clock at the start of what is kept, 0 unset */
+    bool spot_on;
+    lap_film_spot_t spot;
+    uint32_t spot_ms;
+    char key_text[KEYS_MOST][16];
+    lap_btn_t keys[KEYS_MOST];
+    bool wide, small, pick_radio;
+    int cols;
     int nkeys;
     /* the last layout, for taps */
-    int sx, sy, sw, sh, wy, wh, ky, kh, ry;
-    int tx, tw, tby, trows;
+    int tab_y, tab_h, ky, kh;
+    int px, py, pw, ph, py2;         /* the picture, and the last row that belongs to it */
+    int lx, ly, lw, lh, lrow;        /* the list: rows a signal */
+    int read_y;                      /* LIVE: the row between the trace and the waterfall */
+    lap_wf_line_t wf;
+    float wf_db[WF_BINS];            /* the highest since the last line went to the waterfall */
+    int wf_n;
+    float wf_floor;                  /* the noise of the lines that go there */
+    uint32_t wf_ms;
 
     float fft_hold[FFT_MAX];
     int fft_n;
@@ -97,6 +127,7 @@ static struct {
     int pk_show, pk_min_over, pk_merge_khz, pk_sort;
     uint32_t sel_id;
     int sel_row, top_row, norder;
+    bool sel_mine;
     int order[SP_TRACK_MAX];
     bool log_on, sd_hw;
     int log_every;
@@ -123,13 +154,18 @@ typedef struct {
     uint16_t fft_size, range_db, pk_merge_khz, log_every;
     uint8_t hold, step, window, averages, mk_move, pk_show, pk_min_over, pk_sort;
     char radio[16];
+    uint8_t span_i, memory, looks, page;                 /* since schema 2 */
+    uint8_t now_line;                                    /* since schema 3; hold was the line of now in 2 */
 } saved_t;
+#define SAVED_V1 (offsetof(saved_t, radio) + 16)
+#define SAVED_V2 offsetof(saved_t, now_line)
 
 static saved_t saved, cur;
 static uint32_t saved_schema;
 static sp_track_t trk;
 static char peaks_buf[PEAKS_CAP], log_buf[LOG_CAP], row_buf[SP_CSV_ROW];
-static float hist_buf[SP_HIST];
+static float lane_buf[256];
+static lap_plot_t plot;
 
 static void fmt_hz(char *out, size_t cap, uint64_t hz)
 {
@@ -185,15 +221,43 @@ static int64_t now_secs(void)
 
 static void close_rx(void)
 {
-    if (s.h > 0) lap_rx_close(s.h);
-    s.h = 0;
+    if (s.h > 0) { lap_rx_close(s.h); s.let_go_ms = lap_millis() | 1u; }
+    s.h = 0; s.settling = false;
     s.seq = 0; s.fft_ready = false; s.command = 0;
 }
 static bool usable(const lap_radio_info_t *r) { return r->present && !r->busy && (r->features & LAP_RXF_SPECTRUM); }
 static void clear_peaks(void)
 {
-    for (int i = 0; s.peak && i < BINS_MAX; i++) s.peak[i] = -200.0f;
     for (int i = 0; i < FFT_MAX; i++) s.fft_hold[i] = SP_NO_DB;
+}
+/* Everything seen so far, gone: at another gain or span the levels mean something else. */
+static void start_over(void)
+{
+    sp_track_reset(&trk);
+    clear_peaks();
+    s.mem_bins = 0;
+    s.top_db = SP_NO_DB;
+    s.since = 0;
+    s.spot_on = false;
+    s.sel_id = 0;
+    s.sel_mine = false;
+    s.sel_row = s.top_row = s.norder = 0;
+}
+
+static const uint32_t SPANS[] = { 1024000u, 256000u, 2400000u, 8000000u, 20000000u };
+static const char *const SPAN_NAMES[] = { "1 MHz", "256 kHz", "2.4 MHz", "8 MHz", "20 MHz" };
+static uint32_t want_span(const lap_radio_info_t *r)
+{
+    uint32_t want = SPANS[s.span_i];
+    lap_radio_info2_t in;
+    bool ok = want >= r->min_rate && want <= r->max_rate;
+    if (ok && !lap_radio_info2(s.radio, &in, sizeof(in)) && in.rate_count) {
+        ok = false;
+        for (int i = 0; i < in.rate_count; i++) ok |= want >= in.rates[i].min_hz && want <= in.rates[i].max_hz;
+    }
+    if (ok) return want;
+    want = SPANS[0];
+    return want > r->max_rate ? r->max_rate : want < r->min_rate ? r->min_rate : want;
 }
 
 static void open_rx(void)
@@ -202,19 +266,19 @@ static void open_rx(void)
     if (s.radio < 0 || s.radio >= s.nradios) return;
     const lap_radio_info_t *r = &s.radios[s.radio];
     if (!usable(r)) {
-        snprintf(s.why, sizeof(s.why), "%s: %s", r->name, r->why[0] ? r->why : "no spectrum");
+        if (r->busy) lap_rx_why(s.why, sizeof(s.why), LAP_RX_EBUSY, s.radio);
+        else snprintf(s.why, sizeof(s.why), "%s: %s", r->name, r->why[0] ? r->why : "no spectrum");
         return;
     }
     if (s.center < r->min_hz || s.center > r->max_hz)
         s.center = 433920000u >= r->min_hz && 433920000u <= r->max_hz ? 433920000u : (r->min_hz + r->max_hz) / 2;
-    uint32_t want = 1024000;
-    if (want > r->max_rate) want = r->max_rate;
-    if (want < r->min_rate) want = r->min_rate;
-    s.cfg = (lap_rx_config_t){ s.center, want, s.gain, LAP_RX_SPECTRUM_ONLY };
+    s.cfg = (lap_rx_config_t){ s.center, want_span(r), s.gain, LAP_RX_SPECTRUM_ONLY };
     s.h = lap_rx_open(s.radio, &s.cfg);
-    if (s.h < 0) snprintf(s.why, sizeof(s.why), "%s would not open (%d)", r->name, s.h);
+    /* the board answers busy until our own last session has let go: nobody else */
+    s.settling = s.h == LAP_RX_EBUSY && s.let_go_ms && (int32_t)(lap_millis() - s.let_go_ms) < 4000;
+    if (s.h < 0 && !s.settling) lap_rx_why(s.why, sizeof(s.why), s.h, s.radio);
     else s.why[0] = 0;
-    clear_peaks();
+    start_over();
 }
 
 static void tune_to(uint64_t hz)
@@ -226,7 +290,7 @@ static void tune_to(uint64_t hz)
     if (!s.command) {
         int ticket = lap_rx_control(s.h,LAP_RX_CTL_TUNE,(int64_t)hz);
         if (ticket > 0) s.command = ticket;
-        else snprintf(s.why,sizeof(s.why),"tune refused (%d)",ticket);
+        else lap_rx_why(s.why,sizeof(s.why),ticket,s.radio);
     }
 }
 static void tune(int64_t delta) { tune_to((uint64_t)((int64_t)s.center + delta)); }
@@ -294,8 +358,8 @@ static void rank_now(void)
         s.sel_row = 0;
         return;
     }
-    int row = -1;
-    for (int k = 0; k < s.norder; k++)
+    int row = s.sel_mine ? -1 : 0;                        /* the list starts at its first until the owner picks */
+    for (int k = 0; k < s.norder && s.sel_mine; k++)
         if (trk.p[s.order[k]].id == s.sel_id) row = k;
     if (row < 0) row = s.sel_row < s.norder ? s.sel_row : s.norder - 1;
     s.sel_row = row;
@@ -306,6 +370,7 @@ static void sel_move(int d)
 {
     rank_now();
     if (!s.norder) return;
+    s.sel_mine = true;
     s.sel_row = clampi(s.sel_row + d, 0, s.norder - 1);
     s.sel_id = trk.p[s.order[s.sel_row]].id;
 }
@@ -314,7 +379,7 @@ static void mk_to_peak(bool next)
 {
     const int n = line_n();
     if (!n) {
-        say(A(LAP_UI_WARN), 5000, "no spectrum yet: r RADIO picks a radio");
+        say(A(LAP_UI_WARN), 5000, "no spectrum yet");
         return;
     }
     const uint32_t sp = span();
@@ -360,13 +425,13 @@ static void mk_move(int dir)
         s.mk_hz = (uint64_t)hz;
         return;
     }
-    const int d = s.mk_move == MOVE_BIN || s.sw <= 0 ? 1 : (n + s.sw / 2) / s.sw;
+    const int d = s.mk_move == MOVE_BIN || s.pw <= 0 ? 1 : (n + s.pw / 2) / s.pw;
     const int b = clampi(sp_hz_bin(s.center, sp, n, s.mk_hz) + dir * (d < 1 ? 1 : d), 0, n - 1);
     s.mk_hz = sp_bin_hz(s.center, sp, n, b);
 }
 static void mk_centre(void)
 {
-    if (!s.mk) { say(A(LAP_UI_WARN), 5000, "no marker to centre: m MARK puts one on"); return; }
+    if (!s.mk) { say(A(LAP_UI_WARN), 5000, "no marker to centre"); return; }
     tune_to(s.mk_hz);
 }
 
@@ -385,15 +450,12 @@ static void peak_mark(void)
     if (!p) return;
     if (s.mk == MK_OFF) s.mk = MK_ON;
     s.mk_hz = p->hz;
-    s.page = PAGE_SPECTRUM;
+    s.page = PAGE_LIVE;
 }
 static void clear_all(void)
 {
-    sp_track_reset(&trk);
-    clear_peaks();
-    s.sel_id = 0;
-    s.sel_row = s.top_row = s.norder = 0;
-    say(LAP_UI_TEXT, 4000, "cleared the peak table and the held trace");
+    start_over();
+    say(LAP_UI_TEXT, 3000, "started over");
 }
 
 static const char *const WINDOWS[]={"RECT","HANN","BLACKMAN"};
@@ -429,14 +491,14 @@ static int add_rows(char *buf, int cap, int *len, int64_t now, uint32_t ms, int 
 
 static void save_now(bool trace, bool peaks)
 {
-    if (!s.sd_hw) { say(A(LAP_UI_WARN), 10000, "NO SD CARD: insert one, then s SAVE"); return; }
+    if (!s.sd_hw) { say(A(LAP_UI_WARN), 10000, "NO SD CARD to save on"); return; }
     if (io.save_mask) { say(A(LAP_UI_WARN), 4000, "still saving the last one"); return; }
     const int n = line_n();
-    if (!n) { say(A(LAP_UI_WARN), 8000, "NOTHING TO SAVE yet: r RADIO picks a radio"); return; }
+    if (!n) { say(A(LAP_UI_WARN), 8000, "nothing to save yet"); return; }
     const int64_t now = now_secs();
     const uint32_t ms = lap_millis();
     if (trace) {
-        const size_t cap = 1024 + (size_t)n * 32;
+        const size_t cap = 1024 + (size_t)n * 56;
         io.trace = malloc(cap);
         if (!io.trace) { say(A(LAP_UI_ALARM), 10000, "SAVE FAILED: no memory for the trace"); return; }
         const lap_radio_info_t *r = s.radio >= 0 && s.radio < s.nradios ? &s.radios[s.radio] : NULL;
@@ -450,7 +512,7 @@ static void save_now(bool trace, bool peaks)
         int len = sp_csv_trace_head(io.trace, cap, &info);
         for (int k = 0; k < n; k++)
             len += sp_csv_trace_row(io.trace + len, cap - (size_t)len, sp_bin_hz(s.center, span(), n, k), s.fft_line[k],
-                                    s.fft_hold[k]);
+                                    s.fft_hold[k], s.mem_bins == n ? lap_cloud_usual(&s.cloud, k) : NAN, s.mem_bins == n ? s.often[k] : -1);
         io.len[OP_TRACE] = len;
         sp_file_name(io.path[OP_TRACE], sizeof(io.path[OP_TRACE]), "trace", now);
         io.want[OP_TRACE] = true;
@@ -477,7 +539,7 @@ static void log_toggle(void)
             (unsigned long)(s.log_rows + (uint32_t)io.log_rows_pending));
         return;
     }
-    if (!s.sd_hw) { say(A(LAP_UI_WARN), 10000, "NO SD CARD: insert one, then l LOG"); return; }
+    if (!s.sd_hw) { say(A(LAP_UI_WARN), 10000, "NO SD CARD to log on"); return; }
     if (io.want[OP_LOG] || (io.job >= 0 && io.op == OP_LOG)) {
         say(A(LAP_UI_WARN), 4000, "the last log is still being written");
         return;
@@ -517,13 +579,13 @@ static void io_done(int op, int r)
             s.log_on = false;
             io.want[OP_LOG] = false;
             io.len[OP_LOG] = 0;
-            say(A(LAP_UI_ALARM), 12000, "LOG STOPPED: %s (%d). l LOG again", sd_why(r), r);
+            say(A(LAP_UI_ALARM), 12000, "LOG STOPPED: %s (%d)", sd_why(r), r);
         } else {
             io.want[OP_TRACE] = io.want[OP_PEAKS] = false;
             free(io.trace);
             io.trace = NULL;
             io.save_mask = io.done_mask = 0;
-            say(A(LAP_UI_ALARM), 12000, "SAVE FAILED: %s (%d). s SAVE again", sd_why(r), r);
+            say(A(LAP_UI_ALARM), 12000, "SAVE FAILED: %s (%d)", sd_why(r), r);
         }
         return;
     }
@@ -596,6 +658,10 @@ static void fill_saved(saved_t *c)
     c->pk_show = (uint8_t)s.pk_show;
     c->pk_min_over = (uint8_t)s.pk_min_over;
     c->pk_sort = (uint8_t)s.pk_sort;
+    c->span_i = (uint8_t)s.span_i;
+    c->memory = (uint8_t)s.memory;
+    c->looks = (uint8_t)s.looks;
+    c->now_line = s.now_line;
     snprintf(c->radio, sizeof(c->radio), "%s", s.radio >= 0 && s.radio < s.nradios ? s.radios[s.radio].name : s.want_radio);
 }
 static void apply_saved(const saved_t *c)
@@ -605,7 +671,7 @@ static void apply_saved(const saved_t *c)
     s.fft_cfg.fft_size = c->fft_size == 256 || c->fft_size == 1024 ? c->fft_size : 512;
     s.fft_cfg.window = c->window < 3 ? c->window : LAP_SPEC_HANN;
     s.fft_cfg.averages = (uint16_t)clampi(c->averages, 1, 16);
-    s.range_db = clampi(c->range_db, 40, 100);
+    s.range_db = c->range_db ? clampi(c->range_db, 40, 100) : 0;
     s.hold = c->hold != 0;
     s.step = c->step & 3;
     s.mk_move = c->mk_move < 3 ? c->mk_move : MOVE_CELL;
@@ -614,6 +680,10 @@ static void apply_saved(const saved_t *c)
     s.pk_merge_khz = clampi(c->pk_merge_khz, 1, 200);
     s.pk_sort = c->pk_sort < SP_SORT_COUNT ? c->pk_sort : SP_SORT_HOLD;
     s.log_every = clampi(c->log_every, 5, 600);
+    s.span_i = c->span_i < 5 ? c->span_i : 0;
+    s.memory = c->memory < 4 ? c->memory : 0;
+    s.looks = c->looks == 10 || c->looks == 50 ? c->looks : 25;
+    s.now_line = c->now_line != 0;
     memcpy(s.want_radio, c->radio, sizeof(s.want_radio));
     s.want_radio[sizeof(s.want_radio) - 1] = 0;
 }
@@ -635,10 +705,19 @@ static void cfg_step(void)
 /* ---- OPTIONS: one tree, a level below for each part ------------------- */
 
 enum { OPT_AUTO, OPT_GAIN, OPT_STEP, OPT_FREQ, OPT_HOLD, OPT_RANGE, OPT_FFT, OPT_WINDOW, OPT_AVG, OPT_PPM,
-       OPT_CLEAR_HOLD, OPT_MK, OPT_MK_MOVE, OPT_MK_PEAK, OPT_MK_NEXT, OPT_MK_CENTRE,
+       OPT_MK, OPT_MK_MOVE, OPT_MK_PEAK, OPT_MK_NEXT, OPT_MK_CENTRE,
        OPT_PK_SHOW, OPT_PK_MIN, OPT_PK_MERGE, OPT_PK_SORT, OPT_PK_CLEAR,
-       OPT_LOG, OPT_LOG_EVERY, OPT_SAVE_TRACE, OPT_SAVE_PEAKS };
+       OPT_LOG, OPT_LOG_EVERY, OPT_SAVE_TRACE, OPT_SAVE_PEAKS, OPT_PICK, OPT_SPAN, OPT_MEMORY, OPT_LOOKS,
+       OPT_LINE, OPT_CLEAR_HOLD };
 static const char *const STEPS[] = { "1/4 SPAN", "100 kHz", "25 kHz", "12.5 kHz" };
+static const char *const MEMORY_NAMES[] = { "ALL OF IT", "10 s", "1 MIN", "10 MIN" };
+static const char *const LOOK_NAMES[] = { "10/s", "25/s", "50/s" };
+static const char *const RANGE_NAMES[] = { "AUTO", "40 dB", "50 dB", "60 dB", "70 dB", "80 dB", "90 dB", "100 dB" };
+static void set_memory(void)
+{
+    static const int SECS[] = { 0, 10, 60, 600 };
+    lap_cloud_memory(&s.cloud, (float)(SECS[s.memory] * s.looks));
+}
 static double opt_get(int id)
 {
     switch (id) {
@@ -647,11 +726,15 @@ static double opt_get(int id)
     case OPT_STEP: return s.step;
     case OPT_FREQ: return (double)(s.center / 1000u) / 1000.0;
     case OPT_HOLD: return s.hold;
+    case OPT_LINE: return s.now_line;
     case OPT_FFT: return s.fft_cfg.fft_size==256 ? 0 : s.fft_cfg.fft_size==512 ? 1 : 2;
     case OPT_WINDOW: return s.fft_cfg.window;
     case OPT_AVG: return s.fft_cfg.averages;
     case OPT_PPM: return s.ppm;
-    case OPT_RANGE: return s.range_db;
+    case OPT_RANGE: return s.range_db ? s.range_db / 10 - 3 : 0;
+    case OPT_SPAN: return s.span_i;
+    case OPT_MEMORY: return s.memory;
+    case OPT_LOOKS: return s.looks == 10 ? 0 : s.looks == 50 ? 2 : 1;
     case OPT_MK: return s.mk;
     case OPT_MK_MOVE: return s.mk_move;
     case OPT_PK_SHOW: return s.pk_show;
@@ -673,14 +756,22 @@ static void opt_set(int id, double v)
     case OPT_STEP: s.step = (int)v & 3; break;
     case OPT_FREQ: typed(v); break;
     case OPT_HOLD: s.hold = v > 0.5; if (!s.hold) clear_peaks(); break;
-    case OPT_FFT: s.fft_cfg.fft_size=256u<<(int)v; s.fft_ready=false; clear_peaks(); break;
-    case OPT_WINDOW: s.fft_cfg.window=(uint16_t)v; s.fft_ready=false; clear_peaks(); break;
-    case OPT_AVG: s.fft_cfg.averages=(uint16_t)v; s.fft_ready=false; break;
+    case OPT_CLEAR_HOLD: clear_peaks(); break;
+    case OPT_LINE: s.now_line = v > 0.5; break;
+    case OPT_FFT: s.fft_cfg.fft_size=256u<<(int)v; s.fft_ready=false; start_over(); break;
+    case OPT_WINDOW: s.fft_cfg.window=(uint16_t)v; s.fft_ready=false; start_over(); break;
+    case OPT_AVG: s.fft_cfg.averages=(uint16_t)v; s.fft_ready=false; start_over(); break;
+    case OPT_LOOKS: s.looks = iv == 0 ? 10 : iv == 2 ? 50 : 25; s.fft_ready = false; set_memory(); break;
+    case OPT_MEMORY: s.memory = clampi(iv, 0, 3); set_memory(); break;
+    case OPT_SPAN:
+        s.span_i = clampi(iv, 0, 4);
+        if (s.h > 0 || s.settling) open_rx();
+        if ((s.h > 0 || s.settling) && s.cfg.rate_hz != SPANS[s.span_i]) say(A(LAP_UI_WARN), 5000, "this radio has no span of %s", SPAN_NAMES[s.span_i]);
+        break;
     case OPT_PPM:
         if (!s.command && s.h>0) { int ticket=lap_rx_control(s.h,LAP_RX_CTL_PPM,(int)v); if (ticket>0) s.command=ticket; }
         break;
-    case OPT_RANGE: s.range_db = clampi(iv, 40, 100); break;
-    case OPT_CLEAR_HOLD: clear_peaks(); break;
+    case OPT_RANGE: s.range_db = iv > 0 ? clampi(iv, 1, 7) * 10 + 30 : 0; break;
     case OPT_MK: mk_set(clampi(iv, 0, 2)); break;
     case OPT_MK_MOVE: s.mk_move = clampi(iv, 0, 2); break;
     case OPT_MK_PEAK: mk_to_peak(false); break;
@@ -695,22 +786,27 @@ static void opt_set(int id, double v)
     case OPT_LOG_EVERY: s.log_every = clampi(iv, 5, 600); break;
     case OPT_SAVE_TRACE: save_now(true, false); break;
     case OPT_SAVE_PEAKS: save_now(false, true); break;
+    case OPT_PICK: s.pick_radio = true; break;
     default: break;
     }
 }
 static const char *const FFT_NAMES[]={"256","512","1024"};
 static const char *const MK_NAMES[] = { "OFF", "ON", "DELTA" };
 static const char *const MOVE_NAMES[] = { "1 BIN", "1 CELL", "STEP" };
-static const char *const SORT_NAMES[] = { "HOLD", "NOW", "FREQ", "SWEEPS" };
+static const char *const SORT_NAMES[] = { "HIGHEST", "NOW", "FREQ", "MOST", "RAREST" };
 static const lap_opt_t SPECTRUM_ROWS[] = {
+    { .label = "REMEMBER", .kind = LAP_OPT_CYCLE, .id = OPT_MEMORY, .names = MEMORY_NAMES, .n = 4 },
+    { .label = "SPAN", .kind = LAP_OPT_CYCLE, .id = OPT_SPAN, .names = SPAN_NAMES, .n = 5 },
+    { .label = "LOOKS", .kind = LAP_OPT_CYCLE, .id = OPT_LOOKS, .names = LOOK_NAMES, .n = 3 },
     { .label = "FFT SIZE", .kind = LAP_OPT_CYCLE, .id = OPT_FFT, .names = FFT_NAMES, .n = 3 },
     { .label = "WINDOW", .kind = LAP_OPT_CYCLE, .id = OPT_WINDOW, .names = WINDOWS, .n = 3 },
     { .label = "AVERAGES", .kind = LAP_OPT_LEVEL, .id = OPT_AVG, .lo = 1, .hi = 16, .step = 1 },
+    { .label = "HEIGHT", .kind = LAP_OPT_CYCLE, .id = OPT_RANGE, .names = RANGE_NAMES, .n = 8 },
     { .label = "PEAK HOLD", .kind = LAP_OPT_TOGGLE, .id = OPT_HOLD },
-    { .label = "CLEAR HOLD", .kind = LAP_OPT_ACTION, .id = OPT_CLEAR_HOLD },
-    { .label = "RANGE", .kind = LAP_OPT_LEVEL, .id = OPT_RANGE, .lo = 40, .hi = 100, .step = 10, .unit = "dB" },
+    { .label = "CLEAR HOLD", .kind = LAP_OPT_ACTION, .id = OPT_CLEAR_HOLD, .step = LAP_OPT_ERASES },
+    { .label = "LIVE LINE", .kind = LAP_OPT_TOGGLE, .id = OPT_LINE },
 };
-static const lap_opt_list_t SPECTRUM_LIST = { "SPECTRUM", SPECTRUM_ROWS, 6, NULL, NULL };
+static const lap_opt_list_t SPECTRUM_LIST = { "PICTURE", SPECTRUM_ROWS, 10, NULL, NULL };
 static const lap_opt_t MARKER_ROWS[] = {
     { .label = "MARKER", .kind = LAP_OPT_CYCLE, .id = OPT_MK, .names = MK_NAMES, .n = 3 },
     { .label = "MOVE BY", .kind = LAP_OPT_CYCLE, .id = OPT_MK_MOVE, .names = MOVE_NAMES, .n = 3 },
@@ -721,12 +817,12 @@ static const lap_opt_t MARKER_ROWS[] = {
 static const lap_opt_list_t MARKER_LIST = { "MARKERS", MARKER_ROWS, 5, NULL, NULL };
 static const lap_opt_t PEAK_ROWS[] = {
     { .label = "ROWS", .kind = LAP_OPT_LEVEL, .id = OPT_PK_SHOW, .lo = 3, .hi = 16, .step = 1 },
-    { .label = "OVER THE FLOOR", .kind = LAP_OPT_LEVEL, .id = OPT_PK_MIN, .lo = 3, .hi = 40, .step = 1, .unit = "dB" },
+    { .label = "OVER FLOOR", .kind = LAP_OPT_LEVEL, .id = OPT_PK_MIN, .lo = 3, .hi = 40, .step = 1, .unit = "dB" },
     { .label = "MERGE WITHIN", .kind = LAP_OPT_LEVEL, .id = OPT_PK_MERGE, .lo = 1, .hi = 200, .step = 5, .unit = "kHz" },
-    { .label = "SORT BY", .kind = LAP_OPT_CYCLE, .id = OPT_PK_SORT, .names = SORT_NAMES, .n = 4 },
-    { .label = "CLEAR TABLE", .kind = LAP_OPT_ACTION, .id = OPT_PK_CLEAR },
+    { .label = "SORT BY", .kind = LAP_OPT_CYCLE, .id = OPT_PK_SORT, .names = SORT_NAMES, .n = 5 },
+    { .label = "START OVER", .kind = LAP_OPT_ACTION, .id = OPT_PK_CLEAR, .step = LAP_OPT_ERASES },
 };
-static const lap_opt_list_t PEAK_LIST = { "PEAKS", PEAK_ROWS, 5, NULL, NULL };
+static const lap_opt_list_t PEAK_LIST = { "SIGNALS", PEAK_ROWS, 5, NULL, NULL };
 static const lap_opt_t LOG_ROWS[] = {
     { .label = "LOG PEAKS", .kind = LAP_OPT_TOGGLE, .id = OPT_LOG },
     { .label = "EVERY", .kind = LAP_OPT_LEVEL, .id = OPT_LOG_EVERY, .lo = 5, .hi = 600, .step = 5, .unit = "s" },
@@ -734,7 +830,7 @@ static const lap_opt_t LOG_ROWS[] = {
     { .label = "SAVE PEAKS NOW", .kind = LAP_OPT_ACTION, .id = OPT_SAVE_PEAKS },
 };
 static const lap_opt_list_t LOG_LIST = { "LOG", LOG_ROWS, 4, NULL, NULL };
-static lap_opt_t radio_rows[5];
+static lap_opt_t radio_rows[6];
 static lap_opt_list_t radio_list;
 static lap_opt_t rows[6];
 static lap_opt_list_t options;
@@ -742,6 +838,7 @@ static void open_options(void)
 {
     const lap_radio_info_t *r = s.radio >= 0 && s.radio < s.nradios ? &s.radios[s.radio] : NULL;
     int n = 0;
+    radio_rows[n++] = (lap_opt_t){ .label = "ANOTHER RADIO", .kind = LAP_OPT_ACTION, .id = OPT_PICK, .step = LAP_OPT_OPENS };
     if (r && (r->features & LAP_RXF_GAIN)) {
         radio_rows[n++] = (lap_opt_t){ .label = "AUTO GAIN", .kind = LAP_OPT_TOGGLE, .id = OPT_AUTO };
         radio_rows[n++] = (lap_opt_t){ .label = "GAIN", .kind = LAP_OPT_LEVEL, .id = OPT_GAIN, .lo = r->gain_min / 10.0,
@@ -753,10 +850,10 @@ static void open_options(void)
     radio_rows[n++] = (lap_opt_t){ .label = "FREQUENCY", .kind = LAP_OPT_NUMBER, .id = OPT_FREQ,
                                    .lo = r ? r->min_hz / 1e6 : 1, .hi = r ? r->max_hz / 1e6 : 6000, .unit = "MHz" };
     radio_list = (lap_opt_list_t){ "RADIO", radio_rows, n, NULL, NULL };
-    rows[0] = (lap_opt_t){ .label = "SPECTRUM", .kind = LAP_OPT_MENU, .sub = &SPECTRUM_LIST };
+    rows[0] = (lap_opt_t){ .label = "PICTURE", .kind = LAP_OPT_MENU, .sub = &SPECTRUM_LIST };
     rows[1] = (lap_opt_t){ .label = "RADIO", .kind = LAP_OPT_MENU, .sub = &radio_list };
     rows[2] = (lap_opt_t){ .label = "MARKERS", .kind = LAP_OPT_MENU, .sub = &MARKER_LIST };
-    rows[3] = (lap_opt_t){ .label = "PEAKS", .kind = LAP_OPT_MENU, .sub = &PEAK_LIST };
+    rows[3] = (lap_opt_t){ .label = "SIGNALS", .kind = LAP_OPT_MENU, .sub = &PEAK_LIST };
     rows[4] = (lap_opt_t){ .label = "LOG", .kind = LAP_OPT_MENU, .sub = &LOG_LIST };
     rows[5] = (lap_opt_t){ .label = "DISPLAY", .kind = LAP_OPT_DISPLAY };
     options = (lap_opt_list_t){ "SPECTRE", rows, 6, opt_get, opt_set };
@@ -765,42 +862,146 @@ static void open_options(void)
 
 /* ---- a new line ------------------------------------------------------- */
 
+/* The span's first bin on a ruler of whole bins, so tuning moves the pictures by whole bins and never drifts. */
+static int64_t grid_of(uint64_t center, uint32_t sp, int n)
+{
+    return (int64_t)((((center - sp / 2u) / 1000u) * (uint64_t)n + sp / 2000u) / (sp / 1000u ? sp / 1000u : 1u));
+}
+static bool memory_for(int n, float floor_db)
+{
+    const uint32_t sp = span();
+    const int64_t grid = grid_of(s.center, sp, n);
+    if (s.mem_bins == n && s.mem_span == sp) {
+        const int64_t d = grid - s.grid;
+        if (d) {
+            const int by = d > n ? n : d < -n ? -n : (int)d;
+            const int64_t f = grid * FILM_BINS / n - s.grid * FILM_BINS / n;
+            lap_cloud_shift(&s.cloud, by);
+            lap_film_shift(&s.film, f > FILM_BINS ? FILM_BINS : f < -FILM_BINS ? -FILM_BINS : (int)f);
+            s.grid = grid;
+            s.spot_on = false;
+            clear_peaks();
+        }
+        return true;
+    }
+    free(s.mem);
+    s.mem_bins = 0;
+    const size_t a = lap_cloud_bytes(n, LEVELS), b = lap_film_bytes(FILM_BINS, FILM_SLOTS);
+    s.mem = malloc(a + b);
+    s.no_mem = !s.mem;
+    if (!s.mem) return false;
+    const float bottom = floorf(floor_db - 14.0f);
+    lap_cloud_init(&s.cloud, s.mem, n, LEVELS, bottom, 1.0f);
+    lap_film_init(&s.film, (char *)s.mem + a, FILM_BINS, FILM_SLOTS, 200, bottom);
+    set_memory();
+    s.mem_bins = n;
+    s.mem_span = sp;
+    s.grid = grid;
+    s.since = now_secs();
+    s.top_db = SP_NO_DB;
+    return true;
+}
+
+/* The highest of the bins that share column i of cols. */
+static float col_max(const float *v, int n, int i, int cols)
+{
+    const int a = i * n / cols, b = (i + 1) * n / cols;
+    float m = v[a];
+    for (int k = a + 1; k < b; k++) if (v[k] > m) m = v[k];
+    return m;
+}
+
+/* The board's own waterfall, with the colours and the speed chosen in DISPLAY. Between two of its lines the
+   highest is kept, so a burst of one look is on it. The dark end follows the line itself, as in 2.2: the
+   highest of several looks lies some dB over the floor of a single one, and the noise would be bright. */
+static void feed_waterfall(int n, uint32_t ms)
+{
+    static int most = WF_BINS;
+    const int bins = n < most ? n : most;
+    const bool same = s.wf_n == bins && s.wf.center_hz == s.center && s.wf.span_hz == span();
+    for (int i = 0; i < bins; i++) {
+        const float v = col_max(s.fft_line, n, i, bins);
+        if (!same || v > s.wf_db[i]) s.wf_db[i] = v;
+    }
+    if (!same) s.wf_ms = ms - WF_EVERY_MS;
+    s.wf.center_hz = s.center;
+    s.wf.span_hz = span();
+    s.wf_n = bins;
+    if (ms - s.wf_ms < WF_EVERY_MS) return;
+    float mean = 0;
+    for (int i = 0; i < bins; i++) mean += s.wf_db[i];
+    mean /= (float)bins;
+    s.wf_floor = same && s.wf_floor > SP_NO_DB ? s.wf_floor * 0.9f + mean * 0.1f : mean;
+    s.wf = (lap_wf_line_t){ s.center, span(), s.wf_floor - 1.0f, s.wf_floor + (float)(s.range_db ? s.range_db : 70) * 0.6f, false };
+    s.wf_ms = ms;
+    if (!lap_wf_push(s.wf_db, bins, &s.wf) && bins > 256) {
+        for (int i = 0; i < 256; i++) s.wf_db[i] = col_max(s.wf_db, bins, i, 256);
+        if (lap_wf_push(s.wf_db, 256, &s.wf)) most = 256;      /* a board that takes no more */
+    }
+    for (int i = 0; i < bins; i++) s.wf_db[i] = SP_NO_DB;
+}
+
 static void take_line(void)
 {
-    float sum = 0, mx = -200.0f;
-    int at = 0;
-    for (int i = 0; i < s.bins; i++) {
-        const float v = s.line[i];
-        sum += v;
-        if (v > mx) { mx = v; at = i; }
-        if (v > s.peak[i]) s.peak[i] = v;
-    }
-    /* The mean in dB sits on the noise: a few carriers barely move it. */
-    const float mean = sum / (float)s.bins;
-    s.floor_db = s.seq <= 1 ? mean : s.floor_db * 0.9f + mean * 0.1f;
-    s.peak_db = mx;
-    s.peak_hz = s.center - span() / 2 + (uint64_t)span() * (uint64_t)(2 * at + 1) / (uint64_t)(2 * s.bins);
-    /* The board's waterfall takes the same line, scaled the way the trace is. */
-    s.wf = (lap_wf_line_t){ s.center, span(), s.floor_db - 4.0f, s.floor_db + (float)s.range_db * 0.6f, false };
-    lap_wf_push(s.line, s.bins, &s.wf);
+    const int n = s.fft_n;
     const sp_track_cfg_t c = track_cfg();
-    sp_track_feed(&trk, s.fft_line, s.fft_n, s.center, span(), &c, lap_millis());
+    const uint32_t ms = lap_millis();
+    const bool kept = n >= FILM_BINS && memory_for(n, sp_floor(s.fft_line, n));
+    for (int k = 0; k < n; k++)
+        if (s.fft_line[k] > s.fft_hold[k]) s.fft_hold[k] = s.fft_line[k];
+    const float top = s.fft_line[sp_max_bin(s.fft_line, n)];
+    if (top > s.top_db) s.top_db = top;
+    sp_track_feed(&trk, s.fft_line, n, s.center, span(), &c, ms);
+    feed_waterfall(n, ms);
+    if (!kept) return;
+    lap_cloud_add(&s.cloud, s.fft_line);
+    lap_film_add(&s.film, s.fft_line, n, ms);
+    const float over = floor_now() + (float)s.pk_min_over;
+    for (int k = 0; k < n; k++) s.often[k] = lap_cloud_share(&s.cloud, k, over);
 }
 
 /* ---- the screen ------------------------------------------------------- */
 
-static void layout(void)
+#define FRAME A(LAP_UI_FRAME)
+#define MAG A(LAP_MAGENTA | LAP_BRIGHT)
+#define YEL A(LAP_YELLOW | LAP_BRIGHT)
+#define GRN A(LAP_GREEN | LAP_BRIGHT)
+#define CYN A(LAP_CYAN | LAP_BRIGHT)
+
+/* "=== TITLE ======= right ==" */
+static void rule(int x, int y, int w, const char *title, const char *right, uint8_t rattr)
 {
-    const int W = lap_cols(), H = lap_rows();
-    s.kh = lap_ui_keys_rows(s.page == PAGE_PEAKS ? KEYS_PEAKS : KEYS_SPECTRUM);
-    s.ky = H - s.kh;
-    s.sx = 5; s.sw = W - s.sx - 1; s.sy = 4;
-    const int body = s.ky - 1 - s.sy - 2;        /* the axis row, the readout row, the status row */
-    s.sh = body / 2 < 4 ? 4 : body / 2;
-    s.ry = s.sy + s.sh + 1;
-    s.wy = s.ry + 1;
-    s.wh = body - s.sh;
-    if (s.wh < 3) s.wh = 3;
+    lap_hline(x, y, w, '=', FRAME);
+    char t[64];
+    snprintf(t, sizeof(t), " %s ", title);
+    lap_put_str(x + 2, y, t, LAP_UI_TEXT);
+    if (!right || !right[0]) return;
+    const int at = x + w - 2 - (int)strlen(right);
+    if (at < x + 5 + (int)strlen(title)) return;
+    snprintf(t, sizeof(t), " %s ", right);
+    lap_put_str(at - 1, y, t, rattr);
+}
+
+static uint8_t share_ink(float f) { return f >= 0 && f < lap_cloud_from(1) ? LAP_CLOUD_RARE : lap_cloud_ink(f); }
+
+static float lo_db(void) { return floor_now() - 8.0f; }
+static float hi_db(void)
+{
+    if (s.range_db) return lo_db() + (float)s.range_db;
+    float up = s.top_db - lo_db() + 6.0f;
+    up = up < 40.0f ? 40.0f : up > (float)LEVELS - 8.0f ? (float)LEVELS - 8.0f : ceilf(up / 5.0f) * 5.0f;
+    return lo_db() + up;
+}
+static uint32_t heard_ms(void) { return s.mem_bins ? (uint32_t)s.film.ms : 0; }
+
+static int col_of(uint64_t hz)
+{
+    const uint32_t sp = span();
+    if (!sp || s.pw <= 0) return -1;
+    const uint64_t lo = s.center - sp / 2u;
+    if (hz < lo) return -1;
+    if (hz >= lo + sp) return s.pw;
+    return (int)((hz - lo) * (uint64_t)s.pw / sp);
 }
 
 static void read_cutout(void)
@@ -816,215 +1017,759 @@ static void read_cutout(void)
     if (w > 0 && h > 0) { s.cut_x = x; s.cut_y = y; s.cut_w = w; s.cut_h = h; }
 }
 
-static int level_dot(float db, int dots)
+/* Sideways with the keyboard fitted the keys leave the glass. The call is new in 3.7.0 and would keep the app
+   off 3.6.0, so it waits: take the slashes off this one line once 3.7.0 is out. */
+//#define KEYS_LEAVE_THE_GLASS
+static bool real_keys(void)
 {
-    float t = (db - (s.floor_db - 5.0f)) / (float)s.range_db;
-    if (t < 0) t = 0;
-    if (t > 1) t = 1;
-    return dots - 1 - (int)(t * (float)(dots - 1) + 0.5f);   /* 0 is the top dot row */
+#ifdef KEYS_LEAVE_THE_GLASS
+    return s.wide && lap_ui_real_keys();
+#else
+    return false;
+#endif
 }
 
-/* SPECTRE's face: the trace as a braille line joined column to column, a
-   dotted floor under it and the held peaks above it in amber. */
-static void draw_trace(void)
+static void put_key(const char *label, const char *value, char k, bool on, bool dim)
 {
-    const int dots_h = s.sh * 4;
-    static const uint8_t BIT[2][4] = { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } };
-    int prev = -1;
-    for (int cx = 0; cx < s.sw; cx++) {
-        int top[2], hold[2], from[2];
-        for (int k = 0; k < 2; k++) {
-            const int i = (cx * 2 + k) * s.bins / (s.sw * 2);
-            top[k] = s.seq ? level_dot(s.line[i], dots_h) : dots_h;
-            hold[k] = s.hold && s.seq ? level_dot(s.peak[i], dots_h) : dots_h;
-            from[k] = prev < 0 ? top[k] : prev;
-            prev = top[k];
+    if (s.nkeys < KEYS_MOST) s.keys[s.nkeys++] = (lap_btn_t){ label, value, k, on, dim, false };
+}
+static void pick_keys(void)
+{
+    const lap_radio_info_t *r = s.radio >= 0 && s.radio < s.nradios ? &s.radios[s.radio] : NULL;
+    const bool off = s.h <= 0;
+    char *v = s.key_text[0], *w = s.key_text[1], *q = s.key_text[2];
+    s.nkeys = 0;
+    snprintf(q, 16, "%s", io.save_mask ? "BUSY" : "CSV");
+    if (s.page == PAGE_SIGNALS) {
+        const sp_peak_t *p = sel_peak();
+        if (p) sp_fmt_mhz3(v, 16, p->hz); else snprintf(v, 16, "-");
+        put_key("CENTRE", v, 'c', false, !p || off);
+        if (!s.small) put_key("MARK", s.mk ? "ON" : "OFF", 'm', s.mk != MK_OFF, !p);
+        put_key("ORDER", SORT_NAMES[s.pk_sort], 'v', false, false);
+        if (!s.small) put_key("SAVE", q, 's', false, false);
+        if (!s.small) {
+            if (s.log_on) snprintf(w, 16, "%d s", s.log_every); else snprintf(w, 16, "OFF");
+            put_key("LOG", w, 'l', s.log_on, false);
         }
-        for (int cy = 0; cy < s.sh; cy++) {
-            uint8_t trace = 0, fill = 0, held = 0;
-            for (int k = 0; k < 2; k++)
-                for (int r = 0; r < 4; r++) {
-                    const int d = cy * 4 + r;
-                    const int lo = from[k] < top[k] ? from[k] : top[k], hi = from[k] > top[k] ? from[k] : top[k];
-                    if (d >= lo && d <= hi + 1) trace |= BIT[k][r];
-                    else if (d > hi + 1 && !(d & 3) && ((d / 4 + cx + k) & 1)) fill |= BIT[k][r];
-                    if (d == hold[k] && d < lo) held |= BIT[k][r];
-                }
-            const uint8_t dots = trace | fill | held;
-            const uint8_t col = trace ? LAP_CYAN | LAP_BRIGHT : held ? LAP_YELLOW | LAP_BRIGHT : LAP_BLUE;
-            lap_put_cell(s.sx + cx, s.sy + cy, dots ? LAP_BRAILLE(dots) : ' ', A(col));
+    } else if (s.page == PAGE_LIVE) {
+        if (off || !s.small) put_key("RADIO", r ? r->name : "none", 'r', false, false);
+        if (!s.small && !real_keys()) {
+            put_key("<<", s.mk ? "MARKER" : "TUNE", ',', false, off);
+            put_key(">>", s.mk ? "MARKER" : "TUNE", '.', false, off);
         }
-    }
-    for (int q = 0; q <= 4; q++) {           /* the dB scale, ticks every quarter */
-        const int row = s.sy + (s.sh - 1) * q / 4;
-        char t[8];
-        snprintf(t, sizeof(t), "%4d", (int)(s.floor_db - 5.0f + (float)s.range_db * (float)(4 - q) / 4.0f));
-        lap_put_str(0, row, t, LAP_UI_FAINT);
-    }
-    lap_vline(4, s.sy, s.sh, '|', A(LAP_BLUE));
-    for (int q = 0; q <= 4; q++) lap_put_cell(4, s.sy + (s.sh - 1) * q / 4, '+', A(LAP_BLUE | LAP_BRIGHT));
-    const int y = s.sy + s.sh;               /* the span along the bottom */
-    lap_hline(s.sx, y, s.sw, '-', A(LAP_BLUE));
-    for (int q = 0; q <= 4; q++) lap_put_cell(s.sx + (s.sw - 1) * q / 4, y, '+', A(LAP_BLUE | LAP_BRIGHT));
-    char t[24];
-    snprintf(t, sizeof(t), "-%luk", (unsigned long)(span() / 2000u));
-    lap_put_str(s.sx, y, t, A(LAP_CYAN));
-    snprintf(t, sizeof(t), "+%luk", (unsigned long)(span() / 2000u));
-    lap_put_str(s.sx + s.sw - (int)strlen(t), y, t, A(LAP_CYAN));
-    lap_put_cell(s.sx + s.sw / 2, y, '^', A(LAP_YELLOW | LAP_BRIGHT));
-}
-
-static int col_of(uint64_t hz)
-{
-    const uint32_t sp = span();
-    if (!sp || s.sw <= 0) return -1;
-    const uint64_t lo = s.center - sp / 2u;
-    if (hz < lo) return -1;
-    if (hz >= lo + sp) return s.sw;
-    return (int)((hz - lo) * (uint64_t)s.sw / sp);
-}
-
-static void draw_mark(uint64_t hz, char tag, uint8_t attr)
-{
-    const int c = col_of(hz), axis = s.sy + s.sh;
-    if (c < 0 || c >= s.sw) {
-        const int x = c < 0 ? s.sx : s.sx + s.sw - 1;
-        lap_put_cell(x, s.sy, c < 0 ? '<' : '>', attr);
-        lap_put_cell(x, axis, tag, attr);
+        sp_fmt_mhz3(v, 16, s.center);
+        put_key("TUNE", v, 't', false, false);
+        if (!s.small) put_key("HOLD", s.hold ? "ON" : "OFF", 'h', s.hold, false);
+        snprintf(w, 16, "%s", s.mk == MK_DELTA ? "DELTA" : s.mk ? "ON" : "OFF");
+        put_key("MARK", w, 'm', s.mk != MK_OFF, false);
+        if (!off || !s.small) put_key("PEAK", s.mk ? "NEXT" : "HIGHEST", 'k', false, !line_n());
+        if (!s.small) put_key("SAVE", q, 's', false, false);
+        put_key("OPTIONS", NULL, 'o', false, false);
         return;
+    } else {
+        if (off) put_key("RADIO", r ? r->name : "none", 'r', false, false);
+        else if (!s.small && !real_keys()) {
+            put_key("<<", s.mk ? "MARKER" : "TUNE", ',', false, false);
+            put_key(">>", s.mk ? "MARKER" : "TUNE", '.', false, false);
+        }
+        sp_fmt_mhz3(v, 16, s.mk ? s.mk_hz : s.center);
+        if (s.mk) put_key("CENTRE", v, 'c', false, off);
+        else put_key("TUNE", v, 't', false, false);
+        snprintf(w, 16, "%s", s.mk == MK_DELTA ? "DELTA" : s.mk ? "ON" : "OFF");
+        put_key("MARK", w, 'm', s.mk != MK_OFF, false);
     }
-    const int dots_h = s.sh * 4;
-    int top = dots_h, held = dots_h;
-    for (int k = 0; k < 2; k++) {
-        const int i = (c * 2 + k) * s.bins / (s.sw * 2);
-        if (!s.seq || i >= s.bins) continue;
-        const int t = level_dot(s.line[i], dots_h), h = level_dot(s.peak[i], dots_h);
-        if (t < top) top = t;
-        if (s.hold && h < held) held = h;
-    }
-    const int row = top / 4, clear = (held < top ? held : top) / 4;
-    const int stop = clear < row - 1 ? clear : row - 1;
-    for (int r = 0; r < stop; r++) lap_put_cell(s.sx + c, s.sy + r, ':', LAP_UI_FAINT);
-    if (row > 0) lap_put_cell(s.sx + c, s.sy + row - 1, 'v', attr);
-    lap_put_cell(s.sx + c, axis, tag, attr);
+    sp_fmt_span(s.key_text[3], 16, heard_ms());
+    if (!s.small || s.nkeys < 3) put_key(s.small ? "RESTART" : "START OVER", s.key_text[3], 'x', false, !s.mem_bins);
+    put_key("OPTIONS", NULL, 'o', false, false);
 }
 
-static void draw_markers(void)
+static void layout(void)
 {
-    if (s.mk == MK_OFF) return;
-    if (s.mk == MK_DELTA) draw_mark(s.ref_hz, 'R', A(LAP_MAGENTA | LAP_BRIGHT));
-    draw_mark(s.mk_hz, 'M', A(LAP_WHITE | LAP_BRIGHT));
-}
-
-static void draw_readout(void)
-{
-    const int y = s.ry, W = lap_cols(), n = line_n();
-    const uint32_t sp = span();
-    char a[24], b[24];
-    if (s.mk == MK_OFF) {
-        int x = put(1, y, "TOP", LAP_UI_DIM);
-        if (!n) return;
-        if (!s.norder) {
-            snprintf(a, sizeof(a), "+%d dB", s.pk_min_over);
-            x = put(x + 2, y, "nothing over the floor by", LAP_UI_DIM);
-            put(x + 1, y, a, A(LAP_UI_VALUE));
-            return;
-        }
-        for (int k = 0; k < s.norder && k < 9; k++) {
-            const sp_peak_t *p = &trk.p[s.order[k]];
-            char r[4];
-            sp_fmt_mhz3(a, sizeof(a), p->hz);
-            snprintf(b, sizeof(b), "%d", rnd(p->now_db));
-            snprintf(r, sizeof(r), "%d", k + 1);
-            if (x + 4 + (int)strlen(a) + (int)strlen(b) >= W) break;
-            x = put(x + 2, y, r, A(LAP_MAGENTA | LAP_BRIGHT));
-            x = put(x + 1, y, a, LAP_UI_TEXT);
-            x = put(x + 1, y, b, A(p->up ? LAP_UI_LIVE : LAP_WHITE));
-        }
-        return;
-    }
-    int x = put(1, y, "M", A(LAP_WHITE | LAP_BRIGHT));
-    fmt_hz(a, sizeof(a), s.mk_hz);
-    x = put(x + 1, y, a, LAP_UI_TEXT);
-    const bool in = n && sp_in_span(s.center, sp, s.mk_hz);
-    const int bin = in ? sp_hz_bin(s.center, sp, n, s.mk_hz) : 0;
-    if (!in) x = put(x + 1, y, n ? "off the span: k PEAK, ENTER centres" : "--", n ? A(LAP_UI_WARN) : LAP_UI_DIM);
-    else {
-        sp_fmt_db1(b, sizeof(b), s.fft_line[bin]);
-        x = put(x + 1, y, b, A(LAP_UI_LIVE));
-        x = put(x + 1, y, "dB", LAP_UI_DIM);
-        if (s.mk == MK_ON || W >= 100) {
-            if (W - x >= 24) {
-                sp_fmt_db1(b, sizeof(b), s.fft_hold[bin]);
-                x = put(x + 2, y, "hold", LAP_UI_DIM);
-                x = put(x + 1, y, b, A(LAP_YELLOW | LAP_BRIGHT));
-            }
-            if (W - x >= 16) {
-                sdb(b, sizeof(b), s.fft_line[bin] - floor_now());
-                x = put(x + 2, y, b, A(LAP_UI_LIVE));
-                x = put(x + 1, y, "over", LAP_UI_DIM);
-            }
-        }
-    }
-    if (s.mk != MK_DELTA) return;
-    x = put(x + 2, y, "dM", A(LAP_MAGENTA | LAP_BRIGHT));
-    sp_fmt_dhz(a, sizeof(a), (int64_t)s.mk_hz - (int64_t)s.ref_hz);
-    x = put(x + 1, y, a, LAP_UI_TEXT);
-    if (in && sp_in_span(s.center, sp, s.ref_hz)) {
-        sdb(b, sizeof(b), s.fft_line[bin] - s.fft_line[sp_hz_bin(s.center, sp, n, s.ref_hz)]);
-        x = put(x + 1, y, b, A(LAP_UI_LIVE));
-        put(x + 1, y, "dB", LAP_UI_DIM);
-    }
-}
-
-static void draw_tabs(void)
-{
-    const int W = lap_cols(), w = 17, x = W - w - 1;
-    if (x < 24) return;
-    for (int y = 0; y < 2; y++) {
-        if (s.cut_w && s.cut_y <= y && s.cut_y + s.cut_h > y && s.cut_x < x + w && s.cut_x + s.cut_w > x) continue;
-        const bool pk = s.page == PAGE_PEAKS;
-        int cx = put(x, y, pk ? " " : "[", A(LAP_UI_FRAME));
-        cx = put(cx, y, "SPECTRUM", pk ? LAP_UI_DIM : LAP_UI_TEXT);
-        cx = put(cx, y, pk ? " [" : "] ", A(LAP_UI_FRAME));
-        cx = put(cx, y, "PEAKS", pk ? LAP_UI_TEXT : LAP_UI_DIM);
-        put(cx, y, pk ? "]" : " ", A(LAP_UI_FRAME));
-        return;
-    }
+    const int W = lap_cols(), H = lap_rows();
+    s.cols = W;                          /* a tap comes outside of draw, where the size is not known */
+    s.wide = W >= 90;
+    s.small = W < 60 && H < 34;
+    pick_keys();
+    s.kh = s.small ? 4 : lap_ui_keys_rows(s.nkeys);
+    s.ky = H - s.kh;
+    s.tab_y = s.wide ? 2 : 3;
+    s.tab_h = lap_ui_keys_rows(PAGES) ? 4 : 3;
+    if (s.cut_w && s.cut_y < s.tab_y + s.tab_h && s.cut_y + s.cut_h > s.tab_y) s.tab_y = s.cut_y + s.cut_h;
 }
 
 static void draw_header(void)
 {
     const int W = lap_cols();
-    lap_put_str(0, 0, " /\\  ", A(LAP_CYAN | LAP_BRIGHT));
-    lap_put_str(0, 1, "/  \\/", A(LAP_CYAN));
-    lap_put_str(6, 0, "SPECTRE", A(LAP_MAGENTA | LAP_BRIGHT));
-    char hz[24];
-    fmt_hz(hz, sizeof(hz), s.center);
-    lap_put_str(6, 1, hz, LAP_UI_TEXT);
-    lap_put_str(6 + (int)strlen(hz) + 1, 1, "MHz", LAP_UI_DIM);
-    draw_tabs();
-    /* The annunciators: the board's chips, lit by what is true now. */
+    char t[96], a[24], b[24];
+    int x = put(1, 0, "SPECTRE", MAG);
+    fmt_hz(a, sizeof(a), s.center);
+    x = put(x + 2, 0, a, LAP_UI_TEXT);
+    x = put(x + 1, 0, "MHz", LAP_UI_DIM);
     const bool live = s.h > 0 && s.st.state == LAP_RX_RUNNING && s.seq;
-    static char gain[12], span_text[12];     /* app memory, not the stack: the board reads them */
+    static char gain[12], wide[12];          /* app memory, not the stack: the board reads them */
     if (s.gain == LAP_GAIN_AUTO) snprintf(gain, sizeof(gain), "AGC");
     else snprintf(gain, sizeof(gain), "G%d", s.gain / 10);
-    snprintf(span_text, sizeof(span_text), "%lu.%luM", (unsigned long)(span() / 1000000u), (unsigned long)(span() / 100000u % 10u));
-    static lap_chip_t left[5], right[2];
-    const lap_chip_t l[] = {
-        { live ? "LIVE" : s.h > 0 ? "OPEN" : "IDLE", live, live ? LAP_UI_LIVE : LAP_UI_WARN },
-        { gain, s.h > 0, LAP_CYAN },
-        { "HOLD", s.hold, LAP_UI_VALUE },
-        { s.mk == MK_DELTA ? "DELTA" : "MKR", s.mk != MK_OFF, LAP_WHITE | LAP_BRIGHT },
-        { "LOG", s.log_on, LAP_UI_LIVE },
-    };
+    snprintf(wide, sizeof(wide), span() < 1000000u ? "%luk" : "%lu.%luM", (unsigned long)(span() < 1000000u ? span() / 1000u : span() / 1000000u),
+             (unsigned long)(span() / 100000u % 10u));
     const lap_radio_info_t *r = s.radio >= 0 && s.radio < s.nradios ? &s.radios[s.radio] : NULL;
-    const lap_chip_t rr[] = { { span_text, s.h > 0, LAP_MAGENTA }, { r ? r->name : "NO RADIO", r != NULL, LAP_MAGENTA } };
-    memcpy(left, l, sizeof(left));
-    memcpy(right, rr, sizeof(right));
-    lap_ui_rail(0, 2, W, left, 5, right, 2);
+    static lap_chip_t left[5], right[2];
+    left[0] = (lap_chip_t){ live ? "LIVE" : s.h > 0 ? "OPEN" : "IDLE", live, live ? LAP_UI_LIVE : LAP_UI_WARN };
+    left[1] = (lap_chip_t){ gain, s.h > 0, LAP_CYAN };
+    left[2] = (lap_chip_t){ "HOLD", s.hold, LAP_UI_VALUE };
+    left[3] = (lap_chip_t){ s.mk == MK_DELTA ? "DELTA" : "MKR", s.mk != MK_OFF, LAP_WHITE | LAP_BRIGHT };
+    left[4] = (lap_chip_t){ "LOG", s.log_on, LAP_UI_LIVE };
+    right[0] = (lap_chip_t){ wide, s.h > 0, LAP_MAGENTA };
+    right[1] = (lap_chip_t){ r ? r->name : "NO RADIO", r != NULL, LAP_MAGENTA };
+    if (s.wide) lap_ui_rail(x + 3, 0, W - x - 3, left, 5, right, 2);
+    else lap_ui_rail(0, 1, W, left, 5, right, 2);
+
+    const int y = s.wide ? 1 : 2;
+    if (saying()) { put(1, y, s.msg, s.msg_attr); return; }
+    if (s.why[0]) { put(1, y, s.why, A(LAP_UI_ALARM)); return; }
+    if (s.no_mem) { put(1, y, "not enough memory: a smaller FFT SIZE", A(LAP_UI_ALARM)); return; }
+    if (s.settling) { put(1, y, "opening the radio", A(LAP_CYAN)); return; }
+    if (s.h <= 0) { put(1, y, s.nradios ? "no radio picked" : "no radio with a spectrum", A(LAP_UI_WARN)); return; }
+    if (!s.mem_bins) { put(1, y, "opening the radio", A(LAP_CYAN)); return; }
+    /* the one that shows itself least */
+    int order[SP_TRACK_MAX];
+    const int m = sp_track_rank(&trk, SP_SORT_RARE, true, order, SP_TRACK_MAX);
+    if (!m) {
+        sp_fmt_span(a, sizeof(a), heard_ms());
+        snprintf(t, sizeof(t), "NOTHING %d dB over the noise in %s", s.pk_min_over, a);
+        put(1, y, t, LAP_UI_DIM);
+        return;
+    }
+    const sp_peak_t *p = &trk.p[order[0]];
+    const float f = sp_track_share(p);
+    if (f > 0.5f || heard_ms() < 3000u) {
+        snprintf(t, sizeof(t), "%d SIGNAL%s, %s", m, m > 1 ? "S" : "", heard_ms() < 3000u ? "just started" : "all there most of the time");
+        put(1, y, t, GRN);
+        return;
+    }
+    sp_fmt_mhz3(a, sizeof(a), p->hz);
+    sp_fmt_share(b, sizeof(b), f);
+    x = put(1, y, "RAREST", MAG);
+    x = put(x + 1, y, a, LAP_UI_TEXT);
+    if (p->times == 1) snprintf(t, sizeof(t), "came once");
+    else snprintf(t, sizeof(t), "came %lu times", (unsigned long)p->times);
+    x = put(x + 1, y, t, MAG);
+    char d[24];
+    sp_fmt_span(d, sizeof(d), p->on_ms);
+    snprintf(t, sizeof(t), W < 60 ? "%s" : "%s of the time, %s in all", b, d);
+    put(x + 2, y, t, LAP_UI_DIM);
 }
 
+static void draw_tabs(void)
+{
+    static const char *const NAME[PAGES] = { "LIVE", "CLOUD", "SITTING", "SIGNALS" };
+    char label[PAGES][16];
+    lap_btn_t tab[PAGES] = {0};
+    for (int i = 0; i < PAGES; i++) {
+        char *t = label[i];
+        if (i == PAGE_SIGNALS && s.norder) snprintf(t, sizeof(label[i]), "%s %d", NAME[i], s.norder);
+        else snprintf(t, sizeof(label[i]), "%s", NAME[i]);
+        tab[i].label = t;
+    }
+    lap_ui_tabs(s.tab_y, s.tab_h, tab, PAGES, s.page, LAP_MAGENTA);
+}
+
+static void draw_axis(int y)
+{
+    const uint32_t sp = span();
+    char t[24];
+    lap_hline(s.px, y, s.pw, '-', A(LAP_BLUE));
+    for (int q = 0; q <= 4; q++) lap_put_cell(s.px + (s.pw - 1) * q / 4, y, '+', A(LAP_BLUE | LAP_BRIGHT));
+    sp_fmt_mhz3(t, sizeof(t), s.center - sp / 2u);
+    lap_put_str(s.px, y, t, A(LAP_CYAN));
+    sp_fmt_mhz3(t, sizeof(t), s.center);
+    lap_put_str(s.px + (s.pw - (int)strlen(t)) / 2, y, t, LAP_UI_DIM);
+    sp_fmt_mhz3(t, sizeof(t), s.center + sp / 2u);
+    lap_put_str(s.px + s.pw - (int)strlen(t), y, t, A(LAP_CYAN));
+    if (!s.mk) return;
+    /* the letters stand at the top of the picture, where the scale's digits stay readable */
+    const int c = col_of(s.mk_hz), r = s.mk == MK_DELTA ? col_of(s.ref_hz) : c;
+    if (s.mk == MK_DELTA) lap_put_cell(s.px + clampi(r, 0, s.pw - 1), s.py + (r == c), r < 0 ? '<' : r >= s.pw ? '>' : 'R', MAG);
+    lap_put_cell(s.px + clampi(c, 0, s.pw - 1), s.py, c < 0 ? '<' : c >= s.pw ? '>' : 'M', A(LAP_WHITE | LAP_BRIGHT));
+}
+
+/* A thin line down the picture where the marker is; what was heard is drawn over it. */
+static void draw_plumb(uint64_t hz, int y, int h, uint8_t attr)
+{
+    const int c = col_of(hz);
+    if (c < 0 || c >= s.pw) return;
+    for (int r = 0; r < h; r++) lap_put_cell(s.px + c, y + r, ':', attr);
+}
+
+/* What each colour of the cloud means, from which share of the time on. */
+static void draw_legend(int x, int y, int w)
+{
+    static const char *const T[] = { "RARE", "<1%", "1", "5", "15", "35", "70%" };
+    static const char *const NARROW[] = { "RARE", "1", "5", "15", "35", "70%" };
+    const int n = w >= 38 ? 7 : 6;
+    int c = x;
+    for (int i = 0; i < n; i++) {
+        const char *t = n == 7 ? T[i] : NARROW[i];
+        const uint8_t a = i ? lap_cloud_ink(lap_cloud_from(n == 7 ? i - 1 : i)) : LAP_CLOUD_RARE;
+        if (c + 3 + (int)strlen(t) > x + w) return;
+        lap_put_cell(c, y, LAP_BRAILLE(0xFF), a);
+        lap_put_cell(c + 1, y, LAP_BRAILLE(0xFF), a);
+        c = put(c + 2, y, t, a) + 1;
+    }
+}
+
+static void draw_cloud(int y, int h)
+{
+    const float lo = lo_db(), hi = hi_db();
+    char t[12];
+    s.py = y; s.ph = h;
+    lap_vline(s.px - 1, y, h, '|', A(LAP_BLUE));
+    const int steps = h >= 20 ? 5 : h >= 10 ? 4 : 2;
+    for (int q = 0; q <= steps; q++) {
+        const int r = (h - 1) * q / steps;
+        snprintf(t, sizeof(t), "%4d", rnd(hi - (hi - lo) * ((float)r + 0.5f) / (float)h));
+        lap_put_str(s.px - 5, y + r, t, LAP_UI_DIM);
+        lap_put_cell(s.px - 1, y + r, '+', A(LAP_BLUE | LAP_BRIGHT));
+    }
+    if (s.mk) draw_plumb(s.mk_hz, y, h, LAP_UI_DIM);
+    if (s.mk == MK_DELTA) draw_plumb(s.ref_hz, y, h, A(LAP_MAGENTA));
+    if (!s.mem_bins) return;
+    lap_cloud_draw(&s.cloud, s.px, y, s.pw, h, lo, hi, floor_now() + (float)s.pk_min_over, s.now_line ? s.fft_line : NULL);
+}
+
+static void draw_often(int y, int h)
+{
+    static const char *const T[] = { "100%", " 10%", "  1%", ".1%" };
+    if (h >= 3) for (int r = 0; r < h; r++) {
+        const int k = h >= 4 ? r * 3 / (h - 1) : r;
+        if (h < 4 || !(r * 3 % (h - 1))) lap_put_str(s.px - 5, y + r, T[k > 3 ? 3 : k], LAP_UI_DIM);
+    } else lap_put_str(s.px - 5, y, "USED", LAP_UI_DIM);
+    lap_vline(s.px - 1, y, h, '|', A(LAP_BLUE));
+    if (s.mem_bins) lap_cloud_often(s.often, s.mem_bins, s.px, y, s.pw, h);
+}
+
+/* The marker's frequency, or without one the strongest now: what it is, usually is and once was. */
+static void draw_reading(int x, int y, int w, int h)
+{
+    const int n = line_n();
+    if (h < 1 || !n || s.mem_bins != n) return;
+    const uint32_t sp = span();
+    char a[32], b[24];
+    const uint64_t hz = s.mk ? s.mk_hz : sp_bin_hz(s.center, sp, n, sp_max_bin(s.fft_line, n));
+    fmt_hz(a, sizeof(a), hz);
+    int c = put(x, y, s.mk ? "MARKER" : "STRONGEST", s.mk ? A(LAP_WHITE | LAP_BRIGHT) : YEL);
+    c = put(c + 1, y, a, LAP_UI_TEXT);
+    if (!sp_in_span(s.center, sp, hz)) { put(c + 2, y, "outside the span", A(LAP_UI_WARN)); return; }
+    const int bin = sp_hz_bin(s.center, sp, n, hz);
+    const float over = s.fft_line[bin] - floor_now();
+    snprintf(b, sizeof(b), "%d dB", rnd(s.fft_line[bin]));
+    c = put(c + 2, y, b, GRN);
+    if (w - (c - x) >= 11) {
+        snprintf(b, sizeof(b), "%s%d over", over < 0 ? "" : "+", rnd(over));
+        c = put(c + 2, y, b, LAP_UI_DIM);
+    }
+    if (s.mk == MK_DELTA) {
+        const bool in = sp_in_span(s.center, sp, s.ref_hz);
+        const int yy = h > 2 ? y + 2 : h > 1 ? y + 1 : y;
+        if (yy > y) {
+            c = put(x, yy, "FROM R", MAG);
+            sp_fmt_dhz(a, sizeof(a), (int64_t)s.mk_hz - (int64_t)s.ref_hz);
+            c = put(c + 1, yy, a, LAP_UI_TEXT);
+            if (in) {
+                sdb(b, sizeof(b), s.fft_line[bin] - s.fft_line[sp_hz_bin(s.center, sp, n, s.ref_hz)]);
+                c = put(c + 2, yy, b, GRN);
+                put(c + 1, yy, "dB", LAP_UI_DIM);
+            }
+            if (h <= 2) return;
+        }
+    }
+    if (h < 2) return;
+    const float usual = lap_cloud_usual(&s.cloud, bin), top = lap_cloud_top(&s.cloud, bin);
+    c = x;
+    if (usual == usual) {
+        snprintf(b, sizeof(b), "%d", rnd(usual));
+        c = put(put(c, y + 1, "usually ", LAP_UI_DIM), y + 1, b, LAP_UI_TEXT);
+        snprintf(b, sizeof(b), "%d", rnd(top));
+        c = put(put(c, y + 1, "  highest ", LAP_UI_DIM), y + 1, b, YEL);
+    }
+    sp_fmt_share(b, sizeof(b), s.often[bin]);
+    c = put(put(c, y + 1, "  up ", LAP_UI_DIM), y + 1, b, share_ink(s.often[bin]));
+    if (w - (c - x) >= 12) put(c + 1, y + 1, "of the time", LAP_UI_DIM);
+}
+
+/* One signal through the whole sitting, in line dots. */
+static void draw_lane(const sp_peak_t *p, int x, int y, int w, int h)
+{
+    const uint32_t sp = span();
+    if (w < 6 || !s.mem_bins || !sp) return;
+    int n = w * 2;
+    if (n > (int)(sizeof(lane_buf) / sizeof(lane_buf[0]))) n = (int)(sizeof(lane_buf) / sizeof(lane_buf[0]));
+    const int b = sp_hz_bin(s.center, sp, FILM_BINS, p->hz), wide = (int)((uint64_t)p->width_hz * FILM_BINS / sp / 2u);
+    lap_film_lane(&s.film, b - wide, b + wide + 1, lane_buf, n);
+    const float thr = floor_now() + (float)s.pk_min_over, top = p->hold_db > thr + 6.0f ? p->hold_db : thr + 6.0f;
+    if (!lap_plot_begin(&plot, x, y, w, h, 0, (float)n, 0, 1)) return;
+    for (int i = 0; i < n; i++) {
+        if (!(lane_buf[i] == lane_buf[i])) continue;                       /* not listened: empty */
+        const float over = (lane_buf[i] - thr) / (top - thr);
+        lap_plot_px(&plot, i, h * 4 - 1, over >= 0 ? GRN : A(LAP_BLUE));
+        if (over >= 0) for (int d = 1; d <= (int)(over * (float)(h * 4 - 1) + 0.5f); d++) lap_plot_px(&plot, i, h * 4 - 1 - d, over > 0.75f ? YEL : GRN);
+    }
+    lap_plot_flush(&plot);
+}
+
+/* The signals: number, frequency, level, how many times, how much of the time, when last, and its line. */
+static void draw_list(int x, int y, int w, int h, int rows_each)
+{
+    char t[24];
+    s.lx = x; s.ly = y + 1; s.lw = w; s.lh = h - 1; s.lrow = rows_each;
+    if (h < 2) { s.lh = 0; return; }
+    const bool all = s.page == PAGE_SIGNALS && w >= 42;        /* its own page has room for every number */
+    const int by = !all ? 0 : w >= 45 ? 10 : 9, c_times = 16 + by, c_share = 22 + by, c_last = 28 + by, c_lane = 35;
+    const bool lane = rows_each == 1 && w >= c_lane + 10 && !all;
+    rput(x + 2, y, 8, "MHz", LAP_UI_DIM);
+    const int c_now = by == 9 ? 10 : 11;
+    rput(x + c_now, y, 4, all ? "NOW" : "dB", LAP_UI_DIM);
+    if (all) { rput(x + c_now + 5, y, 4, "HOLD", LAP_UI_DIM); rput(x + c_now + 10, y, 4, "OVER", LAP_UI_DIM); }
+    rput(x + c_times, y, 5, "TIMES", LAP_UI_DIM);
+    rput(x + c_share, y, 5, "UP", LAP_UI_DIM);
+    rput(x + c_last, y, 5, "LAST", LAP_UI_DIM);
+    if (lane) put(x + c_lane, y, w - c_lane >= 15 ? "SINCE THE START" : "SINCE START", LAP_UI_DIM);
+    if (!s.norder) return;
+    const int fit = s.lh / rows_each;
+    if (s.sel_row < s.top_row) s.top_row = s.sel_row;
+    if (s.sel_row >= s.top_row + fit) s.top_row = s.sel_row - fit + 1;
+    s.top_row = clampi(s.top_row, 0, s.norder > fit ? s.norder - fit : 0);
+    const uint32_t ms = lap_millis();
+    for (int r = 0; r < fit && s.top_row + r < s.norder; r++) {
+        const int k = s.top_row + r, yy = s.ly + r * rows_each;
+        const sp_peak_t *p = &trk.p[s.order[k]];
+        const bool sel = k == s.sel_row;
+        const float f = sp_track_share(p);
+        const uint8_t heat = share_ink(f);
+        if (sel) lap_put_cell(x, yy, '>', YEL);
+        sp_fmt_mhz3(t, sizeof(t), p->hz);
+        rput(x + 1, yy, 9, t, sel ? LAP_UI_TEXT : p->up ? CYN : LAP_UI_DIM);
+        snprintf(t, sizeof(t), "%d", rnd(p->up || all ? p->now_db : p->hold_db));
+        rput(x + c_now, yy, 4, t, p->up ? GRN : LAP_UI_DIM);
+        if (all) {
+            snprintf(t, sizeof(t), "%d", rnd(p->hold_db));
+            rput(x + c_now + 5, yy, 4, t, YEL);
+            snprintf(t, sizeof(t), "%s%d", p->over_db >= -0.5f ? "+" : "", rnd(p->over_db));
+            rput(x + c_now + 10, yy, 4, t, p->up ? GRN : LAP_UI_DIM);
+        }
+        snprintf(t, sizeof(t), "%lu", (unsigned long)p->times);
+        rput(x + c_times, yy, 5, t, LAP_UI_TEXT);
+        sp_fmt_share(t, sizeof(t), f);
+        rput(x + c_share, yy, 5, t, heat);
+        if (p->up) snprintf(t, sizeof(t), "now");
+        else sp_fmt_age(t, sizeof(t), ms - p->last_ms);
+        rput(x + c_last, yy, 5, t, p->up ? GRN : LAP_UI_DIM);
+        if (lane) draw_lane(p, x + c_lane, yy, w - c_lane, 1);
+        else if (rows_each > 1) draw_lane(p, x + 2, yy + 1, w - 3, rows_each > 3 ? rows_each - 2 : rows_each - 1);
+    }
+    if (s.top_row > 0) lap_put_cell(x + w - 1, s.ly, '^', CYN);
+    if (s.top_row + fit < s.norder) lap_put_cell(x + w - 1, s.ly + s.lh - 1, 'v', CYN);
+}
+
+static void since_text(char *out, size_t cap)
+{
+    lap_time_t now;
+    char a[32], b[24];
+    lap_time(&now);
+    sp_fmt_span(b, sizeof(b), heard_ms());
+    if (s.memory) { snprintf(out, cap, "LAST %s", MEMORY_NAMES[s.memory]); return; }
+    if (!now.synced || !s.since) { snprintf(out, cap, "%s", b); return; }
+    sp_fmt_stamp(a, sizeof(a), s.since);
+    a[16] = 0;
+    snprintf(out, cap, "since %s, %s", a + 11, b);
+}
+
+static void draw_signal(int x, int y, int w, int h);
+/* Beside a picture: the list, and the picked one under it. */
+static void draw_side(int x, int y, int w, int h)
+{
+    const int one = h >= 20 ? 11 : 0;
+    rule(x, y, w, "SIGNALS", SORT_NAMES[s.pk_sort], LAP_UI_DIM);
+    draw_list(x + 1, y + 1, w - 1, h - 1 - one, 1);
+    if (one) draw_signal(x, y + h - one, w, one);
+}
+
+/* ---- LIVE ------------------------------------------------------------- */
+
+static int level_dot(float db, int dots)
+{
+    const float lo = lo_db(), hi = hi_db();
+    float f = (db - lo) / (hi - lo);
+    f = !(f > 0) ? 0 : f > 1 ? 1 : f;
+    return dots - 1 - (int)(f * (float)(dots - 1) + 0.5f);   /* 0 is the top dot row */
+}
+
+/* The running trace joined column to column, a dotted ground under it and the held peaks above it in amber. */
+static void draw_trace(int y, int h)
+{
+    static const uint8_t BIT[2][4] = { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } };
+    const int dots_h = h * 4, n = line_n();
+    const float lo = lo_db(), hi = hi_db();
+    char t[12];
+    lap_vline(s.px - 1, y, h, '|', A(LAP_BLUE));
+    const int steps = h >= 9 ? 4 : 2;
+    for (int q = 0; q <= steps && n; q++) {
+        const int r = (h - 1) * q / steps;
+        snprintf(t, sizeof(t), "%4d", rnd(hi - (hi - lo) * (float)q / (float)steps));
+        lap_put_str(s.px - 5, y + r, t, LAP_UI_DIM);
+        lap_put_cell(s.px - 1, y + r, '+', A(LAP_BLUE | LAP_BRIGHT));
+    }
+    if (!n) return;
+    int prev = -1;
+    for (int cx = 0; cx < s.pw; cx++) {
+        int top[2], held[2], from[2];
+        for (int k = 0; k < 2; k++) {
+            top[k] = level_dot(col_max(s.fft_line, n, cx * 2 + k, s.pw * 2), dots_h);
+            held[k] = s.hold ? level_dot(col_max(s.fft_hold, n, cx * 2 + k, s.pw * 2), dots_h) : dots_h;
+            from[k] = prev < 0 ? top[k] : prev;
+            prev = top[k];
+        }
+        for (int cy = 0; cy < h; cy++) {
+            uint8_t trace = 0, fill = 0, peak = 0;
+            for (int k = 0; k < 2; k++)
+                for (int r = 0; r < 4; r++) {
+                    const int d = cy * 4 + r;
+                    const int a = from[k] < top[k] ? from[k] : top[k], b = from[k] > top[k] ? from[k] : top[k];
+                    if (d >= a && d <= b + 1) trace |= BIT[k][r];
+                    else if (d > b + 1 && !(d & 3) && ((d / 4 + cx + k) & 1)) fill |= BIT[k][r];
+                    if (d == held[k] && d < a) peak |= BIT[k][r];
+                }
+            const uint8_t dots = trace | fill | peak;
+            if (dots) lap_put_cell(s.px + cx, y + cy, LAP_BRAILLE(dots), trace ? CYN : peak ? YEL : A(LAP_BLUE));
+        }
+    }
+}
+
+/* A marker stands on the trace: a line of dots down to a 'v' over it. */
+static void draw_mark(uint64_t hz, int y, int h, uint8_t attr)
+{
+    const int c = col_of(hz), n = line_n(), dots_h = h * 4;
+    if (!n) return;
+    if (c < 0 || c >= s.pw) { lap_put_cell(c < 0 ? s.px : s.px + s.pw - 1, y, c < 0 ? '<' : '>', attr); return; }
+    const int row = level_dot(col_max(s.fft_line, n, c, s.pw), dots_h) / 4;
+    const int held = s.hold ? level_dot(col_max(s.fft_hold, n, c, s.pw), dots_h) / 4 : row;
+    const int stop = held < row - 1 ? held : row - 1;
+    for (int r = 0; r < stop; r++) lap_put_cell(s.px + c, y + r, ':', LAP_UI_DIM);
+    if (row > 0) lap_put_cell(s.px + c, y + row - 1, 'v', attr);
+}
+
+/* Without a marker the three strongest signals, with one its level, its peak and its distance from the other. */
+static void draw_top(int y)
+{
+    const int W = lap_cols(), n = line_n();
+    const uint32_t sp = span();
+    char a[24], b[24];
+    if (!n) return;
+    if (s.mk == MK_OFF) {
+        int order[9];
+        const int m = sp_track_rank(&trk, SP_SORT_NOW, true, order, 9);
+        int x = put(1, y, "TOP", LAP_UI_DIM);
+        if (!m) {
+            snprintf(a, sizeof(a), "+%d dB", s.pk_min_over);
+            put(put(x + 2, y, "nothing over the floor by", LAP_UI_DIM) + 1, y, a, A(LAP_UI_VALUE));
+            return;
+        }
+        for (int k = 0; k < m; k++) {
+            const sp_peak_t *p = &trk.p[order[k]];
+            char r[4];
+            sp_fmt_mhz3(a, sizeof(a), p->hz);
+            snprintf(b, sizeof(b), "%d", rnd(p->now_db));
+            snprintf(r, sizeof(r), "%d", k + 1);
+            if (x + 5 + (int)strlen(a) + (int)strlen(b) >= W) break;
+            x = put(x + 2, y, r, MAG);
+            x = put(x + 1, y, a, LAP_UI_TEXT);
+            x = put(x + 1, y, b, p->up ? GRN : A(LAP_WHITE));
+        }
+        return;
+    }
+    int x = put(1, y, "M", A(LAP_WHITE | LAP_BRIGHT));
+    const bool brief = s.mk == MK_DELTA && W < 60;             /* two frequencies and two levels on a narrow line */
+    if (brief) sp_fmt_mhz3(a, sizeof(a), s.mk_hz); else fmt_hz(a, sizeof(a), s.mk_hz);
+    x = put(x + 1, y, a, LAP_UI_TEXT);
+    const bool in = sp_in_span(s.center, sp, s.mk_hz);
+    const int bin = in ? sp_hz_bin(s.center, sp, n, s.mk_hz) : 0;
+    if (!in) x = put(x + 2, y, "outside the span", A(LAP_UI_WARN));
+    else {
+        if (brief) snprintf(b, sizeof(b), "%d", rnd(s.fft_line[bin])); else sp_fmt_db1(b, sizeof(b), s.fft_line[bin]);
+        x = put(put(x + 2, y, b, GRN) + 1, y, "dB", LAP_UI_DIM);
+        if (s.mk == MK_ON || W >= 90) {
+            if (s.hold && W - x >= 13) {
+                sp_fmt_db1(b, sizeof(b), s.fft_hold[bin]);
+                x = put(put(x + 2, y, "held", LAP_UI_DIM) + 1, y, b, YEL);
+            }
+            if (W - x >= 13) {
+                sdb(b, sizeof(b), s.fft_line[bin] - floor_now());
+                x = put(put(x + 2, y, b, GRN) + 1, y, "over", LAP_UI_DIM);
+            }
+        }
+    }
+    if (s.mk != MK_DELTA) return;
+    x = put(x + 2, y, "R", MAG);
+    sp_fmt_dhz(a, sizeof(a), (int64_t)s.mk_hz - (int64_t)s.ref_hz);
+    x = put(x + 1, y, a, LAP_UI_TEXT);
+    if (in && sp_in_span(s.center, sp, s.ref_hz)) {
+        sdb(b, sizeof(b), s.fft_line[bin] - s.fft_line[sp_hz_bin(s.center, sp, n, s.ref_hz)]);
+        put(put(x + 2, y, b, GRN) + 1, y, "dB", LAP_UI_DIM);
+    }
+}
+
+static void page_live(int y0, int y1)
+{
+    const int W = lap_cols(), n = line_n();
+    char t[48], hz[24];
+    s.px = 6; s.pw = W - 7;
+    if (s.cut_w && s.cut_x > W/2 && s.cut_y < y1 && s.cut_y+s.cut_h > y0)
+        s.pw = s.cut_x - s.px - 1;
+    t[0] = 0;
+    if (n) snprintf(t, sizeof(t), "floor %d dB", rnd(floor_now()));
+    rule(0, y0, W - 1, s.hold ? "NOW AND THE HELD PEAKS" : "NOW", t, LAP_UI_DIM);
+    const int body = y1 - y0 - 4;                    /* the title, the axis, the reading and the strongest */
+    const int th = body / 2 < 4 ? 4 : body / 2, wh = body - th < 3 ? 3 : body - th, y = y0 + 1;
+    s.py = y; s.ph = th;
+    draw_trace(y, th);
+    if (s.mk == MK_DELTA) draw_mark(s.ref_hz, y, th, MAG);
+    if (s.mk) draw_mark(s.mk_hz, y, th, A(LAP_WHITE | LAP_BRIGHT));
+    draw_axis(y + th);
+    s.read_y = y + th + 1;
+    draw_top(s.read_y);
+    const int wy = s.read_y + 1;
+    lap_wf_draw(s.px, wy, s.pw, wh, LAP_WF_MINI);
+    lap_vline(s.px - 1, wy, wh, ':', A(LAP_BLUE));
+    s.py2 = wy + wh - 1;
+    if (!n) return;
+    const int at = sp_max_bin(s.fft_line, n);
+    fmt_hz(hz, sizeof(hz), sp_bin_hz(s.center, span(), n, at));
+    int x = put(put(1, y1 - 1, "PEAK", LAP_UI_DIM) + 1, y1 - 1, hz, YEL);
+    snprintf(t, sizeof(t), "%d dB", rnd(s.fft_line[at]));
+    x = put(x + 2, y1 - 1, t, YEL) + 2;
+    if (W - x >= 8) lap_ui_meter(x, y1 - 1, W - x - 1, (s.fft_line[at] - floor_now()) / 60.0f, LAP_GREEN | LAP_BRIGHT);
+}
+
+/* ---- CLOUD ------------------------------------------------------------ */
+static void page_cloud(int y0, int y1)
+{
+    const int W = lap_cols();
+    char t[40];
+    const int side = s.wide ? 51 : 0, w = W - 1 - side;
+    s.px = 6; s.pw = w - 6 - (s.wide ? 1 : 0);
+    since_text(t, sizeof(t));
+    rule(0, y0, w, w < 50 ? "HOW OFTEN" : "HOW OFTEN EACH LEVEL WAS THERE", t, LAP_UI_DIM);
+    const int d = y1 - y0 - 1;                       /* rows under the title */
+    const int read = s.small ? 2 : 3, often = s.small ? 2 : s.wide ? 3 : 4, legend = s.small ? 0 : 1;
+    int list = 0;
+    if (!s.wide && d > 34) { list = 2 + clampi(s.norder, 3, 8); if (list > d / 3) list = d / 3; }
+    int ch = d - 1 - often - read - legend - list;
+    if (ch < 4) ch = 4;
+    int y = y0 + 1;
+    if (legend) draw_legend(s.px, y++, s.pw);
+    draw_cloud(y, ch);
+    y += ch;
+    draw_axis(y++);
+    draw_often(y, often);
+    y += often;
+    s.py2 = y - 1;
+    draw_reading(1, y, w - 2, read);
+    y += read;
+    if (s.wide) {
+        draw_side(w, y0, side, y1 - y0);
+    } else if (list) {
+        rule(0, y, w, "SIGNALS", SORT_NAMES[s.pk_sort], LAP_UI_DIM);
+        draw_list(1, y + 1, w - 1, y1 - y - 1, 1);
+    }
+}
+
+/* ---- SITTING ---------------------------------------------------------- */
+static void draw_spot(int x, int y, int w, int h)
+{
+    char a[32], b[32];
+    if (!s.spot_on || !s.mem_bins) { draw_reading(x, y, w, h); return; }
+    const uint32_t sp = span(), ago = (uint32_t)s.spot.ago_ms + (lap_millis() - s.spot_ms);
+    const uint64_t hz = sp_bin_hz(s.center, sp, FILM_BINS, s.spot.bin);
+    sp_fmt_mhz3(a, sizeof(a), hz);
+    int c = put(x, y, "HERE", A(LAP_WHITE | LAP_BRIGHT));
+    c = put(c + 1, y, a, LAP_UI_TEXT);
+    snprintf(b, sizeof(b), "%d dB", rnd(s.spot.db));
+    c = put(c + 2, y, b, GRN);
+    snprintf(b, sizeof(b), "+%d over", rnd(s.spot.db - floor_now()));
+    if (w - (c - x) >= 10) put(c + 2, y, b, LAP_UI_DIM);
+    if (h < 2) return;
+    sp_fmt_span(a, sizeof(a), ago);
+    c = put(x, y + 1, a, YEL);
+    c = put(c + 1, y + 1, "ago", LAP_UI_DIM);
+    lap_time_t now;
+    lap_time(&now);
+    if (now.synced) {
+        sp_fmt_stamp(b, sizeof(b), now_secs() - (int64_t)(ago / 1000u));
+        c = put(c + 2, y + 1, "at", LAP_UI_DIM);
+        c = put(c + 1, y + 1, b + 11, LAP_UI_TEXT);
+    }
+    sp_fmt_span(a, sizeof(a), s.spot.span_ms);
+    snprintf(b, sizeof(b), "within %.20s", a);
+    if (w - (c - x) >= (int)strlen(b) + 2) put(c + 2, y + 1, b, LAP_UI_DIM);
+}
+static void page_sitting(int y0, int y1)
+{
+    const int W = lap_cols();
+    char t[40];
+    const int side = s.wide ? 51 : 0, w = W - 1 - side;
+    s.px = 7; s.pw = w - 7 - (s.wide ? 1 : 0);
+    const int read = s.small ? 2 : 3, d = y1 - y0 - 1;
+    int list = 0;
+    if (!s.wide && d > 34) { list = 2 + clampi(s.norder, 3, 8); if (list > d / 3) list = d / 3; }
+    const int fh = d - 1 - read - list;
+    since_text(t, sizeof(t));
+    if (s.memory || s.small) sp_fmt_span(t, sizeof(t), heard_ms());
+    rule(0, y0, w, s.wide ? "EVERYTHING SINCE THE START, NEWEST ON TOP" : s.small ? "SINCE THE START" : "SINCE THE START, NEWEST ON TOP", t, LAP_UI_DIM);
+    const int y = y0 + 1;
+    s.py = y; s.ph = fh; s.py2 = y + fh;
+    lap_vline(s.px - 1, y, fh, '|', A(LAP_BLUE));
+    if (s.mk) draw_plumb(s.mk_hz, y, fh, LAP_UI_DIM);
+    if (s.mem_bins) {
+        const int each = fh >= 30 ? 6 : 4;
+        for (int r = 0; r < fh; r += each) {
+            const uint64_t ms = lap_film_row_ms(&s.film, fh, r);
+            if (r && ms > s.film.ms) break;
+            sp_fmt_span(t, sizeof(t), (uint32_t)ms);
+            rput(0, y + r, s.px - 1, r ? t : "now", LAP_UI_DIM);
+            lap_put_cell(s.px - 1, y + r, '+', A(LAP_BLUE | LAP_BRIGHT));
+        }
+        const float lit = floor_now() + (float)s.pk_min_over;
+        lap_film_draw(&s.film, s.px, y, s.pw, fh, lit, hi_db() > lit + 20.0f ? hi_db() : lit + 20.0f);
+    }
+    draw_axis(y + fh);
+    draw_spot(1, y + fh + 1, w - 2, read);
+    if (s.wide) {
+        draw_side(w, y0, side, y1 - y0);
+    } else if (list) {
+        const int ly = y + fh + 1 + read;
+        rule(0, ly, w, "SIGNALS", SORT_NAMES[s.pk_sort], LAP_UI_DIM);
+        draw_list(1, ly + 1, w - 1, y1 - ly - 1, 1);
+    }
+}
+
+/* ---- SIGNALS ---------------------------------------------------------- */
+static void draw_signal(int x, int y, int w, int h)
+{
+    const sp_peak_t *p = sel_peak();
+    char a[40], b[24];
+    rule(x, y, w, "THIS ONE", p ? (fmt_hz(a, sizeof(a), p->hz), a) : NULL, LAP_UI_TEXT);
+    if (!p || h < 3) return;
+    const uint32_t ms = lap_millis(), sp = span();
+    const uint32_t bin = sp && line_n() ? sp / (uint32_t)line_n() : 0;
+    const int text = h >= 12 ? 5 : h >= 9 ? 4 : h - 1 < 4 ? h - 1 : 4;
+    int yy = y + 1, c = put(x + 1, yy, "came ", LAP_UI_DIM);
+    if (p->times == 1) snprintf(a, sizeof(a), "once"); else snprintf(a, sizeof(a), "%lu times", (unsigned long)p->times);
+    c = put(c, yy, a, MAG);
+    if (p->times) {
+        sp_fmt_span(b, sizeof(b), p->on_ms / p->times);
+        c = put(put(c, yy, ", stays ", LAP_UI_DIM), yy, p->on_ms ? b : "one look", LAP_UI_TEXT);
+        sp_fmt_span(b, sizeof(b), p->longest_ms);
+        if (w - (c - x) >= 16 && p->times > 1) put(put(c, yy, ", longest ", LAP_UI_DIM), yy, b, LAP_UI_TEXT);
+    }
+    const bool own = s.page == PAGE_SIGNALS;
+    if (++yy >= y + h || text < 2) return;
+    sp_fmt_share(b, sizeof(b), sp_track_share(p));
+    c = put(put(x + 1, yy, "up ", LAP_UI_DIM), yy, b, share_ink(sp_track_share(p)));
+    sp_fmt_span(b, sizeof(b), p->span_ms);
+    c = put(put(c, yy, " of ", LAP_UI_DIM), yy, b, LAP_UI_TEXT);
+    if (own) {
+        snprintf(a, sizeof(a), "%lu", (unsigned long)p->sweeps_up);
+        snprintf(b, sizeof(b), " of %lu looks", (unsigned long)(trk.sweeps - p->first_sweep + 1u));
+        if (w - (c - x) >= (int)(strlen(a) + strlen(b)) + 6) put(put(put(c, yy, ", in ", LAP_UI_DIM), yy, a, LAP_UI_TEXT), yy, b, LAP_UI_DIM);
+    }
+    if (++yy >= y + h || text < 3) return;
+    const bool fine = p->width_hz > 3u * bin;
+    const uint32_t wd = fine ? p->width_hz : 3u * bin;
+    if (wd >= 10000u) snprintf(b, sizeof(b), "%lu kHz", (unsigned long)((wd + 500u) / 1000u));
+    else snprintf(b, sizeof(b), "%lu.%lu kHz", (unsigned long)(wd / 1000u), (unsigned long)(wd / 100u % 10u));
+    c = put(put(x + 1, yy, fine ? "width " : "width under ", LAP_UI_DIM), yy, b, LAP_UI_TEXT);
+    snprintf(b, sizeof(b), "%d dB", rnd(p->hold_db));
+    c = put(put(c, yy, "  highest ", LAP_UI_DIM), yy, b, YEL);
+    if (own && w - (c - x) >= 21) {
+        snprintf(b, sizeof(b), "%d", rnd(p->now_db));
+        c = put(put(c, yy, "  now ", LAP_UI_DIM), yy, b, p->up ? GRN : LAP_UI_TEXT);
+        snprintf(b, sizeof(b), "%s%d", p->over_db >= -0.5f ? "+" : "", rnd(p->over_db));
+        put(put(c + 2, yy, b, p->up ? GRN : LAP_UI_TEXT) + 1, yy, "over", LAP_UI_DIM);
+    }
+    if (++yy >= y + h || text < 4) return;
+    lap_time_t now;
+    lap_time(&now);
+    c = put(x + 1, yy, "first ", LAP_UI_DIM);
+    if (now.synced) { sp_fmt_stamp(a, sizeof(a), now_secs() - (int64_t)((ms - p->first_ms) / 1000u)); c = put(c, yy, a + 11, LAP_UI_TEXT); }
+    else { sp_fmt_age(b, sizeof(b), ms - p->first_ms); c = put(put(c, yy, b, LAP_UI_TEXT), yy, " ago", LAP_UI_DIM); }
+    c = put(c, yy, "  last ", LAP_UI_DIM);
+    if (p->up) c = put(c, yy, "now", GRN);
+    else { sp_fmt_age(b, sizeof(b), ms - p->last_ms); c = put(put(c, yy, b, LAP_UI_TEXT), yy, " ago", LAP_UI_DIM); }
+    if (own) {
+        sp_fmt_dhz(a, sizeof(a), (int64_t)p->hz - (int64_t)s.center);
+        const int n = (int)strlen(a) + 11;
+        if (w - (c - x) >= n + 1) put(put(x + w - n, yy, a, A(LAP_CYAN)) + 1, yy, "off centre", LAP_UI_DIM);
+    }
+    yy++;
+    if (yy + 5 > y + h) return;
+    /* what it looked like at its strongest, against the noise of now */
+    const int ph = y + h - yy - 1;
+    const float lo = floor_now() - 6.0f, hi = p->hold_db + 4.0f > lo + 20.0f ? p->hold_db + 4.0f : lo + 20.0f;
+    const float half = (float)bin * (SP_SHAPE / 2) / 1000.0f;
+    if (own && w >= 46) {                            /* beside it the level of every second, on the same scale */
+        const int hw = w / 2 - 2, hx = x + w - hw - 1;
+        const int nh = sp_track_history(p, lane_buf, hw * 2 < SP_HIST ? hw * 2 : SP_HIST);
+        if (nh > 0) lap_ui_history(hx, yy, hw, ph, lane_buf, nh, lo, hi, LAP_CYAN | LAP_BRIGHT);
+        lap_hline(hx, yy + ph, hw, '-', A(LAP_BLUE));
+        snprintf(b, sizeof(b), "LAST %d s", hw * 2 < SP_HIST ? hw * 2 : SP_HIST);
+        lap_put_str(hx, yy + ph, b, A(LAP_CYAN));
+        lap_put_str(hx + hw - 3, yy + ph, "now", A(LAP_CYAN));
+        w -= hw + 1;
+    }
+    if (!lap_plot_begin(&plot, x + 5, yy, w - 6, ph, -half, half, lo, hi)) return;
+    lap_plot_line(&plot, -half, floor_now(), half, floor_now(), 4, A(LAP_BLUE));
+    for (int k = 0; k + 1 < SP_SHAPE; k++) {
+        if (p->shape[k] <= SP_NO_DB || p->shape[k + 1] <= SP_NO_DB) continue;
+        const float x0 = -half + 2 * half * (float)k / (SP_SHAPE - 1), x1 = -half + 2 * half * (float)(k + 1) / (SP_SHAPE - 1);
+        const bool in = p->shape[k] >= p->hold_db - 10.0f || p->shape[k + 1] >= p->hold_db - 10.0f;
+        lap_plot_line(&plot, x0, p->shape[k], x1, p->shape[k + 1], 1, in ? YEL : CYN);
+    }
+    lap_plot_flush(&plot);
+    snprintf(b, sizeof(b), "%4d", rnd(hi));
+    lap_put_str(x, yy, b, LAP_UI_DIM);
+    snprintf(b, sizeof(b), "%4d", rnd(lo));
+    lap_put_str(x, yy + ph - 1, b, LAP_UI_DIM);
+    lap_hline(x + 5, yy + ph, w - 6, '-', A(LAP_BLUE));
+    snprintf(b, sizeof(b), "-%d kHz", rnd(half));
+    lap_put_str(x + 5, yy + ph, b, A(LAP_CYAN));
+    snprintf(b, sizeof(b), "+%d kHz", rnd(half));
+    lap_put_str(x + w - 1 - (int)strlen(b), yy + ph, b, A(LAP_CYAN));
+}
+/* Few signals: taller lines. */
+static int row_for(int h) { return clampi(s.norder ? h / s.norder : 2, 2, 6); }
+/* What the list is made of, or how the log goes. */
+static void draw_state(int y)
+{
+    char t[40];
+    if (!line_n()) return;
+    snprintf(t, sizeof(t), "%d dB", rnd(floor_now()));
+    int x = put(put(1, y, "floor", LAP_UI_DIM) + 1, y, t, GRN);
+    if (s.log_on) {
+        x = put(put(x + 2, y, "LOG", GRN) + 1, y, base(io.path[OP_LOG]), LAP_UI_TEXT);
+        snprintf(t, sizeof(t), "%lu rows", (unsigned long)(s.log_rows + (uint32_t)io.log_rows_pending));
+        x = put(x + 1, y, t, LAP_UI_DIM);
+        if (!s.log_drops) return;
+        snprintf(t, sizeof(t), "%lu dropped", (unsigned long)s.log_drops);
+        put(x + 1, y, t, A(LAP_UI_WARN));
+        return;
+    }
+    snprintf(t, sizeof(t), "%lu", (unsigned long)trk.sweeps);
+    x = put(put(x + 2, y, t, GRN) + 1, y, "looks", LAP_UI_DIM);
+    snprintf(t, sizeof(t), "+%d dB", s.pk_min_over);
+    x = put(put(x + 2, y, "from", LAP_UI_DIM) + 1, y, t, A(LAP_UI_VALUE));
+    snprintf(t, sizeof(t), "%d kHz", s.pk_merge_khz);
+    if (lap_cols() - x >= 24) put(put(x + 1, y, "merged within", LAP_UI_DIM) + 1, y, t, A(LAP_UI_VALUE));
+}
+/* Where on the span each signal of the list stands, by its place in the list: 1 to 9, then a to z. */
 static void draw_span_strip(int x, int y, int w)
 {
     const uint32_t sp = span();
@@ -1040,7 +1785,7 @@ static void draw_span_strip(int x, int y, int w)
             const sp_peak_t *p = &trk.p[s.order[k]];
             if (!sp_in_span(s.center, sp, p->hz)) continue;
             const int c = (int)((p->hz - lo) * (uint64_t)w / sp);
-            const char ch = k < 9 ? (char)('1' + k) : (char)('a' + k - 9);
+            const char ch = k < 9 ? (char)('1' + k) : k < 35 ? (char)('a' + k - 9) : '*';
             lap_put_cell(x + c, y, ch, k == s.sel_row ? A(LAP_WHITE | LAP_BRIGHT) : A(p->up ? LAP_MAGENTA | LAP_BRIGHT : LAP_MAGENTA));
         }
     snprintf(t, sizeof(t), "-%luk", (unsigned long)(sp / 2000u));
@@ -1051,309 +1796,43 @@ static void draw_span_strip(int x, int y, int w)
     lap_put_str(x + w - (int)strlen(t), y + 1, t, A(LAP_CYAN));
 }
 
-static void draw_table(int x, int y, int w, int h)
+static void page_signals(int y0, int y1)
 {
-    char title[24], t[24];
-    snprintf(title, sizeof(title), "PEAKS %d", s.norder);
-    lap_box(x, y, w, h, title, A(LAP_UI_FRAME));
-    s.tx = x; s.tw = w; s.tby = y + 2; s.trows = h > 3 ? h - 3 : 0;
-    const int ix = x + 1, iw = w - 2;
-    if (h < 4 || iw < 31) return;
-    const bool f_first = iw >= 50, f_up = iw >= 44, f_last = iw >= 37;
-    const int c_first = 32, c_last = f_first ? 38 : 32, c_up = c_last + 6, c_meter = c_up + 7;
-    const bool f_meter = f_up && iw - c_meter >= 10;
-    const int hy = y + 1;
-    rput(ix + 1, hy, 2, "#", LAP_UI_DIM);
-    rput(ix + 4, hy, 12, "FREQ MHz", LAP_UI_DIM);
-    rput(ix + 16, hy, 5, "NOW", LAP_UI_DIM);
-    rput(ix + 21, hy, 5, "HOLD", LAP_UI_DIM);
-    rput(ix + 26, hy, 5, "OVER", LAP_UI_DIM);
-    if (f_first) rput(ix + c_first, hy, 5, "FIRST", LAP_UI_DIM);
-    if (f_last) rput(ix + c_last, hy, 5, "LAST", LAP_UI_DIM);
-    if (f_up) rput(ix + c_up, hy, 6, "SWEEPS", LAP_UI_DIM);
-    if (f_meter) put(ix + c_meter, hy, "OVER THE FLOOR", LAP_UI_DIM);
-    if (!s.norder) {
-        const int my = s.tby + (s.trows > 2 ? s.trows / 2 - 1 : 0);
-        if (my >= y + h - 1) return;
-        if (line_n()) {
-            snprintf(t, sizeof(t), "+%d dB", s.pk_min_over);
-            put(put(ix + 2, my, "nothing over the floor by", LAP_UI_DIM) + 1, my, t, A(LAP_UI_VALUE));
-            if (my + 1 < y + h - 1) put(ix + 2, my + 1, "OPTIONS > PEAKS sets the level", LAP_UI_DIM);
-        } else {
-            put(put(ix + 2, my, "no spectrum yet:", LAP_UI_DIM) + 1, my, "p SPECTRUM, then r RADIO", A(LAP_UI_WARN));
-        }
+    draw_state(--y1);
+    if (!s.small) { y1 -= 2; draw_span_strip(1, y1, lap_cols() - 2); }
+    const int W = lap_cols() - 1, h = y1 - y0;
+    char t[40];
+    snprintf(t, sizeof(t), "%s first", SORT_NAMES[s.pk_sort]);
+    if (s.wide) {
+        const int w = W * 58 / 100;
+        rule(0, y0, w - 1, "SIGNALS", t, LAP_UI_DIM);
+        draw_list(1, y0 + 1, w - 3, h - 1, row_for(h - 2));
+        draw_signal(w, y0, W - w, h);
         return;
     }
-    if (s.sel_row < s.top_row) s.top_row = s.sel_row;
-    if (s.sel_row >= s.top_row + s.trows) s.top_row = s.sel_row - s.trows + 1;
-    if (s.top_row > s.norder - s.trows) s.top_row = s.norder - s.trows;
-    if (s.top_row < 0) s.top_row = 0;
-    const uint32_t ms = lap_millis();
-    for (int r = 0; r < s.trows; r++) {
-        const int k = s.top_row + r;
-        if (k >= s.norder) break;
-        const sp_peak_t *p = &trk.p[s.order[k]];
-        const int ry = s.tby + r;
-        const bool sel = k == s.sel_row;
-        const uint8_t live = A(p->up ? LAP_UI_LIVE : LAP_WHITE);
-        if (sel) lap_put_cell(ix, ry, '>', A(LAP_WHITE | LAP_BRIGHT));
-        snprintf(t, sizeof(t), "%d", k + 1);
-        rput(ix + 1, ry, 2, t, A(LAP_MAGENTA | LAP_BRIGHT));
-        fmt_hz(t, sizeof(t), p->hz);
-        rput(ix + 4, ry, 12, t, sel ? LAP_UI_TEXT : LAP_UI_DIM);
-        if (p->in_span) snprintf(t, sizeof(t), "%d", rnd(p->now_db));
-        else snprintf(t, sizeof(t), "--");
-        rput(ix + 16, ry, 5, t, live);
-        snprintf(t, sizeof(t), "%d", rnd(p->hold_db));
-        rput(ix + 21, ry, 5, t, A(LAP_YELLOW | LAP_BRIGHT));
-        const int ov = rnd(p->over_db);
-        snprintf(t, sizeof(t), "%s%d", ov >= 0 ? "+" : "", ov);
-        rput(ix + 26, ry, 5, t, live);
-        if (f_first) {
-            sp_fmt_age(t, sizeof(t), ms - p->first_ms);
-            rput(ix + c_first, ry, 5, t, LAP_UI_DIM);
-        }
-        if (f_last) {
-            if (p->up) snprintf(t, sizeof(t), "now");
-            else sp_fmt_age(t, sizeof(t), ms - p->last_ms);
-            rput(ix + c_last, ry, 5, t, p->up ? A(LAP_UI_LIVE) : LAP_UI_DIM);
-        }
-        if (f_up) {
-            snprintf(t, sizeof(t), "%lu", (unsigned long)p->sweeps_up);
-            rput(ix + c_up, ry, 6, t, LAP_UI_TEXT);
-        }
-        if (f_meter) {
-            float f = p->over_db / 50.0f;
-            f = f < 0 ? 0 : f > 1 ? 1 : f;
-            lap_ui_meter(ix + c_meter, ry, iw - c_meter, f, p->up ? LAP_GREEN | LAP_BRIGHT : LAP_WHITE);
-        }
-    }
-    if (s.top_row > 0) lap_put_cell(x + w - 1, s.tby, '^', A(LAP_CYAN | LAP_BRIGHT));
-    if (s.top_row + s.trows < s.norder) lap_put_cell(x + w - 1, s.tby + s.trows - 1, 'v', A(LAP_CYAN | LAP_BRIGHT));
+    const int detail = s.small ? 5 : clampi(h / 3, 5, 18);
+    rule(0, y0, W, "SIGNALS", t, LAP_UI_DIM);
+    draw_list(1, y0 + 1, W - 1, h - 1 - detail, row_for(h - 2 - detail));
+    draw_signal(0, y1 - detail, W, detail);
 }
 
-static void draw_detail(int x, int y, int w, int h, bool strip)
+static void draw_empty(int y0, int y1)
 {
-    const sp_peak_t *p = sel_peak();
-    char title[16], a[32], b[32];
-    if (p) snprintf(title, sizeof(title), "SIGNAL %d", s.sel_row + 1);
-    else snprintf(title, sizeof(title), "SIGNAL");
-    lap_box(x, y, w, h, title, A(LAP_UI_FRAME));
-    const int ix = x + 2, iw = w - 4, limit = strip ? y + h - 3 : y + h - 1;
-    if (strip && h >= 6) draw_span_strip(x + 1, y + h - 3, w - 2);
-    int yy = y + 1;
-    if (yy >= limit) return;
-    if (!p) {
-        put(ix, yy, s.norder ? "UP/DOWN or a tap picks a row" : "nothing tracked yet", LAP_UI_DIM);
-        return;
-    }
-    fmt_hz(a, sizeof(a), p->hz);
-    int cx = put(ix, yy, a, LAP_UI_TEXT);
-    cx = put(cx + 1, yy, "MHz", LAP_UI_DIM);
-    if (p->in_span && cx + 26 <= ix + iw) {
-        sp_fmt_dhz(b, sizeof(b), (int64_t)p->hz - (int64_t)s.center);
-        cx = put(cx + 3, yy, b, A(LAP_CYAN));
-        put(cx + 1, yy, "off centre", LAP_UI_DIM);
-    }
-    if (++yy >= limit) return;
-    cx = put(ix, yy, "now", LAP_UI_DIM);
-    if (p->in_span) {
-        sp_fmt_db1(a, sizeof(a), p->now_db);
-        cx = put(cx + 1, yy, a, A(p->up ? LAP_UI_LIVE : LAP_WHITE));
-    } else cx = put(cx + 1, yy, "off span", A(LAP_UI_WARN));
-    sp_fmt_db1(a, sizeof(a), p->hold_db);
-    cx = put(cx + 2, yy, "hold", LAP_UI_DIM);
-    cx = put(cx + 1, yy, a, A(LAP_YELLOW | LAP_BRIGHT));
-    if (p->in_span) {
-        sdb(a, sizeof(a), p->over_db);
-        cx = put(cx + 2, yy, a, A(p->up ? LAP_UI_LIVE : LAP_WHITE));
-        put(cx + 1, yy, "over the floor", LAP_UI_DIM);
-    }
-    if (++yy >= limit) return;
-    float f = p->in_span ? p->over_db / 50.0f : 0.0f;
-    f = f < 0 ? 0 : f > 1 ? 1 : f;
-    lap_ui_meter(ix, yy, iw, f, p->up ? LAP_GREEN | LAP_BRIGHT : LAP_WHITE);
-    if (++yy >= limit) return;
-    const uint32_t ms = lap_millis();
-    lap_time_t now;
-    lap_time(&now);
-    cx = put(ix, yy, "first", LAP_UI_DIM);
-    if (now.synced) {
-        sp_fmt_stamp(a, sizeof(a), now_secs() - (int64_t)((ms - p->first_ms) / 1000u));
-        cx = put(cx + 1, yy, a + 11, LAP_UI_TEXT);
-    }
-    sp_fmt_age(b, sizeof(b), ms - p->first_ms);
-    snprintf(a, sizeof(a), "%s ago", b);
-    cx = put(cx + 1, yy, a, LAP_UI_DIM);
-    cx = put(cx + 2, yy, "last", LAP_UI_DIM);
-    if (p->up) put(cx + 1, yy, "now", A(LAP_UI_LIVE));
-    else {
-        sp_fmt_age(b, sizeof(b), ms - p->last_ms);
-        snprintf(a, sizeof(a), "%s ago", b);
-        put(cx + 1, yy, a, LAP_UI_TEXT);
-    }
-    if (++yy >= limit) return;
-    cx = put(ix, yy, "up", LAP_UI_DIM);
-    snprintf(a, sizeof(a), "%lu", (unsigned long)p->sweeps_up);
-    cx = put(cx + 1, yy, a, LAP_UI_TEXT);
-    snprintf(a, sizeof(a), "of %lu sweeps", (unsigned long)(trk.sweeps - p->first_sweep + 1u));
-    cx = put(cx + 1, yy, a, LAP_UI_DIM);
-    snprintf(a, sizeof(a), "%d%%", sp_track_up_pct(&trk, p));
-    put(cx + 2, yy, a, A(LAP_UI_LIVE));
-    if (++yy >= limit) return;
-    const float lo = floor_now() - 5.0f, hi = lo + (float)s.range_db;
-    snprintf(a, sizeof(a), "level each second, %d to %d dB", rnd(lo), rnd(hi));
-    put(ix, yy, a, LAP_UI_DIM);
-    if (++yy >= limit) return;
-    const int nh = sp_track_history(p, hist_buf, iw * 2 < SP_HIST ? iw * 2 : SP_HIST);
-    if (nh > 0) lap_ui_history(ix, yy, iw, limit - yy, hist_buf, nh, lo, hi, LAP_CYAN | LAP_BRIGHT);
-}
-
-static void draw_peaks_page(void)
-{
-    const int W = lap_cols(), top = s.sy, bottom = s.ky - 1, R = bottom - top;
-    s.trows = 0;
-    if (R < 6) return;
-    if (W >= 96) {
-        const int tw = W * 58 / 100;
-        draw_table(0, top, tw, R);
-        draw_detail(tw, top, W - tw, R, true);
-        return;
-    }
-    int th = s.pk_show + 3;
-    if (th > R - 10) th = R - 10;
-    if (th < 6) th = R < 6 ? R : 6;
-    draw_table(0, top, W, th);
-    int y = top + th, left = R - th;
-    if (left < 6) return;
-    const int dh = left < 16 ? left : 16;
-    draw_detail(0, y, W, dh, false);
-    y += dh;
-    left -= dh;
-    if (left >= 2) draw_span_strip(s.sx, y, s.sw);
-    if (left >= 5) {
-        lap_wf_draw(s.sx, y + 2, s.sw, left - 2, LAP_WF_MINI);
-        lap_vline(4, y + 2, left - 2, ':', A(LAP_BLUE));
-    }
-}
-
-static void draw_empty(void)
-{
-    static const char *const ART[] = {
-        "    \\ | /    ",
-        "  -- (o) --  ",
-        "    / | \\    ",
-        "      |      ",
-        "     /_\\     ",
-    };
-    const int x = (lap_cols() - 13) / 2, y = s.sy + 1;
-    for (int i = 0; i < 5; i++) lap_put_str(x, y + i, ART[i], A(i == 1 ? LAP_YELLOW | LAP_BRIGHT : LAP_BLUE | LAP_BRIGHT));
+    static const lap_stroke_t MAST[] = {
+        LAP_LINE(12, 8, 6, 23), LAP_LINE(12, 8, 18, 23), LAP_LINE(8, 18, 16, 18), LAP_LINE(10, 13, 14, 13),
+        LAP_ARC(12, 7, 4, 300, 60), LAP_ARC(12, 7, 4, 120, 240), LAP_ARC(12, 7, 8, 310, 50), LAP_ARC(12, 7, 8, 130, 230) };
+    const int W = lap_cols(), h = clampi((y1 - y0) / 2, 5, 12), y = y0 + 1;
+    lap_look_strokes((W - h * 2) / 2, y, h * 2, h, MAST, 8, A(LAP_BLUE | LAP_BRIGHT));
     const char *m = "NO RADIO WITH A SPECTRUM";
-    lap_put_str((lap_cols() - (int)strlen(m)) / 2, y + 6, m, LAP_UI_TEXT);
-    const char *n = "Plug in an RTL-SDR or HackRF, or use the LR2021.";
-    lap_put_str((lap_cols() - (int)strlen(n)) / 2 > 0 ? (lap_cols() - (int)strlen(n)) / 2 : 0, y + 8, n, A(LAP_CYAN));
+    lap_put_str((W - (int)strlen(m)) / 2, y + h + 1, m, LAP_UI_TEXT);
+    m = "RTL-SDR, HackRF or LR2021";
+    for (int i = 0; i < s.nradios; i++)
+        if (s.radios[i].kind == LAP_RADIO_KIND_SX1262) m = "RTL-SDR, HackRF or SX1262";
+    lap_put_str((W - (int)strlen(m)) / 2, y + h + 2, m, A(LAP_CYAN));
 }
 
-static void draw_status(void)
+static void step_radio(void)
 {
-    const int y = s.ky - 1;
-    char t[96], hz[24];
-    if (saying()) {
-        lap_put_str(1, y, s.msg, s.msg_attr);
-        return;
-    }
-    if (s.h <= 0 || s.st.state < 0) {
-        snprintf(t, sizeof(t), " %s", s.why[0] ? s.why : "tap RADIO to choose a radio");
-        lap_put_str(0, y, t, A(LAP_RED | LAP_BRIGHT));
-        return;
-    }
-    if (s.st.state == LAP_RX_OPENING || !s.seq) {
-        lap_put_str(1, y, "opening the radio...", A(LAP_CYAN));
-        return;
-    }
-    if (s.command) { lap_put_str(0,y,"control queued...",A(LAP_YELLOW)); return; }
-    if (s.why[0]) { lap_put_str(0,y,s.why,A(LAP_RED)); return; }
-    if (s.page == PAGE_PEAKS) {
-        int x = put(1, y, "floor", LAP_UI_DIM);
-        snprintf(t, sizeof(t), "%d dB", rnd(floor_now()));
-        x = put(x + 1, y, t, A(LAP_UI_LIVE));
-        if (s.log_on) {
-            x = put(x + 2, y, "LOG", A(LAP_UI_LIVE));
-            x = put(x + 1, y, base(io.path[OP_LOG]), LAP_UI_TEXT);
-            snprintf(t, sizeof(t), "%lu rows", (unsigned long)(s.log_rows + (uint32_t)io.log_rows_pending));
-            x = put(x + 1, y, t, LAP_UI_DIM);
-            if (s.log_drops) {
-                snprintf(t, sizeof(t), "%lu dropped", (unsigned long)s.log_drops);
-                put(x + 1, y, t, A(LAP_UI_WARN));
-            }
-        } else {
-            snprintf(t, sizeof(t), "%lu", (unsigned long)trk.sweeps);
-            x = put(x + 2, y, t, A(LAP_UI_LIVE));
-            x = put(x + 1, y, "sweeps", LAP_UI_DIM);
-            snprintf(t, sizeof(t), "+%d dB, %d kHz", s.pk_min_over, s.pk_merge_khz);
-            x = put(x + 2, y, "over/merge", LAP_UI_DIM);
-            put(x + 1, y, t, A(LAP_UI_VALUE));
-        }
-        return;
-    }
-    fmt_hz(hz, sizeof(hz), s.peak_hz);
-    snprintf(t, sizeof(t), " PEAK %s %4d dB ", hz, (int)s.peak_db);
-    lap_put_str(0, y, t, A(LAP_YELLOW | LAP_BRIGHT));
-    /* How far the peak stands over the floor, on the board's ASCII meter. */
-    const int x = (int)strlen(t);
-    if (lap_cols() - x >= 8) lap_ui_meter(x, y, lap_cols() - x - 1, (s.peak_db - s.floor_db) / 60.0f, LAP_GREEN | LAP_BRIGHT);
-}
-
-static void draw_keys(void)
-{
-    const lap_radio_info_t *r = s.radio >= 0 && s.radio < s.nradios ? &s.radios[s.radio] : NULL;
-    if (s.page == PAGE_PEAKS) {
-        const sp_peak_t *p = sel_peak();
-        if (p) sp_fmt_mhz3(s.key_text[0], sizeof(s.key_text[0]), p->hz);
-        else snprintf(s.key_text[0], sizeof(s.key_text[0]), "none");
-        snprintf(s.key_text[1], sizeof(s.key_text[1]), "%d", trk.n);
-        snprintf(s.key_text[2], sizeof(s.key_text[2]), "%s", io.save_mask ? "busy" : "csv");
-        if (s.log_on) snprintf(s.key_text[3], sizeof(s.key_text[3]), "%ds", s.log_every);
-        else snprintf(s.key_text[3], sizeof(s.key_text[3]), "off");
-        s.keys[0] = (lap_btn_t){ "SPECTRUM", NULL, 'p', false, false, false };
-        s.keys[1] = (lap_btn_t){ "CENTRE", s.key_text[0], 'c', false, !p || s.h <= 0, false };
-        s.keys[2] = (lap_btn_t){ "MARK", NULL, 'm', false, !p, false };
-        s.keys[3] = (lap_btn_t){ "CLEAR", s.key_text[1], 'x', false, false, false };
-        s.keys[4] = (lap_btn_t){ "SAVE", s.key_text[2], 's', false, false, false };
-        s.keys[5] = (lap_btn_t){ "LOG", s.key_text[3], 'l', s.log_on, false, false };
-        s.keys[6] = (lap_btn_t)LAP_BTN_OPTIONS;
-        s.nkeys = KEYS_PEAKS;
-    } else {
-        snprintf(s.key_text[0], sizeof(s.key_text[0]), "%s", r ? r->name : "none");
-        snprintf(s.key_text[1], sizeof(s.key_text[1]), "%s", s.mk ? "marker" : "tune");
-        snprintf(s.key_text[2], sizeof(s.key_text[2]), "%lu.%03lu", (unsigned long)(s.center / 1000000u),
-                 (unsigned long)(s.center / 1000u % 1000u));
-        snprintf(s.key_text[3], sizeof(s.key_text[3]), "%s", s.hold ? "on" : "off");
-        snprintf(s.key_text[4], sizeof(s.key_text[4]), "%s", s.mk == MK_DELTA ? "delta" : s.mk ? "on" : "off");
-        snprintf(s.key_text[5], sizeof(s.key_text[5]), "%s", s.mk ? "next" : "max");
-        snprintf(s.key_text[6], sizeof(s.key_text[6]), "%d", s.norder);
-        snprintf(s.key_text[7], sizeof(s.key_text[7]), "%s", io.save_mask ? "busy" : "csv");
-        s.keys[0] = (lap_btn_t){ "RADIO", s.key_text[0], 'r', false, false, false };
-        s.keys[1] = (lap_btn_t){ "<<", s.key_text[1], ',', false, s.h <= 0, false };
-        s.keys[2] = (lap_btn_t){ ">>", s.key_text[1], '.', false, s.h <= 0, false };
-        s.keys[3] = (lap_btn_t){ "TUNE", s.key_text[2], 't', false, false, false };
-        s.keys[4] = (lap_btn_t){ "HOLD", s.key_text[3], 'h', s.hold, false, false };
-        s.keys[5] = (lap_btn_t){ "MARK", s.key_text[4], 'm', s.mk != MK_OFF, false, false };
-        s.keys[6] = (lap_btn_t){ "PEAK", s.key_text[5], 'k', false, !line_n(), false };
-        s.keys[7] = (lap_btn_t){ "PEAKS", s.key_text[6], 'p', false, false, false };
-        s.keys[8] = (lap_btn_t){ "SAVE", s.key_text[7], 's', false, false, false };
-        s.keys[9] = (lap_btn_t)LAP_BTN_OPTIONS;
-        s.nkeys = KEYS_SPECTRUM;
-    }
-    lap_ui_keys(0, s.ky, lap_cols(), s.kh, s.keys, s.nkeys, -1);
-}
-
-static void draw(void)
-{
-    lap_clear(LAP_UI_DIM);
-    layout();
-    if (!s.line || !s.peak) return;
-    if (!(lap_frame() % 25)) read_cutout();
     if (!s.nradios || !(lap_frame() % 25)) {
         const int n = lap_radio_list(s.radios, LAP_RADIOS_MAX);
         if (n >= 0) s.nradios = n;
@@ -1364,73 +1843,75 @@ static void draw(void)
             if (s.radio >= 0) open_rx();
         }
     }
-    if (s.h > 0) {
-        lap_rx_status(s.h, &s.st);
-        if (s.st.state < 0) snprintf(s.why, sizeof(s.why), "the radio stopped (%d): tap RADIO", s.st.state);
-        s.bins = s.sw * 2 > BINS_MAX ? BINS_MAX : s.sw * 2;
-        if (s.st.state == LAP_RX_RUNNING) {
-            if (!s.fft_ready) {
-                lap_radio_info2(s.radio,&s.info,sizeof(s.info));
-                s.fft_ready=lap_rx_spectrum_config(s.h,&s.fft_cfg)==0;
-                int64_t ppm=0;
-                if ((s.info.controls&(1u<<LAP_RX_CTL_PPM)) && !lap_rx_control_get(s.h,LAP_RX_CTL_PPM,&ppm)) s.ppm=(int)ppm;
-            }
-            if (s.command) {
-                lap_rx_command_t result;
-                if (!lap_rx_command_poll(s.command,&result,sizeof(result))) {
-                    if (!result.result) {
-                        if (result.control==LAP_RX_CTL_TUNE) s.center=(uint64_t)result.applied;
-                        if (result.control==LAP_RX_CTL_GAIN) s.gain=(int)result.applied;
-                        if (result.control==LAP_RX_CTL_PPM) s.ppm=(int)result.applied;
-                        clear_peaks(); s.why[0]=0;
-                    } else snprintf(s.why,sizeof(s.why),"control failed (%d)",result.result);
-                    s.command=0;
-                }
-            }
-            int n=lap_rx_spectrum_read(s.h,s.fft_line,FFT_MAX,&s.fft_meta,sizeof(s.fft_meta));
-            if (n>0 && s.fft_meta.sequence!=s.seq) {
-                s.seq=s.fft_meta.sequence; s.center=s.fft_meta.center_hz;
-                if (n != s.fft_n) {
-                    s.fft_n = n;
-                    for (int k = 0; k < FFT_MAX; k++) s.fft_hold[k] = SP_NO_DB;
-                }
-                for (int k = 0; k < n; k++)
-                    if (s.fft_line[k] > s.fft_hold[k]) s.fft_hold[k] = s.fft_line[k];
-                for (int i=0;i<s.bins;i++) {
-                    float peak=-200;
-                    for (int k=i*n/s.bins;k<(i+1)*n/s.bins;k++) if (s.fft_line[k]>peak) peak=s.fft_line[k];
-                    s.line[i]=peak;
-                }
-                take_line();
-            }
+    if (s.settling) open_rx();
+    if (s.h <= 0) return;
+    lap_rx_status(s.h, &s.st);
+    if (s.st.state < 0) lap_rx_why(s.why, sizeof(s.why), s.st.state, s.radio);
+    if (s.st.state != LAP_RX_RUNNING) return;
+    if (!s.fft_ready) {
+        lap_radio_info2(s.radio,&s.info,sizeof(s.info));
+        s.fft_cfg.lines_per_second = (uint16_t)s.looks;
+        s.fft_ready=lap_rx_spectrum_config(s.h,&s.fft_cfg)==0;
+        int64_t ppm=0;
+        if ((s.info.controls&(1u<<LAP_RX_CTL_PPM)) && !lap_rx_control_get(s.h,LAP_RX_CTL_PPM,&ppm)) s.ppm=(int)ppm;
+    }
+    if (s.command) {
+        lap_rx_command_t result;
+        if (!lap_rx_command_poll(s.command,&result,sizeof(result))) {
+            if (!result.result) {
+                if (result.control==LAP_RX_CTL_TUNE) s.center=(uint64_t)result.applied;
+                if (result.control==LAP_RX_CTL_GAIN) { s.gain=(int)result.applied; start_over(); say(LAP_UI_TEXT, 3000, "another gain: started over"); }
+                if (result.control==LAP_RX_CTL_PPM) { s.ppm=(int)result.applied; start_over(); }
+                s.why[0]=0;
+            } else lap_rx_why(s.why,sizeof(s.why),result.result,s.radio);
+            s.command=0;
         }
     }
+    for (int k = 0; k < 4; k++) {            /* more looks a second than frames: take what has come */
+        const int n=lap_rx_spectrum_read(s.h,s.fft_line,FFT_MAX,&s.fft_meta,sizeof(s.fft_meta));
+        if (n<=0 || s.fft_meta.sequence==s.seq) break;
+        s.seq=s.fft_meta.sequence; s.center=s.fft_meta.center_hz;
+        if (n != s.fft_n) { s.fft_n = n; clear_peaks(); }
+        take_line();
+    }
+}
+
+static bool key(lap_key_t k, char ch);
+static void draw(void)
+{
+    lap_clear(LAP_UI_DIM);
+    read_cutout();
+    step_radio();
+    if (s.pick_radio && !lap_options_showing()) { s.pick_radio = false; choose_radio(); }
     io_step();
     log_tick();
     cfg_step();
     rank_now();
-    draw_header();
-    if (s.page == PAGE_PEAKS) draw_peaks_page();
-    else if (!s.nradios) draw_empty();
-    else {
-        draw_trace();
-        draw_markers();
-        lap_wf_draw(s.sx, s.wy, s.sw, s.wh, LAP_WF_MINI);
-        lap_vline(4, s.wy, s.wh, ':', A(LAP_BLUE));
-        draw_readout();
+    layout();
+    if (s.small) {
+        const int way = lap_swipe();
+        if (way == LAP_SWIPE_LEFT) key(LAP_KEY_CHAR, '.');
+        else if (way == LAP_SWIPE_RIGHT) key(LAP_KEY_CHAR, ',');
     }
-    draw_status();
-    draw_keys();
+    draw_header();
+    draw_tabs();
+    s.ph = s.lh = 0;
+    const int y0 = s.tab_y + s.tab_h, y1 = s.ky;
+    if (!s.nradios) draw_empty(y0, y1);
+    else if (s.page == PAGE_SIGNALS) page_signals(y0, y1);
+    else if (s.page == PAGE_SITTING) page_sitting(y0, y1);
+    else if (s.page == PAGE_CLOUD) page_cloud(y0, y1);
+    else page_live(y0, y1);
+    lap_ui_keys(0, s.ky, lap_cols(), s.kh, s.keys, s.nkeys, -1);
 }
 
 static bool key(lap_key_t k, char ch)
 {
     const bool c = k == LAP_KEY_CHAR;
-    if (s.page == PAGE_PEAKS) {
+    if (s.page == PAGE_SIGNALS) {
         if (k == LAP_KEY_UP) { sel_move(-1); return true; }
         if (k == LAP_KEY_DOWN) { sel_move(1); return true; }
         if (k == LAP_KEY_ENTER || (c && ch == 'c')) { peak_centre(); return true; }
-        if (k == LAP_KEY_BACK) { s.page = PAGE_SPECTRUM; return true; }
         if (c && ch == 'm') { peak_mark(); return true; }
     } else {
         if (k == LAP_KEY_ENTER || (c && ch == 'c')) { mk_centre(); return true; }
@@ -1441,13 +1922,15 @@ static bool key(lap_key_t k, char ch)
         if (c && ch == 'm') { mk_cycle(); return true; }
         if (c && ch == 'k') { mk_to_peak(s.mk != MK_OFF); return true; }
     }
+    if (k == LAP_KEY_TAB) { s.page = (s.page + 1) % PAGES; return true; }
     if (!c) return false;
     switch (ch) {
     case 'r': choose_radio(); return true;
     case 't': type_frequency(); return true;
-    case 'h': opt_set(OPT_HOLD, !s.hold); return true;
     case 'o': open_options(); return true;
-    case 'p': s.page = s.page == PAGE_PEAKS ? PAGE_SPECTRUM : PAGE_PEAKS; return true;
+    case 'h': opt_set(OPT_HOLD, !s.hold); return true;
+    case 'p': s.page = (s.page + 1) % PAGES; return true;
+    case 'v': s.pk_sort = s.pk_sort == SP_SORT_RARE ? SP_SORT_HOLD : s.pk_sort == SP_SORT_HOLD ? SP_SORT_FREQ : SP_SORT_RARE; return true;
     case 's': save_now(true, true); return true;
     case 'l': log_toggle(); return true;
     case 'x': clear_all(); return true;
@@ -1455,32 +1938,62 @@ static bool key(lap_key_t k, char ch)
     }
 }
 
+/* The strongest thing kept within a finger of a column of the cloud. */
+static void mark_near(int col)
+{
+    const int n = s.mem_bins;
+    int a = (col - 1) * n / s.pw, b = (col + 2) * n / s.pw, best = -1;
+    float top = -1e9f;
+    for (int k = a < 0 ? 0 : a; k < b && k < n; k++) {
+        const float v = lap_cloud_top(&s.cloud, k);
+        if (v > top) { top = v; best = k; }
+    }
+    if (best < 0) return;
+    if (top < floor_now() + (float)s.pk_min_over) best = clampi((2 * col + 1) * n / (2 * s.pw), 0, n - 1);   /* only noise: where the finger was */
+    s.mk_hz = sp_bin_hz(s.center, span(), n, best);
+    if (!s.mk) s.mk = MK_ON;
+}
+
 static bool touch(int col, int row)
 {
     const int k = lap_ui_key_hit(col, row);
     if (k >= 0) return key(LAP_KEY_CHAR, s.keys[k].key);
     if (row >= s.ky) return true;                   /* a dim key: nothing to do now */
-    if (s.page == PAGE_PEAKS) {
-        if (col >= s.tx && col < s.tx + s.tw && row >= s.tby && row < s.tby + s.trows) {
-            const int r = s.top_row + row - s.tby;
-            if (r < s.norder) {
-                s.sel_row = r;
-                s.sel_id = trk.p[s.order[r]].id;
-            }
-            return true;
-        }
-        return false;
-    }
-    if (s.mk && s.h > 0 && line_n() && col >= s.sx && col < s.sx + s.sw && row >= s.sy && row < s.sy + s.sh) {
-        const uint32_t sp = span();
-        const int n = line_n();
-        const uint64_t hz = s.center - sp / 2u + (uint64_t)sp * (uint64_t)(2 * (col - s.sx) + 1) / (uint64_t)(2 * s.sw);
-        s.mk_hz = sp_bin_hz(s.center, sp, n, sp_hz_bin(s.center, sp, n, hz));
+    if (row >= s.tab_y && row < s.tab_y + s.tab_h) {
+        const int i = lap_ui_tab_hit(col, s.cols, PAGES);
+        if (i >= 0) s.page = i;
         return true;
     }
-    /* On the trace or the waterfall: centre what was tapped. */
-    if (col >= s.sx && col < s.sx + s.sw && row >= s.sy && row < s.wy + s.wh && row != s.ry && s.h > 0) {
-        tune(((int64_t)(col - s.sx) * 2 + 1) * (int64_t)span() / (2 * s.sw) - (int64_t)span() / 2);
+    if (s.lh && col >= s.lx && col < s.lx + s.lw && row >= s.ly && row < s.ly + s.lh) {
+        const int r = s.top_row + (row - s.ly) / s.lrow;
+        if (r < s.norder) {
+            s.sel_row = r;
+            s.sel_mine = true;
+            s.sel_id = trk.p[s.order[r]].id;
+            if (s.page != PAGE_SIGNALS) { s.mk_hz = trk.p[s.order[r]].hz; if (!s.mk) s.mk = MK_ON; s.spot_on = false; }
+        }
+        return true;
+    }
+    if (s.page == PAGE_LIVE) {
+        const uint32_t sp = span();
+        const int n = line_n(), c = col - s.px;
+        if (!s.ph || !n || s.h <= 0 || c < 0 || c >= s.pw || row < s.py || row > s.py2 || row == s.read_y) return false;
+        const uint64_t hz = s.center - sp / 2u + (uint64_t)sp * (uint64_t)(2 * c + 1) / (uint64_t)(2 * s.pw);
+        if (s.mk && row < s.py + s.ph) s.mk_hz = sp_bin_hz(s.center, sp, n, sp_hz_bin(s.center, sp, n, hz));
+        else tune_to(hz);                            /* what was tapped goes to the middle */
+        return true;
+    }
+    if (s.ph && s.mem_bins && s.h > 0 && col >= s.px && col < s.px + s.pw && row >= s.py && row <= s.py2) {
+        if (s.page == PAGE_SITTING && row < s.py + s.ph) {
+            lap_film_spot_t p;
+            if (!lap_film_pick(&s.film, s.pw, s.ph, col - s.px, row - s.py, &p)) return true;
+            if (p.db < floor_now() + (float)s.pk_min_over) { s.spot_on = false; s.mk = MK_OFF; return true; }
+            s.spot = p;
+            s.spot_ms = lap_millis();
+            s.spot_on = true;
+            s.mk_hz = sp_bin_hz(s.center, span(), FILM_BINS, p.bin);
+            if (!s.mk) s.mk = MK_ON;
+        } else mark_near(col - s.px);
         return true;
     }
     return false;
@@ -1493,27 +2006,38 @@ static void enter(void)
     sp_track_reset(&trk);
     io.job = -1;
     s.cfg_job = -1;
-    s.fft_cfg=(lap_spectrum_config_t){sizeof(lap_spectrum_config_t),1,512,LAP_SPEC_HANN,3,10};
+    s.fft_cfg=(lap_spectrum_config_t){sizeof(lap_spectrum_config_t),1,512,LAP_SPEC_HANN,4,25};
     lap_caps_t caps;
     memset(&caps, 0, sizeof(caps));
     s.sd_hw = !lap_caps(&caps,sizeof(caps)) && (caps.hardware & LAP_HW_SD);
     s.radio = -1;
     s.gain = LAP_GAIN_AUTO;
     s.center = 433920000u;
-    s.hold = true;
-    s.range_db = 70;
+    s.hold = s.now_line = true;
+    s.looks = 25;
     s.mk_move = MOVE_CELL;
-    s.pk_show = 10;
+    s.pk_show = 12;
     s.pk_min_over = 10;
     s.pk_merge_khz = 10;
-    s.pk_sort = SP_SORT_HOLD;
+    s.pk_sort = SP_SORT_RARE;
     s.log_every = 30;
-    if (lap_save_read("settings", &saved, sizeof(saved), &saved_schema) == (int)sizeof(saved) && saved_schema == SAVE_SCHEMA)
+    memset(&saved, 0, sizeof(saved));
+    const int got = lap_save_read("settings", &saved, sizeof(saved), &saved_schema);
+    if (got == (int)sizeof(saved) && saved_schema == SAVE_SCHEMA) apply_saved(&saved);
+    else if (got >= (int)SAVED_V2 && saved_schema == 2u) {         /* its hold was the line of now */
+        saved.now_line = saved.hold;
+        saved.hold = 1;
         apply_saved(&saved);
-    else fill_saved(&saved);
-    s.line = calloc(BINS_MAX, sizeof(float));
-    s.peak = calloc(BINS_MAX, sizeof(float));
-    clear_peaks();
+    } else if (got >= (int)SAVED_V1 && saved_schema == 1u) {          /* from SPECTRE 2: its settings, the new ones at rest */
+        saved.span_i = saved.memory = saved.page = 0;
+        saved.now_line = 1;
+        saved.looks = 25;
+        saved.range_db = 0;
+        saved.pk_sort = SP_SORT_RARE;
+        apply_saved(&saved);
+    }
+    fill_saved(&saved);
+    start_over();
 }
 
 static void leave(void)
@@ -1525,12 +2049,12 @@ static void leave(void)
         if (memcmp(&cur, &saved, sizeof(cur))) lap_save_write("settings", &cur, sizeof(cur), SAVE_SCHEMA);
     }
     close_rx();                      /* the board would do it anyway */
-    free(s.line); free(s.peak); free(io.trace);
+    free(s.mem); free(io.trace);
     memset(&s, 0, sizeof(s));
     memset(&io, 0, sizeof(io));
 }
 
-LAP_APP(.id = "spectre", .name = "SPECTRE", .sub = "spectrum on any radio", .version = "2.1",
+LAP_APP(.id = "spectre", .name = "SPECTRE", .sub = "a band, live and over time", .version = "3.1.1",
         .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_MAGENTA, .flags = LAP_CAP_RADIO_RX,
         .icon_art = { "  /\\      ", " /  \\  /\\ ", "/    \\/  \\", "----------", " SPECTRE  ", "          " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

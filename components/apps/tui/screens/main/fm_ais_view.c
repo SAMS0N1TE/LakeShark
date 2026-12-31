@@ -62,19 +62,19 @@ static void number_show(const ls_opt_t *o, char *out, size_t n)
     else snprintf(out, n, "%.0f %s", value, ls_units_imperial() ? "mi" : "km");
 }
 static const ls_opt_t tracking_rows[] = {
-    { .label = "KEEP VESSELS", .kind = LS_OPT_LEVEL, .arg = 0, .num = number_get, .set_num = number_set,
+    { .label = "KEEP FOR", .kind = LS_OPT_LEVEL, .arg = 0, .num = number_get, .set_num = number_set,
       .lo = 1, .hi = 1440, .step = 5, .unit = "minutes", .show = number_show },
     { .label = "MAX DISTANCE", .kind = LS_OPT_LEVEL, .arg = 1, .num = number_get, .set_num = number_set,
       .lo = 0, .hi = 20000, .step = 10, .unit = "0 shows all / fresh GPS", .show = number_show }
 };
 static const ls_opt_t display_rows[] = {
     { .label = "SHOW NAMES", .kind = LS_OPT_TOGGLE, .arg = 0, .get = option_get, .set = option_set },
-    { .label = "SHOW ON MAP", .kind = LS_OPT_TOGGLE, .arg = 1, .get = option_get, .set = option_set }
+    { .label = "ON MAP", .kind = LS_OPT_TOGGLE, .arg = 1, .get = option_get, .set = option_set }
 };
-static const ls_opt_ctx_t tracking = { .name = "VESSELS", .job = LS_RSEL_FM, LS_OPT_ROWS(tracking_rows) };
+static const ls_opt_ctx_t tracking = { .name = "TRACKING", .job = LS_RSEL_FM, LS_OPT_ROWS(tracking_rows) };
 static const ls_opt_ctx_t display = { .name = "DISPLAY", .job = LS_RSEL_FM, LS_OPT_ROWS(display_rows) };
 static const ls_opt_t options_rows[] = {
-    { .label = "VESSELS", .kind = LS_OPT_MENU, .sub = &tracking },
+    { .label = "TRACKING", .kind = LS_OPT_MENU, .sub = &tracking },
     { .label = "DISPLAY", .kind = LS_OPT_MENU, .sub = &display }
 };
 const ls_opt_ctx_t fm_ais_options = { .name = "AIS", .job = LS_RSEL_FM, LS_OPT_ROWS(options_rows) };
@@ -287,8 +287,10 @@ static void draw_list(tui_surface *sf, tui_rect r, const ais_options_t *o, int64
         if (on) for (int k = 0; k < 2; k++) tui_fill(sf, tui_rect_make(in.x, y + k, in.w, 1), ' ', TUI_ATTR(TUI_WHITE, TUI_BLUE));
         #define AT(c) (on ? TUI_ATTR((c) | TUI_BRIGHT, TUI_BLUE) : FK_B(c))
         fk_put(sf, in, in.x, y, AT(hue(p)), "%s", p->message == 4 ? "[#]" : under_way(p) ? "==>" : "(o)");
-        fk_put(sf, in, in.x + 4, y, AT(TUI_WHITE), "%.16s", who(p, o, w, sizeof(w)));
         bearing_text(km, brg, b, sizeof(b));
+        /* All 20 letters of a name, unless the bearing needs the room. */
+        const int room = in.w - 5 - (int)strlen(b);
+        fk_put(sf, in, in.x + 4, y, AT(TUI_WHITE), "%.*s", room > 0 ? room : 0, who(p, o, w, sizeof(w)));
         fk_right(sf, in, in.x + in.w, y, AT(TUI_CYAN), b);
         fk_put(sf, in, in.x + 4, y + 1, on ? TUI_ATTR(TUI_WHITE, TUI_BLUE) : FK_A(hue(p)), "%s", p->message == 4 ? "BASE STATION" : type_name(p->ship_type));
         if (p->sog < 1023 && p->message != 4) fk_put(sf, in, in.x + 15, y + 1, on ? TUI_ATTR(TUI_WHITE, TUI_BLUE) : FK_A(TUI_WHITE), "%.1f kn", p->sog / 10.0);

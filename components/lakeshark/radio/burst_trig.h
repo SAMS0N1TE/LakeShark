@@ -10,6 +10,7 @@ typedef struct {
     int trigger_tenths_db;
     bool only_tx, spectral;
     bool track_idle_drift; /* USB bursts follow gradual floor changes between bursts. */
+    uint32_t floor_min_q8; /* A receiver with a known noise power never has less; 0 is none. */
     bool reseed_on_limit; /* Learn a changed USB noise floor after sustained overload. */
 } burst_trig_config_t;
 
@@ -43,7 +44,7 @@ typedef struct {
     float max_rise_db, max_drop_db, max_flat_drop_db;
     uint32_t starts_power, starts_ratio, starts_flat;
     uint32_t pre_cap, max_pairs, block_pairs, pre_at, pre_used, pending;
-    uint32_t floor_q8, level_q8, ratio_q8, peak_q8, quiet, first_loud, last_loud;
+    uint32_t floor_q8, level_q8, top_q8 /* loudest since the caller cleared it */, ratio_q8, peak_q8, quiet, first_loud, last_loud;
     uint32_t ignored;
     uint64_t block_us, stream_us, stream_pairs;
     bool have_floor, active, suppress, halted, clock_set;

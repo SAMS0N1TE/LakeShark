@@ -128,9 +128,12 @@ static int hw_list(lap_radio_info_t *out, int max) {
             r->kind = LAP_RADIO_KIND_SX1262;
             r->features = LAP_RXF_BURST;
 #if CONFIG_LS_TDP4_UNIVERSAL
-            if(ls_lora_fitted()==LS_LORA_CHIP_SX126X) r->features|=LAP_RXF_NFM16;
+            if(ls_lora_fitted()==LS_LORA_CHIP_SX126X) r->features|=LAP_RXF_NFM16|LAP_RXF_IQ|LAP_RXF_SPECTRUM;
 #endif
-            r->min_rate = r->max_rate = LS_BURST_SYNTH_RATE_HZ;
+            /* I/Q through the shared session; without it only bursts, rebuilt. */
+            r->min_rate = r->max_rate = r->features & LAP_RXF_IQ ? LR_RATE : LS_BURST_SYNTH_RATE_HZ;
+            r->busy = lr_spec_center() != 0 && open_kind != K_LORA;
+            if (r->busy) snprintf(r->why, sizeof(r->why), "another receiver streams");
             /* datasheet range, the one the FSK and LoRa drivers accept (lr2021-sdr
                research/sx1262-range: it locks wider, receives best 360..1080 MHz) */
             r->min_hz = 150000000u;
@@ -395,7 +398,7 @@ static int lr_start(uint64_t hz) {
 static bool lr_hidden(void) { return ls_lap_service_on() && !ls_lap_service_shown(); }
 static int lr_open(const lap_rx_config_t *cfg, ls_lap_rx_actual_t *actual) {
     const bool sx=cfg->flags==LAP_RX_NFM16;
-    if (sx ? ls_lora_fitted()!=LS_LORA_CHIP_SX126X : ls_lora_chip()!=LS_LORA_CHIP_LR20XX) return LAP_RX_EUNSUPPORTED;
+    if (sx ? ls_lora_fitted()!=LS_LORA_CHIP_SX126X : !lr_wf_available()) return LAP_RX_EUNSUPPORTED;
     if (lr_hidden()) { lr_close(); return LAP_RX_EBUSY; }
     if (!sx && !ls_lora_packet_rx_hz_ok(ls_lora_caps(), (uint32_t)cfg->center_hz)) return LAP_RX_ERANGE;
     if (!lr.hold_asked) {
@@ -549,7 +552,14 @@ static int hw_info2(int radio, lap_radio_info2_t *out) {
     }
     if (k != K_LORA) return LAP_RX_ENODEV;
     snprintf(out->id,sizeof(out->id),"lora.socket"); out->present = ls_lora_present();
-    if (ls_lora_chip() != LS_LORA_CHIP_LR20XX) return 0;
+    if (ls_lora_chip() != LS_LORA_CHIP_LR20XX) {
+        if (!lr_wf_available()) return 0;
+        out->frequency_count = out->rate_count = 1;
+        out->frequencies[0] = (lap_radio_range_t){150000000u, 960000000u};
+        out->rates[0] = (lap_radio_range_t){LR_RATE, LR_RATE};
+        out->controls = (1u<<LAP_RX_CTL_TUNE) | (1u<<LAP_RX_CTL_ANTENNA);
+        return 0;
+    }
     uint32_t caps = ls_lora_caps();
     if (caps & LS_LORA_CAP_RX_EXT) {
         out->frequency_count=1;

@@ -794,4 +794,10 @@ bool ls_nfc_suite_sector_key(unsigned sector, bool b, const char *hex) {
     return false;
 }
 void ls_nfc_suite_step(const ls_nfc_suite_io_t *io) { (void)io; }
+ls_nfc_tag_result_t ls_nfc_tag_once(const ls_nfc_suite_io_t *io, uint8_t *data, size_t cap,
+                                   const uint8_t *write_data, size_t len,
+                                   const uint8_t *uid, unsigned uid_len, bool sdk) {
+    (void)io; (void)data; (void)cap; (void)write_data; (void)len; (void)uid; (void)uid_len; (void)sdk;
+    return (ls_nfc_tag_result_t){.kind = 4, .error = LS_NFC_ERR_TRANSPORT};
+}
 #endif

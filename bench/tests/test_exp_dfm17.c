@@ -12,8 +12,10 @@
 #include "ls_experiments.h"
 #include "ls_gps.h"
 #include "ls_lora.h"
+#include "experiments/exp_views.h"
 #include "esp_timer.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -416,6 +418,50 @@ static int64_t s_air_next;
 static float s_home_lat = 43.6591f, s_home_lon = -70.2568f;
 static bool s_have_home = true;
 
+static bool s_is_sx;
+ls_lora_chip_t ls_lora_fitted(void) { return s_is_sx ? LS_LORA_CHIP_SX126X : LS_LORA_CHIP_LR20XX; }
+
+/* The SX1262's I/Q: one sign for each part, a carrier 1.5 kHz off, frames back
+   to back with nothing between them and the first one half over. */
+static bool s_voice;
+static int64_t s_voice_t0;
+static uint32_t s_pairs;
+static double s_turn;
+esp_err_t ls_sx_voice_open(uint32_t hz)
+{
+    if (s_fsk || s_scan || s_voice) return ESP_ERR_INVALID_STATE;
+    s_cfg.freq_hz = hz;
+    s_voice = true;
+    s_voice_t0 = esp_timer_get_time();
+    s_pairs = 0;
+    return ESP_OK;
+}
+void ls_sx_voice_close(void) { s_voice = false; }
+bool ls_sx_voice_active(void) { return s_voice; }
+int ls_sx_voice_read(int16_t *pairs, int cap, bool *gap)
+{
+    static uint8_t frame[4 + DFM_CHIP_BYTES];
+    static int have = -1;
+    *gap = false;
+    if (!s_voice) return -1;
+    if (!s_pairs) have = -1;
+    const uint32_t due = (uint32_t)((esp_timer_get_time() - s_voice_t0) * 31250 / 1000000);
+    int n = 0;
+    for (; n < cap && s_pairs < due; n++, s_pairs++) {
+        const uint32_t chip = 280 + s_pairs * 2 / 25;
+        if ((int)(chip / 560) != have) {
+            have = (int)(chip / 560);
+            const uint32_t sync = s_air_inverted ? DFM_SYNC_INV : DFM_SYNC;
+            for (int i = 0; i < 4; i++) frame[i] = (uint8_t)(sync >> (24 - 8 * i));
+            chips_k(have, 2, s_air_inverted, frame + 4);
+        }
+        const bool one = frame[chip % 560 / 8] >> (7 - chip % 8) & 1;
+        s_turn += 2 * 3.14159265358979 * (1500 + (one ? 3000 : -3000)) / 31250;
+        pairs[2 * n] = cos(s_turn) >= 0 ? 16000 : -16000;
+        pairs[2 * n + 1] = sin(s_turn) >= 0 ? 16000 : -16000;
+    }
+    return n;
+}
 uint32_t ls_lora_caps(void) { return LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_RSSI_INST; }
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz) { return hz < 24038 && hz > 12019 ? 24038 : hz; }
 esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg)
@@ -502,6 +548,7 @@ static const ls_experiment_t *fresh(void)
     ls_shim_time_set(1000000);
     s_air_next = 1000000;
     s_have_home = true;
+    s_is_sx = s_voice = false;
     return &exp_dfm17;
 }
 
@@ -663,4 +710,40 @@ LS_CASE(auto_sweeps_tunes_to_a_carrier_and_sets_aside_one_that_says_nothing)
     LS_CHECK(has_line(n, "SCAN    row"));
     LS_EQ_INT(run_console("exp dfm17 stop"), 0);
     LS_CHECK(!s_fsk && !s_scan);
+}
+
+LS_CASE(radiosonde_on_the_sx1262_takes_every_frame_of_an_unbroken_stream)
+{
+    for (int inverted = 0; inverted < 2; inverted++) {
+        const ls_experiment_t *e = fresh();
+        s_is_sx = true;
+        s_air_inverted = inverted;
+        LS_EQ_INT(run_console("exp dfm17 start 433.92"), 0);
+        LS_CHECK(s_voice && !s_fsk);
+        LS_EQ_INT(s_begins, 0);
+        run_ms(9000);
+        exp_dfm_view_t v;
+        exp_dfm_view(&v);
+        ls_note("%u heard, %u good, %u bad blocks", (unsigned)v.heard, (unsigned)v.good, (unsigned)v.bad_blocks);
+        LS_CHECK(v.good >= 38);                     /* 40 in 9 s, the first cut short */
+        LS_EQ_UINT(v.good, v.heard);
+        LS_EQ_UINT(v.bad_blocks, 0);
+        const int n = read_lines(e);
+        LS_EQ_STR(s_out[0], "DFM17 FOUND  ID D26002503");
+        LS_EQ_STR(s_out[1], inverted ? "FREQ    433.920 MHz  FIXED  pol - held" : "FREQ    433.920 MHz  FIXED  pol + held");
+        LS_CHECK(has_line(n, "POS     43.89"));
+        LS_CHECK(!has_line(n, "RSSI"));
+        LS_EQ_INT(run_console("exp dfm17 stop"), 0);
+        LS_CHECK(!s_voice);
+    }
+    /* The sweep and the session take turns. */
+    fresh();
+    s_is_sx = true;
+    LS_EQ_INT(run_console("exp dfm17 start auto"), 0);
+    LS_CHECK(s_scan && !s_voice);
+    run_ms(3000);
+    LS_CHECK(s_voice && !s_scan);
+    LS_EQ_INT(run_console("exp dfm17 stop"), 0);
+    LS_CHECK(!s_voice && !s_scan);
+    s_is_sx = false;
 }

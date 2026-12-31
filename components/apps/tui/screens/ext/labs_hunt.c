@@ -6,8 +6,9 @@
    and bandwidth, listens for a preamble on each, and receives whatever it
    finds, telling the host which channel it came in on. A pass over 32
    channels takes about 40 ms. A PLAN names the channels (LoRaWAN,
-   Meshtastic, MeshCore, the band, this board's own mesh settings); a board
-   without the LR2021 listens to one of them at a time.
+   Meshtastic, MeshCore, the band, this board's own mesh settings). An SX1262
+   steps through them one by one instead (ls_lora_hop.h), staying where it
+   hears a preamble, or sits on the one channel picked with CHANNEL.
 
    CHANNELS is how busy each one is and has been. SENDERS is who was heard:
    the louder, the nearer the middle, with a line between those who talk,
@@ -52,6 +53,7 @@
 #include "ls_gps.h"
 #ifdef ESP_PLATFORM
 #include "ls_lora_lr20xx.h"
+#include "ls_lora_hop.h"
 extern bool ls_mesh_radio_hold(bool on);
 #else
 #include "labs_sim_radio.h"
@@ -177,7 +179,7 @@ static bool s_sx, s_alone;
 /* The start asked for a radio and none has answered. */
 static bool no_lora(void) { return s_sx && !ls_lora_present() && ls_lora_fitted() == LS_LORA_CHIP_NONE && esp_timer_get_time() - s_t0 > 1500000; }
 EXT_RAM_BSS_ATTR static ls_lw_watch_t s_who;        /* who was heard, and what they said to whom */
-static int s_sx_ch;
+static int s_sx_ch = -1;                /* the SX1262's one channel; -1 steps through them all */
 static volatile uint8_t s_sx_ch_now;
 EXT_RAM_BSS_ATTR static ls_field_state_t s_fs;
 
@@ -188,6 +190,7 @@ static pkt_t *slot_free(void)
 }
 
 #ifdef ESP_PLATFORM
+static lr20xx_chip_scan_stats_t s_scan_st;
 static bool sink(void *ctx, const lr20xx_chip_packet_t *p)
 {
     (void)ctx;
@@ -195,8 +198,8 @@ static bool sink(void *ctx, const lr20xx_chip_packet_t *p)
     pkt_t *d = slot_free();
     if (d) {
         d->us = esp_timer_get_time();
-        d->ch = p->channel; d->len = p->len; d->crc = p->crc_ok; d->no_crc = false;
-        d->rssi = p->rssi_dbm; d->snr = p->snr_db; d->fei = p->fei_hz; d->fei_ok = true;
+        d->ch = p->channel; d->len = p->len; d->crc = p->crc_ok; d->no_crc = p->no_crc;
+        d->rssi = p->rssi_dbm; d->snr = p->snr_db; d->fei = p->fei_hz; d->fei_ok = !p->no_fei;
         memcpy(d->data, p->data, p->len < sizeof(d->data) ? p->len : sizeof(d->data));
         __atomic_store_n(&s_w, s_w + 1, __ATOMIC_RELEASE);
     }
@@ -211,9 +214,7 @@ static void scan_task(void *arg)
     if (!held) { ls_mesh_radio_hold(false); s_err = s_stop ? 0 : -2; s_running = false; vTaskDelete(NULL); return; }
     const lr20xx_chip_scan_cfg_t cfg = { .chans = s_ch, .n = (uint8_t)s_nch, .sync_word = s_sync,
                                          .cad_symbols = 1, .cad_flags = 0x10, .poll_ms = 5 };
-    lr20xx_chip_scan_stats_t st;
-    lr20xx_chip_result_t r;
-    const esp_err_t e = lr20xx_chip_lora_scan(&cfg, sink, NULL, &st, &r);
+    const esp_err_t e = ls_lora_multi_scan(&cfg, sink, NULL, &s_scan_st);
     ls_mesh_radio_hold(false);
     s_err = e;
     s_running = false;
@@ -331,7 +332,7 @@ static void cfg_load(void)
     while (fgets(line, sizeof(line), f)) {
         int v;
         if (sscanf(line, "plan=%d", &v) == 1 && v >= 0 && v < NPLANS) s_plan = v;
-        else if (sscanf(line, "ch=%d", &v) == 1 && v >= 0 && v < MAXCH) s_sx_ch = v;
+        else if (sscanf(line, "ch=%d", &v) == 1 && v >= -1 && v < MAXCH) s_sx_ch = v;
         else if (sscanf(line, "filter=%d", &v) == 1 && v >= 0 && v < F_N) s_filter = v;
         else if (sscanf(line, "floor=%d", &v) == 1 && v >= -140 && v <= -40) s_floor = v;
         else if (sscanf(line, "save=%d", &v) == 1) s_save = v != 0;
@@ -441,7 +442,7 @@ static void sx_stop(void)
 static bool sx_tune(void)
 {
     if (!s_nch) return false;
-    if (s_sx_ch >= s_nch) s_sx_ch = 0;
+    if (s_sx_ch >= s_nch || s_sx_ch < 0) s_sx_ch = 0;
     ls_field_snapshot(&s_fs);
     ls_lora_cfg_t c = s_fs.config;
     const lr20xx_chip_chan_t *ch = &s_ch[s_sx_ch];
@@ -475,6 +476,9 @@ static void stop_scan(void)
     for (int i = 0; i < 150 && s_running; i++) vTaskDelay(pdMS_TO_TICKS(10));   /* the scan sees the stop within a poll */
 }
 
+/* An SX1262 can go through the whole plan; without a radio there is nothing to go through. */
+static bool all_in_turn(void) { return ls_lora_fitted() == LS_LORA_CHIP_SX126X; }
+
 static void start_scan(void)
 {
     if (!plan_ok(s_plan)) { say("That plan needs the LR2021 radio"); return; }
@@ -490,7 +494,7 @@ static void start_scan(void)
     s_stop = false;
     s_err = 0;
     s_t0 = esp_timer_get_time();
-    if (!have_lr()) {
+    if (!have_lr() && (s_sx_ch >= 0 || !all_in_turn())) {
         if (sx_start())
             say("Listening on channel %d of %d", s_sx_ch + 1, s_nch);
         if (s_save && !s_csv) set_save(true);
@@ -504,9 +508,9 @@ static void start_scan(void)
         return;
     }
 #else
-    s_running = labs_sim_radio();
+    s_running = labs_sim_radio() || all_in_turn();
 #endif
-    say("Hunting %d channel%s, %s", s_nch, s_nch == 1 ? "" : "s", PLANS[s_plan].name);
+    say(have_lr() ? "Hunting %d channel%s, %s" : "Hunting %d channel%s in turn, %s", s_nch, s_nch == 1 ? "" : "s", PLANS[s_plan].name);
     if (s_save && !s_csv) set_save(true);
 }
 
@@ -590,7 +594,7 @@ static void head(tui_surface *sf, tui_rect a)
     else if (no_lora()) x += fk_put(sf, a, x, a.y, RED, "no radio");
     else if (s_sx && s_sx_ch < s_chans.h * s_chan_cols) x += fk_put(sf, a, x, a.y, LS_ATTR_DIM, "one channel");
     else if (s_sx) x += fk_put(sf, a, x, a.y, LS_ATTR_DIM, a.w >= 50 ? "one channel, %.3f" : "%.3f", s_ch[s_sx_ch].hz / 1e6);
-    else x += fk_put(sf, a, x, a.y, LS_ATTR_DIM, a.w >= 50 ? "%d channels at once" : "%d ch", s_nch);
+    else x += fk_put(sf, a, x, a.y, LS_ATTR_DIM, a.w < 50 ? "%d ch" : have_lr() ? "%d channels at once" : "%d channels in turn", s_nch);
     put(sf, a, x + 1, a.y, lvl > 170 ? "(((" : lvl > 85 ? "((" : lvl ? "(" : "", GREEN);
     if (s_save && s_csv) { snprintf(t, sizeof(t), "saving %lu", (unsigned long)s_saved); fk_right(sf, a, a.x + a.w - 1, a.y, RED, t); return; }
     snprintf(t, sizeof(t), "%lu packet%s", (unsigned long)s_total, s_total == 1 ? "" : "s");
@@ -1126,10 +1130,10 @@ static int page_keys(ls_btn_t *b)
     static char saved[16], who[24], ch[28];
     const int at = picked();
     snprintf(saved, sizeof(saved), "%lu", (unsigned long)s_saved);
-    snprintf(ch, sizeof(ch), "%d of %d", s_sx_ch + 1, s_nch);
+    if (s_sx_ch < 0) snprintf(ch, sizeof(ch), "all %d", s_nch); else snprintf(ch, sizeof(ch), "%d of %d", s_sx_ch + 1, s_nch);
     if (at >= 0) { char g[24]; snprintf(who, sizeof(who), "%.9s", ls_lw_node_name(&s_who.node[at], g, sizeof(g))); } else snprintf(who, sizeof(who), "nobody");
     int k = 0;
-    b[k++] = (ls_btn_t){ s_running ? "STOP" : "START", have_lr() ? "all" : "one", 's', s_running, !plan_ok(s_plan), false };
+    b[k++] = (ls_btn_t){ s_running ? "STOP" : "START", have_lr() || s_sx_ch < 0 ? "all" : "one", 's', s_running, !plan_ok(s_plan), false };
     b[k++] = (ls_btn_t){ "PLAN", PLANS[s_plan].name, 'p', false, false, false };
     if (s_page == PG_CHAN) {
         if (!have_lr()) b[k++] = (ls_btn_t){ "CHANNEL", ch, '.', false, s_nch < 2, false };
@@ -1207,8 +1211,12 @@ static void set_channel(int c)
 {
     if (!s_nch) plan_fill(s_plan);
     if (!s_nch) return;
-    s_sx_ch = (c % s_nch + s_nch) % s_nch;
-    if (s_sx && sx_tune()) say("Listening on channel %d of %d", s_sx_ch + 1, s_nch);
+    const bool was_all = s_sx_ch < 0;
+    /* One place more than channels where they can all be had in turn: -1. */
+    const int extra = all_in_turn() ? 1 : 0, places = s_nch + extra;
+    s_sx_ch = ((c + extra) % places + places) % places - extra;
+    if (s_running && (was_all || s_sx_ch < 0)) { stop_scan(); start_scan(); }
+    else if (s_sx && sx_tune()) say("Listening on channel %d of %d", s_sx_ch + 1, s_nch);
     cfg_save();
 }
 static void node_step(int by)
@@ -1338,11 +1346,12 @@ bool labs_hunt_mini(tui_surface *sf, tui_rect r)
 static int o_plan(const ls_opt_t *o) { (void)o; return s_plan; }
 static void o_plan_set(const ls_opt_t *o, int v) { (void)o; set_plan(v); }
 static double o_ch(const ls_opt_t *o) { (void)o; return s_sx_ch + 1; }
-static void o_ch_set(const ls_opt_t *o, double v) { (void)o; set_channel((int)v - 1); }
+static void o_ch_set(const ls_opt_t *o, double v) { (void)o; const int c = (int)v - 1; set_channel(c < s_nch ? c : s_nch - 1); }
 static void o_ch_show(const ls_opt_t *o, char *out, size_t n)
 {
     (void)o;
     if (!s_nch) plan_fill(s_plan);
+    if (s_sx_ch < 0) { snprintf(out, n, "all in turn"); return; }
     const int c = s_sx_ch < s_nch ? s_sx_ch : 0;
     snprintf(out, n, "%d  %.3f", c + 1, s_nch ? s_ch[c].hz / 1e6 : 0.0);
 }
@@ -1358,14 +1367,14 @@ static void o_clear(const ls_opt_t *o) { (void)o; clear(); }
 static void o_clear_show(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%d packets", s_nshown); }
 
 static const ls_opt_t OPT_SNIFF[] = {
-    { .label = "PLAN", .kind = LS_OPT_CYCLE, .names = PLAN_NAMES, .n = NPLANS, .get = o_plan, .set = o_plan_set, .step = 1 },
-    { .label = "CHANNEL", .kind = LS_OPT_LEVEL, .num = o_ch, .set_num = o_ch_set, .lo = 1, .hi = MAXCH, .step = 1,
+    { .label = "PLAN", .kind = LS_OPT_CYCLE, .page_key = 'p', .names = PLAN_NAMES, .n = NPLANS, .get = o_plan, .set = o_plan_set, .step = 1 },
+    { .label = "CHANNEL", .kind = LS_OPT_LEVEL, .page_key = '.', .num = o_ch, .set_num = o_ch_set, .lo = 0, .hi = MAXCH, .step = 1,
       .unit = "channel of the plan", .show = o_ch_show, .why_not = o_ch_why },
     { .label = "FILTER", .kind = LS_OPT_CYCLE, .names = FILTERS, .n = F_N, .get = o_filter, .set = o_filter_set, .step = 1 },
     { .label = "SIGNAL FLOOR", .kind = LS_OPT_LEVEL, .num = o_floor, .set_num = o_floor_set, .lo = -140, .hi = -40, .step = 5,
       .unit = "dBm, -140 is off", .show = o_floor_show },
-    { .label = "SAVE TO CARD", .kind = LS_OPT_TOGGLE, .get = o_save, .set = o_save_set },
-    { .label = "CLEAR LIST", .kind = LS_OPT_ACTION, .act = o_clear, .show = o_clear_show },
+    { .label = "SAVE TO CARD", .kind = LS_OPT_TOGGLE, .page_key = 'w', .get = o_save, .set = o_save_set },
+    { .label = "CLEAR LIST", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .page_key = 'c', .act = o_clear, .show = o_clear_show },
 };
 static const ls_opt_ctx_t CTX_SNIFF = { .name = "LORA SNIFF", .job = -1, .radio = LS_RSEL_LORA, LS_OPT_ROWS(OPT_SNIFF) };
 

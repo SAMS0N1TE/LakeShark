@@ -124,7 +124,11 @@ def check(rgb, keys, grid, live, margin, square, errors, hole):
             end = width-margin
             if square and live and y<live[0][1]:
                 end = sum(live[0][::2])
-            if hole and hole[0]>width//2 and previous and previous[1]==hole[0]:
+            below = {}
+            for k in keys:
+                if k["box"][1] > y:
+                    below[k["box"][1]] = max(below.get(k["box"][1],0), k["box"][0]+k["box"][2])
+            if hole and hole[0]>width//2 and (previous and previous[1]==hole[0] or hole[0] in below.values()):
                 # A full block inset around the camera also owns its TUNE key.
                 end = hole[0]
             elif hole and hole[0]>width//2 and y<hole[1]+hole[3] and y+boxes[0][3]>hole[1]:
@@ -257,7 +261,7 @@ def check_tray(rgb, keys, grid, info, errors, hole):
         row, inset = divmod(top-y-head, pitch_y)
         span, spare = divmod(width+gap, pitch_x)
         approved_gain = square and key["kind"] == "gain" and page == 0 and row == col == 0 and span == 3
-        if rem or inset >= grid[3] or spare or (span not in (1, 2) and not approved_gain) or col < 0 or col+span > cols:
+        if rem or inset >= grid[3] or spare or (span not in (1, 2, 3) and not approved_gain) or col < 0 or col+span > cols:
             errors.append(f"key outside tray columns {key['box']}")
         if row < 0 or row >= rows or size < (48 if square else 44):
             errors.append(f"key outside tray rows {key['box']}")
@@ -384,7 +388,8 @@ def check_menu(lines, grid, height, keys, errors):
     if menu:
         kind, total, visible, pages, taps, top, page, start = menu
         taps = max(taps + int(child), deepest)
-        if grid[1]+top*grid[3] < height//2:
+        # A third row of keys on the square glass puts the fringe one line higher.
+        if grid[1]+top*grid[3] < height//2-grid[3]:
             errors.append("menu covers upper half")
         edge = grid[1]+top*grid[3]
         for key in keys:
@@ -418,7 +423,8 @@ def check_menu(lines, grid, height, keys, errors):
         errors.append(f"only {visible} menu entries visible")
     if pages>3 or pages*capacity<total:
         errors.append(f"{pages} pages for {total} menu entries")
-    if taps>3:
+    # OPTIONS, a list in it, a list in that, the choice.
+    if taps>4:
         errors.append(f"menu takes {taps} taps")
     return grid[1]+top*grid[3] if top is not None else None
 
@@ -432,7 +438,7 @@ def compare_menus(before, after):
         result = {}
         for path in folder.glob("*/*.txt"):
             text = path.read_text(encoding="utf-8",errors="replace").rsplit("layout-frame ",1)[-1]
-            options = re.findall(r"(?m)^layout-option \d+ (.*)$",text)
+            options = re.findall(r"(?m)^layout-option [^\t]*\t(.*)$",text)
             entries = re.findall(r"(?m)^layout-entry \d+\t[^\t]*\t([^\t]*)\t",text)
             if options or entries:
                 result[path.relative_to(folder)] = Counter(options or entries)

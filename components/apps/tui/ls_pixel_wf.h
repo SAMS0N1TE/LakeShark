@@ -85,11 +85,22 @@ void ls_pwf_axis_changed(ls_pwf_t *p);
 /* Bins lo..hi spread evenly across the frequency axis, low frequency at the
    bottom (LEFT) or left (DOWN). */
 void ls_pwf_axis_even(ls_pwf_t *p, int lo, int hi);
+/* The bins pixel i of f reads for that, for a trace over the same axis. */
+static inline void ls_pwf_even(int lo, int hi, int f, int i, int *a, int *b)
+{
+    const int n = hi - lo + 1;
+    *a = lo + i * n / f;
+    *b = lo + (i + 1) * n / f - 1;
+    if (*b < *a) *b = *a;
+}
 /* Bins lo..hi with pixels between bin centres blended from the two
    nearest bins, for a picture wider than its bins: no hard steps between
    neighbouring bins. Narrower pictures still take the loudest bin a pixel
    covers, so a lone carrier is never averaged away. */
 void ls_pwf_axis_lerp(ls_pwf_t *p, int lo, int hi);
+/* The same for single measurements, not bands: the first stands on the first
+   pixel and the last on the last, as ls_hills and its scale have them. */
+void ls_pwf_axis_points(ls_pwf_t *p, int lo, int hi);
 /* The colour table from stops, code `lo` black and `hi` the top stop;
    redraws only when the table changed. */
 void ls_pwf_colours(ls_pwf_t *p, const ls_pwf_stop_t *stops, int n, float lo, float hi);

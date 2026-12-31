@@ -56,9 +56,16 @@ void ls_rf_gain(ls_rf_panel_t *p, int job)
         ls_rf_add(p,GAIN_AUTO,"MAX","LR2021",TUI_CYAN,false,false);
         return;
     }
-    ls_rf_add(p,GAIN_AUTO,"AUTO",p->gain.radio == LS_RSEL_LORA ? "LR2021" :
+    ls_rf_add(p,GAIN_AUTO,"AUTO",job == LS_GAIN_C6 ? "C6" : p->gain.radio == LS_RSEL_LORA ? "LR2021" :
               p->gain.radio == LS_RSEL_SDR_HACKRF ? "HackRF" : "RTL-SDR",
               TUI_CYAN,false,false);
+}
+
+/* A key that says AUTO is on switches it off, at the step the radio is on. */
+static void gain_auto(ls_rf_panel_t *p, bool on)
+{
+    ls_gain_t *g = &p->gain;
+    ls_gain_set(g,!on ? -1 : g->live && g->applied > 0 ? gain_nearest(g,g->applied) : g->index,true);
 }
 
 static void gain_step(ls_rf_panel_t *p, int dir, bool save)
@@ -161,38 +168,20 @@ static void rf_set(ls_rf_panel_t *p,bool open)
 }
 
 static ls_rf_panel_t *active_tray;
-static ls_rf_panel_t *options_parent;
-static int options_first;
 bool ls_rf_owns_bottom(void) { return active_tray && active_tray->enabled; }
 
 void ls_rf_leave(void)
 {
-    options_parent=NULL;
     if (!active_tray) return;
     finish_level(active_tray,false);
     *active_tray=(ls_rf_panel_t){0};
     active_tray=NULL;
 }
 
-static void rf_options_back(void)
-{
-    ls_rf_panel_t *p=options_parent;
-    options_parent=NULL;
-    if (!p || p!=active_tray || !p->enabled) return;
-    rf_set(p,true);
-    p->first=options_first;
-}
-
 static void rf_fire(ls_rf_panel_t *p,ls_rf_action_t fire,char id,int dir)
 {
-    const int first=p->first;
     fire(id,dir);
-    if (id=='O' && ls_picker_active()) {
-        options_parent=p;
-        options_first=first;
-        rf_set(p,false);
-        ls_opt_back(rf_options_back);
-    }
+    if (id=='O' && ls_picker_active()) rf_set(p,false);
 }
 
 void ls_rf_begin(ls_rf_panel_t *p, tui_rect a, bool enabled, int limit)
@@ -210,7 +199,6 @@ void ls_rf_begin(ls_rf_panel_t *p, tui_rect a, bool enabled, int limit)
     active_tray=p;
     p->top=p->bottom=a.y+a.h;
     p->boundary=p->bottom-p->enabled;
-    if (!p->enabled && p==options_parent) options_parent=NULL;
     if (!p->enabled || ls_picker_active()) {
         finish_level(p,false);
         if (p->open || p->moving) ls_tui_touch_changed();
@@ -361,6 +349,8 @@ static void gain_face(ls_rf_panel_t *p, tui_surface *sf, tui_rect r, int split, 
     char label[48];
     if (!g->live && g->job!=LS_RSEL_ADSB && g->job!=LS_RSEL_CELL)
         snprintf(label,sizeof(label),"GAIN  --");
+    else if (g->job==LS_GAIN_C6)
+        snprintf(label,sizeof(label),g->automatic?"GAIN AUTO":"GAIN %d/79",g->index);
     else if (g->radio==LS_RSEL_LORA) {
         /* ADS-B has a separate MAX key. Keep the slider name and step. */
         if (g->clips || g->job==LS_RSEL_ADSB) snprintf(label,sizeof(label),"GAIN %d/13",g->applied);
@@ -381,6 +371,7 @@ static void gain_face(ls_rf_panel_t *p, tui_surface *sf, tui_rect r, int split, 
             if (room<(int)strlen(label)) snprintf(label,sizeof(label),"%s%d/13",lr_mode,g->applied);
             if (room<(int)strlen(label)) snprintf(label,sizeof(label),"%d/13",g->applied);
         } else if (g->automatic) snprintf(label,sizeof(label),"GAIN AUTO");
+        else if (g->job==LS_GAIN_C6) snprintf(label,sizeof(label),"GAIN %d",g->index);
         else snprintf(label,sizeof(label),"GAIN %d",g->applied/10);
     }
     char lower[128];
@@ -394,7 +385,7 @@ static void gain_face(ls_rf_panel_t *p, tui_surface *sf, tui_rect r, int split, 
         tui_put_str(sf,body,body.x+room-8,body.y,"OVERLOAD",TUI_ATTR(TUI_RED|TUI_BRIGHT,TUI_BLACK));
     }
     ls_meter_steps(sf,body,body.x,body.y+1,room,gain_pointer(g),g->count,TUI_MAGENTA);
-    if (r.h>=4) gain_captions(sf,r,g,dim);
+    if (r.h>=4 && g->job!=LS_GAIN_C6) gain_captions(sf,r,g,dim);
 }
 
 void ls_rf_draw(ls_rf_panel_t *p, tui_surface *sf, tui_rect a, ls_rf_action_t fire)
@@ -529,7 +520,7 @@ bool ls_rf_touch(ls_rf_panel_t *p,int col,int row,ls_rf_action_t fire)
     int dir=0,last=0,i=rf_hit(p,x0,y0,cw,ch,&dir);
     if (i>=0 && i==rf_hit(p,x,y,cw,ch,&last) && dir==last && dir) {
         const ls_rf_key_t *k=&p->keys[i];
-        if (k->id==GAIN_AUTO) ls_gain_set(&p->gain,-1,true);
+        if (k->id==GAIN_AUTO) gain_auto(p,k->on);
         else if (k->id==GAIN_SLIDE) gain_step(p,dir,true);
         else {
             if (!k->level) p->focus=k->id=='s'?i:-1;
@@ -552,7 +543,7 @@ bool ls_rf_key(ls_rf_panel_t *p,ls_tk_t key,char ch,ls_rf_action_t fire)
     int i = bounded(p->focus,p->count-1);
     if (p->keys[i].dim && (key==LS_TK_ENTER || ch=='-' || ch=='+')) return true;
     if (key==LS_TK_ENTER && p->keys[i].id==GAIN_AUTO) {
-        ls_gain_set(&p->gain,-1,true);
+        gain_auto(p,p->keys[i].on);
         return true;
     }
     if ((p->has_gain || p->keys[i].id == GAIN_AUTO) && !p->first) {

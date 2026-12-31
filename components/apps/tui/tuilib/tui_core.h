@@ -48,7 +48,10 @@ enum {
     TUI_KEY_VALUE = 16, TUI_HALF_Y = 32, TUI_LIT = 64,
     TUI_TEXT = TUI_TOP | TUI_BOTTOM,
     TUI_DIAL = 64,  /* without TUI_FACE, low bits are a pixel within the cell */
-    TUI_PAPER_LIGHT = 1, TUI_PAPER_MEDIUM = 2 /* text on the matching shade */
+    TUI_PAPER_LIGHT = 1, TUI_PAPER_MEDIUM = 2, /* text on the matching shade */
+    /* A cell of ls_tui_plot: its glyph is only for a reader without pixels;
+       with the second value the glyph is written over the plot. */
+    TUI_PLOT = 32, TUI_PLOT_TEXT = 33
 };
 
 typedef struct {

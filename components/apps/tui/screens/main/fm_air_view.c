@@ -622,7 +622,7 @@ static const ls_opt_t ROWS[] = {
     { .label = "GUARD 121.5", .kind = LS_OPT_TOGGLE, .get = o_guard, .set = o_set_guard },
     { .label = "OPENS ABOVE", .kind = LS_OPT_LEVEL, .step = 2, .num = o_thresh, .set_num = o_set_thresh,
       .lo = 4, .hi = 40, .unit = "dB over the window's noise floor" },
-    { .label = "CLEAR LOCKOUTS", .kind = LS_OPT_ACTION, .act = o_clear, .show = o_show_locks },
+    { .label = "CLEAR LOCKOUTS", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = o_clear, .show = o_show_locks },
 };
 const ls_opt_ctx_t fm_air_options = {
     .name = "CHANNEL SCAN", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(ROWS)

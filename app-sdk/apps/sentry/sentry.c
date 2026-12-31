@@ -735,13 +735,13 @@ static const lap_opt_t DETECT_ROWS[] = {
     { .label = "THRESHOLD", .kind = LAP_OPT_LEVEL, .id = OPT_THRESHOLD, .lo = 6, .hi = 40, .step = 3, .unit = "dB" },
     { .label = "CHANNEL WIDTH", .kind = LAP_OPT_CYCLE, .id = OPT_WIDTH, .names = WIDTHS, .n = NWIDTHS },
     { .label = "HOLD TIME", .kind = LAP_OPT_LEVEL, .id = OPT_HOLD, .lo = 0.5, .hi = 10, .step = 0.5, .unit = "s" },
-    { .label = "SHORTEST TO COUNT", .kind = LAP_OPT_LEVEL, .id = OPT_MINLEN, .lo = 0, .hi = 10, .step = 0.5, .unit = "s" },
+    { .label = "SHORTEST", .kind = LAP_OPT_LEVEL, .id = OPT_MINLEN, .lo = 0, .hi = 10, .step = 0.5, .unit = "s" },
 };
 static const lap_opt_t TELL_ROWS[] = {
     { .label = "NOTICE", .kind = LAP_OPT_TOGGLE, .id = OPT_NOTIFY },
-    { .label = "ONLY AT A NEW HOUR", .kind = LAP_OPT_TOGGLE, .id = OPT_NEW },
-    { .label = "ALERT INSTEAD", .kind = LAP_OPT_TOGGLE, .id = OPT_ALERT },
-    { .label = "ONLY WHEN UP FOR", .kind = LAP_OPT_LEVEL, .id = OPT_AFTER, .lo = 0, .hi = 60, .step = 1, .unit = "s" },
+    { .label = "ODD HOURS", .kind = LAP_OPT_TOGGLE, .id = OPT_NEW },
+    { .label = "AS ALERT", .kind = LAP_OPT_TOGGLE, .id = OPT_ALERT },
+    { .label = "UP AT LEAST", .kind = LAP_OPT_LEVEL, .id = OPT_AFTER, .lo = 0, .hi = 60, .step = 1, .unit = "s" },
     { .label = "QUIET HOURS", .kind = LAP_OPT_TOGGLE, .id = OPT_QUIET },
     { .label = "QUIET FROM", .kind = LAP_OPT_LEVEL, .id = OPT_QFROM, .lo = 0, .hi = 23, .step = 1, .unit = "o'clock" },
     { .label = "QUIET UNTIL", .kind = LAP_OPT_LEVEL, .id = OPT_QUNTIL, .lo = 0, .hi = 23, .step = 1, .unit = "o'clock" },
@@ -750,8 +750,8 @@ static const lap_opt_t LOG_ROWS[] = {
     { .label = "SAVE TO CARD", .kind = LAP_OPT_TOGGLE, .id = OPT_LOG },
     { .label = "NEW FILE", .kind = LAP_OPT_ACTION, .id = OPT_NEWFILE },
     { .label = "EXPORT LIST NOW", .kind = LAP_OPT_ACTION, .id = OPT_EXPORT },
-    { .label = "CLEAR LIST", .kind = LAP_OPT_ACTION, .id = OPT_CLEAR },
-    { .label = "FORGET THE LEARNED DAYS", .kind = LAP_OPT_ACTION, .id = OPT_FORGET },
+    { .label = "CLEAR LIST", .kind = LAP_OPT_ACTION, .id = OPT_CLEAR, .step = LAP_OPT_ERASES },
+    { .label = "FORGET DAYS", .kind = LAP_OPT_ACTION, .id = OPT_FORGET, .step = LAP_OPT_ERASES },
 };
 static const lap_opt_list_t DETECT_LIST = { "DETECT", DETECT_ROWS, 4, NULL, NULL };
 static const lap_opt_list_t TELL_LIST = { "TELL ME", TELL_ROWS, 7, NULL, NULL };
@@ -765,7 +765,7 @@ static void open_options(void)
     s.rows[2] = (lap_opt_t){ .label = "LOG", .kind = LAP_OPT_MENU, .sub = &LOG_LIST };
     s.rows[3] = (lap_opt_t){ .label = "CHANNEL", .kind = LAP_OPT_NUMBER, .id = OPT_FREQ, .lo = r ? r->min_hz / 1e6 : 1,
                              .hi = r ? r->max_hz / 1e6 : 6000, .unit = "MHz" };
-    s.rows[4] = (lap_opt_t){ .label = s.radio_label, .kind = LAP_OPT_ACTION, .id = OPT_RADIO };
+    s.rows[4] = (lap_opt_t){ .label = s.radio_label, .kind = LAP_OPT_ACTION, .id = OPT_RADIO, .step = LAP_OPT_OPENS };
     s.options = (lap_opt_list_t){ "SENTRY", s.rows, 5, opt_get, opt_set };
     lap_options_open(&s.options);
 }

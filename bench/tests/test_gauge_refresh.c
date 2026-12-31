@@ -11,6 +11,8 @@
 
 static TaskFunction_t worker;
 static unsigned reads, waits;
+static unsigned busy_ticks, deferred, reads_before_flash;
+bool ls_nvs_active(void) { return busy_ticks != 0; }
 static uint16_t voltage = 4145;
 static int16_t current = -300;
 static bool fail;
@@ -40,6 +42,14 @@ BaseType_t xTaskCreate(TaskFunction_t task, const char *name, uint32_t stack,
 }
 void vTaskDelay(TickType_t ticks)
 {
+    if (ticks == pdMS_TO_TICKS(250)) {
+        LS_CHECK(busy_ticks > 0);
+        LS_EQ_UINT(reads, reads_before_flash);
+        if (busy_ticks) --busy_ticks;
+        ++deferred;
+        ls_shim_time_advance(250000);
+        return;
+    }
     LS_EQ_INT(ticks, pdMS_TO_TICKS(5000));
     waits++;
     on_wait();
@@ -62,9 +72,22 @@ static void cache_checks(void)
         LS_EQ_INT(g.state, LS_BATT_DISCHARGING);
         LS_CHECK(!g.plugged);
         LS_EQ_INT(g.milliamps, -300);
+        reads_before_flash = reads;
+        busy_ticks = 14;
     }
-    if (waits == 2) LS_EQ_INT(reads - first_reads, 2);  /* voltage and current only */
-    if (waits == 3) fail = true;
+    if (waits == 2) {
+        LS_EQ_UINT(deferred, 14);
+        LS_EQ_INT(reads - first_reads, 2);  /* voltage and current only */
+        reads_before_flash = reads;
+        busy_ticks = 17;
+    }
+    if (waits == 3) {
+        LS_EQ_UINT(deferred, 30);
+        LS_EQ_UINT(busy_ticks, 1);
+        LS_EQ_UINT(reads - reads_before_flash, 2);
+        busy_ticks = 0;
+        fail = true;
+    }
     if (waits == 4) {
         int64_t age;
         LS_CHECK(ls_gauge_peek(NULL, &age));

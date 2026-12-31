@@ -15,13 +15,14 @@
    limits (ls_mixrf_live.h). It is not RF: no level here is a prediction.
 
    LSSIM_MIXRF, or the script step "mixrf=WORD", picks a state: card (a card
-   lies on the loop), reader (another reader's field), none (no keyboard),
+   lies on the loop; card:NAME[,NAME] says which), reader (another reader's field), none (no keyboard),
    busy (REC holds the CC1101), blank (nothing read yet), wait (the probe has
    not finished). An empty word goes back to the usual air. */
 #include "ls_mixrf.h"
 #include "ls_mixrf_control.h"
 #include "ls_mixrf_live.h"
 #include "ls_mixrf_raw.h"
+#include "nfc_chip_fake.h"
 #include "esp_timer.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +33,7 @@ static cc_plan_t cc;
 static packet_plan_t pipe;
 static bool nfc_on, nfc_cards, have_tag;
 static int sends;
-static char word[16];
+static char word[64];
 static bool scripted;
 static uint8_t cc_reg[0x2f], nrf_reg[32], nrf_addr[7][5], nfc_reg[2][64], cc_state;    /* the chips, for lap_mixrf_spi */
 static uint32_t cc_made, nrf_made;
@@ -44,11 +45,17 @@ static uint32_t rnd(uint32_t a, uint32_t b)
     h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
     return h;
 }
-static bool is(const char *w)
+static const char *state(void)
 {
     const char *e = scripted ? word : getenv("LSSIM_MIXRF");
-    return e && !strcmp(e, w);
+    return e ? e : "";
 }
+static bool is(const char *w)
+{
+    return !strcmp(state(), w);
+}
+/* card, or card:ntag216,iso15693: which tags lie there (nfc_chip_fake.h). */
+static bool on_loop(void) { return is("card") || !strncmp(state(), "card:", 5); }
 
 bool ls_mixrf_sim_command(const char *c)
 {
@@ -89,7 +96,7 @@ void ls_mixrf_snapshot(ls_mixrf_status_t *out)
 {
     if (mix.receiving) mix.samples = now_ms() / 100;
     mix.nfc_field = nfc_on && is("reader");
-    mix.card_present = nfc_cards && is("card");
+    mix.card_present = nfc_cards && on_loop();
     if (mix.card_present) { mix.card_atqa = 0x0044; mix.card_polls = mix.card_hits = now_ms() / 480; }
     if (nfc_on || nfc_cards) mix.nfc_samples = now_ms() / 240;
     if (out) *out = mix;
@@ -304,7 +311,7 @@ bool ls_mixrf_nfc_point(unsigned age, ls_mixrf_nfc_point_t *o)
     if (is("reader")) { o->level = age < 20; return true; }
     if (!nfc_cards) return true;
     o->card = true;
-    const bool on = is("card") && age < 26;
+    const bool on = on_loop() && age < 26;
     o->level = (uint8_t)(on ? 11 + rnd(pass, 1) % 3 : rnd(pass, 2) % 2);
     o->result = on ? 3 : 0;
     return true;
@@ -407,9 +414,40 @@ int ls_mixrf_raw_result(int ticket, uint8_t *rx, unsigned cap)
 }
 
 /* ---- one tag, for the MIXRF screen ---- */
+/* A module's own work goes to the made-up chip and the tags in front of it. */
+static ls_mixrf_look_t nfc_look;
+static fake_tag_t loop_tag[4];
+static const char *loop_has(void)
+{
+    static char have[64];
+    static bool first = true;
+    const char *w = state(), *names = !strncmp(w, "card:", 5) ? w + 5 : "ntag215";
+    if (!first && !strcmp(have, names)) return have;
+    first = false;
+    snprintf(have, sizeof(have), "%s", names);
+    fake_reset();
+    char t[64];
+    snprintf(t, sizeof(t), "%s", have);
+    int n = 0;
+    for (char *p = strtok(t, ","); p && n < 4; p = strtok(NULL, ","), n++)
+        if (fake_make(&loop_tag[n], p)) { loop_tag[n].uid[0] = (uint8_t)(loop_tag[n].uid[0] + n * 0x34); fake_put(&loop_tag[n]); }
+    return have;
+}
+void ls_mixrf_nfc_look(ls_mixrf_look_t f) { nfc_look = f; }
+bool ls_mixrf_nfc_job(ls_mixrf_job_t job)
+{
+    if (!mix.nfc) return false;
+    loop_has();
+    fake_tag_t *kept[8];
+    memcpy(kept, fake.tag, sizeof(kept));
+    if (!on_loop()) memset(fake.tag, 0, sizeof(fake.tag));
+    job(&FAKE_IO);
+    memcpy(fake.tag, kept, sizeof(kept));
+    return true;
+}
 bool ls_mixrf_tag_read(void)
 {
-    have_tag = is("card");
+    have_tag = on_loop();
     strcpy(mix.status, have_tag ? "Tag read" : "No tag answered");
     return true;
 }

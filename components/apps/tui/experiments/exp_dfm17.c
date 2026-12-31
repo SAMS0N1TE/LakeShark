@@ -12,6 +12,7 @@
    AUTO sweeps the band in 10 kHz steps, tunes to the strongest carrier
    above the floor, and gives up on it for a while if no frame comes. */
 #include "../ls_experiments.h"
+#include "exp_own.h"
 #include "../ls_geo.h"
 
 #include <math.h>
@@ -28,6 +29,8 @@
 #include "freertos/FreeRTOS.h"
 #include "ls_gps.h"
 #include "ls_lora.h"
+#include "ls_sx_slope.h"
+#include "fsk_bits.h"
 #include "settings.h"
 #include "ls_textpack.h"
 
@@ -72,6 +75,7 @@ static const char *const FILTER_NAMES[] = { "12 kHz", "24 kHz", "36 kHz" };
 #define TRIED_MAX 8
 
 extern const ls_experiment_t exp_dfm17;
+static const char *no_filter(const ls_opt_t *o);
 
 /* What the next start uses, set from the console or OPTIONS. */
 static volatile uint32_t s_hz = DEFAULT_HZ;
@@ -130,6 +134,12 @@ static EXT_RAM_BSS_ATTR tried_t s_tried[TRIED_MAX];
 
 static rx_state_t s_mode;
 static bool s_listening, s_scanning;
+/* The SX1262's packet engine locks once on a preamble and a sonde sends none
+   between its frames, so there the bits come out of the I/Q (dsp/fsk_bits.h),
+   which hears both polarities at once. */
+static bool s_sx;
+static EXT_RAM_BSS_ATTR fsk_bits_t s_bits;
+static int s_chip_n;
 static uint32_t s_listen_hz;
 static bool s_inv, s_held;
 static int64_t s_pol_t, s_dwell_t, s_last_good, s_rssi_t, s_home_t;
@@ -140,9 +150,17 @@ static int s_filter_run;
 
 /* --------------------------------------------------------- the radio -- */
 
+static void sx_byte(void *ctx, uint8_t byte, bool restarted, bool inverted);
+
+static void unlisten(void)
+{
+    if (s_listening) { if (s_sx) ls_sx_voice_close(); else ls_lora_fsk_end(); }
+    s_listening = false;
+}
+
 static esp_err_t listen_on(uint32_t hz, bool inverted)
 {
-    if (s_listening) { ls_lora_fsk_end(); s_listening = false; }
+    unlisten();
     if (s_scanning) { ls_lora_scan_end(); s_scanning = false; }
     const ls_fsk_cfg_t cfg = {
         .freq_hz = hz,
@@ -153,7 +171,12 @@ static esp_err_t listen_on(uint32_t hz, bool inverted)
         .sync_bits = 32,
         .payload_bytes = DFM_CHIP_BYTES,
     };
-    const esp_err_t err = ls_lora_fsk_begin(&cfg);
+    esp_err_t err;
+    if (s_sx) {
+        (void)fsk_bits_init(&s_bits, LS_SX_VOICE_RATE, DFM_CHIP_RATE, DEVIATION_HZ, DFM_SYNC, sx_byte, NULL);
+        s_chip_n = DFM_CHIP_BYTES;
+        err = ls_sx_voice_open(hz);
+    } else err = ls_lora_fsk_begin(&cfg);
     if (err != ESP_OK) return err;
     s_listening = true;
     s_mode = M_LISTEN;
@@ -172,7 +195,7 @@ static esp_err_t listen_on(uint32_t hz, bool inverted)
 
 static esp_err_t scan_on(void)
 {
-    if (s_listening) { ls_lora_fsk_end(); s_listening = false; }
+    unlisten();
     const esp_err_t err = ls_lora_scan_begin(SCAN_LO_HZ, SCAN_HI_HZ);
     if (err != ESP_OK) return err;
     s_scanning = true;
@@ -188,7 +211,7 @@ static esp_err_t scan_on(void)
 
 static void radio_off(void)
 {
-    if (s_listening) ls_lora_fsk_end();
+    unlisten();
     if (s_scanning) ls_lora_scan_end();
     s_listening = s_scanning = false;
 }
@@ -277,6 +300,7 @@ static bool dfm17_start(char *why, size_t n)
 {
     const uint32_t caps = ls_lora_caps();
     if (!(caps & LS_LORA_CAP_FSK)) { LS_SNPUTS(t_exp_dfm17_no_fsk_receiver_on, why, n, "No FSK receiver on this chip"); return false; }
+    s_sx = LS_BOARD_DEVIATION && ls_lora_fitted() == LS_LORA_CHIP_SX126X;
     s_auto_run = s_auto;
     s_filter_run = s_filter >= 0 && s_filter < N_FILTERS ? s_filter : 1;
     s_listening = s_scanning = false;
@@ -390,7 +414,7 @@ static void took_frame(float rssi, int64_t now)
     s_view.blocks_bad += (uint32_t)fi.blocks_bad;
     s_view.bits_fixed += (uint32_t)fi.corrected;
     s_view.chip_errors += (uint32_t)fi.violations;
-    s_view.have_frame_rssi = true;
+    s_view.have_frame_rssi = !s_sx;
     s_view.frame_rssi = rssi;
     if (good) {
         s_view.good++;
@@ -402,6 +426,35 @@ static void took_frame(float rssi, int64_t now)
     s_view.rep = s_dfm.out;
     portEXIT_CRITICAL(&s_lock);
     if (fi.position) file_it(now);
+}
+
+static void sx_byte(void *ctx, uint8_t byte, bool restarted, bool inverted)
+{
+    (void)ctx;
+    if (restarted) s_chip_n = 0;
+    if (s_chip_n >= DFM_CHIP_BYTES) return;
+    s_chips[s_chip_n++] = byte;
+    if (s_chip_n < DFM_CHIP_BYTES) return;
+    if (s_inv != inverted) {
+        s_inv = inverted;
+        portENTER_CRITICAL(&s_lock);
+        s_view.inverted = inverted;
+        portEXIT_CRITICAL(&s_lock);
+    }
+    took_frame(0, esp_timer_get_time());
+}
+
+/* Everything the ring holds (131 ms); false when the session is gone. */
+static bool sx_pump(void)
+{
+    static EXT_RAM_BSS_ATTR int16_t iq[2 * 64];
+    bool gap;
+    int n = 0;
+    for (int k = 0; k < 64 && (n = ls_sx_voice_read(iq, 64, &gap)) > 0; ++k) {
+        if (gap) { fsk_bits_reset(&s_bits); s_chip_n = DFM_CHIP_BYTES; }
+        fsk_bits_feed(&s_bits, iq, n);
+    }
+    return n >= 0;
 }
 
 static void poll_scan(int64_t now)
@@ -427,10 +480,11 @@ static void poll_scan(int64_t now)
 static void poll_listen(int64_t now)
 {
     float rssi = 0;
-    const int got = ls_lora_fsk_poll(s_chips, sizeof(s_chips), &rssi);
-    if (got == DFM_CHIP_BYTES) took_frame(rssi, now);
+    if (s_sx) {
+        if (!sx_pump() && now - s_pol_t > 1000000) (void)listen_on(s_listen_hz, s_inv);
+    } else if (ls_lora_fsk_poll(s_chips, sizeof(s_chips), &rssi) == DFM_CHIP_BYTES) took_frame(rssi, now);
 
-    if (now - s_rssi_t >= RSSI_US) {
+    if (!s_sx && now - s_rssi_t >= RSSI_US) {
         s_rssi_t = now;
         float dbm;
         const esp_err_t err = ls_lora_rssi_inst(&dbm);
@@ -470,7 +524,7 @@ static void poll_listen(int64_t now)
         }
     }
 
-    if (!s_held && now - s_pol_t >= POLARITY_US) listen_on(s_listen_hz, !s_inv);
+    if (!s_sx && !s_held && now - s_pol_t >= POLARITY_US) listen_on(s_listen_hz, !s_inv);
 }
 
 static void dfm17_poll(void)
@@ -556,7 +610,7 @@ static int dfm17_lines(char (*out)[LS_EXP_LINE], int max)
         if (autoscan) LINE("FREQ    AUTO, sweeping %.0f-%.0f MHz", MHZ_LO, MHZ_HI);
         else LINE("FREQ    %.3f MHz", hz / 1e6);
         LINE("RADIO   %u bps  dev %.1f kHz  filter %s", (unsigned)DFM_CHIP_RATE, DEVIATION_HZ / 1e3,
-             FILTER_NAMES[s_filter >= 0 && s_filter < N_FILTERS ? s_filter : 1]);
+             no_filter(NULL) ? "fixed" : FILTER_NAMES[s_filter >= 0 && s_filter < N_FILTERS ? s_filter : 1]);
         return n;
     }
 
@@ -589,7 +643,7 @@ static int dfm17_lines(char (*out)[LS_EXP_LINE], int max)
         else snprintf(fr, sizeof(fr), "--");
         if (v.have_carrier) snprintf(ca, sizeof(ca), "%.1f", (double)v.carrier_dbm);
         else snprintf(ca, sizeof(ca), "--");
-        LINE("RSSI    %s dBm frame  %s carrier", fr, ca);
+        if (!s_sx) LINE("RSSI    %s dBm frame  %s carrier", fr, ca);      /* sign bits carry no level */
     }
 
     if (found) {
@@ -649,7 +703,7 @@ static bool parse_mhz(const char *text, double *mhz)
 {
     char *end = NULL;
     const double v = strtod(text, &end);
-    if (end == text || *end || !(v >= MHZ_LO && v <= MHZ_HI)) return false;
+    if (end == text || *end || !((v >= MHZ_LO && v <= MHZ_HI) || exp_own_band(v))) return false;
     *mhz = v;
     return true;
 }
@@ -712,12 +766,18 @@ static void o_set_filter(const ls_opt_t *o, int v)
     restart_if_running();
 }
 
+static const char *no_filter(const ls_opt_t *o)
+{
+    (void)o;
+    return LS_BOARD_DEVIATION && ls_lora_fitted() == LS_LORA_CHIP_SX126X ? "fixed on the SX1262" : NULL;
+}
+
 static const ls_opt_t OPTS[] = {
     { .label = "FREQUENCY", .kind = LS_OPT_NUMBER, .num = o_freq, .set_num = o_set_freq,
       .lo = MHZ_LO, .hi = MHZ_HI, .unit = "MHz, 400 to 406", .show = o_show_freq },
     { .label = "AUTO SWEEP", .kind = LS_OPT_TOGGLE, .get = o_auto, .set = o_set_auto },
     { .label = "FILTER", .kind = LS_OPT_CYCLE, .names = FILTER_NAMES, .n = N_FILTERS,
-      .get = o_filter, .set = o_set_filter },
+      .get = o_filter, .set = o_set_filter, .why_not = no_filter },
 };
 
 const ls_experiment_t exp_dfm17 = {

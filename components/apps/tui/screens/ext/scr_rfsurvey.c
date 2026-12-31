@@ -152,7 +152,7 @@ static void open_radio(void)
     if (live()) { ls_tui_status_set(LS_TEXT(t_scr_rfsurvey_stop_the_survey_to, "Stop the survey to change the radio"), NULL); return; }
     static ls_rsel_extra_t extra[3];
     extra[0] = (ls_rsel_extra_t){ "LORA SWEEP", ls_rfs_src_unavailable(LS_RFS_SRC_SWEEP) ? ls_rfs_src_unavailable(LS_RFS_SRC_SWEEP) : ls_rfs_src_detail(LS_RFS_SRC_SWEEP) };
-    extra[1] = (ls_rsel_extra_t){ "LR2021 IQ", ls_rfs_src_unavailable(LS_RFS_SRC_LR_IQ) ? ls_rfs_src_unavailable(LS_RFS_SRC_LR_IQ) : ls_rfs_src_detail(LS_RFS_SRC_LR_IQ) };
+    extra[1] = (ls_rsel_extra_t){ ls_rfs_src_name(LS_RFS_SRC_LR_IQ), ls_rfs_src_unavailable(LS_RFS_SRC_LR_IQ) ? ls_rfs_src_unavailable(LS_RFS_SRC_LR_IQ) : ls_rfs_src_detail(LS_RFS_SRC_LR_IQ) };
     extra[2] = (ls_rsel_extra_t){ "SIMULATED", ls_rfs_src_detail(LS_RFS_SRC_SIM) };
     ls_rsel_open_with_capture(LS_RSEL_FIND, radio_done, extra, 3, radio_extra, capture_hz());
 }
@@ -237,6 +237,7 @@ static void set_num(const ls_opt_t *o, double v)
 }
 static int get_wide(const ls_opt_t *o) { (void)o; return s_set.wide; }
 static void set_wide(const ls_opt_t *o, int v) { (void)o; s_set.wide = v; }
+static const char *wide_why(const ls_opt_t *o) { return ls_rsel_sx_iq() ? "LR2021 only" : idle_why(o); }
 static int get_metric(const ls_opt_t *o) { (void)o; ls_rfs_metric_t m; ls_rfs_shown(NULL, &m); return m; }
 static void set_metric(const ls_opt_t *o, int v) { (void)o; int ch; ls_rfs_shown(&ch, NULL); ls_rfs_show(ch, (ls_rfs_metric_t)v); }
 static const char *const METRICS[] = { "PEAK", "MEAN", "BUSY %", "OVER FLOOR" };
@@ -248,13 +249,19 @@ static void act_replay(const ls_opt_t *o) { if (!ls_rfs_replay(NULL, o->arg)) ls
 static void act_export(const ls_opt_t *o) { (void)o; if (!ls_rfs_export(NULL)) ls_tui_status_set(LS_TEXT(t_scr_rfsurvey_nothing_to_export_yet, "Nothing to export yet"), NULL); }
 static void act_clear(const ls_opt_t *o) { (void)o; ls_rfs_clear(); }
 static void act_channel(const ls_opt_t *o) { (void)o; ls_rfmap_pick(); }
+static void show_channel(const ls_opt_t *o, char *out, size_t n)
+{
+    (void)o;
+    int ch; ls_rfs_shown(&ch, NULL);
+    snprintf(out, n, "%s", ch >= 0 && ch < s_v.nch ? s_v.ch[ch].label : "all");
+}
 
 static const ls_opt_t O_SURVEY[] = {
-    { .label = "ROW EVERY", .kind = LS_OPT_LEVEL, .arg = 0, .num = num, .set_num = set_num, .lo = 0, .hi = 500, .step = 5, .unit = "metres, 0 for every pass", .why_not = idle_why },
+    { .label = "READ EVERY", .kind = LS_OPT_LEVEL, .arg = 0, .num = num, .set_num = set_num, .lo = 0, .hi = 500, .step = 5, .unit = "metres, 0 for every pass", .why_not = idle_why },
     { .label = "HEAT CELL", .kind = LS_OPT_LEVEL, .arg = 1, .num = num, .set_num = set_num, .lo = 5, .hi = 1000, .step = 5, .unit = "metres a side", .why_not = idle_why },
-    { .label = "BUSY OVER FLOOR", .kind = LS_OPT_LEVEL, .arg = 2, .num = num, .set_num = set_num, .lo = 3, .hi = 40, .step = 1, .unit = "dB", .why_not = idle_why },
-    { .label = "DWELL", .kind = LS_OPT_LEVEL, .arg = 3, .num = num, .set_num = set_num, .lo = 150, .hi = 2000, .step = 50, .unit = "ms per retune (SDR, LoRa, CC1101)", .why_not = idle_why },
-    { .label = "LR2021 WIDE IQ", .kind = LS_OPT_TOGGLE, .get = get_wide, .set = set_wide, .why_not = idle_why },
+    { .label = "BUSY LEVEL", .kind = LS_OPT_LEVEL, .arg = 2, .num = num, .set_num = set_num, .lo = 3, .hi = 40, .step = 1, .unit = "dB", .why_not = idle_why },
+    { .label = "CH TIME", .kind = LS_OPT_LEVEL, .arg = 3, .num = num, .set_num = set_num, .lo = 150, .hi = 2000, .step = 50, .unit = "ms per retune (SDR, LoRa, CC1101)", .why_not = idle_why },
+    { .label = "LR2021 WIDE IQ", .kind = LS_OPT_TOGGLE, .get = get_wide, .set = set_wide, .why_not = wide_why },
 };
 static const ls_opt_t O_BAND[] = {
     { .label = "CUSTOM LOW", .kind = LS_OPT_NUMBER, .arg = 4, .num = num, .set_num = set_num, .lo = 1, .hi = 4294, .unit = "MHz", .why_not = idle_why },
@@ -263,18 +270,18 @@ static const ls_opt_t O_BAND[] = {
     { .label = "USE CUSTOM", .kind = LS_OPT_ACTION, .act = act_custom, .why_not = idle_why },
 };
 static const ls_opt_t O_HEAT[] = {
-    { .label = "SHOW", .kind = LS_OPT_CYCLE, .names = METRICS, .n = 4, .get = get_metric, .set = set_metric, .step = 1 },
-    { .label = "CHANNEL", .kind = LS_OPT_ACTION, .act = act_channel, .leaves = true },
-    { .label = "GROUND BETWEEN CELLS", .kind = LS_OPT_TOGGLE, .get = get_between, .set = set_between },
+    { .label = "SHOW", .kind = LS_OPT_CYCLE, .page_key = 'v', .names = METRICS, .n = 4, .get = get_metric, .set = set_metric, .step = 1 },
+    { .label = "CHANNEL", .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .act = act_channel, .show = show_channel, .leaves = true },
+    { .label = "FILL GAPS", .kind = LS_OPT_TOGGLE, .get = get_between, .set = set_between },
     { .label = "REPLAY AS WALKED", .kind = LS_OPT_ACTION, .arg = 20, .act = act_replay, .leaves = true },
-    { .label = "CLEAR HEAT", .kind = LS_OPT_ACTION, .act = act_clear, .why_not = idle_why },
+    { .label = "CLEAR HEAT", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = act_clear, .why_not = idle_why },
 };
 /* One list: what the heat shows, then the survey's numbers and the custom
    band; the tables above stay the owners of their rows and are copied into
    it on entry, the lengths in feet where the board is set so. */
 #define ROOT_ROWS (sizeof(O_HEAT) / sizeof(O_HEAT[0]) + sizeof(O_SURVEY) / sizeof(O_SURVEY[0]) + sizeof(O_BAND) / sizeof(O_BAND[0]))
 static EXT_RAM_BSS_ATTR ls_opt_t s_root[ROOT_ROWS];
-static ls_opt_ctx_t C_ROOT = { .name = "RF SURVEY", .back_to_screen = true, .job = -1,
+static ls_opt_ctx_t C_ROOT = { .name = "RF SURVEY", .job = -1,
                                .radio = LS_RSEL_NONE, .opt = s_root, .n = 0 };
 static void flatten_options(void)
 {
@@ -1474,8 +1481,8 @@ static void delete_ask(void)
     snprintf(s_job_file, sizeof(s_job_file), "%s", k->file);
     ls_picker_open("DELETE THIS SURVEY?", delete_done);
     ls_picker_note(s_job_file);
-    ls_picker_add("YES, DELETE", "and what was exported from it");
-    ls_picker_add("KEEP IT", "");
+    ls_picker_add("YES, DELETE", "and what was exported from it"); ls_picker_as(LS_PICK_ERASE);
+    ls_picker_add("KEEP IT", ""); ls_picker_as(LS_PICK_DO);
     ls_picker_select(1);
 }
 static void step_channel(int d)

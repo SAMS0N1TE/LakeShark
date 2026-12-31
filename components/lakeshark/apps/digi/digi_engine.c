@@ -565,7 +565,7 @@ static void activity(digi_fft_t *fft, digi_cpx *in, digi_cpx *out)
     for (int c = 0; c < DIGI_SPEC_CELLS; ++c) {
         int b0 = (int)(c * 3000.0f / DIGI_SPEC_CELLS / bin_hz), b1 = (int)((c + 1) * 3000.0f / DIGI_SPEC_CELLS / bin_hz);
         float m = 0;
-        for (int b = b0; b <= b1 && b < SPEC_N / 2; ++b) {
+        for (int b = b0; b < b1 && b < SPEC_N / 2; ++b) {     /* b1 is the next cell's */
             float p = out[b].re * out[b].re + out[b].im * out[b].im;
             if (p > m) m = p;
         }

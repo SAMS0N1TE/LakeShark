@@ -278,11 +278,8 @@ LS_SNPRINTF(t_ls_skyview_sky_gsv_rx_age, text,sizeof(text),"SKY / GSV  RX age %s
         hit(tui_rect_make(a.x,a.y+y,w1,1),-2);
         hit(tui_rect_make(a.x+w1+1,a.y+y,w2,1),-3);
         tui_put_str(sf,a,a.x+w1+w2+3,a.y+y,"@ selected * overlap",LS_ATTR_DIM);
-    } else {
-    tui_put_str(sf,a,a.x,a.y+y,LS_TEXT(t_ls_skyview_prev_next_selected_overlap, "[ PREV ] [ NEXT ]  @ selected * overlap"),LS_ATTR_DIM);
-    hit(tui_rect_make(a.x,a.y+y,8,1),-2);
-    hit(tui_rect_make(a.x+9,a.y+y,8,1),-3);
-    }
+    } else      /* the screen's own keys step through them, at a finger's size */
+        tui_put_str(sf,a,a.x,a.y+y,LS_TEXT(t_ls_skyview_prev_next_selected_overlap, "@ selected * overlap"),LS_ATTR_DIM);
     if(!count) { tui_put_str(sf,a,a.x,a.y+y+1,LS_TEXT(t_ls_skyview_gsv_reports_an_empty, "GSV reports an empty sky"),LS_ATTR_DIM);return; }
     const ls_gps_sat_t *s=&g->sats[selected];
     snprintf(text,sizeof(text),"%c ID %u  %d/%d  %s",MARKS[selected],s->prn,selected+1,count,s->used?"USED in fix":"NOT used in fix");

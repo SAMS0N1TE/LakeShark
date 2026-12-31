@@ -235,6 +235,8 @@ static void analyze(burst_trig_t *t)
     uint64_t variance = (uint64_t)energy * n - (int64_t)si * si - (int64_t)sq * sq;
     const uint32_t power = (uint32_t)(variance * 256 / ((uint64_t)n * n));
     t->level_q8 = power;
+    if (power > t->top_q8)
+        t->top_q8 = power;
     uint64_t trigger_q8 = (uint64_t)t->floor_q8 * t->ratio_q8 / 256;
     if (trigger_q8 < 4 * 256)
         trigger_q8 = 4 * 256;
@@ -330,6 +332,7 @@ static void analyze(burst_trig_t *t)
             t->floor_q8 = (t->floor_q8 * (100 - weight) + power * weight + 50) / 100;
         }
     }
+    if (t->floor_q8 < t->cfg.floor_min_q8) t->floor_q8 = t->cfg.floor_min_q8;
     if (t->active) {
         burst_trig_event_t *e = &t->event;
         uint32_t keep = t->max_pairs - e->pairs;
@@ -400,7 +403,7 @@ void burst_trig_reset(burst_trig_t *t, bool keep_floor)
     t->stream_pairs = 0;
     if (!keep_floor) {
         t->have_floor = t->have_spectral_floor = false;
-        t->floor_q8 = t->level_q8 = 0;
+        t->floor_q8 = t->level_q8 = t->top_q8 = 0;
     }
 }
 

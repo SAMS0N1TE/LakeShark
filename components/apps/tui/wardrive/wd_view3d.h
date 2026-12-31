@@ -29,6 +29,11 @@ enum { WD3D_LEFT, WD3D_RIGHT, WD3D_TILT, WD3D_OUT, WD3D_IN, WD3D_FIT, WD3D_FOLLO
 void wd3d_act(int k);
 const char *wd3d_label(int k, char *buf, size_t n);
 bool wd3d_lit(int k);
+/* What the view shows: WD3D_SHOW steps through these. */
+#define WD3D_SHOWS 8
+extern const char *const wd3d_show_names[WD3D_SHOWS];
+int wd3d_show(void);
+void wd3d_show_set(int v);
 /* "FOLLOW", "ORBIT", "LOOK" or "REST", for the HUD. */
 const char *wd3d_mode(void);
 /* The engine's last frame: ms and dots redrawn (for the P key readout). */

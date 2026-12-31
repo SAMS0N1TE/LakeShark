@@ -293,10 +293,10 @@ static void show_file(const ls_opt_t *o, char *out, size_t n) { (void)o; snprint
 static int get_mo(const ls_opt_t *o) { return mo((unsigned)o->arg); }
 static void set_mo(const ls_opt_t *o, int v) { if (mo((unsigned)o->arg) != !!v) s_mo_flip ^= (unsigned)o->arg; }
 static const ls_opt_t O_MOTION[] = {
-    { .label = "SKIP WHILE WALKING", .kind = LS_OPT_TOGGLE, .arg = MO_WEIGH, .get = get_mo, .set = set_mo },
-    { .label = "HOLD ON FACE DOWN", .kind = LS_OPT_TOGGLE, .arg = MO_FLIP, .get = get_mo, .set = set_mo },
-    { .label = "HOLD ON SHAKE", .kind = LS_OPT_TOGGLE, .arg = MO_SHAKE, .get = get_mo, .set = set_mo },
-    { .label = "LEVEL BUBBLE", .kind = LS_OPT_TOGGLE, .arg = MO_BUBBLE, .get = get_mo, .set = set_mo },
+    { .label = "WHEN STILL", .kind = LS_OPT_TOGGLE, .arg = MO_WEIGH, .get = get_mo, .set = set_mo },
+    { .label = "FLIP HOLD", .kind = LS_OPT_TOGGLE, .arg = MO_FLIP, .get = get_mo, .set = set_mo },
+    { .label = "SHAKE HOLD", .kind = LS_OPT_TOGGLE, .arg = MO_SHAKE, .get = get_mo, .set = set_mo },
+    { .label = "LEVEL", .kind = LS_OPT_TOGGLE, .arg = MO_BUBBLE, .get = get_mo, .set = set_mo },
 };
 static const ls_opt_ctx_t C_MOTION = { .name = "MOTION", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(O_MOTION) };
 static void sound_set(bool on);
@@ -304,24 +304,24 @@ static int get_sound(const ls_opt_t *o) { (void)o; return s_sound; }
 static void set_sound(const ls_opt_t *o, int v) { (void)o; sound_set(v != 0); }
 static const ls_opt_t O_TURN[] = {
     { .label = "AIM BY", .kind = LS_OPT_CYCLE, .names = METHODS, .n = 3, .get = get_method, .set = set_method, .step = 1 },
-    { .label = "FORGET THIS TURN", .kind = LS_OPT_ACTION, .act = act_forget },
+    { .label = "FORGET THIS TURN", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = act_forget },
 };
 static const ls_opt_t O_HUNT[] = {
     { .label = "FILE", .kind = LS_OPT_ACTION, .show = show_file },
-    { .label = "UNDO LAST BEARING", .kind = LS_OPT_ACTION, .act = act_undo },
-    { .label = "NEW HUNT", .kind = LS_OPT_ACTION, .act = act_new },
+    { .label = "UNDO LAST BEARING", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = act_undo },
+    { .label = "NEW HUNT", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = act_new },
     { .label = "LOAD LAST HUNT", .kind = LS_OPT_ACTION, .act = act_load },
     { .label = "SIMULATED WALK", .kind = LS_OPT_ACTION, .act = act_sim, .show = show_sim },
 };
 static const ls_opt_ctx_t C_TURN = { .name = "TURN", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(O_TURN) };
 static const ls_opt_ctx_t C_HUNT = { .name = "HUNT", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(O_HUNT) };
 static const ls_opt_t O_ROOT[] = {
-    { .label = "SOUND RISES WITH LEVEL", .kind = LS_OPT_TOGGLE, .get = get_sound, .set = set_sound },
+    { .label = "SOUND RISES WITH LEVEL", .kind = LS_OPT_TOGGLE, .page_key = 'a', .get = get_sound, .set = set_sound },
     { .label = "TURN", .kind = LS_OPT_MENU, .sub = &C_TURN },
     { .label = "HUNT", .kind = LS_OPT_MENU, .sub = &C_HUNT },
     { .label = "MOTION", .kind = LS_OPT_MENU, .sub = &C_MOTION },
 };
-static const ls_opt_ctx_t C_ROOT = { .name = "FOX HUNT", .back_to_screen = true, .job = -1,
+static const ls_opt_ctx_t C_ROOT = { .name = "FOX HUNT", .job = -1,
                                      .radio = LS_RSEL_NONE, LS_OPT_ROWS(O_ROOT) };
 
 /* ---------------------------------------------------------------- frame -- */

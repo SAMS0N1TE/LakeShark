@@ -361,6 +361,7 @@ static bool channel_radio_supported(const scan_channel_t *c)
     if (sdr == SCAN_SDR_REJECTS) return false;
     /* FM also falls back to LR when no SDR is resolved, even with no saved
        picker choice. P25 keeps its existing selection rules. */
+    if (!p25 && FM.lr_sx) return fm_sx_supported(c->freq_hz, FM_MODE_LISTEN);
     if ((p25 && saved != LS_RSEL_LORA) || snap->lora_chip != LS_LORA_CHIP_LR20XX)
         return true;
 
@@ -1202,7 +1203,7 @@ static void scan_task(void *arg)
            consumer must never be retuned below its receive range; SDR band
            and seek retain their existing driver validation path. */
         if (!c || (c->mode == SCAN_MODE_NFM && FM.lr_iq_active &&
-                   !fm_lr_supported(c->freq_hz, FM_MODE_LISTEN)) ||
+                   !(FM.lr_sx ? fm_sx_supported : fm_lr_supported)(c->freq_hz, FM_MODE_LISTEN)) ||
             (!seeking && s_src == SCAN_SRC_CHANNELS && !channel_eligible(c)) ||
             (c->mode != s_fg_mode && !select_decoder(c->mode))) {
             vTaskDelay(pdMS_TO_TICKS(IDLE_TICK_MS));

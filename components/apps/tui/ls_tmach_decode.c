@@ -152,7 +152,7 @@ static const char *decoder_name(unsigned radio)
 {
     if (radio == LS_TM_RADIO_LR2021) {
         if (FM.lr_iq_active) return fm_mode_label(FM.mode);
-        if (P25.lr_iq_active) return "P25";
+        if (P25.lora_rx) return "P25";
         return "";
     }
     const ls_rsel_radio_t r = radio == LS_TM_RADIO_HACKRF ? LS_RSEL_SDR_HACKRF : LS_RSEL_SDR_RTL;

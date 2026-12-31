@@ -18,6 +18,7 @@ static const char gain_owner;
 #include "ls_rid_wifi.h"
 #include "../../../app-sdk/lib/lap_drone.h"
 #include "ls_drone_wide.h"
+#include "ls_drone_video.h"
 #include "ls_options.h"
 #include "ls_tui_ui.h"
 #include "ls_slide.h"
@@ -30,6 +31,7 @@ static const char gain_owner;
 #include "esp_attr.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "ls_textpack.h"
 #include "ls_gps.h"
@@ -59,6 +61,10 @@ static bool s_let_go;              /* nobody has it any more; the watch finds th
 static uint64_t s_pick_id;
 static int64_t s_refreshed;
 EXT_RAM_BSS_ATTR static ls_drone_watch_status_t s_status;
+/* The page's rows: the watch's six sources and the search for digital video, which runs with the page alone. */
+#define SRC_VIDEO LS_DW_SOURCES
+#define SRC_N (LS_DW_SOURCES + 1)
+static ls_drone_video_state_t s_video;
 static ls_dw_cursor_t s_cur[LS_DW_SOURCES];
 static int64_t s_cur_seen[LS_DW_SOURCES];
 static unsigned s_rotor;            /* advances once per real measurement */
@@ -224,8 +230,8 @@ static void log_save(void)
 static const char *label(ls_dw_source_t s)
 {
     static const char *const L[] = { "ELRS 900", "ELRS 2.4", "900 HOPPER",
-                                     "2.4 WIDEBAND", "5.8 ANALOG FPV", "REMOTE ID", "WI-FI" };
-    return (unsigned)s <= LS_DW_GEAR ? ls_tr(L[s]) : "?";
+                                     "2.4 WIDEBAND", "5.8 ANALOG FPV", "REMOTE ID", "WI-FI", "2.4 VIDEO" };
+    return (unsigned)s <= LS_DW_VIDEO24 ? ls_tr(L[s]) : "?";
 }
 static uint8_t conf_hue(ls_dw_confidence_t c)
 {
@@ -244,6 +250,11 @@ static lap_drone_group_t group(const ls_drone_watch_entry_t *e)
 }
 static const char *reason(const ls_drone_watch_entry_t *e)
 {
+    if (e->source == LS_DW_VIDEO24) {
+        static char t[64];
+        ls_drone_video_reason(e->centre_hz, t, sizeof(t));
+        return t;
+    }
     return lap_drone_reason((lap_drone_source_t)e->source, group(e), e->confidence >= LS_DW_LIKELY,
                             e->link_rate_hz != 0, e->link_hits == LAP_WIDE_NARROW);
 }
@@ -305,6 +316,9 @@ static void refresh(int64_t now)
         }
         s_cur[i] = cur[i];
     }
+    const int64_t before = s_video.last_us;
+    ls_drone_video_state(&s_video);
+    if (s_video.last_us != before) { s_rotor++; cover_note(LS_DW_VIDEO24, s_video.lo_mhz, s_video.hi_mhz, now); }
     if (now - s_refreshed < 250000) return;
     s_refreshed = now;
     size_t n = ls_drone_watch_snapshot(s_view, LS_DW_ENTRIES);
@@ -318,7 +332,14 @@ static void refresh(int64_t now)
             s_view[j--] = s_view[--s_count];
         }
         s_count += ls_rid_wifi_gear(s_view + s_count, VIEW_N - s_count, now);
+        const int own = s_count;
         s_count += ls_drone_wide(s_view + s_count, VIEW_N - s_count, now);
+        /* A wide signal whose symbols say what it is has its entry already. */
+        for (int i = own; i < s_count; i++) for (int j = 0; j < own; j++)
+            if (s_view[j].source == LS_DW_VIDEO24 && llabs((long long)(s_view[i].centre_hz - s_view[j].centre_hz)) < 7000000) {
+                s_view[i--] = s_view[--s_count];
+                break;
+            }
     }
     ls_drone_watch_status_t st;
     if (ls_drone_watch_status(&st)) s_status = st;
@@ -347,7 +368,7 @@ static const ls_drone_watch_entry_t *picked(void)
 /* What a quiet sky is worth: the sources that really listened within the last
    round, one bit each. The bands share one radio, so a source that waits its
    turn counts for as long as the watch keeps coming round to it. */
-#define EARS_ALL ((1u << LS_DW_SOURCES) - 1)
+#define EARS_ALL ((1u << SRC_N) - 1)
 static unsigned s_ears;
 static int64_t s_quiet_us;      /* since when nothing was heard with these ears */
 static void ears(int64_t now)
@@ -357,6 +378,8 @@ static void ears(int64_t now)
     if (round < 5000000) round = 5000000;
     for (int i = 0; s_status.enabled && i < LS_DW_SOURCES; i++)
         if (s_status.running[i] || (i != LS_DW_RID && s_cur[i].us && now - s_cur_seen[i] < round)) got |= 1u << i;
+    if (s_status.enabled && ls_drone_video_holds() && (s_status.sources >> LS_DW_RID & 1)) got |= 1u << LS_DW_RID;    /* it waits its turn */
+    if (s_status.enabled && s_video.hears) got |= 1u << SRC_VIDEO;
     if (got != s_ears || s_count || !s_quiet_us) s_quiet_us = now;
     s_ears = got;
 }
@@ -386,7 +409,7 @@ static const char *why_silent(int src, const char *none)
     return said[0] ? ls_tr(said) : none;
 }
 /* Remote ID is switched on here and an app has its radio (ls_drone_watch.c's words). */
-static bool rid_lent(void) { return s_status.enabled && !strncmp(s_status.reason[LS_DW_RID], "paused: Wi-Fi", 13); }
+static bool rid_lent(void) { return s_status.enabled && !ls_drone_video_holds() && !strncmp(s_status.reason[LS_DW_RID], "paused: Wi-Fi", 13); }
 /* The most that can be said of a sky without a link in it, in the colour it
    deserves, and what is missing from it. */
 static const char *quiet_word(char *t, size_t n, const char **miss, uint8_t *ink)
@@ -400,7 +423,7 @@ static const char *quiet_word(char *t, size_t n, const char **miss, uint8_t *ink
     if (s_ears == 1u << LS_DW_RID) { *miss = "Hears drones that say who they are."; return "REMOTE ID ONLY"; }
     if (s_ears == EARS_ALL) { *miss = "No drone link heard on any band."; *ink = BRIGHT(TUI_GREEN); return "SKY QUIET"; }
     *miss = "What the others would hear is missed.";
-    snprintf(t, n, "QUIET, %d OF %d LISTENING", running_sources(), (int)LS_DW_SOURCES);
+    snprintf(t, n, "QUIET, %d OF %d LISTENING", running_sources(), SRC_N);
     return t;
 }
 static int approaching(void)
@@ -477,7 +500,7 @@ static int header(tui_surface *sf, tui_rect a, int64_t now, bool slim)
     put(sf, a, tx + (int)strlen(title) + 1, a.y, ls_tr(s_status.enabled ? "ON" : "OFF"),
         s_status.enabled ? BRIGHT(TUI_GREEN) : BRIGHT(TUI_RED));
     if (s_status.enabled) {
-        snprintf(s, sizeof(s), ls_tr("%d/%d sources  cycle %.1fs"), running_sources(), (int)LS_DW_SOURCES,
+        snprintf(s, sizeof(s), ls_tr("%d/%d sources  cycle %.1fs"), running_sources(), SRC_N,
                  s_status.cycle_ms / 1000.0);
         const bool lent = rid_lent();
         put(sf, a, tx, a.y + 1, lent ? ls_tr("REMOTE ID NOT LISTENING") : s, lent ? BRIGHT(TUI_YELLOW) : LS_ATTR_DIM);
@@ -527,30 +550,32 @@ static void trend_words(const ls_drone_watch_entry_t *e, char *out, size_t n, ui
 
 static void sources(tui_surface *sf, tui_rect a, int64_t now, int top, bool rid)
 {
-    static const char *const BAND[LS_DW_SOURCES] = { "902-928 MHz", "2400-2480 MHz", "902-928 MHz", "2400-2480 MHz", "5650-5925 MHz", "Wi-Fi, Bluetooth" };
+    static const char *const BAND[SRC_N] = { "902-928 MHz", "2400-2480 MHz", "902-928 MHz", "2400-2480 MHz", "5650-5925 MHz", "Wi-Fi, Bluetooth", "2400-2483 MHz" };
     /* Each source: its name and band, what it hears or what is missed without it, and how it stands. Two rows
        where it is tight, one line in columns where it is wide, and with room to spare its place on a dial that is
        the same for all of them. */
-    static const uint16_t MHZ[LS_DW_SOURCES][2] = { { 902, 928 }, { 2400, 2480 }, { 902, 928 }, { 2400, 2480 }, { 5650, 5925 }, { 2402, 2480 } };
-    static const char *const HEARS[LS_DW_SOURCES] = { "controls of long range drones", "controls of racing drones", "other controls and telemetry",
-        "wide signals, video or Wi-Fi", "analog video to FPV goggles", "number and place sent by law" };
+    static const uint16_t MHZ[SRC_N][2] = { { 902, 928 }, { 2400, 2480 }, { 902, 928 }, { 2400, 2480 }, { 5650, 5925 }, { 2402, 2480 }, { 2400, 2483 } };
+    static const char *const HEARS[SRC_N] = { "controls of long range drones", "controls of racing drones", "other controls and telemetry",
+        "wide signals, video or Wi-Fi", "analog video to FPV goggles", "number and place sent by law", "video links by their symbols" };
     const bool cols = a.w >= 96;
-    int per = (a.h - top - 1) / (LS_DW_SOURCES - !rid);
+    int per = (a.h - top - 1) / (SRC_N - !rid);
     per = per < 2 ? 2 : per > (cols ? 3 : 7) ? (cols ? 3 : 7) : per;
-    for (int i = 0, row = 0; i < LS_DW_SOURCES; i++) {
+    for (int i = 0, row = 0; i < SRC_N; i++) {
         if (i == LS_DW_RID && !rid) continue;
         char s[128];
         const int y = a.y + top + row * per, room = cols ? a.w - 80 : a.w - 8;
         if (y + (cols ? 0 : 1) >= a.y + a.h - 1) break;
         const bool on = s_ears >> i & 1;
         tui_put_char(sf, a, a.x + 2, y, on ? '*' : '.', on ? BRIGHT(TUI_GREEN) : LS_ATTR_FAINT);
-        put(sf, a, a.x + 4, y, label((ls_dw_source_t)i), on ? BRIGHT(TUI_CYAN) : INK(TUI_WHITE));
+        put(sf, a, a.x + 4, y, label(i == SRC_VIDEO ? LS_DW_VIDEO24 : (ls_dw_source_t)i), on ? BRIGHT(TUI_CYAN) : INK(TUI_WHITE));
         put(sf, a, a.x + a.w - 2 - (int)strlen(BAND[i]), y, BAND[i], on ? INK(TUI_CYAN) : LS_ATTR_DIM);
         if (cols || per > 2) {
             snprintf(s, sizeof(s), "%s %s", ls_tr(on ? "hears" : "misses"), ls_tr(HEARS[i]));
             put(sf, a, a.x + (cols ? 22 : 6), y + (cols ? 0 : 1), s, on ? INK(TUI_GREEN) : INK(TUI_YELLOW));
         }
-        if (on && !s_status.running[i]) snprintf(s, sizeof(s), "%s %d s", ls_tr("shares the radio, last listened"), (int)((now - s_cur_seen[i]) / 1000000));
+        if (i == SRC_VIDEO || (i == LS_DW_RID && on && !s_status.running[i]))
+            snprintf(s, sizeof(s), "%.*s", room > 0 ? room : 0, ls_tr(i == LS_DW_RID ? "shares the C6" : !s_status.enabled ? "watch off" : s_video.reason));
+        else if (on && !s_status.running[i]) snprintf(s, sizeof(s), "%s %d s", ls_tr("shares the radio, last listened"), (int)((now - s_cur_seen[i]) / 1000000));
         else snprintf(s, sizeof(s), "%.*s", room > 0 ? room : 0, why_silent(i, "-"));
         put(sf, a, a.x + (cols ? 61 : 6), y + (cols ? 0 : per > 2 ? 2 : 1), s, LS_ATTR_DIM);
         for (int k = 0, w = a.w - 16; per > 4 && !cols && k < w; k++) {
@@ -571,7 +596,7 @@ static void rid_page(tui_surface *sf, tui_rect a, int64_t now)
     const int n = __builtin_popcount(s_ears & ~(1u << LS_DW_RID));
     char s[40];
     ls_panel_box(sf, a, "STILL LISTENING", n ? TUI_GREEN : TUI_YELLOW);
-    snprintf(s, sizeof(s), ls_tr("%d of %d"), n, (int)LS_DW_SOURCES - 1);
+    snprintf(s, sizeof(s), ls_tr("%d of %d"), n, SRC_N - 1);
     put(sf, a, a.x + a.w - 3 - (int)strlen(s), a.y, s, n ? BRIGHT(TUI_GREEN) : BRIGHT(TUI_YELLOW));
     sources(sf, a, now, 1, false);
 }
@@ -595,7 +620,7 @@ static void watch_page(tui_surface *sf, tui_rect a, int64_t now)
     if (!covered()) {
     } else if (!ls_tui_is_wide() && a.w >= 40) {
         gap = a.h - list_rows(1) >= 15;
-        const int need = s_count ? list_rows(gap) : 6 + LS_DW_SOURCES * 2;
+        const int need = s_count ? list_rows(gap) : 6 + SRC_N * 2;
         if (a.h - need >= 15) {
             cover_box(sf, tui_rect_make(a.x, a.y + need, a.w, a.h - need), now);
             a.h = need;
@@ -699,6 +724,8 @@ static const lane_t LANES[] = {
     { "5.8 GHz  ANALOG FPV", "5.8 GHz", 5645, 5945, LS_DW_ANALOG58, LS_DW_ANALOG58, TUI_MAGENTA },
 };
 
+static bool of_lane(const lane_t *L, ls_dw_source_t s) { return s == L->a || s == L->b || (s == LS_DW_VIDEO24 && L->b == LS_DW_WIDE24); }
+
 static void lane(tui_surface *sf, tui_rect box, const lane_t *L, int64_t now)
 {
     ls_panel_box(sf, box, ls_fit(box.w - 6, L->title, L->brief), L->hue);
@@ -710,7 +737,7 @@ static void lane(tui_surface *sf, tui_rect box, const lane_t *L, int64_t now)
     for (int x = 0; x < w; x += 2) s_dots[(h - 1) * w + x] = (ls_dot_t){ TUI_BLACK | TUI_BRIGHT, true };
     for (int i = 0; i < s_count; i++) {
         const ls_drone_watch_entry_t *e = &s_view[i];
-        if (e->link_rate_hz || (e->source != L->a && e->source != L->b) || !e->centre_hz) continue;
+        if (e->link_rate_hz || !of_lane(L, e->source) || !e->centre_hz) continue;
         const double mhz = e->centre_hz / 1e6;
         if (mhz < L->lo || mhz > L->hi) continue;
         const int x = (int)((mhz - L->lo) * (w - 1) / (L->hi - L->lo));
@@ -728,7 +755,7 @@ static void lane(tui_surface *sf, tui_rect box, const lane_t *L, int64_t now)
     /* Each link's level over its cap. */
     for (int i = 0; i < s_count; i++) {
         const ls_drone_watch_entry_t *e = &s_view[i];
-        if (e->link_rate_hz || (e->source != L->a && e->source != L->b) || !e->centre_hz) continue;
+        if (e->link_rate_hz || !of_lane(L, e->source) || !e->centre_hz) continue;
         const double mhz = e->centre_hz / 1e6;
         if (mhz < L->lo || mhz > L->hi) continue;
         float v = (e->rssi_dbm + 110.0f) / 80.0f;
@@ -798,7 +825,7 @@ static int cover_lane(int src)
 {
     switch (src) {
     case LS_DW_ELRS900: case LS_DW_HOPPER900: return 0;
-    case LS_DW_ELRS24: case LS_DW_WIDE24: case LS_DW_RID: return 1;
+    case LS_DW_ELRS24: case LS_DW_WIDE24: case LS_DW_RID: case LS_DW_VIDEO24: return 1;
     case LS_DW_ANALOG58: return 2;
     }
     return -1;
@@ -1108,6 +1135,7 @@ static int opt_get(const ls_opt_t *o)
     if (o->arg >= 200) return fo(1u << (o->arg - 200));
     if (o->arg == 100) return s_background;
     if (o->arg == 101) return s_status.alerts;
+    if (o->arg == LS_DW_VIDEO24) return ls_drone_video_on();
     return (s_status.sources >> o->arg) & 1;
 }
 static void opt_set(const ls_opt_t *o, int v)
@@ -1120,6 +1148,7 @@ static void opt_set(const ls_opt_t *o, int v)
         return;
     }
     if (o->arg == 101) { (void)ls_drone_watch_alerts(v); return; }
+    if (o->arg == LS_DW_VIDEO24) { ls_drone_video_set(v); return; }
     (void)ls_drone_watch_source_enable((ls_dw_source_t)o->arg, v);
 }
 static const ls_opt_t SOURCES[] = {
@@ -1129,28 +1158,29 @@ static const ls_opt_t SOURCES[] = {
     {.label = "2.4 WIDEBAND",   .kind = LS_OPT_TOGGLE, .arg = LS_DW_WIDE24,    .get = opt_get, .set = opt_set},
     {.label = "5.8 ANALOG FPV", .kind = LS_OPT_TOGGLE, .arg = LS_DW_ANALOG58,  .get = opt_get, .set = opt_set},
     {.label = "REMOTE ID",      .kind = LS_OPT_TOGGLE, .arg = LS_DW_RID,       .get = opt_get, .set = opt_set},
+    {.label = "2.4 VIDEO", .kind = LS_OPT_TOGGLE, .arg = LS_DW_SOURCES + 1, .get = opt_get, .set = opt_set},
 };
 /* FIND: the bearing map and what the motion sensor does for it. */
 static const ls_opt_t FIND_OPTS[] = {
-    {.label = "BEARING MAP",       .kind = LS_OPT_TOGGLE, .arg = 200, .get = opt_get, .set = opt_set},
+    {.label = "BEARINGS",       .kind = LS_OPT_TOGGLE, .arg = 200, .get = opt_get, .set = opt_set},
     {.label = "HEADING UP",        .kind = LS_OPT_TOGGLE, .arg = 201, .get = opt_get, .set = opt_set},
-    {.label = "LEVEL BUBBLE",      .kind = LS_OPT_TOGGLE, .arg = 202, .get = opt_get, .set = opt_set},
-    {.label = "SKIP WHILE WALKING",.kind = LS_OPT_TOGGLE, .arg = 203, .get = opt_get, .set = opt_set},
-    {.label = "HOLD ON FACE DOWN", .kind = LS_OPT_TOGGLE, .arg = 204, .get = opt_get, .set = opt_set},
-    {.label = "HOLD ON SHAKE",     .kind = LS_OPT_TOGGLE, .arg = 205, .get = opt_get, .set = opt_set},
-    {.label = "CLEAR MAP",         .kind = LS_OPT_ACTION, .arg = 104, .act = opt_act},
+    {.label = "LEVEL",      .kind = LS_OPT_TOGGLE, .arg = 202, .get = opt_get, .set = opt_set},
+    {.label = "WHEN STILL",.kind = LS_OPT_TOGGLE, .arg = 203, .get = opt_get, .set = opt_set},
+    {.label = "FLIP HOLD", .kind = LS_OPT_TOGGLE, .arg = 204, .get = opt_get, .set = opt_set},
+    {.label = "SHAKE HOLD",     .kind = LS_OPT_TOGGLE, .arg = 205, .get = opt_get, .set = opt_set},
+    {.label = "CLEAR MAP",         .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = 104, .act = opt_act},
 };
-static const ls_opt_ctx_t FIND_CTX = {.name = "FIND", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(FIND_OPTS)};
+static const ls_opt_ctx_t FIND_CTX = {.name = "FIND SETUP", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(FIND_OPTS)};
 static const ls_opt_ctx_t SOURCES_CTX = {.name = "SOURCES", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(SOURCES)};
 static const ls_opt_t OPTIONS[] = {
     {.label = "KEEP WATCHING IN BACKGROUND", .kind = LS_OPT_TOGGLE, .arg = 100, .get = opt_get, .set = opt_set},
     {.label = "ALERTS",  .kind = LS_OPT_TOGGLE, .arg = 101, .get = opt_get, .set = opt_set},
     {.label = "SOURCES", .kind = LS_OPT_MENU, .sub = &SOURCES_CTX},
-    {.label = "FIND", .kind = LS_OPT_MENU, .sub = &FIND_CTX},
+    {.label = "FIND SETUP", .kind = LS_OPT_MENU, .sub = &FIND_CTX},
     {.label = "CONTACT LOG", .kind = LS_OPT_ACTION, .arg = 102, .act = opt_act, .show = opt_show},
     {.label = "SAVE CONTACTS", .kind = LS_OPT_ACTION, .arg = 103, .act = opt_act, .show = opt_show},
 };
-static const ls_opt_ctx_t CTX = {.name = "DRONES", .job = -1, .radio = LS_RSEL_NONE, .back_to_screen = true, LS_OPT_ROWS(OPTIONS)};
+static const ls_opt_ctx_t CTX = {.name = "DRONES", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPTIONS)};
 
 /* ------------------------------------------------------------ screen */
 
@@ -1211,7 +1241,7 @@ static void desk_draw(tui_surface *sf, tui_rect a, int64_t now)
         tui_put_str(sf, g, g.x + 1, g.y, ls_tr(s_status.enabled ? "Watching" : "Not watching"),
                     ls_ink_hue(s_status.enabled ? BRIGHT(TUI_GREEN) : BRIGHT(TUI_RED)));
         if (s_status.enabled) {
-            snprintf(t, sizeof(t), ls_tr("%d/%d sources  cycle %.1fs"), running_sources(), (int)LS_DW_SOURCES, s_status.cycle_ms / 1000.0);
+            snprintf(t, sizeof(t), ls_tr("%d/%d sources  cycle %.1fs"), running_sources(), SRC_N, s_status.cycle_ms / 1000.0);
             const bool lent = rid_lent();
             tui_put_str(sf, g, g.x + 1, g.y + 1, lent ? ls_tr("REMOTE ID NOT LISTENING") : t, lent ? ls_ink_hue(BRIGHT(TUI_YELLOW)) : ls_ink(LS_INK_TEXT, LS_ATTR_DIM));
             tui_put_str(sf, g, g.x + 1, g.y + 2, scanning_now(now), ls_ink(LS_INK_STRONG, INK(TUI_CYAN)));
@@ -1387,6 +1417,7 @@ static void enter(void)
 {
     s_refreshed = 0;
     ls_brg_live_begin();
+    ls_drone_video_start();
     if (!s_hooked) { ls_drone_watch_notice_hook(heard, NULL); s_hooked = true; }
     ls_drone_watch_foreground(true);   /* on screen: may pause MeshCore to scan */
     (void)ls_drone_watch_status(&s_status);
@@ -1405,6 +1436,7 @@ static void leave(void)
 {
     ls_rid_leave();
     ls_brg_live_end();
+    ls_drone_video_stop();
     ls_drone_watch_foreground(false);
 #if LS_TUI_HAS_COMPACT
     /* A desk window behind another is still open: the watch goes on feeding
@@ -1438,7 +1470,7 @@ bool ls_drones_release(void);
 bool ls_drones_release(void)
 {
     (void)ls_drone_watch_status(&s_status);
-    if (s_status.enabled || s_session_on || s_background || s_log_n) return false;
+    if (s_status.enabled || s_session_on || s_background || s_log_n || ls_drone_video_running()) return false;
     ls_drone_watch_notice_hook(NULL, NULL);
     s_hooked = false;
     return true;

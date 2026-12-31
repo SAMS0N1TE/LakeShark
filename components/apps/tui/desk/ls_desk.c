@@ -926,7 +926,7 @@ bool ls_desk_focused(void) { return s_on && s_full && s_focus; }
 static const char *const GROUP_NAMES[5] = {"Radio", "Field", "System", "User apps", "Games"};
 static const char *const GROUP_IDS[3][20] = {
     {"p25", "fm", "adsb", "falls", "mesh", "subghz", "digi", "labs", "experiments", "mixrf", "meters",
-     "tmach", "radio", "freqs", "lorasniff", "zigbee", "tv", NULL},
+     "tmach", "radio", "freqs", "lorasniff", "zigbee", "dect", "tv", NULL},
     {"map", "tiles", "gps", "compass", "fox", "rfsurvey", "notes", "sweep", "drones", "cell",
      "wardrive", "party", NULL},
     {"set", "pins", "link", "radios", "update", "store", "chat", "diag", "terminal", "files", "music",

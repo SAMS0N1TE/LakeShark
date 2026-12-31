@@ -1,0 +1,18 @@
+/* Board calls test_lap_iq_tx.c links but never needs an answer from. */
+#define NONE(name) int name(void) { return 0; }
+NONE(bits_mod_lr_sync) NONE(bits_mod_split) NONE(bits_mod_sync_len) NONE(lr20xx_check_last_ok)
+NONE(lr20xx_dcdc_workaround_set) NONE(lr20xx_fsk_rx_bw) NONE(lr20xx_get_status) NONE(lr20xx_set_pa_lf)
+NONE(lr20xx_set_standby) NONE(lr20xx_set_tx) NONE(lr20xx_tx_grid_for) NONE(lr20xx_write)
+NONE(lr20xx_write_tx_fifo) NONE(lr_spec_center) NONE(ls_board_hw_antenna_tx_begin)
+NONE(ls_board_hw_antenna_tx_end) NONE(ls_cc_capture_clear) NONE(ls_cc_capture_read) NONE(ls_field_owned)
+NONE(ls_lap_io_channels) NONE(ls_lap_radio_b) NONE(ls_lap_service_on) NONE(ls_lap_service_shown)
+NONE(ls_lap_tx_air_end) NONE(ls_lap_tx_air_start) NONE(ls_lap_tx_cancelled) NONE(ls_lora_cfg_default)
+NONE(ls_lora_configure) NONE(ls_lora_fitted_caps) NONE(ls_lora_fsk_end) NONE(ls_lora_fsk_poll)
+NONE(ls_lora_fsk_retune) NONE(ls_lora_fsk_send) NONE(ls_lora_ook_begin) NONE(ls_lora_ook_edges)
+NONE(ls_lora_ook_end) NONE(ls_lora_ook_poll) NONE(ls_lora_ook_send) NONE(ls_lora_park) NONE(ls_lora_poll)
+NONE(ls_lora_receive) NONE(ls_lora_rssi_inst) NONE(ls_lora_rx_no_crc) NONE(ls_lora_rx_retune)
+NONE(ls_lora_scan_settle_us) NONE(ls_lora_scanning) NONE(ls_lora_send) NONE(ls_lora_send_done)
+NONE(ls_lora_tx_cancel_request) NONE(ls_mesh_radio_held_svc) NONE(ls_mesh_radio_hold)
+NONE(ls_mesh_radio_hold_svc) NONE(ls_mesh_radio_svc_yield) NONE(ls_mixrf_receive_owned) NONE(ls_mixrf_replay)
+NONE(ls_mixrf_replay_cancel_request) NONE(ls_mixrf_snapshot) NONE(ls_tx_clear_error) NONE(ls_tx_last_error)
+NONE(ls_tx_protect) NONE(settings_get_lr_fcorr_ppb)

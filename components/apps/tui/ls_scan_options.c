@@ -299,7 +299,7 @@ static void o_show_channel(const ls_opt_t *o, char *out, size_t n)
     { .label = "Channel priority", .kind = LS_OPT_TOGGLE, .get = o_prio_flag,       \
       .set = o_set_prio_flag, .why_not = need_channel }
 #define ROW_DELETE                                                                  \
-    { .label = "Delete channel", .kind = LS_OPT_ACTION, .act = o_delete,            \
+    { .label = "Delete channel", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = o_delete,            \
       .show = o_show_channel, .why_not = need_channel }
 
 /* The two list switches the old START page carried. The scanner's front now

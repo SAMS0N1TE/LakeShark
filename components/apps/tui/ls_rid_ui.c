@@ -5,6 +5,7 @@
 #include "ls_wireless.h"
 #pragma weak ls_wireless_rid_request
 #pragma weak ls_wireless_rid_status
+extern bool ls_drone_video_holds(void) __attribute__((weak));
 #include "ls_rid_lent.h"
 #include "ls_options.h"
 #include "ls_field.h"
@@ -49,7 +50,9 @@ static tui_rect sky_area, ear_area;
 static uint32_t selected_serial, notice_generation;
 static bool detail, rx_requested;
 static ls_rid_rx_t receiver(void) {
-    return ls_wireless_rid_status?ls_wireless_rid_status():LS_RID_RX_UNAVAILABLE;
+    const ls_rid_rx_t s=ls_wireless_rid_status?ls_wireless_rid_status():LS_RID_RX_UNAVAILABLE;
+    /* DRONES' own search takes turns with it: nobody has taken the chip away. */
+    return s==LS_RID_RX_LENT && ls_drone_video_holds && ls_drone_video_holds()?LS_RID_RX_LISTENING:s;
 }
 static const char *receiver_name(void) {
     static const char *const names[]={"OFF","UNAVAILABLE","STARTING","START FAILED","PAUSED / CONNECTING","LISTENING","NOT LISTENING"};
@@ -74,11 +77,11 @@ static const ls_opt_t OPTIONS[]={
     {.label="SORT",.kind=LS_OPT_CYCLE,.arg=0,.names=SORT,.n=3,.get=get,.set=set},
     {.label="NEW DRONE ALERT",.kind=LS_OPT_TOGGLE,.arg=2,.get=get,.set=set},
     {.label="WI-FI REMOTE ID",.kind=LS_OPT_TOGGLE,.arg=3,.get=get,.set=set},
-    {.label="CLEAR TABLE",.kind=LS_OPT_ACTION,.act=clear},
+    {.label="CLEAR TABLE",.kind=LS_OPT_ACTION, .mark = LS_OPT_ERASES,.act=clear},
     {.label="START BLE RX",.kind=LS_OPT_ACTION,.act=receive_start},
     {.label="RELEASE BLE RX",.kind=LS_OPT_ACTION,.act=receive_stop},
 };
-static const ls_opt_ctx_t CTX={.name="DRONES",.job=-1,.radio=LS_RSEL_NONE,.back_to_screen=true,LS_OPT_ROWS(OPTIONS)};
+static const ls_opt_ctx_t CTX={.name="DRONES",.job=-1,.radio=LS_RSEL_NONE,LS_OPT_ROWS(OPTIONS)};
 static void line(tui_surface *sf,tui_rect a,int r,const char *s,uint8_t ink) {
     ls_safe_line(sf,a,a.y+r,ls_tr(s),ink);
 }

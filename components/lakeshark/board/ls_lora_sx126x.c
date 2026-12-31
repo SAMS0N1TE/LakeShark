@@ -159,6 +159,7 @@ static bool     s_fsk_active;
 static ls_lora_cfg_t s_fsk_saved;
 static bool     s_fsk_saved_valid, s_fsk_saved_rx;
 static uint8_t  s_fsk_bytes;
+static bool     s_fsk_rssi_at_sync;
 static uint16_t s_fsk_preamble_bits;
 static uint8_t  s_fsk_sync_bits;
 static bool     s_scanning;        /* a sweep owns the synthesiser */
@@ -607,7 +608,7 @@ static esp_err_t sx_fsk_begin(const ls_fsk_cfg_t *cfg)
         if (ready != ESP_OK) return ready;
         cfg = &over_fsk;
     }
-    if (cfg && (cfg->rssi_at_sync || cfg->preamble_detect_bits || cfg->stream ||
+    if (cfg && (cfg->preamble_detect_bits || cfg->stream ||
                 cfg->rx_boost_step || cfg->pulse_shape || cfg->rx_gain_step)) return ESP_ERR_NOT_SUPPORTED;
     if (!cfg || cfg->freq_hz < 150000000u || cfg->freq_hz > 960000000u ||
         cfg->bitrate < 600 || cfg->bitrate > 300000 ||
@@ -659,6 +660,7 @@ static esp_err_t sx_fsk_begin(const ls_fsk_cfg_t *cfg)
         if ((err = xfer(rx, NULL, sizeof(rx))) != ESP_OK) goto fail;
     }
     s_fsk_bytes = cfg->payload_bytes;
+    s_fsk_rssi_at_sync = cfg->rssi_at_sync;
     s_rx_mode = !cfg->raw_fsk_tx;
     return ESP_OK;
 fail:
@@ -686,7 +688,7 @@ static int sx_fsk_poll(uint8_t *buf, size_t size, float *rssi_dbm)
     uint8_t status[] = {OP_GET_PKT_STATUS, 0, 0, 0, 0};
     if (rssi_dbm) *rssi_dbm = -200.0f;
     if (xfer(status, status, sizeof(status)) == ESP_OK && rssi_dbm)
-        *rssi_dbm = -(float)status[4] / 2.0f;
+        *rssi_dbm = -(float)status[s_fsk_rssi_at_sync ? 3 : 4] / 2.0f;
     /* Continuous RX searches for the next sync without restarting. */
     return got;
 }
@@ -760,6 +762,16 @@ static ls_lora_scan_plan_t s_scan_plan;
 static int           s_scan_plan_n;
 static int           s_scan_look, s_scan_bin;
 
+/* Bins near the last full start are reached without leaving receive: the
+   synthesiser follows its frequency register (0x088B, four bytes) at once.
+   Past the span the band inside the VCO may be another one, so the part goes
+   through standby again. hop_us is the settling at the widest filter.
+   Measured on a steady carrier, 64 bins at 915 and 434 MHz: 900 us a bin
+   against 1140, 14 to 18 dB more of it over the same floor. */
+static uint32_t s_hop_us = 300, s_hop_span = 4000000;
+static uint32_t s_scan_from;             /* where receive last started; 0 not known */
+void ls_lora_sx_hop(uint32_t us, uint32_t span_hz) { s_hop_us = us; s_hop_span = span_hz; }
+
 static bool sx_scanning(void) { return s_scanning; }
 
 /* Configure the part for the band in s_scan_min_hz..s_scan_max_hz,
@@ -769,8 +781,12 @@ static bool sx_scanning(void) { return s_scanning; }
 static esp_err_t scan_configure(int n)
 {
     ls_lora_scan_plan(s_scan_min_hz, s_scan_max_hz, n, &s_scan_plan);
+    /* Measured on a steady carrier in the middle of 21 bins: through 125 kHz and
+       narrower the planned time reads it 10 dB low and leaves a rest of it in the
+       next bin, twice that is right. At 500 kHz the planned time is. */
+    if (s_scan_plan.bw_hz <= 125000u) s_scan_plan.settle_us *= 2;
     s_scan_plan_n = n;
-    s_scan_look = 0; s_scan_bin=0;
+    s_scan_look = 0; s_scan_bin=0; s_scan_from = 0;
 
     ls_lora_cfg_t sc = s_scan_saved;
     sc.freq_hz     = s_scan_min_hz;
@@ -827,6 +843,16 @@ static esp_err_t scan_tune(uint32_t hz)
     uint8_t tx[5] = { OP_SET_RF_FREQ, (uint8_t)(steps >> 24),
                       (uint8_t)(steps >> 16), (uint8_t)(steps >> 8),
                       (uint8_t)steps };
+    const esp_err_t err = xfer(tx, NULL, sizeof(tx));
+    if (err == ESP_OK && ls_board_hw_antenna_follow) ls_board_hw_antenna_follow(hz);
+    return err;
+}
+
+static esp_err_t scan_hop(uint32_t hz)
+{
+    const uint32_t steps = ls_lora_freq_steps(hz);
+    uint8_t tx[7] = { OP_WRITE_REGISTER, 0x08, 0x8B, (uint8_t)(steps >> 24), (uint8_t)(steps >> 16),
+                      (uint8_t)(steps >> 8), (uint8_t)steps };
     const esp_err_t err = xfer(tx, NULL, sizeof(tx));
     if (err == ESP_OK && ls_board_hw_antenna_follow) ls_board_hw_antenna_follow(hz);
     return err;
@@ -940,7 +966,16 @@ static int sx_scan_pass(float *dbm, int n, bool *row_done)
 
         uint8_t b = STANDBY_XOSC;
         mark = esp_timer_get_time();
+        const uint32_t away = hz > s_scan_from ? hz - s_scan_from : s_scan_from - hz;
+        if (s_hop_us && s_scan_from && away <= s_hop_span) {
+            if (scan_hop(hz) != ESP_OK) {failed=true;break;}
+            t_tune += (uint32_t)(esp_timer_get_time() - mark);
+            mark = esp_timer_get_time();
+            esp_rom_delay_us(s_scan_plan.settle_us * s_hop_us / ls_lora_scan_settle_us(0));
+            goto look;
+        }
         if (cmd(OP_SET_STANDBY, &b, 1, NULL, 0) != ESP_OK) {failed=true;break;}
+        s_scan_from = hz;
         t_standby += (uint32_t)(esp_timer_get_time() - mark);
 
         mark = esp_timer_get_time();
@@ -954,6 +989,7 @@ static int sx_scan_pass(float *dbm, int n, bool *row_done)
 
         mark = esp_timer_get_time();
         esp_rom_delay_us(s_scan_plan.settle_us);
+    look:
         t_settle += (uint32_t)(esp_timer_get_time() - mark);
 
         uint8_t r[3] = { OP_GET_RSSI_INST, 0, 0 };
@@ -977,7 +1013,7 @@ static int sx_scan_pass(float *dbm, int n, bool *row_done)
         s_prof.rssi_us    = t_rssi    / (uint32_t)got;
     }
 
-    if(failed){s_scan_bin=0;s_scan_look=0;return 0;}
+    if(failed){s_scan_from=0;s_scan_bin=0;s_scan_look=0;return 0;}
     if (s_scan_bin == n) {
         s_scan_bin=0;
         s_scan_look = (k + 1) % looks;

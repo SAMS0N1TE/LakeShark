@@ -1743,52 +1743,49 @@ static void manual_lat_done(double value)
     ls_numpad_open("LONGITUDE", "degrees -180..180", r.lon_e6 / 1e6, manual_lon_done);
 }
 
-static const char *toggle_field(int i)
+static const char *set_field(int i, int v)
 {
     ls_mesh_radio_t r;
     ls_mesh_get_radio(&r);
     switch (i) {
-    case F_BAND: {
-        const int band = ls_mesh_band_current();
-        const int next = band >= LS_MESH_BAND__COUNT ? LS_MESH_BAND_US915 : (band + 1) % LS_MESH_BAND__COUNT;
-        return ls_mesh_set_band(next) == ESP_OK ? "band changed - peers will differ"
-                                                : "band change failed";
-    }
+    case F_BAND:
+        return ls_mesh_set_band(v) == ESP_OK ? "band changed - peers will differ"
+                                             : "band change failed";
     case F_SYNC:
-        r.sync_word = (r.sync_word == 0x12) ? 0x34 : 0x12;
+        r.sync_word = v ? 0x34 : 0x12;
         return ls_mesh_set_radio(&r) == ESP_OK
                ? (r.sync_word == 0x12 ? "sync 0x12 - MeshCore mesh"
                                       : "sync 0x34 - public, NOT MeshCore")
                : "sync change failed";
     case F_CRC:
-        r.crc_on = (r.crc_on == 2) ? 1 : 2;
+        r.crc_on = v ? 2 : 1;
         return ls_mesh_set_radio(&r) == ESP_OK
                ? (r.crc_on == 2 ? "crc on" : "crc OFF - peers will drop us")
                : "crc change failed";
     case F_ALIS:
-        if (ls_mesh_set_auto(!ls_mesh_auto_listen(), ls_mesh_auto_tx()) != ESP_OK) return "save failed";
+        if (ls_mesh_set_auto(v != 0, ls_mesh_auto_tx()) != ESP_OK) return "save failed";
         return ls_mesh_auto_listen() ? "will start at boot" : "will not start at boot";
     case F_ATX:
-        if (ls_mesh_set_auto(ls_mesh_auto_listen(), !ls_mesh_auto_tx()) != ESP_OK) return "save failed";
+        if (ls_mesh_set_auto(ls_mesh_auto_listen(), v != 0) != ESP_OK) return "save failed";
         return ls_mesh_auto_tx() ? "ARMED FROM BOOT - can emit unattended"
                                  : "will boot disarmed";
     case F_ROLE:
-        r.role = (r.role ? r.role : LS_MESH_ROLE_CHAT) % LS_MESH_ROLE_SENSOR + 1;
+        r.role = (uint8_t)(LS_MESH_ROLE_CHAT + v);
         if (r.role == LS_MESH_ROLE_REPEATER) r.repeat = 1;
         return ls_mesh_set_radio(&r) == ESP_OK ? "role saved" : "role failed";
     case F_REPEAT:
         if (r.role == LS_MESH_ROLE_REPEATER) return "repeater requires forwarding";
-        r.repeat = !r.repeat;
+        r.repeat = v != 0;
         return ls_mesh_set_radio(&r) == ESP_OK ? "forwarding saved" : "forwarding failed";
     case F_LOC:
-        if (r.share_loc == 1) {
+        if (v == 2) {
             ls_numpad_open("LATITUDE", "degrees -90..90", r.lat_e6 / 1e6, manual_lat_done);
             return NULL;
         }
-        r.share_loc = r.share_loc == 2 ? 0 : 1;
+        r.share_loc = (uint8_t)v;
         return ls_mesh_set_radio(&r) == ESP_OK ? "location saved" : "location failed";
     case F_ABOOT:
-        r.advert_boot = !r.advert_boot;
+        r.advert_boot = v != 0;
         return ls_mesh_set_radio(&r) == ESP_OK
                ? (r.advert_boot ? "will announce itself on start" : "silent on start")
                : "failed";
@@ -1814,12 +1811,28 @@ static void act_set_tx(bool on);
    keyboard. */
 static void o_field(const ls_opt_t *o)
 {
-    if (FIELDS[o->arg].kind == F_TOGGLE) {
-        const char *msg = toggle_field(o->arg);
-        if (msg) option_flash(msg);
-        return;
-    }
     open_field_edit(o->arg);
+}
+static void o_field_set(const ls_opt_t *o, int v)
+{
+    const char *msg = set_field(o->arg, v);
+    if (msg) option_flash(msg);
+}
+static int o_field_get(const ls_opt_t *o)
+{
+    ls_mesh_radio_t r;
+    ls_mesh_get_radio(&r);
+    switch (o->arg) {
+    case F_BAND:   return ls_mesh_band_current();
+    case F_SYNC:   return r.sync_word != 0x12;
+    case F_CRC:    return r.crc_on != 1;
+    case F_ALIS:   return ls_mesh_auto_listen();
+    case F_ATX:    return ls_mesh_auto_tx();
+    case F_ABOOT:  return r.advert_boot != 0;
+    case F_ROLE:   return r.role ? r.role - LS_MESH_ROLE_CHAT : 0;
+    case F_REPEAT: return r.repeat != 0;
+    default:       return r.share_loc;
+    }
 }
 static void o_field_show(const ls_opt_t *o, char *out, size_t n)
 {
@@ -1838,7 +1851,15 @@ static void o_field_show(const ls_opt_t *o, char *out, size_t n)
     else if (!strcmp(unit, "4/x")) snprintf(out, n, "4/%s", v);
     else snprintf(out, n, "%s %s", v, unit);
 }
-#define MESH_ROW(l, i) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_field, .show = o_field_show }
+#define MESH_ROW(l, i) { .label = (l), .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .arg = (i), .act = o_field, .show = o_field_show }
+#define MESH_ONE(l, i, w) { .label = (l), .kind = LS_OPT_CYCLE, .arg = (i), .names = (w), .n = sizeof(w) / sizeof(*(w)), \
+                            .get = o_field_get, .set = o_field_set, .show = o_field_show }
+#define MESH_ON(l, i) { .label = (l), .kind = LS_OPT_TOGGLE, .arg = (i), .get = o_field_get, .set = o_field_set }
+static const char *const BANDS[] = { "US915", "EU868", "AU915" };
+_Static_assert(sizeof(BANDS) / sizeof(*BANDS) == LS_MESH_BAND__COUNT, "a band has no name");
+static const char *const SYNCS[] = { "0x12 mesh", "0x34 public" };
+static const char *const ROLES[] = { "chat node", "repeater", "room server", "sensor" };
+static const char *const PLACES[] = { "off", "GPS", "manual" };
 static void o_radio_default(const ls_opt_t *o)
 {
     (void)o; option_flash(ls_mesh_radio_default() == ESP_OK ? "radio defaults saved" : "reset failed");
@@ -1861,10 +1882,9 @@ static void o_forget(const ls_opt_t *o)
 /* Which mesh owns the LoRa radio, until the next restart: the board always
    starts on MeshCore and never opens an app by itself. MESHTASTIC needs the
    MESHTASTIC app; open it once and it keeps listening in the background. */
-static void o_primary(const ls_opt_t *o)
+static void o_primary(const ls_opt_t *o, int next)
 {
     (void)o;
-    const int next = !ls_mesh_primary();
     if (ls_mesh_set_primary(next) != ESP_OK) { option_flash("could not switch"); return; }
     int app = -1;
     for (int i = 0; next && ls_app_at(i); i++)
@@ -1874,18 +1894,15 @@ static void o_primary(const ls_opt_t *o)
                             : "MESHTASTIC owns the radio until restart: install MESHTASTIC");
     if (app >= 0) { ls_opt_close(); ls_app_open(app); }
 }
-static void o_primary_show(const ls_opt_t *o, char *out, size_t n)
-{
-    (void)o;
-    snprintf(out, n, "%s", ls_mesh_primary() ? "MESHTASTIC" : "MESHCORE");
-}
+static int o_primary_get(const ls_opt_t *o) { (void)o; return ls_mesh_primary() != 0; }
+static const char *const MESHES[] = { "MESHCORE", "MESHTASTIC" };
 
 static const ls_opt_t OPT_RADIO[] = {
-    { .label = "PRIMARY MESH", .kind = LS_OPT_ACTION, .act = o_primary, .show = o_primary_show },
-    MESH_ROW("BAND", F_BAND), MESH_ROW("FREQUENCY", F_FREQ), MESH_ROW("SPREADING", F_SF),
+    { .label = "PRIMARY MESH", .kind = LS_OPT_CYCLE, .names = MESHES, .n = 2, .get = o_primary_get, .set = o_primary },
+    MESH_ONE("BAND", F_BAND, BANDS), MESH_ROW("FREQUENCY", F_FREQ), MESH_ROW("SPREADING", F_SF),
     MESH_ROW("BANDWIDTH", F_BW), MESH_ROW("CODING RATE", F_CR), MESH_ROW("POWER", F_PWR),
-    MESH_ROW("SYNC WORD", F_SYNC), MESH_ROW("CRC", F_CRC),
-    { .label = "RESET RADIO", .kind = LS_OPT_ACTION, .act = o_radio_default },
+    MESH_ONE("SYNC WORD", F_SYNC, SYNCS), MESH_ON("CRC", F_CRC),
+    { .label = "RESET RADIO", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = o_radio_default },
 };
 static const ls_opt_ctx_t CTX_RADIO = { .name = "RADIO", .job = -1, .radio = LS_RSEL_LORA,
                                         LS_OPT_ROWS(OPT_RADIO) };
@@ -1898,35 +1915,46 @@ static void mesh_radio_open(void) { ls_rsel_open_fixed(LS_RSEL_LORA, mesh_radio_
 
 static const ls_opt_t OPT_NODE[] = {
     MESH_ROW("NAME", F_NAME), MESH_ROW("ADVERT EVERY", F_AEVERY),
-    MESH_ROW("ROLE", F_ROLE), MESH_ROW("FORWARDING", F_REPEAT),
-    MESH_ROW("LOCATION", F_LOC), MESH_ROW("LATITUDE", F_LAT), MESH_ROW("LONGITUDE", F_LON),
+    MESH_ONE("ROLE", F_ROLE, ROLES), MESH_ON("FORWARDING", F_REPEAT),
+    MESH_ONE("LOCATION", F_LOC, PLACES), MESH_ROW("LATITUDE", F_LAT), MESH_ROW("LONGITUDE", F_LON),
 };
 static const ls_opt_ctx_t CTX_NODE = { .name = "NODE", .job = -1, .radio = LS_RSEL_NONE,
                                        LS_OPT_ROWS(OPT_NODE) };
 
 static const ls_opt_t OPT_BOOT[] = {
-    MESH_ROW("LISTEN", F_ALIS), MESH_ROW("TRANSMIT", F_ATX), MESH_ROW("ADVERT", F_ABOOT),
+    MESH_ON("LISTEN", F_ALIS), MESH_ON("TRANSMIT", F_ATX), MESH_ON("ADVERT", F_ABOOT),
 };
 static const ls_opt_ctx_t CTX_BOOT = { .name = "AT BOOT", .job = -1, .radio = LS_RSEL_NONE,
                                        LS_OPT_ROWS(OPT_BOOT) };
 #undef MESH_ROW
+#undef MESH_ONE
+#undef MESH_ON
 
 /* CHANNELS: which one messages go out on, and the key of each private one.
    Slot 0 is the public channel and cannot be changed. */
+static uint8_t s_send_to[LS_MESH_MAX_CHANNELS];
+static void send_on_done(int i)
+{
+    if (i < 0 || i >= LS_MESH_MAX_CHANNELS) return;
+    option_flash(ls_mesh_set_channel_active(s_send_to[i]) == ESP_OK ? "sending on this channel" : "channel change failed");
+}
 static void o_send_on(const ls_opt_t *o)
 {
     (void)o;
     ls_mesh_chan_t c[LS_MESH_MAX_CHANNELS];
-    const int n = ls_mesh_channels(c, LS_MESH_MAX_CHANNELS);
-    const int now = ls_mesh_channel_active();
-    for (int step = 1; step <= n; step++) {
-        const int i = (now + step) % n;
-        if (ls_mesh_set_channel_active(i) == ESP_OK) {
-            option_flash(i == now ? "only this channel has a key" : "sending on this channel");
-            return;
-        }
+    const int n = ls_mesh_channels(c, LS_MESH_MAX_CHANNELS), now = ls_mesh_channel_active();
+    int at = -1, rows = 0;
+    ls_picker_open("SEND ON", send_on_done);
+    for (int i = 0; i < n; i++) {
+        if (!c[i].fixed && !c[i].psk[0]) continue;   /* no key: nothing goes out on it */
+        char l[LS_PICKER_TEXT];
+        snprintf(l, sizeof(l), "%d %.*s", i, LS_MESH_CHAN_NAME - 1, c[i].name[0] ? c[i].name : "(no name)");
+        ls_picker_add(l, NULL);
+        if (i == now) at = rows;
+        s_send_to[rows++] = (uint8_t)i;
     }
-    option_flash(LS_TEXT(t_scr_mesh_no_channel_has_a, "no channel has a key"));
+    ls_picker_empty_reason(LS_TEXT(t_scr_mesh_no_channel_has_a, "no channel has a key"));
+    ls_picker_select(at);
 }
 static void o_send_on_show(const ls_opt_t *o, char *out, size_t n)
 {
@@ -1952,10 +1980,10 @@ static const char *o_chan_why(const ls_opt_t *o)
 {
     return o->arg == 0 ? "The public channel is fixed" : NULL;
 }
-#define CHAN_ROW(l, i) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_chan, \
+#define CHAN_ROW(l, i) { .label = (l), .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .arg = (i), .act = o_chan, \
                          .show = o_chan_show, .why_not = o_chan_why }
 static const ls_opt_t OPT_CHAN[] = {
-    { .label = "SEND ON", .kind = LS_OPT_ACTION, .act = o_send_on, .show = o_send_on_show },
+    { .label = "SEND ON", .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .act = o_send_on, .show = o_send_on_show },
     CHAN_ROW("CHANNEL 0", 0), CHAN_ROW("CHANNEL 1", 1),
     CHAN_ROW("CHANNEL 2", 2), CHAN_ROW("CHANNEL 3", 3),
 };
@@ -1970,7 +1998,7 @@ static void o_bridge(const ls_opt_t *o)
     const ls_opt_ctx_t *c = (const ls_opt_ctx_t *)ls_bridge_options();
     if (!c) { option_flash("BRIDGE is not on the board"); return; }
     ls_opt_open(c);
-    ls_opt_back(mesh_options_again);
+    ls_opt_back("MESH", mesh_options_again);
 }
 static void o_bridge_show(const ls_opt_t *o, char *out, size_t n)
 {
@@ -1981,18 +2009,10 @@ static void o_bridge_show(const ls_opt_t *o, char *out, size_t n)
 }
 
 /* The top: what the node is doing now, then a list per subject. */
-static void o_run(const ls_opt_t *o) { (void)o; ls_mesh_running() ? act_stop() : act_start_on(); post_result(); }
-static void o_run_show(const ls_opt_t *o, char *out, size_t n)
-{
-    (void)o;
-    snprintf(out, n, "%s", ls_mesh_running() ? "RUNNING" : "STOPPED");
-}
-static void o_tx(const ls_opt_t *o) { (void)o; act_set_tx(!ls_mesh_tx_enabled()); post_result(); }
-static void o_tx_show(const ls_opt_t *o, char *out, size_t n)
-{
-    (void)o;
-    snprintf(out, n, "%s", ls_mesh_tx_enabled() ? "ARMED" : "OFF");
-}
+static int o_run_get(const ls_opt_t *o) { (void)o; return ls_mesh_running(); }
+static void o_run(const ls_opt_t *o, int v) { (void)o; v ? act_start_on() : act_stop(); post_result(); }
+static int o_tx_get(const ls_opt_t *o) { (void)o; return ls_mesh_tx_enabled(); }
+static void o_tx(const ls_opt_t *o, int v) { (void)o; act_set_tx(v != 0); post_result(); }
 static const char *o_tx_why(const ls_opt_t *o)
 {
     (void)o;
@@ -2002,11 +2022,6 @@ static void o_advert(const ls_opt_t *o)
 {
     (void)o;
     option_flash(ls_mesh_advertise() == ESP_OK ? "advert queued" : "advert failed");
-}
-static void o_advert_show(const ls_opt_t *o, char *out, size_t n)
-{
-    (void)o;
-    snprintf(out, n, "announce this node");
 }
 static const char *o_advert_why(const ls_opt_t *o)
 {
@@ -2064,16 +2079,15 @@ static const char *o_answer_why(const ls_opt_t *o)
     (void)o;
     return s_detail && s_detail_id[0] ? NULL : "Open a node first";
 }
-static const char *const ANSWER_NAMES[] = { "NO", "YES" };
 static const ls_opt_t OPT_INSPECT[] = {
     PROBE_ROW("TIMEOUT", 0, 5, 120, 5),
     PROBE_ROW("MIN INTERVAL", 1, 30, 3600, 30),
     PROBE_ROW("AUTO REPEAT", 2, 0, 60, 1),
-    { .label = "LOGIN PASSWORD", .kind = LS_OPT_TEXT, .text = o_pw_text, .set_text = o_pw_set,
+    { .label = "PASSWORD", .kind = LS_OPT_TEXT, .text = o_pw_text, .set_text = o_pw_set,
       .max = LS_INSPECT_PASSWORD_MAX, .show = o_pw_show },
-    { .label = "ANSWER THIS NODE", .kind = LS_OPT_TOGGLE, .names = ANSWER_NAMES, .get = o_answer_get,
+    { .label = "ANSWER", .kind = LS_OPT_TOGGLE, .get = o_answer_get,
       .set = o_answer_set, .why_not = o_answer_why },
-    { .label = "FORGET CONTACT", .kind = LS_OPT_ACTION, .act = o_forget },
+    { .label = "FORGET CONTACT", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = o_forget },
 };
 static const ls_opt_ctx_t CTX_INSPECT = { .name = "INSPECT", .job = -1,
     .radio = LS_RSEL_LORA, LS_OPT_ROWS(OPT_INSPECT) };
@@ -2093,22 +2107,30 @@ static void o_read_all(const ls_opt_t *o)
 }
 static const char *const XL_NAMES[] = { "OFF", "AUTO" };
 static const ls_opt_t OPT_MESH[] = {
-    { .label = "MESH", .kind = LS_OPT_ACTION, .act = o_run, .show = o_run_show },
+    { .label = "MESH", .kind = LS_OPT_TOGGLE, .get = o_run_get, .set = o_run },
     { .label = "TRANSLATE", .kind = LS_OPT_TOGGLE, .names = XL_NAMES, .get = o_xl_get, .set = o_xl_set },
     { .label = "MARK ALL READ", .kind = LS_OPT_ACTION, .act = o_read_all },
-    { .label = "TRANSMIT", .kind = LS_OPT_ACTION, .act = o_tx, .show = o_tx_show, .why_not = o_tx_why },
-    { .label = "SEND ADVERT", .kind = LS_OPT_ACTION, .act = o_advert, .show = o_advert_show,
+    { .label = "TRANSMIT", .kind = LS_OPT_TOGGLE, .get = o_tx_get, .set = o_tx, .why_not = o_tx_why },
+    { .label = "SEND ADVERT", .kind = LS_OPT_ACTION, .act = o_advert,
       .why_not = o_advert_why },
     { .label = "INSPECT", .kind = LS_OPT_MENU, .sub = &CTX_INSPECT },
     { .label = "NODE", .kind = LS_OPT_MENU, .sub = &CTX_NODE },
     { .label = "RADIO", .kind = LS_OPT_MENU, .sub = &CTX_RADIO },
     { .label = "CHANNELS", .kind = LS_OPT_MENU, .sub = &CTX_CHAN },
-    { .label = "BRIDGE", .kind = LS_OPT_ACTION, .act = o_bridge, .show = o_bridge_show },
+    { .label = "BRIDGE", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .act = o_bridge, .show = o_bridge_show },
     { .label = "AT BOOT", .kind = LS_OPT_MENU, .sub = &CTX_BOOT },
     { .label = "VOICE", .kind = LS_OPT_MENU, .sub = &ls_voice_ctx_mesh },
     { .label = "ADD CONTACT", .kind = LS_OPT_ACTION, .act = o_contact },
 };
-static const ls_opt_ctx_t CTX_MESH = { .name = "MESH", .job = -1, .radio = LS_RSEL_LORA,
+/* The key at the bottom of the page: ARM TX, or START MESH on the square one. */
+static bool sq_no_lora(void);
+static bool mesh_on_page(const ls_opt_t *o)
+{
+    if (s_tx_rect.h <= 0) return false;
+    if (o->get == o_tx_get) return ls_mesh_running();
+    return o->get == o_run_get && !ls_mesh_running() && ls_tui_is_square() && !sq_no_lora();
+}
+static const ls_opt_ctx_t CTX_MESH = { .page_has = mesh_on_page, .name = "MESH", .job = -1, .radio = LS_RSEL_LORA,
                                        LS_OPT_ROWS(OPT_MESH) };
 static void mesh_options_again(void) { ls_opt_open(&CTX_MESH); }
 

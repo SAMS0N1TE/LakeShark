@@ -69,6 +69,7 @@ const ls_tui_theme_t *ls_tui_active_theme(void) { return NULL; }
 #include "ls_tui.h"
 void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; }
 bool ls_tui_image_now(tui_rect *cells, const uint16_t **src, int *w, int *h, uint32_t *serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; return false; }
+ls_tui_plot_t *ls_tui_plot(tui_rect cells, int w, int h) { (void)cells; (void)w; (void)h; return NULL; }
 void ls_tui_image_ring(tui_rect cells, const uint16_t *src, int w, int h, int x0, int y0, int dx, int dy, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)x0; (void)y0; (void)dx; (void)dy; (void)serial; }
 void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch) { if (cols) *cols = 0; if (rows) *rows = 0; if (cw) *cw = 0; if (ch) *ch = 0; }
 #endif
@@ -191,6 +192,17 @@ void        ls_wf_source_release(void)           { ls_test_wf_releases++; }
 /* FM's SWEEP page starts the sweep through this, so the screen tests
    need it. Selecting is all a stub can honestly do: there is no receiver. */
 bool        ls_wf_source_start(ls_wf_src_t src)  { s_src = src; return true; }
+static ls_wf_view_t s_wf_view; static uint32_t s_wf_lo, s_wf_hi;
+__attribute__((weak)) bool ls_wf_source_set_view(ls_wf_src_t src, ls_wf_view_t view, uint32_t lo, uint32_t hi, const char **why)
+{ (void)src; if (why) *why = NULL; s_wf_view = view; s_wf_lo = lo; s_wf_hi = hi; return true; }
+__attribute__((weak)) void ls_wf_source_get_view(ls_wf_src_t src, ls_wf_view_t *view, uint32_t *lo, uint32_t *hi)
+{ (void)src; *view = s_wf_view; *lo = s_wf_lo; *hi = s_wf_hi; }
+__attribute__((weak)) void ls_wf_source_remembered(ls_wf_src_t src, ls_wf_view_t view, uint32_t *lo, uint32_t *hi)
+{ (void)src; (void)view; *lo = s_wf_lo; *hi = s_wf_hi; }
+__attribute__((weak)) int ls_wf_source_live_spans(ls_wf_src_t src, uint32_t *hz, int max) { (void)src; (void)hz; (void)max; return 0; }
+__attribute__((weak)) int ls_wf_source_limits(ls_wf_src_t src, uint32_t (*r)[2], int max) { (void)src; (void)r; (void)max; return 0; }
+__attribute__((weak)) void ls_wf_source_listen(void) { }
+__attribute__((weak)) bool ls_wf_source_detail(uint32_t *n, uint32_t *hz) { (void)n; (void)hz; return false; }
 
 #endif
 
@@ -503,10 +515,14 @@ bool lr_wf_stop_if(lr_wf_consumer_t consume, void *ctx)
 }
 /* No live I/Q capture holds a simulated LR2021. */
 bool lr20xx_stream_source2_active(void) { return false; }
-void lr20xx_scan_wide(bool on) { (void)on; }
-bool lr20xx_scan_is_wide(void) { return false; }
-uint32_t lr20xx_scan_wide_passes(void) { return 0; }
-uint32_t lr20xx_scan_wide_gap_ms(void) { return 0; }
+__attribute__((weak)) void lr20xx_scan_wide(int cols) { (void)cols; }
+__attribute__((weak)) bool lr20xx_scan_fft_ok(void) { return false; }
+__attribute__((weak)) int lr20xx_scan_wide_cols(void) { return 0; }
+__attribute__((weak)) int lr20xx_scan_wide_points(void) { return 0; }
+__attribute__((weak)) int lr20xx_scan_wide_at(void) { return 0; }
+__attribute__((weak)) bool lr20xx_scan_is_wide(void) { return false; }
+__attribute__((weak)) uint32_t lr20xx_scan_wide_passes(void) { return 0; }
+__attribute__((weak)) uint32_t lr20xx_scan_wide_gap_ms(void) { return 0; }
 esp_err_t lr_wf_set_wide(bool on, int32_t offset_hz) { (void)on; (void)offset_hz; return ESP_OK; }
 void lr_wf_set_wide_chip(bool on) { (void)on; }
 #include "lr_wf_session.h"

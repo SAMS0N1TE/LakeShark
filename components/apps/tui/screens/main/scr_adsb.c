@@ -1489,7 +1489,7 @@ static const ls_opt_t OPT_ADSB[] = {
       .lo = 0, .hi = 7, .step = 1, .unit = "receive boost, 0 to 7", .why_not = o_live },
     { .label = "RX BANDWIDTH", .kind = LS_OPT_NUMBER, .radios = (LS_OPT_LORA | LS_OPT_RADIO(LS_RSEL_ADSB_DUAL)), .num = o_bw, .set_num = o_set_bw,
       .lo = 500, .hi = 3100, .unit = "kHz, nearest of 513 to 3077", .show = o_show_bw, .why_not = o_live },
-    { .label = "DETECTION", .kind = LS_OPT_TOGGLE, .radios = (LS_OPT_LORA | LS_OPT_RADIO(LS_RSEL_ADSB_DUAL)), .names = DETECT,
+    { .label = "DETECTION", .kind = LS_OPT_CYCLE, .radios = (LS_OPT_LORA | LS_OPT_RADIO(LS_RSEL_ADSB_DUAL)), .names = DETECT, .n = 2,
       .get = o_detect, .set = o_set_detect, .why_not = o_live },
     { .label = "DETECT LEVEL", .kind = LS_OPT_NUMBER, .radios = (LS_OPT_LORA | LS_OPT_RADIO(LS_RSEL_ADSB_DUAL)), .num = o_level, .set_num = o_set_level,
       .lo = -64, .hi = 63, .unit = "dB, -64 to 63", .show = o_show_level, .why_not = o_level_why },
@@ -1554,12 +1554,10 @@ static void o_set_filter(const ls_opt_t *o, int v)
     }
     s_top = 0; s_free = false;
 }
-static void o_filter_far(const ls_opt_t *o, char *out, size_t n)
-{
-    const int v = o_filter(o);
-    if (v) snprintf(out, n, "%d %s", F_FAR[v], ls_units_imperial() ? "MI" : "KM");
-    else snprintf(out, n, "ALL");
-}
+/* The same ranges in both units: only one row is in the list. */
+static const char *const F_FAR_MI[] = { "ALL", "3 MI", "5 MI", "10 MI", "25 MI", "50 MI", "100 MI" };
+static const char *const F_FAR_KM[] = { "ALL", "3 KM", "5 KM", "10 KM", "25 KM", "50 KM", "100 KM" };
+static bool o_filter_other(const ls_opt_t *o) { return o->names == (ls_units_imperial() ? F_FAR_KM : F_FAR_MI); }
 static const char *o_filter_far_why(const ls_opt_t *o) { (void)o; double a, b; return adsb_state_here(&a, &b) ? NULL : "set your place first"; }
 static void o_show_all(const ls_opt_t *o) { (void)o; show_all(); }
 static void o_show_hidden(const ls_opt_t *o, char *out, size_t n)
@@ -1571,14 +1569,16 @@ static const char *o_show_all_why(const ls_opt_t *o) { (void)o; return adsb_filt
 static const ls_opt_t OPT_FILTER[] = {
     { .label = "KIND", .kind = LS_OPT_CYCLE, .arg = F_ROWS_KIND, .names = F_KIND, .n = ADSB_KIND_N, .step = 1, .get = o_filter, .set = o_set_filter },
     { .label = "HEIGHT", .kind = LS_OPT_CYCLE, .arg = F_ROWS_HIGH, .names = F_HIGH, .n = sizeof(F_FT) / sizeof(F_FT[0]), .step = 1, .get = o_filter, .set = o_set_filter },
-    { .label = "WITHIN", .kind = LS_OPT_CYCLE, .arg = F_ROWS_FAR, .n = sizeof(F_FAR), .step = 1, .get = o_filter, .set = o_set_filter,
-      .show = o_filter_far, .why_not = o_filter_far_why },
+#define WITHIN(w) { .label = "WITHIN", .kind = LS_OPT_CYCLE, .arg = F_ROWS_FAR, .names = (w), .n = sizeof(F_FAR), .step = 1, \
+      .get = o_filter, .set = o_set_filter, .why_not = o_filter_far_why }
+    WITHIN(F_FAR_MI), WITHIN(F_FAR_KM),
+#undef WITHIN
     { .label = "HEARD ON", .kind = LS_OPT_CYCLE, .arg = F_ROWS_BY, .names = F_BY, .n = 4, .step = 1, .get = o_filter, .set = o_set_filter },
     { .label = "ONLY FLYING", .kind = LS_OPT_TOGGLE, .arg = F_ROWS_AIR, .get = o_filter, .set = o_set_filter },
-    { .label = "ONLY WITH A PLACE", .kind = LS_OPT_TOGGLE, .arg = F_ROWS_PLACE, .get = o_filter, .set = o_set_filter },
+    { .label = "WITH PLACE", .kind = LS_OPT_TOGGLE, .arg = F_ROWS_PLACE, .get = o_filter, .set = o_set_filter },
     { .label = "SHOW ALL", .kind = LS_OPT_ACTION, .act = o_show_all, .show = o_show_hidden, .why_not = o_show_all_why },
 };
-static const ls_opt_ctx_t CTX_FILTER = { .name = "FILTER", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_FILTER) };
+static const ls_opt_ctx_t CTX_FILTER = { .name = "FILTER", .job = -1, .radio = LS_RSEL_NONE, .page_has = o_filter_other, LS_OPT_ROWS(OPT_FILTER) };
 
 static const ls_opt_t OPT_DISPLAY[] = {
     { .label = "VIEW", .kind = LS_OPT_CYCLE, .names = VIEW, .n = 3, .get = o_view, .set = o_set_view },
@@ -1588,7 +1588,8 @@ static const ls_opt_t OPT_DISPLAY[] = {
       .lo = 0, .hi = 22, .step = 1, .unit = "tile zoom, 0 to 22", .show = o_show_zoom },
     { .label = "SORT", .kind = LS_OPT_CYCLE, .names = SORT, .n = SORT_N, .get = o_sort, .set = o_set_sort },
 };
-static const ls_opt_ctx_t CTX_DISPLAY = { .name = "DISPLAY", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_DISPLAY) };
+static bool o_page_has(const ls_opt_t *o);
+static const ls_opt_ctx_t CTX_DISPLAY = { .page_has = o_page_has, .name = "DISPLAY", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_DISPLAY) };
 
 static void o_quality(const ls_opt_t *o, char *out, size_t n)
 {
@@ -1615,9 +1616,9 @@ static void o_reset_quality(const ls_opt_t *o)
 static const ls_opt_t OPT_QUALITY[] = {
     { .label = "STATUS", .kind = LS_OPT_ACTION, .show = o_quality, .arg = 0 },
     { .label = "SOURCE", .kind = LS_OPT_ACTION, .show = o_quality, .arg = 1 },
-    { .label = "RATES", .kind = LS_OPT_ACTION, .show = o_quality, .arg = 2 },
-    { .label = "VERDICTS", .kind = LS_OPT_ACTION, .show = o_quality, .arg = 3 },
-    { .label = "RESET QUALITY", .kind = LS_OPT_ACTION, .act = o_reset_quality },
+    { .label = "PER SECOND", .kind = LS_OPT_ACTION, .show = o_quality, .arg = 2 },
+    { .label = "GOOD / BAD", .kind = LS_OPT_ACTION, .show = o_quality, .arg = 3 },
+    { .label = "RESET QUALITY", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = o_reset_quality },
 };
 static const ls_opt_ctx_t CTX_QUALITY = { .name = "QUALITY", .job = -1,
     .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_QUALITY) };
@@ -1678,13 +1679,13 @@ static void replay_pick(int i)
     if (i < 0 || i >= s_logs_n) return;
     snprintf(path, sizeof(path), LS_ADSB_LOG_DIR "/%s", s_logs[i]);
     if (!adsb_replay_start(path)) return;
+    ls_opt_close();                      /* the log is on the page */
     s_log_centered = false;
     ls_follow_reset(&s_follow);
     s_log = s_detail = s_weather = s_free = false;
     s_top = 0;
 }
 
-static void air_log_open(void) { ls_opt_open(&CTX_ADSB); }
 
 static void o_replay(const ls_opt_t *o)
 {
@@ -1709,7 +1710,6 @@ static void o_replay(const ls_opt_t *o)
     if (d) closedir(d);
     qsort(s_logs, s_logs_n, sizeof(s_logs[0]), logs_order);
     ls_picker_open("PLAY AN AIR LOG", replay_pick);
-    ls_picker_back(air_log_open);
     for (int i = 0; i < s_logs_n; i++) {
         char path[96], size[24] = "";
         struct stat st;
@@ -1745,7 +1745,7 @@ static void o_tape_show(const ls_opt_t *o, char *out, size_t n)
 }
 static const ls_opt_t OPT_AIRLOG[] = {
     { .label = "RECORD", .kind = LS_OPT_TOGGLE, .get = o_tape, .set = o_set_tape, .show = o_tape_show, .why_not = o_tape_why },
-    { .label = "PLAY A LOG", .kind = LS_OPT_ACTION, .act = o_replay, .why_not = o_replay_why, .leaves = true },
+    { .label = "PLAY A LOG", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .act = o_replay, .why_not = o_replay_why },
 };
 static const ls_opt_ctx_t CTX_AIRLOG = { .name = "AIR LOG", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_AIRLOG) };
 
@@ -1821,10 +1821,10 @@ static const ls_opt_t OPT_TOP[] = {
     { .label = "QUALITY", .kind = LS_OPT_MENU, .sub = &CTX_QUALITY },
     { .label = "FIS-B WEATHER", .kind = LS_OPT_MENU, .sub = &CTX_WEATHER },
     { .label = "AIR LOG", .kind = LS_OPT_MENU, .sub = &CTX_AIRLOG },
-    { .label = "FLIGHT LOG", .kind = LS_OPT_ACTION, .act = o_flights, .show = o_flights_show },
+    { .label = "FLIGHT LOG", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .act = o_flights, .show = o_flights_show },
     { .label = "SAVE FLIGHTS", .kind = LS_OPT_ACTION, .arg = 1, .act = o_flights, .show = o_flights_show },
 };
-static const ls_opt_ctx_t CTX_ADSB = { .name = "ADS-B", .job = LS_RSEL_ADSB, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TOP) };
+static const ls_opt_ctx_t CTX_ADSB = {  .page_has = o_page_has, .name = "ADS-B", .job = LS_RSEL_ADSB, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TOP) };
 
 static void draw_weather(tui_surface *sf, tui_rect area, int64_t now)
 {
@@ -2234,6 +2234,27 @@ static bool sq_bare(tui_surface *sf, tui_rect a, int64_t now)
     if (s_fl_n) sq_log(sf, tui_rect_make(a.x, a.y, a.w, a.h - h), now);
     else sq_rule(sf, a, ls_tr("NO FLIGHTS"), TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK), why, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
     return true;
+}
+
+static bool sq_keyed(int id)
+{
+    for (int i = 0; ls_tui_is_square() && i < s_sq_n; i++) if (s_sq_key[i].id == id) return true;
+    return false;
+}
+/* One of the keys above the list, which keep their own places. */
+static bool direct_key(char ch)
+{
+    for (int i = 0; i < s_direct_count; i++) if (s_direct[i].key == ch) return true;
+    return ls_btn_key_visible(ch);
+}
+/* A row whose key the page shows now is not in OPTIONS too. */
+static bool o_page_has(const ls_opt_t *o)
+{
+    if (o->get == o_follow) return sq_keyed(SK_FOLLOW) || direct_key('f');
+    if (o->num == o_zoom) return sq_keyed(SK_IN) || direct_key('=');
+    if (o->get == o_sort) return sq_keyed(SK_SORT);
+    if (o->get == o_view) return sq_keyed(SK_SIDE);
+    return o->act == o_flights && !o->arg && sq_keyed(SK_VIEW + SQ_LOG);
 }
 
 static void draw_square(tui_surface *sf, tui_rect a, const adsb_aircraft_t *sel, int64_t now)
@@ -2767,6 +2788,7 @@ static void enter(void)
     /* A useful regional overview; preserve the user zoom across relaunches. */
     static bool first=true;
     if(first) {ls_map_zoom_by(8-ls_map_zoom());first=false;}
+    s_direct_count=0;
     /* The map is shared, and the full map may have moved it since: FOLLOW
        places the mini map afresh, keeping any ZOOM+ or - on its fit. */
     ls_follow_reset(&s_follow);

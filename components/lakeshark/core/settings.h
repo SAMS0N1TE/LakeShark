@@ -235,6 +235,11 @@ void settings_set_compass_options(int options);
 /* Waterfall preferences packed by the widget; missing uses fallback. */
 uint32_t settings_get_waterfall(uint32_t fallback);
 void settings_set_waterfall(uint32_t value);
+/* What each radio's waterfall was last pointed at, packed by ls_wf_source.c;
+   0 when never set. Read from flash once at start, written by the queue. */
+#define SETTINGS_WF_VIEWS 10
+uint64_t settings_get_wf_view(int slot);
+void settings_set_wf_view(int slot, uint64_t value);
 /* FM's HF settings as fm_hf_pack() words them (fm_hf.h, versioned and
    checked by fm_hf_unpack); `fallback` when none was saved. */
 uint32_t settings_get_fm_hf(uint32_t fallback);

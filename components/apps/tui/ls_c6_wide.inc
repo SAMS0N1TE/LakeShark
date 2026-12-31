@@ -56,8 +56,8 @@ static void wide_open(const ls_opt_t *o)
 {
     (void)o;
     ls_picker_open("C6 / WI-FI + BT PAUSE",wide_choose);
-    ls_picker_add("CANCEL","Keep listening");
-    ls_picker_add("2.4 GHz LOOKS","Remote ID and network pause");
+    ls_picker_add("CANCEL","Keep listening"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("2.4 GHz LOOKS","Remote ID and network pause"); ls_picker_as(LS_PICK_DO);
 }
 #define WIDE_OPT { .label="C6 / 2.4 GHz", .kind=LS_OPT_ACTION, .act=wide_open, .leaves=true }
 

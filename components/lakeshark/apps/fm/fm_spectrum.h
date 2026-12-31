@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define FM_SPECTRUM_BINS 256
+#define FM_SPECTRUM_BINS 512        /* the transform's own: a plot is 460 to 560 pixels */
 #define FM_SPECTRUM_PERIOD_MS 30
 #define FM_SPECTRUM_FLOOR_DB (-100.0f)
 #define FM_SPECTRUM_TOP_DB (0.0f)

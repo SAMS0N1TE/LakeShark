@@ -18,6 +18,7 @@
 
 #include "ls_tui_ui.h"
 #include "ls_key_face.h"
+#include "ls_key_ink.h"
 #include "ls_slide.h"
 #include "ls_deskui.h"
 /* ls_tui_daylight: which way round the ground is. */
@@ -86,7 +87,7 @@ uint32_t ls_wf_pending(void) { return s_interactive ? (s_scope.mark ? s_scope.ma
 
 static bool     s_marker_initial;
 static int      s_marker = -1;           /* display column, -1 for none     */
-static int      s_marker_on_mark = -1;   /* column the feed's mark_hz placed */
+static int      s_marker_on_mark = -1;   /* column of the dial, set by the feed */
 static uint8_t  s_marker_on_mark_zoom;
 /* Display-only crop. This survives source claims so the shared instrument
    presents one consistent zoom across FM, P25, and swept sources. */
@@ -95,6 +96,7 @@ static ls_wf_zoom_fn s_zoomer;
 static bool     s_real_zoom;             /* the source narrowed its span   */
 static ls_wf_owner_t s_zoom_owner;
 void ls_wf_set_zoomer(ls_wf_zoom_fn zoomer) { s_zoomer = zoomer; }
+void ls_wf_scope_drop(void) { s_scope.mark = 0; s_scope.offset = 0; s_scope.dragging = false; }
 void ls_wf_zoom_drop(void) { if (s_real_zoom) { s_real_zoom = false; s_zoom = 1; } }
 
 static ls_wf_cfg_t s_cfg = {
@@ -224,6 +226,7 @@ uint8_t ls_wf_level_colour(int palette, int level, bool light_ground)
 
 static int s_auto_lo = 0, s_auto_hi = 255;
 static int s_auto_top = 255;   /* the loudest recent bin, smoothed */
+static int s_axis_lo = 0;      /* the trace's foot; a scaled feed's is under its noise */
 static bool s_auto_seeded;     /* the first row sets these outright */
 
 /* Each row keeps the automatic window it was written with. */
@@ -249,6 +252,33 @@ static inline int level_of(uint8_t raw)
 {
     return level_between(raw, s_auto_lo, s_auto_hi);
 }
+
+/* Another range, width or kind of row than the one before: nothing learned
+   from that one is right for it. A retune inside the picture keeps the scale. */
+static void scale_for(const ls_wf_feed_t *f, int n)
+{
+    if (!f || !s_have_feed) return;
+    const uint32_t moved = f->center_hz > s_feed.center_hz ? f->center_hz - s_feed.center_hz : s_feed.center_hz - f->center_hz;
+    if (f->span_hz != s_feed.span_hz || moved >= f->span_hz || f->iq != s_feed.iq || f->scaled != s_feed.scaled ||
+        f->floor_db != s_feed.floor_db || f->top_db != s_feed.top_db || n != s_nbins) s_auto_seeded = false;
+}
+
+#ifndef ESP_PLATFORM
+/* For the host: how high the middle of the newest row stands in the trace,
+   percent, and its colour level. */
+void ls_wf_noise_at(int *percent, int *level)
+{
+    int hist[256] = {0}, sum = 0, v = 0;
+    const uint8_t *row = s_hist && s_filled ? s_hist[s_head] : NULL;
+    *percent = *level = -1;
+    if (!row || !s_nbins) return;
+    for (int i = 0; i < s_nbins; i++) hist[row[i]]++;
+    while (v < 255 && (sum += hist[v]) <= s_nbins / 2) v++;
+    const int hi = s_auto_top > s_axis_lo + 16 ? s_auto_top : s_axis_lo + 16;
+    *percent = (v - s_axis_lo) * 100 / (hi - s_axis_lo);
+    *level = level_between((uint8_t)v, (uint8_t)s_auto_lo, (uint8_t)s_auto_hi);
+}
+#endif
 
 /* A history row through its own window. A row past what has been
    written has none of its own, and takes the current one. */
@@ -290,7 +320,7 @@ static void measure_levels(const uint8_t *row, int n)
 
 static inline int height_of(uint8_t raw)
 {
-    int lo = s_auto_lo, hi = s_auto_top;
+    int lo = s_axis_lo, hi = s_auto_top;
     if (hi - lo < 16) hi = lo + 16;
     int v = ((int)raw - lo) * 15 / (hi - lo);
     if (v < 0)  v = 0;
@@ -298,13 +328,13 @@ static inline int height_of(uint8_t raw)
     return v;
 }
 
-/* The floor and the ceiling of one row, as a quarter-scale histogram: the
-   25th percentile is the floor and the loudest occupied bucket is the top.
+/* The window a row is drawn through, from a quarter-scale histogram.
 
-   A percentile and not the minimum, because one dead bin - a DC spike
-   notched to zero, a bin the resampler never wrote - would peg the floor at
-   nothing and flatten everything above it back into two levels, which is the
-   fault this exists to fix, arriving by another road. */
+   The middle of the noise is the dark end, so an empty band is an even
+   ground and not a coloured haze, and full colour is 36 dB over it, whatever
+   the strongest signal does: 6 dB look the same in every picture. A percentile
+   and not the minimum for the noise, because one dead bin - a DC spike notched
+   to zero - would peg the floor at nothing. The trace stands a little under the noise. */
 static void track_scale(const uint8_t *row, int n)
 {
     if (n <= 0) return;
@@ -312,45 +342,94 @@ static void track_scale(const uint8_t *row, int n)
     int hist[64] = { 0 };
     for (int i = 0; i < n; i++) hist[row[i] >> 2]++;
 
-    const int q1 = n / 4, q3 = (n * 3) / 4;
-    int seen = 0, b25 = 0, b75 = 0;
+    int seen = 0, b25 = 0, b50 = 0, b75 = 0, top = 0;
     for (int b = 0; b < 64; b++) {
         seen += hist[b];
-        if (seen <= q1) b25 = b;
-        if (seen <= q3) b75 = b;
+        if (seen <= n / 4) b25 = b;
+        if (seen <= n / 2) b50 = b;
+        if (seen <= n * 3 / 4) b75 = b;
+        if (hist[b]) top = b * 4 + 3;
     }
-    const int p25 = b25 * 4, p75 = b75 * 4 + 3;
+    /* Inside the middle bucket by how much of it is under the median. */
+    int under = 0;
+    for (int b = 0; b < b50; b++) under += hist[b];
+    const int mid = b50 * 4 + (hist[b50] ? (n / 2 - under) * 4 / hist[b50] : 0);
 
-    int lo = p25 - 6;
-    if (lo < 0) lo = 0;
-
-    int span = (p75 - p25) * 6;
-    if (span < 40)  span = 40;
-    if (span > 180) span = 180;
-    int hi = lo + span;
-    if (hi > 255) hi = 255;
-
-    int top = 0;
-    for (int b = 63; b >= 0; b--) if (hist[b]) { top = b * 4 + 3; break; }
+    /* The noise is the quietest of the last rows, not this one: a burst that
+       fills the band lifts every bin, and a floor that went up with it left
+       the quiet rows after it black. The top is the loudest of the same rows,
+       so the scale stands still between bursts. Two blocks of eight rows. */
+    static int low[2], foot[2], loud[2], wide[2];
+    static uint8_t rows;
+    const int foot_now = b25 * 4 - 6, wide_now = ((b75 - b25) * 4 + 3) * 6;
+    if (!s_auto_seeded || ++rows >= 8) {
+        rows = 0;
+        low[1] = s_auto_seeded ? low[0] : mid; low[0] = mid;
+        foot[1] = s_auto_seeded ? foot[0] : foot_now; foot[0] = foot_now;
+        loud[1] = s_auto_seeded ? loud[0] : top; loud[0] = top;
+        wide[1] = s_auto_seeded ? wide[0] : wide_now; wide[0] = wide_now;
+    } else {
+        if (mid < low[0]) low[0] = mid;
+        if (foot_now < foot[0]) foot[0] = foot_now;
+        if (top > loud[0]) loud[0] = top;
+        if (wide_now > wide[0]) wide[0] = wide_now;
+    }
+    int axis = foot[0] < foot[1] ? foot[0] : foot[1];
+    if (axis < 0) axis = 0;
+    int lo = low[0] < low[1] ? low[0] : low[1];
+    top = loud[0] > loud[1] ? loud[0] : loud[1];
     if (top < lo + 16) top = lo + 16;
+    const float db = s_feed.top_db - s_feed.floor_db, step = 255.0f / (db > 1 ? db : 100);
+    int hi = lo + (int)(36 * step);
+    if (s_cfg.grain != LS_WF_GRAIN_PIXEL && s_cfg.grain != LS_WF_GRAIN_SMOOTH) {
+        /* Characters show the noise as their lightest marks. */
+        const int span = wide[0] > wide[1] ? wide[0] : wide[1];
+        lo = axis;
+        hi = lo + (span < 40 ? 40 : span > 180 ? 180 : span);
+    }
+    if (hi > 255) hi = 255;
+    if (top < hi) top = hi;                       /* a quiet band is not blown up */
 
     if (!s_auto_seeded) {
         s_auto_seeded = true;
-        s_auto_lo = lo; s_auto_hi = hi; s_auto_top = top;
+        s_auto_lo = lo; s_auto_hi = hi; s_auto_top = top; s_axis_lo = axis;
     } else {
-        /* Integer smoothing has a dead zone: a difference under eight
-           divides to zero and the estimate stops moving. That is acceptable
-           - it means "within eight raw units", which is a fifth of the
-           narrowest window - and it is why the seed above matters, because
-           from 255 the dead zone is reached long after the picture has been
-           wrong for a while. */
-        s_auto_lo  += (lo  - s_auto_lo)  / 8;
-        s_auto_hi  += (hi  - s_auto_hi)  / 8;
-        s_auto_top += (top - s_auto_top) / 8;
+        /* An eighth of the way, and the last seven units one by one: a plain
+           division stops there, and the noise with it. */
+#define TOWARD(v, to) ((v) += ((to) - (v)) / 8 ? ((to) - (v)) / 8 : ((to) > (v)) - ((to) < (v)))
+        /* It stands until the goal is 1 dB away (the top 2), then goes there:
+           following each unit of the noise coloured the whole trace again on
+           every fourth frame. */
+        static bool going;
+        if (abs(s_auto_lo - lo) > 2 || abs(s_auto_hi - hi) > 4 ||
+            abs(s_auto_top - top) > 4 || abs(s_axis_lo - axis) > 4) going = true;
+        if (going) {
+            TOWARD(s_auto_lo, lo);
+            TOWARD(s_auto_hi, hi);
+            TOWARD(s_auto_top, top);
+            TOWARD(s_axis_lo, axis);
+            going = abs(s_auto_lo - lo) > 1 || abs(s_auto_hi - hi) > 1 ||
+                    abs(s_auto_top - top) > 1 || abs(s_axis_lo - axis) > 1;
+        }
+#undef TOWARD
     }
     if (s_auto_lo < 0) s_auto_lo = 0;
+    if (s_auto_lo > 240) s_auto_lo = 240;
     if (s_auto_hi > 255) s_auto_hi = 255;
     if (s_auto_top > 255) s_auto_top = 255;
+}
+
+/* A source that scaled its own row is drawn as it scaled it. Stretching
+   its window again turned the LoRa sweep's half-dB noise into black
+   holes and a picture that flickered with every row. */
+static void take_scale(const uint8_t *row, int n)
+{
+    if (!s_have_feed || !s_feed.scaled) { track_scale(row, n); return; }
+    const float db = s_feed.top_db - s_feed.floor_db;
+    const int full = s_feed.dark + (int)(36 * 255 / (db > 1 ? db : 100));
+    s_auto_lo = s_feed.dark; s_auto_hi = s_feed.dark && full < 255 ? full : 255; s_auto_top = 255;
+    s_axis_lo = 0;
+    s_auto_seeded = false;
 }
 
 static inline uint8_t colour_of(int level)
@@ -443,6 +522,7 @@ void ls_wf_push(ls_wf_owner_t owner, const float *bins, int n,
         s_decim_n = 0;
         memset(s_peak,0,sizeof(s_peak));
     }
+    scale_for(feed, n < LS_WF_BINS_MAX ? n : LS_WF_BINS_MAX);
     if (feed) { s_feed = *feed; s_have_feed = true; }
     if (feed && feed->gap) { s_pending_gap = true; s_acc_primed = false; }
 
@@ -468,8 +548,8 @@ void ls_wf_push(ls_wf_owner_t owner, const float *bins, int n,
        approximation of "off", it IS off. */
     const int32_t want = s_cfg.avg ? s_cfg.avg : 1;
     for (int i = 0; i < dst_n; i++) {
-        const int lo = i * n / dst_n;
-        int hi = (i + 1) * n / dst_n;
+        const int lo = dst_n == n ? i : i * n / dst_n;
+        int hi = dst_n == n ? i + 1 : (i + 1) * n / dst_n;
         if (hi <= lo) hi = lo + 1;
         float peak = 0.0f;
         for (int b = lo; b < hi && b < n; b++)
@@ -510,15 +590,7 @@ void ls_wf_push(ls_wf_owner_t owner, const float *bins, int n,
     if (dst_n < LS_WF_BINS_MAX)
         memset(row + dst_n, 0, (size_t)(LS_WF_BINS_MAX - dst_n));
 
-    /* A source that scaled its own row is drawn as it scaled it. Stretching
-       its window again turned the LoRa sweep's half-dB noise into black
-       holes and a picture that flickered with every row. */
-    if (s_have_feed && s_feed.scaled) {
-        s_auto_lo = 0; s_auto_hi = 255; s_auto_top = 255;
-        s_auto_seeded = false;
-    } else {
-        track_scale(row, dst_n);
-    }
+    take_scale(row, dst_n);
 
     /* Measured AFTER track_scale, because the row is drawn through the
        window that row updated - anything computed before it would describe
@@ -566,16 +638,24 @@ static void visible_band(uint32_t *center_hz, uint32_t *span_hz);
 static void zoom_to(uint8_t z)
 {
     if (s_interactive && s_scope.mark) s_scope.offset = 0;
-    if (s_zoomer && s_owner != LS_WF_OWNER_NONE) {
+    /* Asking a radio for less of its band lets go of the picture until the
+       first row of it, and the owner with it: still that radio's to zoom. */
+    const ls_wf_owner_t owner = s_owner == LS_WF_OWNER_NONE && s_real_zoom ? s_zoom_owner : s_owner;
+    if (s_zoomer && owner != LS_WF_OWNER_NONE) {
         uint32_t at = ls_wf_marker_hz();
         if (s_interactive && s_scope.offset) at=0;
         else if (!at) visible_band(&at, NULL);
-        if (s_zoomer(s_owner, z, z > 1 ? at : 0)) {
-            s_zoom = z; s_real_zoom = z > 1; s_zoom_owner = s_owner;
+        if (s_zoomer(owner, z, z > 1 ? at : 0)) {
+            s_zoom = z; s_real_zoom = z > 1; s_zoom_owner = owner;
             return;
         }
     }
-    if (s_real_zoom && s_zoomer) (void)s_zoomer(s_zoom_owner, 1, 0);
+    if (s_real_zoom) {
+        /* As close as this source looks: from here round to the whole again,
+           not to a crop of it that is coarser than what was on show. */
+        if (s_zoomer) (void)s_zoomer(s_zoom_owner, 1, 0);
+        z = 1;
+    }
     s_real_zoom = false;
     s_zoom = z > 4 ? 1 : z;
 }
@@ -677,43 +757,46 @@ void ls_wf_preview(ls_wf_owner_t owner, const float *bins, int n,
         float value = bins[i] < 0 ? 0 : bins[i] > 1 ? 1 : bins[i];
         s_preview[i] = (uint8_t)(value * 255);
     }
+    scale_for(feed, n);
     s_nbins = n;
     s_have_preview = true;
     if (feed) { s_feed = *feed; s_have_feed = true; }
     if (feed && feed->gap) { s_pending_gap = true; s_acc_primed = false; }
-    track_scale(s_preview, n);
+    take_scale(s_preview, n);
 }
 
-static void draw_power_axis(tui_surface *sf, tui_rect r)
+/* The scale stands on the picture, from its first column, in the third row
+   down at the most: the row above the plot holds the frequencies. Answers the
+   rows it wrote in. */
+LS_COLD static int draw_power_axis(tui_surface *sf, tui_rect r, int16_t rows[3], int *x0, int *x1)
 {
-    if (r.w >= 30 && r.h >= 5 && s_have_feed) {
-        tui_rect axis = tui_rect_make(r.x, r.y, 7, r.h);
-        /* Reserve the scale column without shifting the frequency axis.
-           Move it to the far edge when the dial is in the first bins. */
-        if (s_interactive && scope_col(s_dial,s_center,s_width,r.w) < axis.w)
-            axis.x += r.w - axis.w;
-        const uint8_t attr = TUI_ATTR(TUI_CYAN, TUI_BLACK);
-        tui_fill(sf, axis, ' ', attr);
-        const int lo = s_auto_lo;
-        const int hi = s_auto_top > lo + 16 ? s_auto_top : lo + 16;
-        for (int tick = 0; tick < 3; ++tick) {
-            int y = tick * (r.h - 1) / 2;
-            float raw = hi - (hi - lo) * (float)y / (r.h - 1);
-            float db = s_feed.floor_db + raw / 255.0f *
-                       (s_feed.top_db - s_feed.floor_db);
-            char label[8];
-            snprintf(label, sizeof(label), "%5.0f-", (double)db);
-            tui_put_str(sf, axis, axis.x, axis.y + y, label, attr);
-        }
-        tui_put_str(sf, axis, axis.x, axis.y + 1,
-                    s_feed.over_floor ? "dB" : s_owner == LS_WF_OWNER_LORA && !s_feed.iq && !s_feed.full_scale ? "dBm" : "dBFS", attr);
+    if (r.w < 30 || r.h < 4 || !s_have_feed) return 0;
+    int n = 0;
+    rows[n++] = 1;
+    if (r.h >= 9) rows[n++] = (int16_t)(r.h / 2);
+    if (r.h >= 6) rows[n++] = (int16_t)(r.h - 2);
+    const uint8_t attr = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
+    const int lo = s_axis_lo, hi = s_auto_top > lo + 16 ? s_auto_top : lo + 16;
+    /* At the far edge while the dial is in the first columns. */
+    const bool far = s_interactive && scope_col(s_dial, s_center, s_width, r.w) >= 0 &&
+                     scope_col(s_dial, s_center, s_width, r.w) < 9;
+    *x0 = r.w; *x1 = 0;
+    for (int i = 0; i < n; i++) {
+        const float raw = hi - (hi - lo) * (rows[i] + 0.5f) / r.h;
+        const float db = s_feed.floor_db + raw / 255.0f * (s_feed.top_db - s_feed.floor_db);
+        char label[16];
+        snprintf(label, sizeof(label), "%.0f%s", (double)db, i ? "" : s_feed.over_floor ? " dB" :
+                 s_owner == LS_WF_OWNER_LORA && !s_feed.iq && !s_feed.full_scale ? " dBm" : " dBFS");
+        const int len = (int)strlen(label), x = far ? r.w - len : 0;
+        tui_put_str(sf, r, r.x + x, r.y + rows[i], label, attr);
+        if (x < *x0) *x0 = x;
+        if (x + len > *x1) *x1 = x + len;
     }
+    return n;
 }
 
-static void draw_spectrum(tui_surface *sf, tui_rect r)
+LS_COLD static void spectrum_cells(tui_surface *sf, tui_rect r)
 {
-    ls_ink_keep(r);              /* a scope stays on black in any scheme */
-    if (r.h < 1 || r.w < 4) return;
     for (int x = 0; x < r.w; x++) {
         if (bin_for_col(x, r.w) < 0 || bin_for_col(x, r.w) >= s_nbins) continue;
         uint8_t raw = sample(0, x, r.w);
@@ -746,8 +829,10 @@ static void draw_spectrum(tui_surface *sf, tui_rect r)
                              TUI_ATTR(TUI_WHITE, TUI_BLACK));
         }
     }
-    draw_power_axis(sf, r);
-    /* The marker is drawn last so it is never hidden by a strong bin. */
+}
+
+LS_COLD static void spectrum_marks(tui_surface *sf, tui_rect r)
+{
     if (s_interactive)
         scope_lines(sf, r, s_dial, s_center, s_width,
                     scope_col(s_scope.mark, s_center, s_width, r.w));
@@ -756,6 +841,18 @@ static void draw_spectrum(tui_surface *sf, tui_rect r)
         ls_tui_geometry(NULL,NULL,&cw,NULL);
         scope_overlay(sf,r,s_marker*cw+cw/2,cw,-1);
     }
+}
+
+static void draw_spectrum(tui_surface *sf, tui_rect r)
+{
+    ls_ink_keep(r);              /* a scope stays on black in any scheme */
+    if (r.h < 1 || r.w < 4) return;
+    spectrum_cells(sf, r);
+    int16_t rows[3];
+    int x0, x1;
+    draw_power_axis(sf, r, rows, &x0, &x1);
+    /* The marker is drawn last so it is never hidden by a strong bin. */
+    spectrum_marks(sf, r);
 }
 
 /* The ten-step ASCII density ramp, which is older than any of this. */
@@ -960,14 +1057,30 @@ static int col_for_hz(uint32_t hz, int w)
     return (int)c;
 }
 
+/* The marker is where the feed put it, on the dial. The middle of a span
+   falls between two columns, so a crop leaves it there; a mark elsewhere
+   changes column with the zoom. */
+static bool marker_home(void)
+{
+    return s_have_feed && s_marker >= 0 && s_marker == s_marker_on_mark &&
+           (!s_feed.mark_hz || s_zoom == s_marker_on_mark_zoom);
+}
+/* Its pixel in a picture `w` wide, -1 for none. */
+static int marker_px(int w, int cw)
+{
+    if (s_marker < 0 || s_marker >= s_plot_rect.w) return -1;
+    if (!marker_home()) return s_marker * cw + cw / 2 - 1;
+    uint32_t center, span;
+    visible_band(&center, &span);
+    return scope_col(ls_wf_marker_hz(), center, span, w);
+}
 uint32_t ls_wf_marker_hz(void)
 {
     if (s_interactive) return s_scope.mark ? s_scope.mark : s_dial;
     if (s_marker < 0 || s_marker >= s_plot_rect.w || !s_have_feed || !s_feed.span_hz) return 0;
     /* Still on the channel mark: the channel itself, not its column's middle
        (a 576 kHz span is ~5 kHz a column). */
-    if (s_marker == s_marker_on_mark && s_zoom == s_marker_on_mark_zoom && s_feed.mark_hz)
-        return s_feed.mark_hz;
+    if (marker_home()) return s_feed.mark_hz ? s_feed.mark_hz : s_feed.center_hz;
     const int w = s_plot_rect.w > 0 ? s_plot_rect.w : 1;
     uint32_t center, span;
     visible_band(&center, &span);
@@ -1517,6 +1630,11 @@ void ls_wf_prepare(int width, int height)
                    (size_t)axis * LS_WF_BINS_MAX, (size_t)axis);
 }
 
+int ls_wf_plot_px(void)
+{
+    return s_pix.img && (s_cfg.grain == LS_WF_GRAIN_PIXEL || s_cfg.grain == LS_WF_GRAIN_SMOOTH) ? s_pix.w : 0;
+}
+
 static uint32_t s_pix_pushes;
 static uint32_t s_pix_seen, s_pix_updates, s_pix_lines;
 static ls_wf_owner_t s_pix_owner;
@@ -1566,7 +1684,20 @@ static const ls_pwf_stop_t SMOOTH_DAY[LS_WF_PAL__COUNT][6] = {
                         {255, 40, 0, 70}, {255, 40, 0, 70}},
 };
 
-static void pix_colours(void)
+/* Where a colour of the smooth palettes stands in the window, which begins at
+   the middle of the noise and is 36 dB high: the noise just over black, 6 dB
+   more a clear blue, 20 dB more past the greens. A feed that measured its
+   noise keeps 3 dB of ups and downs dark too. Straight along the window, 6 dB were a dark blue nobody saw. */
+static uint8_t colour_at(int at)
+{
+    static const uint8_t pal[] = {0, 8, 28, 80, 120, 176, 255}, even[] = {0, 8, 31, 45, 84, 145, 255}, known[] = {0, 22, 40, 48, 84, 145, 255};
+    const uint8_t *win = s_have_feed && s_feed.scaled ? known : even;
+    int i = 1;
+    while (i < 6 && at > pal[i]) i++;
+    return (uint8_t)(win[i - 1] + (at - pal[i - 1]) * (win[i] - win[i - 1]) / (pal[i] - pal[i - 1]));
+}
+
+LS_COLD static void pix_colours(void)
 {
     const ls_tui_theme_t *th = ls_tui_active_theme();
     if (smooth_on()) {
@@ -1578,6 +1709,7 @@ static void pix_colours(void)
         const uint16_t g = th->palette[TUI_BLACK];
         stops[0] = (ls_pwf_stop_t){0, (uint8_t)((g >> 11) * 255 / 31),
                                    (uint8_t)(((g >> 5) & 63) * 255 / 63), (uint8_t)((g & 31) * 255 / 31)};
+        for (int i = 0; i < n; i++) stops[i].at = colour_at(stops[i].at);
         const int span = s_cfg.range ? s_cfg.range : 16;
         const float lo = 17.0f * s_cfg.ref, hi = 17.0f * (s_cfg.ref + 15.0f * span / 16.0f);
         ls_pwf_colours(&s_pix, stops, n, lo, hi);
@@ -1585,9 +1717,10 @@ static void pix_colours(void)
     }
     ls_pwf_stop_t stops[16];
     for (int l = 0; l < 16; l++) {
-        /* Levels 0 and 1 are the floor's floor, drawn as nothing. */
+        /* Levels 0 and 1 are the floor's floor, drawn as nothing; the first
+           colour is whole 6 dB over the noise, so its ups and downs stay dim. */
         const uint16_t c = th->palette[level_colour(s_cfg.palette, l < 2 ? 0 : l, s_light) & 15];
-        stops[l] = (ls_pwf_stop_t){(uint8_t)(l * 17), (uint8_t)((c >> 11) * 255 / 31),
+        stops[l] = (ls_pwf_stop_t){(uint8_t)(l < 2 ? l * 20 : 50 + (l - 2) * 205 / 13), (uint8_t)((c >> 11) * 255 / 31),
                                    (uint8_t)(((c >> 5) & 63) * 255 / 63), (uint8_t)((c & 31) * 255 / 31)};
     }
     /* level = (code / 17 - ref) * 16 / range, as level_between has it. */
@@ -1654,11 +1787,11 @@ static void pix_sync(bool fresh)
    PIXEL drops each row in as k identical pixel lines the moment it lands,
    so the picture stands still and then jumps k pixels at the row rate. Here
    the k lines between two rows are emitted as time passes, paced by the
-   measured row interval, and line j of k is row n-1 blended j/k of the way
-   to row n. The scroll moves a pixel or two every frame instead of k pixels
-   a row. It costs one row of delay: the blend toward row n starts when row
-   n has arrived. Nothing is drawn that is not between two measured rows,
-   and when rows stop the picture stops on the last one. */
+   measured row interval, and the first half of them go from row n-1 to row
+   n; the rest are row n as measured, so a burst keeps its edges. The scroll
+   moves a pixel or two every frame instead of k pixels a row. It costs one
+   row of delay: the lines of row n start when row n has arrived. When rows
+   stop the picture stops on the last one. */
 static uint32_t s_sm_row;        /* push number of the row being blended to  */
 static int      s_sm_done;       /* lines emitted toward it, 0..k            */
 static int64_t  s_sm_t0;         /* when it arrived (as far as pacing knows) */
@@ -1694,10 +1827,10 @@ static void sm_emit(int j, int k)
     uint8_t *line = ls_pwf_push(&s_pix);
     if (!line) return;
     const int n = s_nbins < LS_WF_BINS_MAX ? s_nbins : LS_WF_BINS_MAX;
-    if (j >= k) memcpy(line, s_sm_next, (size_t)n);
+    if (2 * j >= k) memcpy(line, s_sm_next, (size_t)n);
     else
         for (int i = 0; i < n; i++)
-            line[i] = (uint8_t)(s_sm_prev[i] + ((int)s_sm_next[i] - s_sm_prev[i]) * j / k);
+            line[i] = (uint8_t)(s_sm_prev[i] + ((int)s_sm_next[i] - s_sm_prev[i]) * 2 * j / k);
     if (s_sm_gap)
         for (int i = 0; i < 8 && i < n; i++) line[i] = (i & 1) ? 0 : 255;
 }
@@ -1722,7 +1855,7 @@ static void pix_sync_smooth(bool fresh, int64_t now)
         ls_pwf_clear(&s_pix);
         int first, count;
         visible_bins(&first, &count);
-        ls_pwf_axis_lerp(&s_pix, first, first + count - 1);
+        ls_pwf_axis_even(&s_pix, first, first + count - 1);
         s_pix_owner = s_owner;
         s_pix_bins = s_nbins;
         s_pix_zoom = s_zoom;
@@ -1826,15 +1959,12 @@ static bool draw_pixels(tui_surface *sf, tui_rect r)
     if (last_shift != s_shift || s_pix.redraw) {
         int first, count;
         visible_bins(&first, &count);
-        if (smooth_on()) ls_pwf_axis_lerp(&s_pix, first, first + count - 1);
-        else ls_pwf_axis_even(&s_pix, first, first + count - 1);
+        ls_pwf_axis_even(&s_pix, first, first + count - 1);
         if (s_shift) {
             for (int i = 0; i < s_pix.freq_px; i++) {
                 if (first + i * count / s_pix.freq_px >= s_nbins || s_pix.first[i] < 0 || s_pix.first[i] >= s_nbins)
                     s_pix.first[i] = -1;
-                else if (s_pix.lerp && s_pix.first[i] == s_nbins - 1)
-                    s_pix.last[i] = -s_nbins;
-                else if (!s_pix.lerp && s_pix.last[i] >= s_nbins)
+                else if (s_pix.last[i] >= s_nbins)
                     s_pix.last[i] = s_nbins - 1;
             }
         }
@@ -1845,7 +1975,7 @@ static bool draw_pixels(tui_surface *sf, tui_rect r)
                      scope_col(s_scope.mark, s_center, s_width, s_pix.w));
     } else {
         if (s_pix.dial1) { s_pix.dial1 = 0; s_pix.redraw = true; }
-        ls_pwf_mark(&s_pix, s_marker >= 0 && s_marker < r.w ? s_marker * cw + cw / 2 - 1 : -1, white);
+        ls_pwf_mark(&s_pix, marker_px(s_pix.w, cw), white);
     }
     /* SMOOTH moves every frame by what is due; PIXEL coalesces. */
     ls_pwf_compose(&s_pix, now, smooth_on() ? 0 : s_have_feed && s_feed.iq ? 100000 : 33000);
@@ -1860,6 +1990,149 @@ static bool draw_pixels(tui_surface *sf, tui_rect r)
     if (!ls_tui_image_now(NULL, &src, NULL, NULL, NULL) || src != s_pix.img) {
         tui_fill(sf, r, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
         return false;
+    }
+    return true;
+}
+
+/* How far a colour stands off the ground, 0..255, by its widest channel. */
+static int off_ground(uint16_t c, uint16_t g)
+{
+    const int r = abs((c >> 11) - (g >> 11)) * 8, b = abs((c & 31) - (g & 31)) * 8;
+    const int gr = abs((c >> 5 & 63) - (g >> 5 & 63)) * 4;
+    return r > gr ? (r > b ? r : b) : gr > b ? gr : b;
+}
+
+static int trace_row(int v, int lo, int hi, int h)
+{
+    const int y = h - 2 - (v - lo) * (h - 2) / (hi - lo);
+    return y < 0 ? 0 : y > h - 2 ? h - 2 : y;
+}
+
+/* One column of a line: half way to each neighbour, `thick` pixels under it. */
+static void trace_join(int before, int here, int next, int h, int thick, int16_t *top, int16_t *end)
+{
+    int a = here, b = here;
+    if (here < h) {
+        const int l = before < h ? (here + before) / 2 : here, r = next < h ? (here + next) / 2 : here;
+        a = l < a ? l : a; a = r < a ? r : a;
+        b = l > b ? l : b; b = (r > b ? r : b) + thick;
+    }
+    *top = (int16_t)a;
+    *end = (int16_t)(b > h ? h : b);
+}
+
+#ifndef ESP_PLATFORM
+static const ls_tui_plot_t *s_plot_drawn;      /* the trace of the last draw, for ls_wf_probe */
+#endif
+/* The spectrum in pixels, column for column the picture below it: a pixel
+   shows the strongest of the same bins, at its full height, in the colour the
+   waterfall gives that level. The cells keep the old bars for a reader that
+   has no pixels. False to draw those bars instead. */
+static bool draw_trace(tui_surface *sf, tui_rect r)
+{
+    int cw = 0, ch = 0;
+    ls_tui_geometry(NULL, NULL, &cw, &ch);
+    if ((s_cfg.grain != LS_WF_GRAIN_PIXEL && !smooth_on()) || r.w < 4 || r.h < 2 || cw <= 0 || ch <= 0 ||
+        !s_hist || !s_pix.img || !ls_tui_has_images() || !s_nbins) return false;
+    const int w = r.w * cw, h = r.h * ch;
+    ls_tui_plot_t *p = ls_tui_plot(r, w, h);
+    if (!p) return false;
+#ifndef ESP_PLATFORM
+    s_plot_drawn = p;
+#endif
+    ls_ink_keep(r);
+    pix_colours();
+
+    const int lo = s_axis_lo, hi = s_auto_top > lo + 16 ? s_auto_top : lo + 16;
+    const int dark = s_auto_lo, full = s_auto_hi > dark + 8 ? s_auto_hi : dark + 8;
+    const uint16_t *pal = ls_tui_active_theme()->palette, ground = pal[TUI_BLACK];
+    static EXT_RAM_BSS_ATTR uint16_t lut[256];
+    static EXT_RAM_BSS_ATTR int16_t row_of[256];        /* trace_row of every level */
+    static int key[5];
+    const int now[5] = { h, lo, hi, dark, full };
+    if (memcmp(key, now, sizeof(key)) || p->ground != ground || memcmp(lut + 1, s_pix.lut + 1, 255 * sizeof(*lut))) {
+        memcpy(key, now, sizeof(key));
+        memcpy(lut, s_pix.lut, sizeof(lut));
+        for (int v = 0; v < 256; v++) row_of[v] = (int16_t)trace_row(v, lo, hi, h);
+        /* The line has to be seen on the ground even at the noise. */
+        int least = 1;
+        while (least < 160 && off_ground(lut[least], ground) < 120) least++;
+        for (int y = 0; y < h; y++) {
+            const int raw = lo + (h - 1 - y) * (hi - lo) / (h - 1);
+            int c = (raw - dark) * 255 / (full - dark);
+            c = c < 0 ? 0 : c > 255 ? 255 : c;
+            p->line[y] = lut[least + c * (255 - least) / 255];
+            p->fill[y] = blend565(p->line[y], ground, 72);
+        }
+        p->repaint = true;
+    }
+    p->ground = ground;
+    p->grid = blend565(pal[TUI_CYAN], ground, 110);
+    p->peak = blend565(pal[TUI_WHITE | TUI_BRIGHT], ground, 150);
+
+    int first, count;
+    visible_bins(&first, &count);
+    const uint8_t *row = s_have_preview ? s_preview : s_filled > 0 ? s_hist[s_head] : NULL;
+    struct { int before, here; } line = { h, h }, held = { h, h };
+    int edge = first, over = 0;         /* ls_pwf_even, a step at a time: no divisions */
+    const int step = count / w, rest = count % w;
+    for (int x = -1; x < w; x++) {
+        /* The rows of column x+1, h where nothing was measured. */
+        int next = line.here, next_held = held.here, a, b;
+        if (x + 1 < w) {
+            next = next_held = h;
+            a = edge;
+            edge += step;
+            if ((over += rest) >= w) { over -= w; edge++; }
+            b = edge > a ? edge - 1 : a;
+            if (row && a >= 0 && a < s_nbins) {
+                int v = 0, top = 0;
+                for (; a <= b && a < s_nbins; a++) {
+                    if (row[a] > v) v = row[a];
+                    if (s_peak[a] > top) top = s_peak[a];
+                }
+                next = row_of[v];
+                if (s_cfg.peak_hold) next_held = row_of[top];
+            }
+        }
+        if (x < 0) { line.before = line.here = next; held.before = held.here = next_held; continue; }
+        ls_tui_plot_col_t *c = &p->col[x];
+        trace_join(line.before, line.here, next, h, 2, &c->top, &c->end);
+        trace_join(held.before, held.here, next_held, h, 1, &c->peak, &c->under);
+        line.before = line.here; line.here = next;
+        held.before = held.here; held.here = next_held;
+    }
+
+    if (s_interactive) {
+        p->dial = (int16_t)scope_col(s_dial, s_center, s_width, w);
+        p->mark = (int16_t)scope_col(s_scope.mark, s_center, s_width, w);
+        p->slim = false;
+        p->mark_colour = 0xfe00;
+    } else {
+        p->dial = -1;
+        p->mark = (int16_t)marker_px(w, cw);
+        p->slim = true;
+        p->mark_colour = pal[TUI_WHITE | TUI_BRIGHT];
+    }
+
+    spectrum_cells(sf, r);
+    spectrum_marks(sf, r);
+    for (int y = r.y; y < r.y + r.h && y < sf->h; y++)
+        for (int x = r.x; x < r.x + r.w && x < sf->w; x++)
+            if (x >= 0 && y >= 0) sf->back[y * sf->w + x].face = TUI_PLOT;
+    int16_t rows[3];
+    int x0 = 0, x1 = 0;
+    const int n = draw_power_axis(sf, r, rows, &x0, &x1);
+    for (int i = 0; i < 4; i++) p->grid_y[i] = -1;
+    for (int i = 0; i < n; i++) {
+        p->grid_y[i] = (int16_t)(rows[i] * ch + ch / 2);
+        for (int x = r.x + x0; x < r.x + x1; x++) {
+            const int y = r.y + rows[i];
+            if (x < 0 || y < 0 || x >= sf->w || y >= sf->h) continue;
+            tui_cell *c = &sf->back[y * sf->w + x];
+            if (!c->face && c->ch != ' ') c->face = TUI_PLOT_TEXT;
+            else if (!c->face) c->face = TUI_PLOT;
+        }
     }
     return true;
 }
@@ -2060,22 +2333,30 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome,
         s_marker = scope_col(ls_wf_marker_hz(), s_center, s_width, s_plot_rect.w);
         s_marker_initial = false;
     }
+    /* The same picture in another width, turned or on another page. */
+    static int marker_w;
+    if (marker_w != s_plot_rect.w) {
+        if (s_marker >= 0 && marker_w > 0) {
+            if (marker_home()) s_marker_initial = true;
+            else s_marker = s_marker * s_plot_rect.w / marker_w;
+        }
+        marker_w = s_plot_rect.w;
+    }
     if (s_marker_initial && (!falls_face || s_have_feed)) {
         s_marker = s_have_feed && s_feed.mark_hz ? col_for_hz(s_feed.mark_hz, s_plot_rect.w)
                                                  : s_plot_rect.w/2;
         s_marker_initial=false;
-        s_marker_on_mark = s_have_feed && s_feed.mark_hz ? s_marker : -1;
+        s_marker_on_mark = s_have_feed ? s_marker : -1;
         s_marker_on_mark_zoom = s_zoom;
     }
     if (s_marker >= s_plot_rect.w) s_marker=s_plot_rect.w-1;
 
-    if (spec_h > 0)
-        draw_spectrum(sf, tui_rect_make(s_plot_rect.x, body.y,
-                                        s_plot_rect.w, spec_h));
+    bool pixels = true;
     if (fall_h > 0) {
         const tui_rect fr = tui_rect_make(s_plot_rect.x, body.y + spec_h,
                                           s_plot_rect.w, fall_h);
-        if (!draw_pixels(sf, fr)) draw_falls(sf, fr);
+        pixels = draw_pixels(sf, fr);
+        if (!pixels) draw_falls(sf, fr);
 #ifdef LSSIM_AIR
         if (s_interactive && getenv("LSSIM_LAYOUT")) {
             int cw,ch,ox,oy;
@@ -2086,6 +2367,10 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome,
         }
 #endif
         draw_stall(sf, fr);
+    }
+    if (spec_h > 0) {
+        const tui_rect sr = tui_rect_make(s_plot_rect.x, body.y, s_plot_rect.w, spec_h);
+        if (!pixels || !draw_trace(sf, sr)) draw_spectrum(sf, sr);
     }
 
     s_arrow = s_interactive ? scope_arrow(sf,s_plot_rect,s_dial,s_center,s_width,
@@ -2200,3 +2485,53 @@ LS_COLD void ls_wf_cfg_set(const ls_wf_cfg_t *cfg)
     if (s_cfg.split_pct > 100) s_cfg.split_pct = 100;
     cfg_save();
 }
+
+#ifndef ESP_PLATFORM
+static int brightest(const uint8_t *line, int px, int *gaps)
+{
+    int top = -1, from = 0, to = 0;
+    for (int x = 0; x < px; x++) {
+        int v = 0;
+        if (s_pix.first[x] >= 0) for (int b = s_pix.first[x]; b <= s_pix.last[x] && b < s_nbins; b++) if (line[b] > v) v = line[b];
+        if (!v && gaps) ++*gaps;
+        if (v > top) { top = v; from = x; }
+        if (v == top && to >= x - 1) to = x;
+        else if (from == x) to = x;
+    }
+    return top < 128 ? -1 : (from + to) / 2;
+}
+bool ls_wf_probe(ls_wf_probe_t *o)
+{
+    if (!s_have_feed || !s_feed.span_hz || !s_nbins || s_plot_rect.w < 1) return false;
+    *o = (ls_wf_probe_t){ .box = { s_plot_rect.x, s_plot_rect.y, s_plot_rect.w, s_plot_rect.h }, .trace = -1, .fall = -1, .dial = -1, .mark = -1 };
+    int first, count;
+    visible_bins(&first, &count);
+    o->bins = count;
+    o->width = (double)s_feed.span_hz * count / s_nbins;
+    o->left = (double)s_feed.center_hz - s_feed.span_hz / 2.0 + (double)s_feed.span_hz * first / s_nbins;
+    ls_wf_noise_at(&o->noise, &o->level);
+    o->peak_db = s_feed.floor_db + (s_feed.top_db - s_feed.floor_db) * peak_now() / 255.0f;
+    o->px = s_pix.w;
+    if (s_plot_drawn && s_pix.w) {
+        int best = INT16_MAX, from = 0, to = 0;
+        for (int x = 0; x < s_pix.w; x++) {
+            const int t = s_plot_drawn->col[x].top;
+            if (t < best) { best = t; from = to = x; }
+            else if (t == best && to == x - 1) to = x;
+        }
+        o->trace = (from + to) / 2;
+        o->dial = s_plot_drawn->dial; o->mark = s_plot_drawn->mark;
+        o->dial_hz = s_interactive ? s_dial : ls_wf_marker_hz();
+        o->mark_hz = s_interactive ? s_scope.mark : 0;
+    }
+    if (!s_pix.img || !s_pix.hist || !s_pix.filled) return true;
+    for (int k = 0; k < s_pix.filled && k < s_pix.h; k++) {
+        const uint8_t *line = s_pix.hist + (size_t)((s_pix.head - k + s_pix.lines) % s_pix.lines) * s_pix.bins;
+        const int at = brightest(line, s_pix.w, k ? NULL : &o->gaps);
+        if (!k) o->fall = at;
+        o->lines++;
+        if (at >= 0 && o->fall >= 0 && abs(at - o->fall) > 2 + 2 * s_pix.w / count) o->stray++;
+    }
+    return true;
+}
+#endif

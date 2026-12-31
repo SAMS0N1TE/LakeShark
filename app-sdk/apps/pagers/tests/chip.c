@@ -10,6 +10,8 @@ static uint32_t now, open_hz, open_sync;
 static int opens, pages, have, open_baud;
 static uint8_t batch[64];
 
+/* the sentence for the status line is lap_rxwhy.c's, tested on its own */
+const char *lap_rx_why(char *out,size_t n,int err,int radio) { snprintf(out,n,"error %d on %d",err,radio); return out; }
 uint32_t lap_millis(void) { return now; }
 int lap_radio_list(lap_radio_info_t *r,int n)
 {
@@ -45,7 +47,7 @@ int lap_packet_read(int h,void *d,size_t n,lap_packet_meta_t *m)
 void lap_packet_close(int h) { assert(h == 7); }
 int lap_settings_get(const char *k,void *d,size_t n) { return -6; }
 int lap_settings_set(const char *k,const void *d,size_t n) { return 0; }
-void pager_history_add(const pager_page_t *p,uint32_t hz,unsigned flags)
+void pager_history_add(const lap_pager_page_t *p,uint32_t hz,unsigned flags)
 {
     assert(hz == FIRST && (flags & PAGER_FROM_CHIP) && p->address == 123456 && p->baud == 1200);
     assert(!strcmp(p->text,"TABLE READY"));

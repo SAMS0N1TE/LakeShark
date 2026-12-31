@@ -273,6 +273,17 @@ static int dots_of(float v, float lo, float hi, int dots)
     return !(f > 0) ? 0 : f >= 1 ? dots : (int)(f * dots + 0.5f);
 }
 
+/* One of `dots` marks across the values; with fewer marks than values the
+   loudest it stands for, so a narrow peak is never between two. */
+static float mark_at(const float *v, int n, int mark, int dots)
+{
+    const float step = (float)(n - 1) / (dots - 1), at = mark * step;
+    if (step <= 1) return bin_at(v, n, at);
+    float most = NAN;
+    for (int i = (int)fmaxf(0, ceilf(at - step / 2)); i < n && i <= at + step / 2; i++)
+        if (!isnan(v[i]) && !(v[i] <= most)) most = v[i];
+    return most;
+}
 void xk_hills(tui_surface *sf, tui_rect r, const float *v, const float *top, int n, float lo, float hi, uint8_t flat)
 {
     if (r.w < 2 || r.h < 1 || n < 2 || !(hi > lo)) return;
@@ -281,9 +292,8 @@ void xk_hills(tui_surface *sf, tui_rect r, const float *v, const float *top, int
     for (int x = 0; x < r.w; x++) {
         int up[2], hold[2];
         for (int k = 0; k < 2; k++) {
-            const float at = (x * 2 + k) * (float)(n - 1) / (r.w * 2 - 1);
-            up[k] = dots_of(bin_at(v, n, at), lo, hi, dots);
-            hold[k] = top ? dots_of(bin_at(top, n, at), lo, hi, dots) : 0;
+            up[k] = dots_of(mark_at(v, n, x * 2 + k, r.w * 2), lo, hi, dots);
+            hold[k] = top ? dots_of(mark_at(top, n, x * 2 + k, r.w * 2), lo, hi, dots) : 0;
         }
         for (int y = 0; y < r.h; y++) {
             const int base = (r.h - 1 - y) * 4;

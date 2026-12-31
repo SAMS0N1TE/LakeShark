@@ -1,5 +1,6 @@
 #include "ls_geo_live.h"
 #include "../ls_picker.h"
+#include "../ls_action.h"
 #include "esp_timer.h"
 #include <stdio.h>
 #include <string.h>
@@ -202,9 +203,11 @@ static bool tap(int c,int r)
     return false;
 }
 
+static int s_row;                    /* where LAYERS has these rows */
 static void options(int base)
 {
     unsigned choice=heat_choice;
+    if(base>0) s_row=base;
     if(base<0) {
         ls_picker_set_detail(-base,names[choice&255]);
         ls_picker_set_detail(-base+1,period[(choice>>8)&3]);
@@ -213,7 +216,16 @@ static void options(int base)
     }
     ls_picker_add("Learned coverage",names[choice&255]);
     ls_picker_add("Coverage history",period[(choice>>8)&3]);
+    ls_picker_off(base+1,!choice);
     ls_picker_add("Band / channel",band_name(choice));
+    ls_picker_off(base+2,!radio_band(choice&255));
+}
+
+static void again(int row)
+{
+    ls_val_t out;
+    ls_action_call("map.layers",&(ls_args_t){0},&out,LS_CAP_UI);
+    ls_picker_select(s_row+row);
 }
 
 /* Every radio, with what it has to show. */
@@ -221,6 +233,7 @@ static void radio_pick(int i)
 {
     unsigned choice=heat_choice,span=choice ? (choice>>8)&3 : 1;
     if(i>=0 && i<GEO_COUNT) heat_choice=i ? heat_mode(i,span,12) : 0;
+    again(0);
 }
 static void radios(void)
 {
@@ -236,15 +249,23 @@ static void radios(void)
     ls_picker_select(heat_choice&255);
 }
 
+static void history_pick(int i)
+{
+    if(i>=0 && i<4 && heat_choice) heat_choice=(heat_choice&~0x300u)|((unsigned)i<<8);
+    again(1);
+}
+static void band_pick(int i)
+{
+    if(i>=0 && i<4 && heat_choice) heat_choice=(heat_choice&0xffffffu)|((unsigned)i<<24);
+    again(2);
+}
 static void pick(int i)
 {
-    unsigned choice=heat_choice;
-    unsigned kind=choice&255,span=(choice>>8)&3;
-    unsigned band=choice>>24;
+    const unsigned choice=heat_choice;
     if(!i) { radios(); return; }
-    else if(i==1) span=(span+1)%4;
-    else if(radio_band(kind)) band=(band+1)%4;
-    heat_choice=kind ? heat_mode(kind,span,12)|(band<<24) : 0;
+    ls_picker_open(i==1?"COVERAGE HISTORY":"BAND / CHANNEL",i==1?history_pick:band_pick);
+    for(unsigned k=0;k<4;k++) ls_picker_add(i==1?period[k]:band_name((choice&0xffffffu)|(k<<24)),NULL);
+    ls_picker_select(i==1?(choice>>8)&3:choice>>24);
 }
 
 static void report_cost(void)

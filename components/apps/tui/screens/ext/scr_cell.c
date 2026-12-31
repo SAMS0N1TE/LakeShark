@@ -78,6 +78,7 @@ static void performance_picker(void)
     ls_picker_open(cell_performance_active()?"RETURN TO NORMAL OS?":"HIGH RATE / RESTART REQUIRED",performance_choose);
     ls_picker_add("Stay here","Cancel");
     ls_picker_add(cell_performance_active()?"Restart normal OS":"Restart into HackRF",cell_performance_active()?"Return to survey":"GPS + IMU evidence");
+    ls_picker_kind(0,LS_PICK_DO,false);ls_picker_kind(1,LS_PICK_DO,false);
 }
 static void report_choose(int i)
 {
@@ -314,6 +315,7 @@ static void o_clear(const ls_opt_t *o)
     ls_picker_open("CLEAR ALL CELLS?",clear_choose);
     ls_picker_add("Keep them","Cancel");
     ls_picker_add("Clear the list",LS_TEXT(t_scr_cell_clear_also_sd, "The saved list too"));
+    ls_picker_kind(0,LS_PICK_DO,false);ls_picker_kind(1,LS_PICK_ERASE,false);
 }
 static void o_clear_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,"%u cells",cell_store_counts(0).total);}
 /* SURVEY REPORT: this visit as a file to hand on, a text and the same as a
@@ -322,7 +324,7 @@ static uint8_t paper_by(void)
 {return cell_performance_active()?CELL_BY_HACKRF:cell_monitor_receiver()==CELL_RX_LR?CELL_BY_LR:CELL_BY_RTL;}
 static void o_paper(const ls_opt_t *o){(void)o;cell_paper_start(paper_by(),paper_place);}
 static void o_paper_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,ls_sdcard_mounted()?"to SD":"SD missing");}
-static const char *const PLACE[]={"LEFT OUT","IN IT"};
+
 static int o_place(const ls_opt_t *o){(void)o;return paper_place;}
 static void o_set_place(const ls_opt_t *o,int v){(void)o;paper_place=v!=0;}
 static void o_report_test(const ls_opt_t *o)
@@ -351,7 +353,7 @@ static void c6_pick(const ls_opt_t *o)
 {
     (void)o;
     ls_picker_open("C6 / WI-FI + BT PAUSE",c6_choose);
-    ls_picker_add("CANCEL","Keep listening");
+    ls_picker_add("CANCEL","Keep listening");ls_picker_kind(0,LS_PICK_DO,false);
     ls_picker_add("LTE / HIGH BANDS","Remote ID and network pause");
     ls_picker_add("5G NR / SS BLOCKS","Remote ID and network pause");
     ls_picker_add("LTE / 1981.2 MHz","One channel / Remote ID pauses");
@@ -364,28 +366,28 @@ static void c6_picked(int row)
 }
 #endif
 static const ls_opt_t OPT_CELL[]={
-    {.label="BAND",.kind=LS_OPT_ACTION,.act=o_band,.show=o_band_show,.why_not=o_cell_busy},
+    {.label="BAND",.kind=LS_OPT_ACTION, .mark = LS_OPT_SETS,.act=o_band,.show=o_band_show,.why_not=o_cell_busy},
     {.label="REGION",.kind=LS_OPT_CYCLE,.names=REGION,.n=CELL_REGIONS,.get=o_region,.set=o_set_region,.show=o_region_show,.why_not=o_cell_busy},
     {.label="CELL SEARCH",.kind=LS_OPT_ACTION,.arg=7,.act=o_act,.show=o_lte_show,.leaves=true,.why_not=o_lte_why},
-    {.label="LTE SCAN",.kind=LS_OPT_TOGGLE,.names=SCAN,.get=o_scan,.set=o_set_scan,.why_not=o_cell_busy},
-    {.label="RADIO",.kind=LS_OPT_ACTION,.arg=9,.act=o_act,.show=o_radio_show,.leaves=true},
+    {.label="LTE SCAN",.kind=LS_OPT_CYCLE,.names=SCAN, .n = 2,.get=o_scan,.set=o_set_scan,.why_not=o_cell_busy},
+    {.label="RADIO",.kind=LS_OPT_ACTION, .mark = LS_OPT_SETS,.arg=9,.act=o_act,.show=o_radio_show,.leaves=true},
     {.label="RTL GAIN",.kind=LS_OPT_CYCLE,.names=GAIN,.n=CELL_GAINS,.get=o_gain,.set=o_set_gain,.show=o_gain_show,.why_not=o_rtl_why},
-    {.label="SITE",.kind=LS_OPT_TOGGLE,.names=SITE,.get=o_site,.set=o_set_site,.why_not=o_cell_busy},
+    {.label="SITE",.kind=LS_OPT_CYCLE,.names=SITE, .n = 2,.get=o_site,.set=o_set_site,.why_not=o_cell_busy},
     {.label="LIST ORDER",.kind=LS_OPT_CYCLE,.names=ORDER,.n=3,.get=o_order,.set=o_set_order},
 #if CONFIG_LS_C6_SDR
-    {.label="C6 HIGH BANDS",.kind=LS_OPT_ACTION,.act=c6_pick,.leaves=true,.why_not=o_cell_busy},
+    {.label="C6 HIGH BANDS",.kind=LS_OPT_ACTION, .mark = LS_OPT_OPENS,.act=c6_pick,.leaves=true,.why_not=o_cell_busy},
 #endif
     {.label="HIGH RATE",.kind=LS_OPT_ACTION,.arg=8,.act=o_act,.leaves=true,.why_not=o_cell_busy},
-    {.label="WHAT EACH RADIO READS",.kind=LS_OPT_ACTION,.act=o_reads,.leaves=true},
-    {.label="ALL CHECKED",.kind=LS_OPT_ACTION,.act=o_checked,.show=o_checked_show},
-    {.label="CLEAR CELLS",.kind=LS_OPT_ACTION,.act=o_clear,.show=o_clear_show,.why_not=o_cell_busy},
+    {.label="WHAT EACH RADIO READS",.kind=LS_OPT_ACTION, .mark = LS_OPT_OPENS,.act=o_reads,.leaves=true},
+    {.label="CHECK ALL",.kind=LS_OPT_ACTION,.act=o_checked,.show=o_checked_show},
+    {.label="CLEAR CELLS",.kind=LS_OPT_ACTION, .mark = LS_OPT_ERASES,.act=o_clear,.show=o_clear_show,.why_not=o_cell_busy},
     {.label="LOAD BASELINE",.kind=LS_OPT_ACTION,.arg=3,.act=o_act,.show=o_load_show,.why_not=o_cell_busy},
-    {.label="DONGLE PPM",.kind=LS_OPT_ACTION,.act=o_ppm,.show=o_ppm_show,.why_not=o_rtl_why},
+    {.label="DONGLE PPM",.kind=LS_OPT_ACTION, .mark = LS_OPT_SETS,.act=o_ppm,.show=o_ppm_show,.why_not=o_rtl_why},
     {.label="LOG IN WARDRIVE",.kind=LS_OPT_ACTION,.act=o_drive,.leaves=true,.why_not=o_cell_busy},
     {.label="SURVEY REPORT",.kind=LS_OPT_ACTION,.act=o_paper,.show=o_paper_show,.leaves=true},
-    {.label="PLACE IN REPORT",.kind=LS_OPT_TOGGLE,.names=PLACE,.get=o_place,.set=o_set_place},
-    {.label="LORA REPORTS",.kind=LS_OPT_ACTION,.act=o_report,.show=o_report_show},
-    {.label="RECENT SD LTE",.kind=LS_OPT_ACTION,.act=o_history},
+    {.label="PLACE IN REPORT",.kind=LS_OPT_TOGGLE,.get=o_place,.set=o_set_place},
+    {.label="LORA REPORTS",.kind=LS_OPT_ACTION, .mark = LS_OPT_SETS,.act=o_report,.show=o_report_show},
+    {.label="RECENT SD LTE",.kind=LS_OPT_ACTION, .mark = LS_OPT_OPENS,.act=o_history},
     {.label="REPORT TEST / HEALTH",.kind=LS_OPT_ACTION,.act=o_report_test,.show=o_report_show},
     {.label="SAVE TO FREQS",.kind=LS_OPT_ACTION,.act=o_freqs,.show=o_freqs_show,.why_not=o_freqs_why},
 };
@@ -431,18 +433,18 @@ static int o_length(const ls_opt_t *o){(void)o;return hrf_ms==30?0:hrf_ms==80?1:
 static void o_set_length(const ls_opt_t *o,int v){(void)o;hrf_choose_duration(v);}
 static void o_rate_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,"%.1f MS/s%s",hrf_rate/1e6,hrf_rate==8000000?"":" EXPERIMENTAL");}
 static const ls_opt_t OPT_HRF[]={
-    {.label="SEARCH WHERE",.kind=LS_OPT_ACTION,.act=o_plan,.show=o_plan_show,.why_not=o_hrf_busy},
+    {.label="SEARCH WHERE",.kind=LS_OPT_ACTION, .mark = LS_OPT_SETS,.act=o_plan,.show=o_plan_show,.why_not=o_hrf_busy},
     {.label="REGION",.kind=LS_OPT_CYCLE,.names=REGION,.n=CELL_REGIONS,.get=o_region,.set=o_set_region,.show=o_region_show,.why_not=o_hrf_busy},
     {.label="ONCE: CHANNEL",.kind=LS_OPT_CYCLE,.names=HRF_CH,.n=CELL_HRF_CHANNELS,.get=o_hrf_ch,.set=o_set_hrf_ch,.show=o_hrf_ch_show,.why_not=o_hrf_busy},
     {.label="ONCE: SAMPLE RATE",.kind=LS_OPT_CYCLE,.names=RATE,.n=4,.get=o_rate,.set=o_set_rate,.show=o_rate_show,.why_not=o_hrf_busy},
     {.label="ONCE: LENGTH",.kind=LS_OPT_CYCLE,.names=LENGTH,.n=3,.get=o_length,.set=o_set_length,.why_not=o_hrf_busy},
     {.label="LIST ORDER",.kind=LS_OPT_CYCLE,.names=ORDER,.n=3,.get=o_order,.set=o_set_order},
-    {.label="DISPLAY",.kind=LS_OPT_ACTION,.arg=3,.act=o_act,.leaves=true},
+    {.label="DISPLAY",.kind=LS_OPT_ACTION, .mark = LS_OPT_OPENS,.arg=3,.act=o_act,.leaves=true},
     {.label="SURVEY REPORT",.kind=LS_OPT_ACTION,.act=o_paper,.show=o_paper_show,.leaves=true},
-    {.label="WHAT EACH RADIO READS",.kind=LS_OPT_ACTION,.act=o_reads,.leaves=true},
-    {.label="ALL CHECKED",.kind=LS_OPT_ACTION,.act=o_checked,.show=o_checked_show},
-    {.label="CLEAR CELLS",.kind=LS_OPT_ACTION,.act=o_clear,.show=o_clear_show,.why_not=o_hrf_busy},
-    {.label="PLACE IN REPORT",.kind=LS_OPT_TOGGLE,.names=PLACE,.get=o_place,.set=o_set_place},
+    {.label="WHAT EACH RADIO READS",.kind=LS_OPT_ACTION, .mark = LS_OPT_OPENS,.act=o_reads,.leaves=true},
+    {.label="CHECK ALL",.kind=LS_OPT_ACTION,.act=o_checked,.show=o_checked_show},
+    {.label="CLEAR CELLS",.kind=LS_OPT_ACTION, .mark = LS_OPT_ERASES,.act=o_clear,.show=o_clear_show,.why_not=o_hrf_busy},
+    {.label="PLACE IN REPORT",.kind=LS_OPT_TOGGLE,.get=o_place,.set=o_set_place},
     {.label="EXIT TO NORMAL OS",.kind=LS_OPT_ACTION,.arg=5,.act=o_act,.leaves=true,.why_not=o_hrf_busy},
 };
 static const ls_opt_ctx_t CTX_HRF={.name="HIGH RATE",.job=-1,.radio=LS_RSEL_SDR_HACKRF,LS_OPT_ROWS(OPT_HRF),.tag="CAPTURE"};

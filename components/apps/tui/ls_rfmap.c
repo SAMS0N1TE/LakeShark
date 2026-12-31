@@ -210,10 +210,10 @@ void ls_rfmap_pick(void)
     int ch; ls_rfs_metric_t m; ls_rfs_shown(&ch, &m);
     s_pick_n = v.nch;
     ls_picker_open("HEAT", pick_done);
-    ls_picker_add(ch < 0 ? "> ALL CHANNELS" : "ALL CHANNELS", LS_TEXT(t_ls_rfmap_the_loudest_channel_in, "the loudest channel in each cell"));
+    ls_picker_add("ALL CHANNELS", LS_TEXT(t_ls_rfmap_the_loudest_channel_in, "the loudest channel in each cell"));
     for (int i = 0; i < v.nch; i++) {
         char label[24], detail[48];
-        snprintf(label, sizeof(label), "%s%s", i == ch ? "> " : "", v.ch[i].label);
+        snprintf(label, sizeof(label), "%s", v.ch[i].label);
         LS_SNPRINTF(t_ls_rfmap_4f_mhz_1f_khz, detail, sizeof(detail), "%.4f MHz, %.1f kHz wide", v.ch[i].hz / 1e6, v.ch[i].bw_hz / 1e3);
         ls_picker_add(label, detail);
     }
@@ -221,8 +221,9 @@ void ls_rfmap_pick(void)
                                                       "how often it stood over its floor", "how far over the floor, on average" };
     for (int k = 0; k < LS_RFS_METRICS; k++) {
         char label[24];
-        snprintf(label, sizeof(label), "%sSHOW %s", k == (int)m ? "> " : "", ls_rfs_metric_name(k));
+        snprintf(label, sizeof(label), "SHOW %s", ls_rfs_metric_name(k));
         ls_picker_add(label, WHAT[k]);
+        ls_picker_kind(v.nch + 1 + k, LS_PICK_SET, k == (int)m);
     }
     ls_picker_select(ch < 0 ? 0 : ch + 1);
 }

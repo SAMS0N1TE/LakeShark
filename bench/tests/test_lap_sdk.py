@@ -86,7 +86,7 @@ class NativeSDK(unittest.TestCase):
         offset=e.sections[e.names.index('.lap_app')][4]
         # MIC (bit 4) starts at API 2.4; unknown capability bits remain invalid.
         for major,minor,flags,valid in [(2,4,1,True),(2,3,1,True),(2,4,16,True),
-                                      (2,3,16,False),(2,4,128,False),(2,5,0,True),(2,6,0,True),(2,7,0,True),(2,8,0,True),(2,9,0,True),(2,10,0,True),(2,11,0,True),(2,12,0,True),(2,13,0,True),(2,14,0,True),(2,15,0,True),(2,16,0,True),(2,17,0,True),(2,18,0,True),(2,19,0,True),(2,20,0,True),(2,21,0,True),(2,22,0,True),(2,23,0,True),(2,24,0,True),(2,25,0,False),(2,0,0,True),
+                                      (2,3,16,False),(2,4,128,False),(2,5,0,True),(2,6,0,True),(2,7,0,True),(2,8,0,True),(2,9,0,True),(2,10,0,True),(2,11,0,True),(2,12,0,True),(2,13,0,True),(2,14,0,True),(2,15,0,True),(2,16,0,True),(2,17,0,True),(2,18,0,True),(2,19,0,True),(2,20,0,True),(2,21,0,True),(2,22,0,True),(2,23,0,True),(2,24,0,True),(2,25,0,True),(2,26,0,False),(2,0,0,True),
                                       (1,3,1,True),(1,2,1,False),(1,3,2,False)]:
             b=bytearray(raw);lap.struct.pack_into('<HH',b,offset+4,major,minor);b[offset+130]=flags
             path=BUILD/'network-manifest.lap';path.write_bytes(b)

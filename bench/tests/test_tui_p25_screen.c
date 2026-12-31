@@ -28,6 +28,7 @@ extern int ls_test_wf_releases;
 #include "ls_radio_select.h"
 #include "ls_lora.h"
 static void filter_option(const char *name);
+static void open_group(const char *name);
 
 #include <string.h>
 #include <math.h>
@@ -204,6 +205,7 @@ static int s_grid_cols = 115, s_grid_rows = 27;
 void ls_slide_want(int side) { (void)side; }          /* the slide sheets, not linked here */
 void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; }
 bool ls_tui_image_now(tui_rect *cells, const uint16_t **src, int *w, int *h, uint32_t *serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; return false; }
+ls_tui_plot_t *ls_tui_plot(tui_rect cells, int w, int h) { (void)cells; (void)w; (void)h; return NULL; }
 void ls_tui_image_ring(tui_rect cells, const uint16_t *src, int w, int h, int x0, int y0, int dx, int dy, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)x0; (void)y0; (void)dx; (void)dy; (void)serial; }
 void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch)
 {
@@ -1273,7 +1275,7 @@ LS_CASE(settings_and_options_share_the_same_backend_controls)
 {
     ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, '1');
     ls_scr_p25.key(LS_TK_CHAR, 'o');
-    LS_CHECK(ls_picker_active()); filter_option("Trunking auto-follow");
+    LS_CHECK(ls_picker_active()); open_group("Following"); filter_option("Follow calls");
     bool before = p25_get_auto_follow();
     ls_picker_key(LS_TK_ENTER, 0);
     LS_CHECK(p25_get_auto_follow() != before);
@@ -1296,7 +1298,7 @@ LS_CASE(experimental_phase2_setting_is_reachable_in_both_postures)
 {
     ls_opt_close(); p25_p2_enable(false);
     ls_scr_p25.key(LS_TK_CHAR, '1'); ls_scr_p25.key(LS_TK_CHAR, 'o');
-    filter_option("Phase II (exp)");
+    open_group("Decoder"); filter_option("Phase II (exp)");
     for (int p = 0; p < 2; p++) {
         fresh(); grid_for(PANES[p]); ls_picker_draw(&g_sf, PANES[p]);
         LS_EQ_INT(escaped(PANES[p]), 0);
@@ -1419,9 +1421,10 @@ LS_CASE(dmr_mode_has_both_slots_touch_hold_and_layered_steppers)
     }
     LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, 'o'));
     LS_CHECK(ls_picker_active());
-    ls_picker_key(LS_TK_ENTER, 0); ls_opt_poll();
+    open_group("Receive filters"); ls_opt_poll();
     LS_CHECK(ls_picker_active());
-    ls_picker_key(LS_TK_RIGHT, 0);
+    filter_option("Slot"); ls_picker_key(LS_TK_ENTER, 0);
+    ls_picker_key(LS_TK_DOWN, 0); ls_picker_key(LS_TK_ENTER, 0);
     ls_opt_close();
     fresh(); draw_pane(&ls_scr_p25, PANES[0]);
     LS_CHECK(!rect_has(PANES[0], "BOTH"));
@@ -1602,7 +1605,8 @@ LS_CASE(lr_iq_settings_omit_fsk_gain_and_offer_phase2)
     /* Inspect the real options picker while scrolling: the screen callback
        itself draws the app underneath the overlay, not its options rows. */
     bool saw_polarity = false;
-    for (unsigned row = 0; row < LS_PICKER_MAX; ++row) {
+    for (unsigned row = 0; row < 2 * LS_PICKER_MAX; ++row) {
+        if (row == LS_PICKER_MAX) open_group("Decoder");
         fresh(); grid_for(PORTRAIT); ls_picker_draw(&g_sf, PORTRAIT);
         saw_polarity |= rect_has(PORTRAIT, "Polarity");
         LS_CHECK(!rect_has(PORTRAIT, "Receiver gain"));
@@ -1614,7 +1618,7 @@ LS_CASE(lr_iq_settings_omit_fsk_gain_and_offer_phase2)
     /* The visible control must also dispatch its callback and remain usable
        after a toggle. Restore the simulated setting for subsequent tests. */
     ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, 'o');
-    filter_option("Polarity");
+    open_group("Decoder"); filter_option("Polarity");
     bool before_polarity = lakeshark_p25_polarity_inverted();
     ls_picker_key(LS_TK_ENTER, 0);
     LS_CHECK(lakeshark_p25_polarity_inverted() != before_polarity);
@@ -1623,7 +1627,7 @@ LS_CASE(lr_iq_settings_omit_fsk_gain_and_offer_phase2)
     LS_EQ_INT(s_fake_lrgain, 0);
     ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, 'o');
     /* Phase II runs on the LR2021's I/Q since 2.21.3-rc3. */
-    filter_option("Phase II (exp)"); p25_p2_enable(false);
+    open_group("Decoder"); filter_option("Phase II (exp)"); p25_p2_enable(false);
     ls_picker_key(LS_TK_ENTER, 0); LS_CHECK(p25_p2_enabled());
     p25_p2_enable(false);
     /* The SX1262 has no I/Q for Phase II: the same key leaves it off. */
@@ -1651,7 +1655,14 @@ static void filter_option(const char *name)
 {
     for (const char *p = name; *p; p++) ls_picker_key(LS_TK_CHAR, *p);
 }
-/* VOICE and "Encrypted audio" are written down when switched, and the page
+/* From the first list into one of its own. */
+static void open_group(const char *name)
+{
+    filter_option(name);
+    ls_picker_key(LS_TK_ENTER, 0);
+    LS_CHECK(ls_picker_active());
+}
+/* VOICE and "Encrypted" are written down when switched, and the page
    takes the second back when the screen is entered; the P25 app takes VOICE
    back itself (p25_on_enter). */
 bool dmr_app_voice(void);
@@ -1660,7 +1671,7 @@ bool settings_get_dmr_hear_encrypted(void);
 bool settings_set_dmr_hear_encrypted(bool on);
 static void toggle_encrypted_audio(void)
 {
-    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Encrypted audio");
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Encrypted");
     ls_picker_key(LS_TK_ENTER, 0);
     ls_opt_close();
 }
@@ -1689,7 +1700,7 @@ LS_CASE(the_dmr_voice_switches_are_kept)
 LS_CASE(options_numeric_levels_step_without_opening_the_keypad)
 {
     ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, '1');
-    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Voice gate");
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); open_group("Decoder"); filter_option("Voice gate");
     int before = lakeshark_p25_voice_gate();
     ls_picker_key(LS_TK_RIGHT, 0);
     LS_EQ_INT(lakeshark_p25_voice_gate(), before + 1);
@@ -1700,11 +1711,10 @@ LS_CASE(options_numeric_levels_step_without_opening_the_keypad)
 LS_CASE(options_reach_p25_policy_and_survey_controls)
 {
     ls_scr_p25.key(LS_TK_CHAR, '1'); P25.dsd_tg = 2051; P25.hold_tg = 0;
-    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Talkgroup policy");
-    ls_picker_key(LS_TK_ENTER, 0); filter_option("Hold current");
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); open_group("Talkgroups"); filter_option("Hold talkgroup");
     ls_picker_key(LS_TK_ENTER, 0); LS_EQ_INT(P25.hold_tg, 2051);
     ls_opt_close();
-    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Control survey");
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); open_group("Scanning"); filter_option("Control survey");
     bool before = p25_program_survey_active_now();
     ls_picker_key(LS_TK_ENTER, 0);
     LS_CHECK(p25_program_survey_active_now() != before);
@@ -1722,7 +1732,7 @@ LS_CASE(trunk_following_is_configurable_from_options)
     ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, '1');
 
     /* Follow linger: stepped with < and >, saved through the app. */
-    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Follow linger");
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); open_group("Following"); filter_option("Follow linger");
     unsigned before = p25_get_follow_linger_ms();
     LS_CHECK(picker_shows("Follow linger"));
     ls_picker_key(LS_TK_RIGHT, 0);
@@ -1735,20 +1745,18 @@ LS_CASE(trunk_following_is_configurable_from_options)
     /* Last grant: what became of the newest grant. */
     snprintf(P25.follow_last_text, sizeof(P25.follow_last_text), "TG 201 SKIP: NOT ALLOWED");
     P25.follow_last_us = esp_timer_get_time();
-    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Last grant");
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); open_group("Following"); filter_option("Last grant");
     LS_CHECK(picker_shows("NOT ALLOWED"));
     ls_opt_close();
 
-    /* Talkgroup policy names the system and its own follow switch. */
+    /* Talkgroups names the system and its own follow switch. */
     P25.here_sys = (p25_system_id_t){ .wacn = 0xBEE00, .sysid = 0xABC, .valid = true };
     P25.roster_sys = P25.here_sys;
     P25.roster_applies = true; P25.roster_follow_off = false;
-    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Talkgroup policy");
-    ls_picker_key(LS_TK_ENTER, 0); filter_option("This system");
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); open_group("Talkgroups"); filter_option("This system");
     LS_CHECK(picker_shows("BEE00-ABC"));
     ls_opt_close();
-    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Talkgroup policy");
-    ls_picker_key(LS_TK_ENTER, 0); filter_option("Follow on this");
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); open_group("Talkgroups"); filter_option("Follow this system");
     ls_picker_key(LS_TK_ENTER, 0);
     LS_CHECK(P25.roster_follow_off);
     LS_CHECK(picker_shows("OFF HERE"));
@@ -1758,8 +1766,7 @@ LS_CASE(trunk_following_is_configurable_from_options)
 
     /* Forget this system's list: ENTER only. */
     P25.lockout_count = 2; P25.hold_tg = 7;
-    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Talkgroup policy");
-    ls_picker_key(LS_TK_ENTER, 0); filter_option("Forget this");
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); open_group("Talkgroups"); filter_option("Forget this");
     ls_picker_key(LS_TK_ENTER, 0);
     LS_EQ_UINT(P25.lockout_count, 0);
     LS_EQ_UINT(P25.hold_tg, 0);
@@ -1808,11 +1815,11 @@ LS_CASE(lr_signal_page_draws_iq_and_explains_acquisition)
     tui_rect pane = {1, 2, 46, 40};
     P25.lora_rx = true; P25.lr_iq_active = false;
     fresh(); draw_pane(&ls_scr_p25, pane);
-    /* The LR raises both flags at once: receiving without I/Q is the SX1262. */
-    LS_CHECK(rect_has(pane, "No I/Q spectrum on this receiver"));
+    /* The LR raises both flags at once: the first alone is the SX1262, which
+       feeds the P25 spectrum itself. */
+    LS_CHECK(!rect_has(pane, "No I/Q spectrum"));
     P25.lr_iq_active = true;
     prime(pane, 60);
-    LS_CHECK(!rect_has(pane, "No I/Q spectrum on this receiver"));
     LS_CHECK(history_rows(pane) > 0);
     P25.lr_iq_active = P25.lora_rx = false;
 }

@@ -58,27 +58,35 @@ LS_CASE(compass_go_to_page_follows_route_without_a_manual_target)
         LS_CHECK_MSG(deg==119 || deg==120,"TURN LEFT %d deg",deg);
     }
 }
+/* MAP OPTIONS, down to GUIDANCE and in. */
+#define TO_ROUTE "@down,@down,@down,@down,@down,@down,@enter"
 LS_CASE(route_options_touch_and_keyboard_step_the_off_route_distance)
 {
-    const char *options = "-k o -x @down,@down,@down,@down,@down,@down,@down,@down,@down,@down,@down,@enter,@enter";
+    const char *options = "-k o -x " TO_ROUTE ",@down,@enter";
     for (int wide = 0; wide < 2; wide++) {
-        int x = 0, y = 0, value_x = 0, value_y = 0;
+        int x = 0, y = 0;
+        const char *name = wide ? "OFF ROUTE" : "OFF-ROUTE DISTANCE";   /* the upright key has room for all of it */
         run("map", options, wide);
         LS_CHECK(strstr(output, "ROUTE > GUIDANCE") != NULL);
-        LS_CHECK(drawn_at(output, "OFF ROUTE", &x, &y));
-        LS_CHECK(drawn_at(output, " 40 ", &value_x, &value_y) && value_y == y + 1 && abs(value_x - x) < 3);
+        LS_CHECK(drawn_value(output, name, " 40 "));
+        LS_CHECK(drawn_end(output, name, '+', &x, &y));
         char step[256];
-        snprintf(step, sizeof(step), "%s,%s", options, wide ? "@right" : "35:55");
+        if (wide) snprintf(step, sizeof(step), "%s,@right", options);
+        else snprintf(step, sizeof(step), "%s,%d:%d", options, x, y);
         run("map", step, wide);
         LS_CHECK(strstr(output, "ROUTE > GUIDANCE") != NULL);
-        LS_CHECK(drawn_at(output, " 45 ", &value_x, &value_y) && value_y == y + 1 && abs(value_x - x) < 3);
+        LS_CHECK(drawn_value(output, name, " 45 "));
         LS_CHECK(strstr(output, "RTL-SDR") == NULL);
     }
 }
 LS_CASE(clear_route_removes_guidance_through_options)
 {
-    run("map","-k o -x @down,@down,@down,@down,@down,@down,@down,@down,@down,@down,@down,@enter,@down,@down,@enter,@esc,@esc",false);
-    LS_CHECK(strstr(output,"223m left")==NULL);
+    run("map","-k o -x " TO_ROUTE,false);
+    LS_CHECK(strstr(output,"MAP > ROUTE")!=NULL);LS_CHECK(strstr(output,"223m left")!=NULL);
+    run("map","-k o -x " TO_ROUTE ",@down,@down,@enter",false);
+    LS_CHECK(drawn_value(output,"CLEAR ROUTE","no route"));
+    run("map","-k o -x " TO_ROUTE ",@down,@down,@enter,@esc,@esc",false);
+    LS_CHECK(strstr(output,"223m left")==NULL);LS_CHECK(strstr(output,"XTE")==NULL);
 }
 LS_CASE(map_labels_sit_on_no_symbol_and_no_other_label)
 {

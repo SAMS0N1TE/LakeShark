@@ -4,7 +4,7 @@
    to "message n seen" and "a PMKID is present". */
 #include "watch.h"
 
-const char *const watch_kind_name[K_COUNT] = {"DEAUTH", "DISASSOC", "FLOOD", "TWIN", "HIDDEN", "HANDSHAKE", "PMKID"};
+const char *const watch_kind_name[K_COUNT] = {"DEAUTH", "DISASSOC", "FLOOD", "TWIN", "HIDDEN", "HANDSHAKE", "PMKID", "NEW AP", "NEW DEV", "GONE"};
 
 void watch_init(watch_t *w)
 {
@@ -205,11 +205,40 @@ static int handshake(watch_t *w, const lap_dot11_t *f, uint8_t ch, uint32_t now)
     return raised;
 }
 
+static int judge(watch_t *w, const lap_dot11_t *rd, int8_t rssi, uint8_t ch, uint32_t now);
+/* What the guard says about your own network, as an alert. */
+static int guarded(watch_t *w, int what, const guard_row_t *r, uint32_t now)
+{
+    const char *net = w->guard->ssid;
+    if (what == G_NEW_AP) return say(w, now, SEV_ALERT, K_NEWAP, r->channel, r->mac, NULL, "New access point for \"%s\", %s", net, lap_dot11_sec_name(r->sec));
+    if (what == G_NEW_DEV) return say(w, now, SEV_ALERT, K_NEWDEV, r->channel, r->mac, NULL, "New device on \"%s\"%s", net, lap_dot11_is_random(r->mac) ? ", private address" : "");
+    if (what == G_GONE) return say(w, now, SEV_WARN, K_GONE, r->channel, r->mac, NULL, "Access point of \"%s\" silent for 2 min", net);
+    if (what == G_BACK) return say(w, now, SEV_INFO, K_GONE, r->channel, r->mac, NULL, "Access point of \"%s\" is back", net);
+    return 0;
+}
+int watch_second(watch_t *w, uint32_t now)
+{
+    const guard_row_t *r = NULL;
+    if (!w->guard) return 0;
+    const int what = guard_second(w->guard, now, &r);
+    return guarded(w, what, r, now);
+}
 int watch_frame(watch_t *w, const uint8_t *d, size_t n, int8_t rssi, uint8_t ch, uint32_t now)
 {
     lap_dot11_t f;
     w->frames++;
     if (!lap_dot11_parse(d, n, &f)) { w->short_frames++; return 0; }
+    const uint32_t twins = w->by_kind[K_TWIN];
+    const int raised = judge(w, &f, rssi, ch, now);
+    if (!w->guard) return raised;
+    const guard_row_t *r;
+    const int what = guard_frame(w->guard, &f, rssi, ch, now, &r);
+    if (what == G_NEW_AP && w->by_kind[K_TWIN] != twins) return raised;     /* said already, and better */
+    return raised + guarded(w, what, r, now);
+}
+static int judge(watch_t *w, const lap_dot11_t *rd, int8_t rssi, uint8_t ch, uint32_t now)
+{
+    const lap_dot11_t f = *rd;
     if (f.type == LAP_DOT11_CTRL) { w->ctrl++; return 0; }
     if (f.type == LAP_DOT11_DATA) {
         w->data++;
@@ -378,36 +407,13 @@ uint32_t watch_relay_wait_ms(const watch_relay_t *r, uint32_t now)
     return best;
 }
 
-/* The first quoted name in an alert's text: the SSID, for twins and hidden networks. */
-static void quoted(char *o, size_t cap, const char *t)
-{
-    o[0] = 0;
-    const char *a = strchr(t, '"');
-    if (!a) return;
-    const char *b = strchr(a + 1, '"');
-    if (!b) return;
-    size_t n = (size_t)(b - a - 1);
-    if (n > 20) n = 20;                    /* short: a long name is cut */
-    snprintf(o, cap, "\"%.*s\"", (int)n, a + 1);
-}
-/* "02:bb:00:00:00:10" -> "..00:00:10"; "broadcast" -> "bcast". */
-static void short_mac(char *o, size_t cap, const char *m)
-{
-    if (!strcmp(m, "broadcast")) snprintf(o, cap, "bcast");
-    else if (strlen(m) == 17) snprintf(o, cap, "..%s", m + 9);
-    else snprintf(o, cap, "%s", m);
-}
 int watch_mesh_text(char *out, size_t cap, const watch_alert_t *a, const char *kind_name, unsigned count, const char *hhmm)
 {
     if (!out || !cap) return -1;
-    char x[16] = "", name[26] = "", whom[20] = "", ch[16] = "";
+    /* Even a partial BSSID can identify a place. Only send the event and counts. */
+    char x[16] = "", ch[16] = "";
     if (count > 1) snprintf(x, sizeof(x), " x%u", count);
-    if (a) {
-        quoted(name, sizeof(name), a->text);
-        if (a->whom[0]) { whom[0] = '>'; short_mac(whom + 1, sizeof(whom) - 1, a->whom); }
-        if (a->channel) snprintf(ch, sizeof(ch), " ch%u", a->channel);
-    }
+    if (a && a->channel) snprintf(ch, sizeof(ch), " ch%u", a->channel);
     const char *kind = kind_name ? kind_name : a && a->kind < K_COUNT ? watch_kind_name[a->kind] : "ALERT";
-    return snprintf(out, cap, "WIFI WATCH %s%s%s%s%s%s%s%s%s%s", kind, x, name[0] ? " " : "", name,
-                    a && a->who[0] ? " " : "", a ? a->who : "", whom, ch, hhmm && hhmm[0] ? " " : "", hhmm ? hhmm : "");
+    return snprintf(out, cap, "WIFI WATCH %s%s%s%s%s", kind, x, ch, hhmm && hhmm[0] ? " " : "", hhmm ? hhmm : "");
 }

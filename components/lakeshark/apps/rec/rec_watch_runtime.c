@@ -871,6 +871,17 @@ static StaticTask_t s_fsk_tcb;
 static volatile bool s_fsk_run,s_fsk_exited;
 static TaskHandle_t s_fsk_task;
 
+/* The SX1262's packet engine always takes in LS_FSK_CAPTURE_BYTES, so a short
+   packet comes with the noise after it: no two copies were alike, a remote
+   pressed twenty times was twenty captures, and SEND sent the noise as well.
+   LEARN measures where the packet ends; a capture under the setup it learned
+   ends there too. Not kept across a restart. */
+static uint8_t s_fsk_bytes;
+static uint32_t s_fsk_bytes_sync, s_fsk_bytes_rate;
+static void fsk_length_learned(const rec_learn_t *l)
+{
+    s_fsk_bytes=l->packet_bytes;s_fsk_bytes_sync=l->sync_word;s_fsk_bytes_rate=l->bitrate;
+}
 /* The owner of the FSK session consumes these edges before its next poll. */
 int rec_watch_fsk_edges(const rec_fsk_mod_t *mod,const int32_t **edges,float *rssi)
 {
@@ -880,6 +891,8 @@ int rec_watch_fsk_edges(const rec_fsk_mod_t *mod,const int32_t **edges,float *rs
                         .preamble_bits=mod->preamble_bits};
     int n=ls_lora_fsk_poll(c.data,sizeof(c.data),rssi);
     if(n<=0)return n;
+    if(s_fsk_bytes && n>s_fsk_bytes && mod->sync_word==s_fsk_bytes_sync && mod->bitrate==s_fsk_bytes_rate)
+        n=s_fsk_bytes;
     c.len=(uint8_t)n;
     size_t nb=ls_fsk_bitstream(&c,bits,sizeof(bits));
     *edges=raw;
@@ -1107,7 +1120,7 @@ static void lr_ook_consume(void *ctx,const uint8_t *data,size_t bytes,bool spare
 static bool lr_ook_wanted(void)
 {
     const uint32_t hz=rec_get_freq();
-    return !rec_watch_lr_fsk() && ls_lora_chip()==LS_LORA_CHIP_LR20XX && ls_lora_rx_range_ok(ls_lora_caps(),hz,hz);
+    return !rec_watch_lr_fsk() && lr_wf_available() && ls_lora_rx_range_ok(ls_lora_caps(),hz,hz);
 }
 static bool lr_ook_session(bool on)
 {
@@ -1119,7 +1132,7 @@ static bool lr_ook_session(bool on)
         rec_lr_ook_init(&s_lr_ook,&cfg);
         if(lr_wf_start_consumer(rec_get_freq(),lr_ook_consume,NULL)!=ESP_OK) {
             watch_lease_drop();
-            LS_SNPUTS(t_rec_watch_runtime_lr2021_stream_busy_close, s_fsk_error, sizeof(s_fsk_error), "LR2021 stream busy; close its waterfall first");
+            LS_SNPUTS(t_rec_watch_runtime_lr2021_stream_busy_close, s_fsk_error, sizeof(s_fsk_error), "The LoRa radio is busy; close its waterfall first");
             return false;
         }
         s_lr_run=true;
@@ -1227,7 +1240,26 @@ static bool lr_fsk_sync_ok(const fsk_pkt_t *p,uint32_t want)
     unsigned have=bits;
     for(unsigned r=1;r<p->sync_repeats && have+bits<=32;r++){got=(got<<bits)|p->sync;have+=bits;}
     if(have<16)return false;
-    return (uint32_t)got==(have==32?want:want>>(32-have));
+    want=have==32?want:want>>(32-have);
+    /* The setup's word may be the one a chip's data sheet gives or the one on
+       the air: an inverted packet has both. */
+    return (uint32_t)got==want || (p->inverted && (uint32_t)got==(~want&(have==32?UINT32_MAX:(1u<<have)-1)));
+}
+/* A packet as a capture that sends it again bit for bit: the 32 bits after
+   the preamble in sync_word, what follows them in data. A word sent once is
+   16 bits, so the packet's first two bytes are in sync_word. */
+static bool lr_fsk_packet_capture(const fsk_pkt_t *p,ls_fsk_capture_t *c)
+{
+    uint8_t air[4+FSK_PKT_MAX_BYTES+2+4];
+    size_t n=fsk_pkt_on_air(p,air,sizeof(air));
+    if(n<5)return false;
+    c->sync_word=((uint32_t)air[0]<<24)|((uint32_t)air[1]<<16)|((uint32_t)air[2]<<8)|air[3];
+    n-=4;
+    if(p->crc_kind==FSK_CRC_NONE && s_fsk_bytes && n>s_fsk_bytes &&
+       c->sync_word==s_fsk_bytes_sync && c->bitrate==s_fsk_bytes_rate)n=s_fsk_bytes;
+    c->len=(uint8_t)(n>LS_FSK_CAPTURE_BYTES?LS_FSK_CAPTURE_BYTES:n);
+    memcpy(c->data,air+4,c->len);
+    return true;
 }
 static bool lr_learn_proven(const fsk_pkt_t *p)
 {
@@ -1251,18 +1283,62 @@ static bool lr_learn_same(const fsk_pkt_t *a,float adev,const fsk_pkt_t *b,float
     const float big=adev>bdev?adev:bdev;
     return fabsf(adev-bdev)<=0.25f*big;
 }
+/* Where the packet ends. A CRC says so. Without one the bytes run on into
+   the quiet that shut the gate, so another burst of the same packet is held
+   against it: they agree up to the end and not in the noise. What is cut is
+   never more than that quiet holds, or a counter near the front of a
+   sensor's packet would take the rest of it along. Repeats inside one
+   capture count: on the SX1262 the noise seldom shuts the gate, and a whole
+   second of a remote comes as one. */
+static uint8_t s_lrf_learn_len,s_lrf_len_bursts;
+static uint8_t lr_learn_common(const fsk_pkt_t *a,const fsk_pkt_t *b)
+{
+    const unsigned most=a->len>b->len?a->len:b->len,least=a->len<b->len?a->len:b->len;
+    unsigned n=0;
+    while(n<least && a->data[n]==b->data[n])n++;
+    const unsigned tail=(unsigned)((uint64_t)a->baud*LRF_QUIET/REC_LR_IQ_RATE/8u)+2u;
+    return n>=4 && most-n<=tail?(uint8_t)n:0;
+}
+static void lr_learn_length(const fsk_pkt_t *p,float dev)
+{
+    if(s_lrf_learn_pkt.crc_kind!=FSK_CRC_NONE ||
+       !lr_learn_same(&s_lrf_learn_pkt,s_lrf_learn_dev,p,dev))return;
+    const uint8_t n=lr_learn_common(&s_lrf_learn_pkt,p);
+    if(!n)return;
+    if(!s_lrf_learn_len || n<s_lrf_learn_len)s_lrf_learn_len=n;
+    s_lrf_len_bursts++;
+}
+/* The decoder fills up to three bytes of zeros past the end of a burst, for a
+   packet that ends in them. A strong burst is followed by the same few bits
+   and those zeros every time, so its copies agree on them. The time the
+   carrier was up says how many bytes were sent. */
+static uint8_t lr_learn_sent(const fsk_pkt_t *p,float burst_ms)
+{
+    if(p->crc_kind!=FSK_CRC_NONE || !p->baud || burst_ms<=0)return p->len;
+    /* The rate read off a preamble is up to half a percent out, which is a
+       byte at the end of a long packet. */
+    const uint32_t d=p->baud>p->baud_std?p->baud-p->baud_std:p->baud_std-p->baud;
+    const uint32_t baud=p->baud_std && d*100u<=p->baud_std?p->baud_std:p->baud;
+    const int up=(int)lroundf(burst_ms*(float)baud/1000.0f);
+    const int body=up-p->preamble_bits-p->sync_bits*(p->sync_repeats?p->sync_repeats:1);
+    const int n=(body+4+up/256)/8;
+    return n>=4 && n<p->len && p->len-n<=4?(uint8_t)n:p->len;
+}
 /* One decoded burst to LEARN. */
 static void lr_learn_offer(const fsk_pkt_t *p,float dev)
 {
-    if(s_lrf_learned || !p->len || p->baud<600 || p->baud>100000 || !p->sync_bits)return;
+    if(!p->len || p->baud<600 || p->baud>100000 || !p->sync_bits)return;
+    if(s_lrf_learned){lr_learn_length(p,dev);return;}
     uint8_t bursts=1;
+    s_lrf_learn_len=s_lrf_len_bursts=0;
     if(!lr_learn_proven(p)) {
         if(!lr_learn_word_ok(p))return;
         const uint32_t have=s_lrf_cands<LRF_CAND?s_lrf_cands:LRF_CAND;
         bool agreed=false;
         for(uint32_t i=0;i<have && !agreed;i++)
             agreed=s_lrf_cand[i].capture!=s_lrf_capture &&
-                   lr_learn_same(&s_lrf_cand[i].pkt,s_lrf_cand[i].dev,p,dev);
+                   lr_learn_same(&s_lrf_cand[i].pkt,s_lrf_cand[i].dev,p,dev) &&
+                   ((s_lrf_learn_len=lr_learn_common(&s_lrf_cand[i].pkt,p)),true);
         if(!agreed) {
             s_lrf_cand[s_lrf_cands%LRF_CAND].pkt=*p;
             s_lrf_cand[s_lrf_cands%LRF_CAND].dev=dev;
@@ -1299,7 +1375,10 @@ static void lr_fsk_decode(const int16_t *iq,size_t pairs,int peak,int32_t air,bo
     const int found=ne?fsk_pkt_from_edges(s_lrf_edges,ne,s_lrf_pkts,4):0;
     if(s_lrf_learning) {
         s_lrf_capture++;
-        for(int i=0;i<found;i++)lr_learn_offer(&s_lrf_pkts[i],rf.deviation_hz);
+        for(int i=0;i<found;i++) {
+            s_lrf_pkts[i].len=lr_learn_sent(&s_lrf_pkts[i],rf.burst_ms);
+            lr_learn_offer(&s_lrf_pkts[i],rf.deviation_hz);
+        }
         return;
     }
     const rec_fsk_mod_t m=s_fsk;
@@ -1339,9 +1418,8 @@ static void lr_fsk_decode(const int16_t *iq,size_t pairs,int peak,int32_t air,bo
         c.freq_hz=rec_get_freq();
         c.bitrate=got.bitrate; c.deviation_hz=got.deviation_hz;
         c.bandwidth_hz=(uint32_t)m.bandwidth_khz*1000u;
-        c.sync_word=m.sync_word; c.preamble_bits=m.preamble_bits;
-        c.len=(uint8_t)(p->len>LS_FSK_CAPTURE_BYTES?LS_FSK_CAPTURE_BYTES:p->len);
-        memcpy(c.data,p->data,c.len);
+        c.preamble_bits=m.preamble_bits;
+        if(!lr_fsk_packet_capture(p,&c))continue;
         const size_t nb=ls_fsk_bitstream(&c,s_lrf_bits,sizeof(s_lrf_bits));
         const size_t nr=nb?ls_fsk_raw_data(s_lrf_bits,nb,c.bitrate,s_lrf_raw,
                             sizeof(s_lrf_raw)/sizeof(s_lrf_raw[0])):0;
@@ -1435,7 +1513,8 @@ static bool lr_fsk_iq_wanted(void)
 {
     const uint32_t hz=rec_get_freq();
     rec_fsk_mod_t m;rec_watch_fsk_get(&m);
-    return rec_watch_lr_fsk() && ls_lora_chip()==LS_LORA_CHIP_LR20XX &&
+    /* Packets stay on the SX1262's own modem: it hears weaker ones. */
+    return rec_watch_lr_fsk() && (lr_wf_sx() ? rec_watch_lr_raw() : ls_lora_chip()==LS_LORA_CHIP_LR20XX) &&
            ls_lora_rx_range_ok(ls_lora_caps(),hz,hz) && (rec_watch_lr_raw() || lr_fsk_iq_fits(&m));
 }
 static bool lr_fsk_iq_session(bool on)
@@ -1457,7 +1536,7 @@ static bool lr_fsk_iq_session(bool on)
         if(lr_wf_start_consumer(rec_get_freq(),lr_fsk_consume,NULL)!=ESP_OK) {
             lr_fsk_room_drop();
             watch_lease_drop();
-            LS_SNPUTS(t_rec_watch_runtime_lr2021_stream_busy_close, s_fsk_error, sizeof(s_fsk_error), "LR2021 stream busy; close its waterfall first");
+            LS_SNPUTS(t_rec_watch_runtime_lr2021_stream_busy_close, s_fsk_error, sizeof(s_fsk_error), "The LoRa radio is busy; close its waterfall first");
             return false;
         }
         s_lrf_run=true;
@@ -2624,7 +2703,9 @@ bool rec_watch_learn_apply(void)
     m.deviation_hz=s_learn.deviation_hz;
     m.sync_word=s_learn.sync_word;
     if(s_learn.preamble_bits)m.preamble_bits=s_learn.preamble_bits;
-    return rec_watch_fsk_set(&m);
+    if(!rec_watch_fsk_set(&m))return false;
+    fsk_length_learned(&s_learn);
+    return true;
 }
 
 /* The two tones, and how far apart they are.
@@ -2768,7 +2849,7 @@ static bool learn_run_iq(uint32_t hz,uint32_t secs,char *result,size_t len)
     stage("Listening for one burst",5);
     if(!lr_fsk_iq_session(true)) {
         s_lrf_learning=false;
-        snprintf(result,len,"Learn: %s",s_fsk_error[0]?s_fsk_error:"LR2021 stream busy");
+        snprintf(result,len,"Learn: %s",s_fsk_error[0]?s_fsk_error:"the LoRa radio is busy");
         return true;
     }
     const int64_t start=esp_timer_get_time(),end=start+(int64_t)secs*1000000;
@@ -2777,6 +2858,11 @@ static bool learn_run_iq(uint32_t hz,uint32_t secs,char *result,size_t len)
               5+(int)((esp_timer_get_time()-start)*90/((int64_t)secs*1000000)));
         vTaskDelay(pdMS_TO_TICKS(50));
     }
+    /* A held button sends its packet again within the second. */
+    const int64_t more=esp_timer_get_time()+1000000;
+    while(s_lrf_learned && s_lrf_learn_pkt.crc_kind==FSK_CRC_NONE && s_lrf_len_bursts<3 &&
+          !s_scan_stop_req && esp_timer_get_time()<more)
+        vTaskDelay(pdMS_TO_TICKS(50));
     lr_fsk_iq_session(false);
     s_lrf_learning=false;
     stage("",0);
@@ -2799,6 +2885,14 @@ static bool learn_run_iq(uint32_t hz,uint32_t secs,char *result,size_t len)
        compare (it matches the bits it decoded). */
     uint32_t sync=(w<<16)|w;
     if(p->sync_repeats<2) sync=(w<<16)|(p->len>=2?((uint32_t)p->data[0]<<8)|p->data[1]:w);
+    /* As it is on the air, whitening and polarity included: the SX1262
+       compares all 32 bits there. */
+    ls_fsk_capture_t sent={0};
+    if(lr_fsk_packet_capture(p,&sent))sync=sent.sync_word;
+    /* Of the packet, what comes after the 32 bits compared. */
+    unsigned bytes=p->crc_kind!=FSK_CRC_NONE?p->len+2u:s_lrf_learn_len?s_lrf_learn_len:p->len;
+    if(p->sync_repeats<2 && bytes>2)bytes-=2;
+    s_learn.packet_bytes=bytes>LS_FSK_CAPTURE_BYTES?0:(uint8_t)bytes;
     s_learn.bitrate=p->baud_std?p->baud_std:p->baud;
     s_learn.deviation_hz=(s_lrf_learn_dev>=600.0f && s_lrf_learn_dev<=200000.0f)?(uint32_t)(s_lrf_learn_dev+0.5f):0;
     if(!s_learn.deviation_hz){rec_fsk_mod_t m;rec_watch_fsk_get(&m);s_learn.deviation_hz=m.deviation_hz;}
@@ -2822,7 +2916,7 @@ static void learn_run(uint32_t hz,uint32_t secs,char *result,size_t len)
     static const uint32_t RATE[]={600,1200,2400,4800,9600,19200,38400};
     const int n_rate=(int)(sizeof(RATE)/sizeof(RATE[0]));
     memset(&s_learn,0,sizeof(s_learn));
-    if(ls_lora_chip()==LS_LORA_CHIP_LR20XX && ls_lora_rx_range_ok(ls_lora_caps(),hz,hz) &&
+    if(lr_wf_available() && ls_lora_rx_range_ok(ls_lora_caps(),hz,hz) &&
        learn_run_iq(hz,secs,result,len))
         return;
     stage("Taking the radio",0);

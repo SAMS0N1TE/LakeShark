@@ -81,6 +81,11 @@ size_t fsk_pkt_iq16_gated_edges(const int16_t *iq, size_t pairs, uint32_t fs,
    same packet in one capture are reported once. Returns how many. */
 int fsk_pkt_from_edges(const int32_t *edges, size_t n, fsk_pkt_t *out, int max);
 
+/* The packet as it was sent, from the first bit of the sync word: the word
+   and its repeat, the bytes with their whitening and CRC, upper tone 1. How
+   many bytes, 0 when the word is no whole number of them or `cap` is short. */
+size_t fsk_pkt_on_air(const fsk_pkt_t *p, uint8_t *out, size_t cap);
+
 /* One line: "2-FSK 2400 bd sync D391x2 4 B 01 01 00 01 CRC 9435 ok". */
 int fsk_pkt_describe(const fsk_pkt_t *p, char *out, size_t n);
 /* Fits a narrow panel: "2400 bd D391x2 | 01 01 00 01 | CRC ok", the first

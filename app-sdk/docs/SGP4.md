@@ -21,6 +21,9 @@ the orbit library compile together. They require no new firmware exports.
    remaining at rise. The schedule uses the board's current local offset
    when available and labels UTC otherwise. A pass across a daylight-saving
    change uses the current offset until the board clock changes.
+   A deep-space object that stays above the horizon for the entire search,
+   such as GOES from a site within view, shows its current azimuth,
+   elevation and range with a green point on the sky plot.
 4. Tap **OPTIONS** to open the tray for **OBJECT**, **GPS** and **WI-FI**. For a
    Wi-Fi import, join a network in LINK, then enter an HTTPS URL that returns
    plain TLE text. Accepting the URL requests it once. Redirects are refused.
@@ -65,17 +68,24 @@ rate, positive when receding. For a schedule, initialize `lap_sgp4_scan_t`
 with a UTC interval and an elevation mask. Call `lap_sgp4_scan_step` with
 a sample budget and consume each returned pass. The scan owns no allocation.
 
-The propagator implements the near-Earth WGS-72 SGP4 equations. Recovered
-periods of 225 minutes or longer require the deep-space model and are
-rejected. Ephemeris types 0 and 2 are accepted. The observer transform
+The WGS-72 propagator selects near-Earth SGP4 below a recovered period of
+225 minutes and SDP4 at or above that boundary. SDP4 includes solar and
+lunar perturbations, half-day resonance for Molniya-type orbits and daily
+resonance for geosynchronous orbits. Use the same SDK calls for both
+branches. Ephemeris types 0 and 2 are accepted. The scan emits passes with
+a set inside the search interval. Use `lap_sgp4_look` for pointing when
+a satellite stays in view past the interval. The observer transform
 uses WGS-84 and GMST with UTC as an approximation of UT1. Polar motion,
 refraction, eclipse, terrain and Doppler retuning are outside the model.
 The 20-second search grid can miss grazes shorter than one sample interval.
 Crossings are refined to 0.05 seconds numerically. Orbit age and observing
 conditions limit actual accuracy.
 
-The host tests use the AIAA 2006-6753 companion verification cases in
-`tcppver.out` and an independent topocentric sweep. The simulator test
-drives synthetic TLE files, position input and the simulator's HTTP and
+The host tests compare TEME position and velocity against `tcppver.out`
+for resonant Molniya, geosynchronous and non-resonant GPS elements.
+They also use an independent topocentric sweep.
+[AIAA 2006-6753 verification cases](https://celestrak.org/publications/AIAA/2006-6753/)
+
+The simulator test drives synthetic TLE files, position input and the simulator's HTTP and
 radio fixtures. The test sources and their standalone CMake target are in
 `apps/passes/tests`.

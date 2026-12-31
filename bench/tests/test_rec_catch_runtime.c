@@ -98,6 +98,15 @@ static ls_fsk_cfg_t fsk;
 bool ls_mesh_radio_hold_bg(bool on){lease_attempts++;lease=on&&lease_ok;return !on||lease_ok;}
 bool ls_mesh_radio_wanted(void){return wanted;}
 ls_lora_chip_t ls_lora_chip(void){return chip;}
+const char *ls_lora_chip_name(void){return chip==LS_LORA_CHIP_SX126X?"SX1262":"LR2021";}
+uint32_t ls_lora_caps(void){return 0;}
+static bool sx_iq;
+static lr_wf_consumer_t consumer;
+static uint32_t consumer_hz;
+ls_lora_chip_t ls_lora_fitted(void){return sx_iq?LS_LORA_CHIP_SX126X:LS_LORA_CHIP_LR20XX;}
+esp_err_t lr_wf_start_consumer(uint32_t hz,lr_wf_consumer_t fn,void *ctx){(void)ctx;consumer=fn;consumer_hz=hz;return session_error;}
+bool lr_wf_stop_if(lr_wf_consumer_t fn,void *ctx){(void)ctx;if(consumer!=fn)return false;consumer=NULL;return true;}
+void lr_wf_get_stats(lr_wf_stats *out){memset(out,0,sizeof(*out));}
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz){return hz;}
 esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg){fsk=*cfg;ls_shim_time_advance(3200);return session_error;}
 esp_err_t ls_lora_ook_begin(const ls_ook_cfg_t *cfg){ook=*cfg;ls_shim_time_advance(3200);return session_error;}
@@ -157,12 +166,14 @@ LS_CASE(firmware_sessions_and_raw_capture)
     s_head=0;s_has_pending=false;
     catch_burst_t b={.id=1,.frequency=433926000,.modulation=CATCH_OOK};
     chip=LS_LORA_CHIP_SX126X;assert(!handoff_begin(NULL,&b) && lease_attempts==0);
-    chip=LS_LORA_CHIP_LR20XX;b.frequency=315000000;assert(!handoff_begin(NULL,&b) && lease_attempts==0);
+    chip=LS_LORA_CHIP_LR20XX;b.frequency=3000000000u;assert(!handoff_begin(NULL,&b) && lease_attempts==0);
     b.frequency=433926000;lease_ok=false;assert(!handoff_begin(NULL,&b) && !lease);
     lease_ok=true;session_error=ESP_ERR_INVALID_STATE;assert(!handoff_begin(NULL,&b) && !lease);
     session_error=ESP_OK;assert(handoff_begin(NULL,&b) && lease);
     assert(ook.freq_hz==433926000 && ook.bitrate==16000 && ook.pattern==14 && ook.frame_bytes==252);
-    handoff_end(NULL);assert(!lease && ook_ends==1);
+    handoff_end(NULL);assert(!lease);
+    b.frequency=315000000;assert(handoff_begin(NULL,&b) && lease && ook.freq_hz==315000000);     /* remotes and tyres in the US */
+    handoff_end(NULL);assert(!lease && ook_ends==2);b.frequency=433926000;
     b.modulation=CATCH_FSK;b.deviation=26000;
     assert(handoff_begin(NULL,&b) && lease && fsk.freq_hz==433926000 && fsk.deviation_hz==26000);
     assert(fsk.sync_word==0x0F0F0000 && fsk.sync_bits==16 && fsk.payload_bytes==128);
@@ -211,6 +222,51 @@ LS_CASE(firmware_sessions_and_raw_capture)
     s_rtl_done=s_lr_done=true;
     assert(rec_catch_start(868300000)==LS_RADIO_OK);rec_catch_stop();
 }
+
+#ifdef CATCH_CURRENT_ADAPTER
+static double sx_noise(void) {double v=-6;for(int i=0;i<12;i++)v+=(double)rand()/RAND_MAX;return 467*v;}
+/* A recorded burst as the SX1262's session hands it over: 125 kS/s, int16. */
+static void sx_air(const lr433_vec_t *v,double level)
+{
+    static int16_t block[2*256];
+    const int bits=v?v->lead_bits+v->bits:0,lead=5000;
+    const int total=lead+(v?(int)((double)bits*125000/v->rate):0)+5000;
+    double ph=0;int k=0;
+    for(int i=0;i<total;i++) {
+        int at=v&&i>=lead?(int)((double)(i-lead)*v->rate/125000):-1,bit=0;
+        if(at>=0 && at<bits)bit=at<v->lead_bits?(v->lead>>(v->lead_bits-1-at))&1:
+            (v->data[(at-v->lead_bits)/8]>>(7-(at-v->lead_bits)%8))&1;
+        ph+=2*3.14159265358979*7000/125000;
+        block[2*k]=(int16_t)(sx_noise()+(bit?level*cos(ph):0));
+        block[2*k+1]=(int16_t)(sx_noise()+(bit?level*sin(ph):0));
+        if(++k==256){consumer(NULL,(const uint8_t *)block,sizeof(block),false);k=0;}
+    }
+}
+LS_CASE(sx1262_repeats_come_out_of_its_iq)
+{
+    if(!s_lock)s_lock=xSemaphoreCreateMutex();
+    memset(&s_status,0,sizeof(s_status));memset(s_result,0,sizeof(s_result));
+    chip=LS_LORA_CHIP_SX126X;sx_iq=true;s_head=0;s_has_pending=false;srand(5);
+    catch_burst_t b={.id=1,.frequency=315000000,.modulation=CATCH_OOK};
+    const int ends=ook_ends;
+    assert(handoff_begin(NULL,&b) && lease && consumer && consumer_hz==315000000);
+    s_result[0].burst=b;s_slot=0;
+    sx_air(NULL,0);sx_capture(1,b.frequency);
+    assert(!s_result[0].captures);                 /* noise alone is no repeat */
+    const lr433_vec_t *v=NULL;
+    for(unsigned i=0;i<sizeof(VECS)/sizeof(VECS[0]) && !v;i++)
+        if(VECS[i].kind==LR433_IN_OOK && isfinite(VECS[i].temp_c))v=&VECS[i];
+    assert(v);
+    sx_air(v,7000);assert(s_heard_n>20);
+    const int first=s_heard_n;sx_air(v,7000);assert(s_heard_n==first);   /* it waits to be read */
+    sx_capture(1,b.frequency);
+    printf("SX1262 I/Q: %s %s, %d edges, %s\n",v->model,v->id,s_result[0].edges,s_result[0].decode_status);
+    assert(s_result[0].captures==1 && s_result[0].decoded && !strcmp(s_result[0].message.id,v->id));
+    assert(isnan(s_result[0].lr_rssi) && !s_heard_n);
+    handoff_end(NULL);assert(!lease && !consumer && ook_ends==ends);
+    sx_iq=false;chip=LS_LORA_CHIP_LR20XX;lease_attempts=submitted=0;
+}
+#endif
 
 #ifdef CATCH_CONTINUOUS_IQ
 LS_CASE(rtl_continuous_drain_loss_and_stop)
@@ -338,7 +394,7 @@ LS_CASE(rtl_only_clipped_packets_at_sparse_cadence)
         assert(abs((int)row.burst.frequency-915600000)<3000);
         unsigned packet=(unsigned)((row.burst.start_us-4000000)/3000000);
         assert(packet<8);seen[packet]++;
-        assert(!strcmp(row.decode_status,"LR2021 absent (SX1262 has no stream)"));
+        assert(!strcmp(row.decode_status,"No LoRa radio here gives samples"));
         detection(&row.burst,true,NULL); /* Callback retry cannot duplicate. */
     }
     for(int i=0;i<8;i++)assert(seen[i]==1);
@@ -346,7 +402,7 @@ LS_CASE(rtl_only_clipped_packets_at_sparse_cadence)
     char *list[]={"catch","list"};console_used=0;check_diagnostics=true;
     assert(rec_catch_command(2,list)==0);check_diagnostics=false;
     unsigned reasons=0;
-    for(char *p=console_text;(p=strstr(p,"LR2021 absent (SX1262 has no stream)"));p++)reasons++;
+    for(char *p=console_text;(p=strstr(p,"No LoRa radio here gives samples"));p++)reasons++;
     assert(reasons==8);
     chip=LS_LORA_CHIP_LR20XX;
 }
@@ -377,7 +433,7 @@ LS_CASE(rtl_only_full_rate_wandering_spurs)
         assert(abs((int)row.burst.frequency-915600000)<3000 && !row.burst.spur);
         unsigned packet=(unsigned)((row.burst.start_us-12000000)/3000000);
         assert(packet<8);seen[packet]++;
-        assert(!strcmp(row.decode_status,"LR2021 absent (SX1262 has no stream)"));
+        assert(!strcmp(row.decode_status,"No LoRa radio here gives samples"));
     }
     for(unsigned j=0;j<8;j++)assert(seen[j]==1);
     puts("full-rate wandering spurs: exactly eight RTL-only list rows, no socket lease");
@@ -545,7 +601,7 @@ LS_CASE(board_cost_cadence_and_fft_blind_tail)
             assert(packet<8);seen[packet]++;
             assert(abs((int)row.burst.frequency-915600000)<15000);
             assert(row.burst.detected_us>row.burst.stop_us);
-            assert(!strcmp(row.decode_status,"LR2021 absent (SX1262 has no stream)"));
+            assert(!strcmp(row.decode_status,"No LoRa radio here gives samples"));
         }
         for(int i=0;i<8;i++)packets_ok=packets_ok && seen[i]==1;
         fflush(stdout);

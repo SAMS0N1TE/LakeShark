@@ -65,12 +65,12 @@ del base["LSSIM_SUBGHZ_ARRIVAL"]
 
 # Drive OPTIONS and SEND through their normal key path. Use a short, known
 # radio fixture and move the simulator clock independently of key presses.
-tx_view = "+5," + "@down," * 6
+tx_view = "+5," + "@down," * 7
 air = tx_view + "@right,@esc,"
 def tx_face(output):
     lines = output.splitlines()
-    row = next(i for i, line in enumerate(lines) if "TX VIEW" in line.upper() and "|" in line)
-    x = lines[row].upper().index("TX VIEW")
+    row = next(i for i, line in enumerate(lines) if "SEND VIEW" in line.upper() and "|" in line)
+    x = lines[row].upper().index("SEND VIEW")
     left, right = lines[row].rindex("|", 0, x), lines[row].index("|", x)
     return lines[row + 1][left + 1:right].strip().upper()
 

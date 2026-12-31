@@ -6,8 +6,12 @@
    photographs both pins 5000000 times a second into a ring in PSRAM, so
    nothing here depends on interrupt timing. Twenty photographs vote for
    each I and Q, a mixer takes the tuning offset out and a third-order CIC
-   leaves 31250 complex samples a second. */
+   leaves 31250 complex samples a second.
+
+   A wide session (sx_sign_wide.h) takes the 467 kHz filter, twice the
+   photographs and gives 125000 a second through the same ring. */
 #include "ls_pins.h"
+#include "sx_sign_wide.h"
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_private/gdma.h"
@@ -23,12 +27,15 @@
    limiter's harmonics fall outside the channel. */
 enum { SXQ_BW = 117300, SXQ_OFFSET = -15625 };
 enum { SXQ_BLOCK = 1280, SXQ_BLOCKS = 64, SXQ_PAIRS = 32, SXQ_RING = 4096 };
+enum { SXQ_WIDE_BLOCKS = 128, SXQ_WIDE_PAIRS = SXQ_BLOCK / (SX_WIDE_BYTES * SX_WIDE_DEC), SXQ_WIDE_RING = 16384 };
 enum { SXQ_SHARE_US = 250000, SXQ_SETTLE_US = 6000, SXQ_DEAD_BLOCKS = 100, SXQ_RETRIES = 4 };
 
 static struct {
     ls_lora_cfg_t saved;
     uint32_t hz;
-    bool saved_valid, saved_rx, gap;
+    bool saved_valid, saved_rx, gap, wide;
+    unsigned blocks, pairs, ring_len;
+    sx_wide_t dsp;
     uint8_t mux;
     gdma_channel_handle_t dma;
     dma_descriptor_align8_t *desc;
@@ -43,11 +50,11 @@ static bool s_slope_active, s_sxq_running, s_sxq_closing;
 
 static esp_err_t sxq_program(void)
 {
-    const int64_t tune = (int64_t)s_sxq.hz + SXQ_OFFSET;
+    const int64_t tune = (int64_t)s_sxq.hz + (s_sxq.wide ? SX_WIDE_OFFSET : SXQ_OFFSET);
     if (tune < 149900000 || tune > 960000000) return ESP_ERR_INVALID_ARG;
     const uint8_t standby = STANDBY_RC, gfsk = 0;
     const uint8_t modulation[] = { OP_SET_MOD_PARAMS, 0x03, 0x41, 0x55, 0,
-                                   fsk_bw_code(SXQ_BW), 0, 0x09, 0xD5 };
+                                   fsk_bw_code(s_sxq.wide ? SX_WIDE_BW : SXQ_BW), 0, 0x09, 0xD5 };
     const uint8_t packet[] = { OP_SET_PKT_PARAMS, 0, 32, 0, 32, 0, 0, 16, 1, 0 };
     const uint8_t rx[] = { 0xff, 0xff, 0xff };
     esp_err_t err = cmd(OP_SET_STANDBY, &standby, 1, NULL, 0);
@@ -119,7 +126,7 @@ static void sxq_capture_stop(void)
 static void sxq_capture_start(void)
 {
     parl_io_dev_t *hw = &PARL_IO;
-    const hal_utils_clk_div_t div = { .integer = 32, .denominator = 1 };
+    const hal_utils_clk_div_t div = { .integer = s_sxq.wide ? 16 : 32, .denominator = 1 };
     PERIPH_RCC_ATOMIC() {
         parlio_ll_enable_bus_clock(0, true);
         parlio_ll_reset_register(0);
@@ -140,15 +147,16 @@ static void sxq_capture_start(void)
     parlio_ll_rx_enable_timeout(hw, false);
     parlio_ll_rx_update_config(hw);
 
-    for (unsigned n = 0; n < SXQ_BLOCKS; n++) {
+    for (unsigned n = 0; n < s_sxq.blocks; n++) {
         volatile dma_descriptor_align8_t *d = sxq_desc(n);
         d->buffer = s_sxq.raw + n * SXQ_BLOCK;
-        d->next = &s_sxq.desc[(n + 1) % SXQ_BLOCKS];
+        d->next = &s_sxq.desc[(n + 1) % s_sxq.blocks];
         sxq_arm(n);
     }
     s_sxq.next = s_sxq.dead = s_sxq.phase = 0;
     memset(s_sxq.sum, 0, sizeof s_sxq.sum);
     memset(s_sxq.comb, 0, sizeof s_sxq.comb);
+    sx_wide_reset(&s_sxq.dsp);
     s_sxq.gap = true;
     (void)gdma_reset(s_sxq.dma);
     parlio_ll_rx_reset_fifo(hw);
@@ -196,8 +204,8 @@ static void sxq_block(const uint8_t *p, int16_t *out)
 static bool sxq_drain(void)
 {
     unsigned ready = 0;
-    while (ready < SXQ_BLOCKS && !(*(volatile uint32_t *)sxq_desc((s_sxq.next + ready) % SXQ_BLOCKS) >> 31)) ready++;
-    if (ready >= SXQ_BLOCKS - 1) return false;                 /* overrun: order is lost */
+    while (ready < s_sxq.blocks && !(*(volatile uint32_t *)sxq_desc((s_sxq.next + ready) % s_sxq.blocks) >> 31)) ready++;
+    if (ready >= s_sxq.blocks - 1) return false;                 /* overrun: order is lost */
     s_sxq.dead = ready ? s_sxq.dead : s_sxq.dead + 2;
     while (ready--) {
         uint8_t *raw = s_sxq.raw + s_sxq.next * SXQ_BLOCK;
@@ -207,17 +215,18 @@ static bool sxq_drain(void)
         const bool clocked = (any & 0xaaaaaaaau) && ~all & 0xaaaaaaaau;
         s_sxq.dead = clocked ? 0 : s_sxq.dead + 1;
         const unsigned write = __atomic_load_n(&s_sxq_write, __ATOMIC_RELAXED);
-        if (write - __atomic_load_n(&s_sxq_read, __ATOMIC_ACQUIRE) > SXQ_RING - SXQ_PAIRS) {
+        if (write - __atomic_load_n(&s_sxq_read, __ATOMIC_ACQUIRE) > s_sxq.ring_len - s_sxq.pairs) {
             s_sxq.gap = true;
         } else {
-            int16_t *out = s_sxq.ring + 2 * (write % SXQ_RING);
-            sxq_block(raw, out);
-            /* -32768 never leaves the CIC, so it marks a break in the stream. */
+            int16_t *out = s_sxq.ring + 2 * (write % s_sxq.ring_len);
+            if (s_sxq.wide) sx_wide_block(&s_sxq.dsp, raw, out, SXQ_WIDE_PAIRS);
+            else sxq_block(raw, out);
+            /* -32768 never leaves either filter, so it marks a break in the stream. */
             if (s_sxq.gap) { out[0] = INT16_MIN; s_sxq.gap = false; }
-            __atomic_store_n(&s_sxq_write, write + SXQ_PAIRS, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_sxq_write, write + s_sxq.pairs, __ATOMIC_RELEASE);
         }
         sxq_arm(s_sxq.next);
-        s_sxq.next = (s_sxq.next + 1) % SXQ_BLOCKS;
+        s_sxq.next = (s_sxq.next + 1) % s_sxq.blocks;
     }
     return s_sxq.dead < SXQ_DEAD_BLOCKS;
 }
@@ -238,20 +247,21 @@ static void sxq_free(void)
 
 static bool sxq_alloc(void)
 {
-    s_sxq.raw = heap_caps_aligned_calloc(128, 1, SXQ_BLOCKS * SXQ_BLOCK + SXQ_RING * 4, MALLOC_CAP_SPIRAM);
-    s_sxq.desc = heap_caps_aligned_calloc(128, SXQ_BLOCKS, sizeof(*s_sxq.desc), MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    s_sxq.blocks = s_sxq.wide ? SXQ_WIDE_BLOCKS : SXQ_BLOCKS;
+    s_sxq.pairs = s_sxq.wide ? SXQ_WIDE_PAIRS : SXQ_PAIRS;
+    s_sxq.ring_len = s_sxq.wide ? SXQ_WIDE_RING : SXQ_RING;
+    const size_t raw = s_sxq.blocks * SXQ_BLOCK, bytes = raw + s_sxq.ring_len * 4;
+    s_sxq.raw = heap_caps_aligned_calloc(128, 1, bytes, MALLOC_CAP_SPIRAM);
+    s_sxq.desc = heap_caps_aligned_calloc(128, s_sxq.blocks, sizeof(*s_sxq.desc), MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     if (!s_sxq.raw || !s_sxq.desc) return false;
-    s_sxq.ring = (int16_t *)(s_sxq.raw + SXQ_BLOCKS * SXQ_BLOCK);
-    (void)esp_cache_msync(s_sxq.desc, SXQ_BLOCKS * sizeof(*s_sxq.desc),
+    s_sxq.ring = (int16_t *)(s_sxq.raw + raw);
+    /* The zeros of calloc leave the cache now, not later over the first samples. */
+    (void)esp_cache_msync(s_sxq.raw, bytes,
                           ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
-    for (unsigned b = 0; b < 256; b++) {
-        int i = 0, q = 0;
-        for (unsigned k = 0; k < 8; k += 2) {
-            const int sign = b >> k & 1 ? 1 : -1;
-            if (b >> k & 2) i += sign; else q += sign;
-        }
-        s_sxq.votes[b] = (int16_t)(q * 256 + i);
-    }
+    (void)esp_cache_msync(s_sxq.desc, s_sxq.blocks * sizeof(*s_sxq.desc),
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    if (s_sxq.wide) sx_wide_init(&s_sxq.dsp);
+    else sx_sign_votes(s_sxq.votes);
     const gdma_channel_alloc_config_t alloc = { .direction = GDMA_CHANNEL_DIRECTION_RX };
     const gdma_strategy_config_t strategy = { .owner_check = false, .auto_update_desc = true };
     const gdma_transfer_config_t transfer = { .max_data_burst_size = 64, .access_ext_mem = true };
@@ -311,7 +321,7 @@ static void sxq_worker(void *unused)
     vTaskDelete(NULL);
 }
 
-esp_err_t ls_sx_voice_open(uint32_t hz)
+static esp_err_t sxq_open(uint32_t hz, bool wide)
 {
     if (hz < 150000000u || hz > 960000000u) return ESP_ERR_INVALID_ARG;
     if (!ls_lora_hw_try_lock()) return ESP_ERR_INVALID_STATE;
@@ -324,6 +334,7 @@ esp_err_t ls_sx_voice_open(uint32_t hz)
         err = ESP_ERR_INVALID_STATE;
     if (err == ESP_OK) {
         s_sxq.hz = hz;
+        s_sxq.wide = wide;
         s_sxq.saved = s_cfg;
         s_sxq.saved_valid = s_cfg_valid;
         s_sxq.saved_rx = s_rx_mode || s_rearm;
@@ -358,6 +369,9 @@ esp_err_t ls_sx_voice_open(uint32_t hz)
     return err;
 }
 
+esp_err_t ls_sx_voice_open(uint32_t hz) { return sxq_open(hz, false); }
+esp_err_t ls_sx_wide_open(uint32_t hz) { return sxq_open(hz, true); }
+
 void ls_sx_voice_close(void)
 {
     if (!ls_sx_voice_active()) return;
@@ -382,7 +396,7 @@ int ls_sx_voice_read(int16_t *pairs, int cap, bool *gap)
     const unsigned write = __atomic_load_n(&s_sxq_write, __ATOMIC_ACQUIRE);
     int n = 0;
     for (; read != write && n < cap; read++, n++) {
-        const int16_t *pair = s_sxq.ring + 2 * (read % SXQ_RING);
+        const int16_t *pair = s_sxq.ring + 2 * (read % s_sxq.ring_len);
         const bool mark = pair[0] == INT16_MIN;
         if (mark && n) break;
         if (mark && gap) *gap = true;

@@ -1265,6 +1265,9 @@ void ls_notes_kept_options(void)
     ls_picker_add("EDIT", "Selected observation");
     ls_picker_add("MAP", "Selected position");
     ls_picker_add("EXPORT", "Kept observations");
+    for (int i = 0; i < 7; i++)
+        ls_picker_kind(i, i == 1 ? LS_PICK_OPEN : i == 2 || i == 3 ? LS_PICK_SWITCH : LS_PICK_DO,
+                       i == 2 ? s.recording : i == 3 && s_sensors);
 }
 
 const ls_tui_screen_t ls_scr_journal = {.name="JOURNAL", .hint="N new  R radio  C record  V sensors", .enter=enter, .leave=leave, .draw=draw, .key=key, .touch=touch, .swipe=swipe};

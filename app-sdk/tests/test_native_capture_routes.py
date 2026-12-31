@@ -56,11 +56,16 @@ class NativeCaptureRoutes(unittest.TestCase):
                 first = self.sim(app, radio)
                 if app == "rfsurvey":
                     self.assertIn("LORA SWEEP", first)
-                    self.assertIn("LR2021 IQ", first)
+                    # The picker names the fitted radio. Check both sockets.
+                    self.assertIn("SX1262 IQ", first)
+                    lr = self.sim(app, radio, LSSIM_LORA="lr2021")
+                    self.assertIn("LORA SWEEP", lr)
+                    self.assertIn("LR2021 IQ", lr)
                     # Refusing a radio must reopen the same picker, including all extras.
                     radio += "," + cell(first, "Bluetooth") + ",~5"
                     first = self.sim(app, radio)
                     self.assertIn("LORA SWEEP", first)
+                    self.assertIn("SX1262 IQ", first)
                 if app == "fox":
                     self.assertIn("SIMULATED", first)
                 if "DISSECT" not in first:

@@ -1,38 +1,11 @@
-# METERS RX
+# Wireless M-Bus frames
 
-METERS RX is a store app for Wireless M-Bus metadata. It uses the fitted
-SX1262 or LR2021 packet receiver and requires the Radio RX grant. Its store
-ID is `meter_rx`. The built-in ERT METERS app has a separate ID and receiver.
+`lap_meter` reads the link header of Wireless M-Bus meters (modes S, T and C):
+manufacturer, device type and a security indication. The built-in METERS app
+uses it when its REGION is EU WM-BUS ([guide](../../docs/apps/METERS.md#europe)).
+There is no separate store app.
 
-Use **MODE** (M) to select S, T, C format A or C format B. **PAUSE** (L)
-releases the receiver, and **LISTEN** resumes. **RADIO** (R) selects the next
-supported radio, or retries the current one when there is only one choice.
-**FIND SIZE** (S) starts frame-size discovery again.
-
-The SDK gives both radios a fixed packet length. The app first receives a
-short prefix and uses the length field to set the full receive length.
-Format A checks the first block's CRC during discovery. Format B uses the
-length as a hint and checks the CRCs only after it gets a complete frame.
-The discovery frame does not add to the count. Wait for another frame of
-the same size, or use **FIND SIZE** to listen for a different size. Use
-**MODE** to change the sync and coding profile. The app listens to one
-profile and one frame size at a time, so mixed traffic can be missed.
-
-The screen shows the manufacturer code, device type, security indication
-and RSSI from the last validated frame. Signal bars represent successive
-validated frames that had RSSI. The counts are frames, including repeats.
-They reset when you change the profile or receiver, or reopen the app.
-`REJECTED` counts captured frames of the selected size that failed the
-decoder. RF and queue losses fall outside these counts.
-
-`ENCRYPTED` means the short or long transport configuration or the extended
-link session field signals encryption. `CLEAR` requires an explicit zero in a
-supported transport security field. Other headers appear as `UNKNOWN`.
-The receiver reads link headers and checksums. It discards each raw capture
-after processing and keeps only the displayed metadata and signal history in
-RAM. The app has no storage, export, transmission or decryption path.
-
-## SDK
+## Using it
 
 Compile `lib/lap_meter.c` and include `lap_meter.h`. Use
 `lap_meter_config(profile, 0, &cfg)` for the size probe, then
@@ -40,13 +13,22 @@ Compile `lib/lap_meter.c` and include `lap_meter.h`. Use
 count. Pass the count back to `lap_meter_config` before opening the full
 packet session. `lap_meter_decode` accepts the exact packed byte count
 after sync, MSB first. The caller owns radio discovery, packet lifetime and
-RSSI. The helper returns only the manufacturer code, device type and
-security indication. It supports the short and long transport headers and
-extended link layers I through IV.
+RSSI. This helper returns the manufacturer code, device type and security
+indication. It supports the short and long transport headers and extended
+link layers I through IV.
+
+Use `lap_meter_decode_link` when an app also needs to group frames by source.
+Compare all eight bytes of `lap_meter_address_t` in RAM. The key includes
+the manufacturer, identification number, version and type. Use
+`lap_meter_address_suffix` to get the last three decimal digits for display
+with `%03d`. Show a placeholder when it returns `-1` for a non-BCD ID.
+See [OMS Volume 2, section 3.1.5](https://oms-group.org/wp-content/uploads/2024/10/OMS-Spec_Vol2_Primary_v501_01.pdf#page=35)
+and [Annex N](https://oms-group.org/wp-content/uploads/2024/10/Open-Metering-System-Specification_Annex-N.pdf#page=7)
+for the address fields and identification byte order.
 
 The profiles use Manchester for S, 3-of-6 for T and uncoded bits for C.
 The helper checks the first block CRC when normalizing Manchester polarity.
-The app checks CRC-16/EN-13757 on all link blocks before showing metadata.
+`lap_meter_decode` checks CRC-16/EN-13757 on all link blocks before returning metadata.
 Format A has a 10-byte first data block and subsequent blocks of up to 16
 data bytes. Format B has a second checksum when the frame runs past the
 first 128 bytes. The four unused chips in the last byte of an odd-length
@@ -67,12 +49,18 @@ filter tables. Over-the-air sync, polarity, packet end, sensitivity and
 coexistence still need board verification. Use a fitted LR2021 that
 advertises FSK packet receive in `lap_radio_modes`.
 
-## Host and SIM checks
+The security indication is `LAP_METER_ENCRYPTED` when the short or long
+transport configuration or the extended link session field signals encryption.
+`LAP_METER_CLEAR` requires an explicit zero in a supported transport security
+field. Other headers are `LAP_METER_SECURITY_UNKNOWN`.
 
-`bench/tests/test_meter_rx.c` is standalone. Compile it with
+Discard each raw capture after decoding it, and keep the whole address in RAM
+only.
+
+## Host checks
+
+`bench/tests/test_meter_rx.c` covers the decoder. Compile it with
 `app-sdk/lib/lap_meter.c` and the SDK include and lib directories.
-`bench/tests/test_meter_rx_sim.py` takes the lssim executable, a host DLL of
-the app and helper, a trace directory and an image directory. It uses
-synthetic bytes after sync and scripted RSSI to exercise the adapter,
-decoding, counts, pause and screen layouts. It cannot exercise either
-chip's FSK demodulator, sync detector or FIFO timing.
+`bench/tests/test_wmbus.c` covers METERS' receiver over a scripted radio, and
+`bench/tests/test_meters_eu_ui.py` its page. Chip demodulation, sync detection
+and FIFO timing require hardware.

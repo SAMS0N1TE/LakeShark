@@ -92,11 +92,11 @@ static const ls_opt_t cats[]={
     {.label="BODYCAM",.kind=LS_OPT_CYCLE,.arg=1,.names=modes,.n=3,.get=get,.set=set},
     {.label="DRONE",.kind=LS_OPT_CYCLE,.arg=2,.names=modes,.n=3,.get=get,.set=set},
     {.label="TRACKER",.kind=LS_OPT_CYCLE,.arg=3,.names=modes,.n=3,.get=get,.set=set},
-    {.label="ATTACK (OPT IN)",.kind=LS_OPT_CYCLE,.arg=4,.names=modes,.n=3,.get=get,.set=set}
+    {.label="ATTACK",.kind=LS_OPT_CYCLE,.arg=4,.names=modes,.n=3,.get=get,.set=set}
 };
 static const ls_opt_ctx_t cats_ctx={.name="CATEGORIES",.job=-1,.radio=LS_RSEL_NONE,LS_OPT_ROWS(cats)};
 static const ls_opt_t privacy[]={
-    {.label="LOG ALERTS TO SD",.kind=LS_OPT_TOGGLE,.arg=5,.get=get,.set=set},
+    {.label="SD LOG",.kind=LS_OPT_TOGGLE,.arg=5,.get=get,.set=set},
     {.label="RECEIVE ONLY",.kind=LS_OPT_TOGGLE,.arg=6,.get=get,.set=set,.why_not=receive_only}
 };
 static const ls_opt_ctx_t privacy_ctx={.name="PRIVACY",.job=-1,.radio=LS_RSEL_NONE,LS_OPT_ROWS(privacy)};
@@ -118,7 +118,7 @@ static const ls_opt_t opts[]={
     {.label="DISPLAY / FILTER",.kind=LS_OPT_MENU,.sub=&display_ctx},
     {.label="RELOAD SD RULES",.kind=LS_OPT_ACTION,.act=reload}
 };
-static const ls_opt_ctx_t ctx={.name="SWEEP",.job=-1,.radio=LS_RSEL_NONE,.back_to_screen=true,LS_OPT_ROWS(opts)};
+static const ls_opt_ctx_t ctx={.name="SWEEP",.job=-1,.radio=LS_RSEL_NONE,LS_OPT_ROWS(opts)};
 
 /* ------------------------------------------------------------ palette -- */
 

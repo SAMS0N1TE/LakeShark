@@ -46,9 +46,9 @@ for land in ([], ["-l"]):
 print("PASS entering MAP does not open on a coverage reset")
 
 # OPTIONS: the coverage key keeps its full detail below the short label.
-g = grid("opts", "-x", "+o," + "@down," * 12 + "~2")
+g = grid("opts", "-x", "+o,~3")
 option_rows = dict(rows(g))
-y, r = next((y, r) for y, r in option_rows.items() if "RESET SKY" in r)
-x = r.index("RESET SKY")
-assert "from now" in option_rows[y + 1][x:x + len("RESET SKY") + 1], g
-print("PASS RESET SKY says when the aircraft outline restarts")
+y, r = next((y, r) for y, r in option_rows.items() if "CLEAR RANGE" in r)
+x = r.index("CLEAR RANGE")
+assert "from now" in option_rows[y + 1][x:x + len("CLEAR RANGE")], g
+print("PASS CLEAR RANGE says when the aircraft outline restarts")

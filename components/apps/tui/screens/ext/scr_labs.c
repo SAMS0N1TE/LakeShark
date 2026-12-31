@@ -398,7 +398,7 @@ static int o_bw(const ls_opt_t *o)
 }
 static void o_set_bw(const ls_opt_t *o, int v) { (void)o; set_bw(v); }
 static const char *const BW_NAMES[] = { "7.81k", "10.42k", "15.63k", "20.83k", "31.25k", "41.67k", "62.5k", "125k", "250k", "500k" };
-#define LORA_ROW(i, l) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_lora, .show = o_lora_show }
+#define LORA_ROW(i, l) { .label = (l), .kind = LS_OPT_ACTION, .mark = LS_OPT_SWITCHES, .arg = (i), .act = o_lora, .show = o_lora_show }
 #define LORA_LEVEL(i, l, low, high, inc) { .label = (l), .kind = LS_OPT_LEVEL, .arg = (i), .num = o_lora_num, .set_num = o_lora_set, .lo = (low), .hi = (high), .step = (inc), .unit = (i) == 0 ? "MHz" : "", .show = o_lora_show }
 #define FSK_LEVEL(i, l, low, high, inc) { .label = (l), .kind = LS_OPT_LEVEL, .arg = (i), .num = o_fsk_num, .set_num = o_fsk_set, .lo = (low), .hi = (high), .step = (inc), .unit = (i) == 0 ? "MHz" : (i) == 1 ? "baud" : (i) == 5 ? "bytes" : (i) == 4 ? "decimal" : "Hz", .show = o_fsk_show }
 #define FSK_ROW(i, l) FSK_LEVEL(i, l, 150, 2500, .025)
@@ -452,13 +452,13 @@ static void o_freqs(const ls_opt_t *o)
 }
 static void o_freqs_show(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%.4f MHz", s.config.freq_hz / 1e6); }
 #define LABS_COMMON \
-    { .label = "SYNC PRESET", .kind = LS_OPT_ACTION, .arg = 2, .act = o_switch, .show = o_sync_show, .why_not = o_lora_why }, \
-    { .label = "HOLD PLOT", .kind = LS_OPT_ACTION, .arg = 3, .act = o_switch, .show = o_hold_show }, \
-    { .label = "CLEAR PLOT", .kind = LS_OPT_ACTION, .arg = 4, .act = o_switch }, \
+    { .label = "SYNC PRESET", .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .arg = 2, .act = o_switch, .show = o_sync_show, .why_not = o_lora_why }, \
+    { .label = "HOLD PLOT", .kind = LS_OPT_ACTION, .mark = LS_OPT_SWITCHES, .arg = 3, .act = o_switch, .show = o_hold_show }, \
+    { .label = "CLEAR PLOT", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = 4, .act = o_switch }, \
     { .label = "SEND ONE PACKET", .kind = LS_OPT_ACTION, .arg = 4, .act = o_action, .leaves = true, .why_not = o_send_why }, \
     { .label = "MARK JOURNAL", .kind = LS_OPT_ACTION, .arg = 5, .act = o_action }, \
-    { .label = "CALIBRATE COMPASS", .kind = LS_OPT_ACTION, .arg = 5, .act = o_switch, .leaves = true, .why_not = o_cal_why }, \
-    { .label = "RADIO", .kind = LS_OPT_ACTION, .arg = 7, .act = o_action, .leaves = true }, \
+    { .label = "CALIBRATE COMPASS", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .arg = 5, .act = o_switch, .leaves = true, .why_not = o_cal_why }, \
+    { .label = "RADIO", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .arg = 7, .act = o_action, .leaves = true }, \
     { .label = "SAVE TO FREQS", .kind = LS_OPT_ACTION, .act = o_freqs, .show = o_freqs_show }
 static const ls_opt_t OPT_LORA[] = {
     LORA_LEVEL(0, "FREQUENCY", 150, 2500, .025), LORA_LEVEL(1, "SPREAD FACTOR", 5, 12, 1), { .label = "BANDWIDTH", .kind = LS_OPT_CYCLE, .names = BW_NAMES, .n = 10, .get = o_bw, .set = o_set_bw, .step = 1 }, LORA_LEVEL(3, "CODING RATE", 5, 8, 1), LORA_LEVEL(4, "POWER", -9, 22, 1),
@@ -469,7 +469,7 @@ static const ls_opt_t OPT_POCSAG[] = {
     FSK_ROW(0, "FREQUENCY"),
     { .label = "BAUD", .kind = LS_OPT_CYCLE, .names = PAGER_BAUD, .n = 2,
       .get = o_pager_baud, .set = o_set_pager_baud },
-    { .label = "POLARITY", .kind = LS_OPT_TOGGLE, .names = POLARITY,
+    { .label = "POLARITY", .kind = LS_OPT_CYCLE, .names = POLARITY, .n = 2,
       .get = o_polarity, .set = o_set_polarity },
     LABS_COMMON,
 };
@@ -477,7 +477,7 @@ static const ls_opt_t OPT_POCSAG_STREAM[] = {
     FSK_ROW(0, "FREQUENCY"),
     { .label = "BAUD", .kind = LS_OPT_CYCLE, .names = PAGER_BAUD, .n = 3,
       .get = o_pager_baud, .set = o_set_pager_baud },
-    { .label = "POLARITY", .kind = LS_OPT_TOGGLE, .names = POLARITY,
+    { .label = "POLARITY", .kind = LS_OPT_CYCLE, .names = POLARITY, .n = 2,
       .get = o_polarity, .set = o_set_polarity },
     /* The rows that left the face live here in every mode; without them a
        touch-only LR2021 board had no RADIO, MARK or SAVE TO FREQS in POCSAG. */
@@ -1171,7 +1171,9 @@ static bool s_sq_packet;                    /* and one packet filling the page *
 static int s_card;
 static tui_rect s_card_hit[C_N];
 
-static bool card_ok(int c) { return !CARDS[c].lr || ls_lora_chip() == LS_LORA_CHIP_LR20XX; }
+/* HUNT goes through its channels one by one on an SX1262. */
+static bool card_lr(int c) { return CARDS[c].lr && !(c == C_HUNT && ls_lora_fitted() == LS_LORA_CHIP_SX126X); }
+static bool card_ok(int c) { return !card_lr(c) || ls_lora_chip() == LS_LORA_CHIP_LR20XX; }
 static int card_now(void)
 {
     if (s_x == X_HUNT) return C_HUNT;
@@ -1571,7 +1573,7 @@ static void deck_draw(tui_surface *sf, tui_rect a)
         if (tw < 8) continue;
         const tui_rect tc = tui_rect_make(x1, r.y + 1, tw, inner);
         tui_put_str(sf, tc, x1, r.y + 1, CARDS[c].name, TUI_ATTR((ok ? hue : TUI_WHITE) | TUI_BRIGHT, TUI_BLACK));
-        if (CARDS[c].lr) tui_put_str(sf, tc, x1 + tw - 6, r.y + 1, "LR2021", ok ? LS_ATTR_DIM : TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+        if (card_lr(c)) tui_put_str(sf, tc, x1 + tw - 6, r.y + 1, "LR2021", ok ? LS_ATTR_DIM : TUI_ATTR(TUI_YELLOW, TUI_BLACK));
         card_picture(sf, tui_rect_make(x1, r.y + 2, tw, inner - 2 > 8 ? 8 : inner - 2), c);
         const bool has = card_live(c, line, sizeof(line));
         tui_put_str(sf, tc, x1, r.y + r.h - 2, line,

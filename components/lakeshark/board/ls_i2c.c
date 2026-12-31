@@ -3,7 +3,9 @@
 
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "ls_board.h"
 #include "ls_pins.h"
@@ -148,12 +150,64 @@ void ls_i2c_line_levels(ls_i2c_bus_id_t id, int *sda, int *scl)
     if (scl) *scl = gpio_get_level((gpio_num_t)BUS[id].scl);
 }
 
+#if defined(CONFIG_LS_BOARD_T_DISPLAY_P4)
+
+/* IDF 5.5 uses a binary semaphore for synchronous transfers. If a busy
+   receiver preempts a low-priority bus owner, the touch task can time out
+   waiting for that semaphore before the first byte goes out. Take the
+   board mutex first so the owner inherits the waiting task's priority.
+   ls_i2c_bus() creates the mutex before handing out any device. */
+static esp_err_t primary_transfer(i2c_master_dev_handle_t dev, const uint8_t *tx, size_t nt,
+                                  uint8_t *rx, size_t nr, int timeout_ms)
+{
+    if (!xSemaphoreTake(s_lock, pdMS_TO_TICKS(timeout_ms))) return ESP_ERR_TIMEOUT;
+    const int64_t start = esp_timer_get_time();
+    const esp_err_t err = rx ? i2c_master_transmit_receive(dev, tx, nt, rx, nr, timeout_ms)
+                             : i2c_master_transmit(dev, tx, nt, timeout_ms);
+    const int64_t elapsed = esp_timer_get_time() - start;
+    xSemaphoreGive(s_lock);
+    if (elapsed >= 30000)
+        ESP_LOGW(TAG, "primary %s held by %s for %lu ms (%s)", rx ? "read" : "write",
+                 pcTaskGetName(NULL), (unsigned long)(elapsed / 1000), esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t ls_i2c_primary_read(i2c_master_dev_handle_t dev, const uint8_t *reg, size_t nreg,
+                              uint8_t *data, size_t n, int timeout_ms)
+{
+    return primary_transfer(dev, reg, nreg, data, n, timeout_ms);
+}
+
+esp_err_t ls_i2c_primary_write(i2c_master_dev_handle_t dev, const uint8_t *data,
+                               size_t n, int timeout_ms)
+{
+    return primary_transfer(dev, data, n, NULL, 0, timeout_ms);
+}
+#endif
+
+static bool bus_enter(ls_i2c_bus_id_t id, TickType_t wait)
+{
+#if defined(CONFIG_LS_BOARD_T_DISPLAY_P4)
+    if (id == LS_I2C_PRIMARY) return xSemaphoreTake(s_lock, wait) == pdTRUE;
+#endif
+    return true;
+}
+
+static esp_err_t bus_leave(ls_i2c_bus_id_t id, esp_err_t result)
+{
+#if defined(CONFIG_LS_BOARD_T_DISPLAY_P4)
+    if (id == LS_I2C_PRIMARY) xSemaphoreGive(s_lock);
+#endif
+    return result;
+}
+
 esp_err_t ls_i2c_bus_clear(ls_i2c_bus_id_t id)
 {
     i2c_master_bus_handle_t bus = NULL;
     esp_err_t err = ls_i2c_bus(id, &bus);
     if (err != ESP_OK) return err;
-    return i2c_master_bus_reset(bus);
+    if (!bus_enter(id, portMAX_DELAY)) return ESP_ERR_TIMEOUT;
+    return bus_leave(id, i2c_master_bus_reset(bus));
 }
 
 esp_err_t ls_i2c_probe(ls_i2c_bus_id_t id, uint8_t addr, int timeout_ms)
@@ -161,7 +215,8 @@ esp_err_t ls_i2c_probe(ls_i2c_bus_id_t id, uint8_t addr, int timeout_ms)
     i2c_master_bus_handle_t bus = NULL;
     esp_err_t err = ls_i2c_bus(id, &bus);
     if (err != ESP_OK) return err;
-    return i2c_master_probe(bus, addr, timeout_ms);
+    if (!bus_enter(id, pdMS_TO_TICKS(timeout_ms))) return ESP_ERR_TIMEOUT;
+    return bus_leave(id, i2c_master_probe(bus, addr, timeout_ms));
 }
 
 esp_err_t ls_i2c_device(ls_i2c_bus_id_t id, uint8_t addr, uint32_t hz,
@@ -177,5 +232,6 @@ esp_err_t ls_i2c_device(ls_i2c_bus_id_t id, uint8_t addr, uint32_t hz,
         .device_address = addr,
         .scl_speed_hz = hz,
     };
-    return i2c_master_bus_add_device(bus, &dev, out);
+    if (!bus_enter(id, portMAX_DELAY)) return ESP_ERR_TIMEOUT;
+    return bus_leave(id, i2c_master_bus_add_device(bus, &dev, out));
 }

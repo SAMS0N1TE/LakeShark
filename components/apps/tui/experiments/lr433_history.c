@@ -378,10 +378,10 @@ static void unhide(const ls_opt_t *o)
     portEXIT_CRITICAL(&s_lock); ls_exp_hw_wake();
 }
 static const ls_opt_t GLOBAL[] = {
-    { .label = "SHOW STRANGERS", .kind = LS_OPT_TOGGLE, .arg = 0, .get = get, .set = set },
+    { .label = "STRANGERS", .kind = LS_OPT_TOGGLE, .arg = 0, .get = get, .set = set },
     { .label = "KEEP DAYS", .kind = LS_OPT_LEVEL, .arg = 0, .num = number, .set_num = set_number, .lo = 1, .hi = 30, .step = 1 },
     { .label = "UNITS", .kind = LS_OPT_CYCLE, .arg = 1, .names = UNITS, .n = 2, .get = get, .set = set },
-    { .label = "TPMS HISTORY", .kind = LS_OPT_ACTION, .show = show_tpms },
+    { .label = "TPMS LOG", .kind = LS_OPT_ACTION, .show = show_tpms },
     { .label = "UNHIDE SENSORS", .kind = LS_OPT_ACTION, .act = unhide },
 };
 const ls_opt_ctx_t lr433_history_ctx = { .name = "HISTORY", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(GLOBAL) };

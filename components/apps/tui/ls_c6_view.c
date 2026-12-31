@@ -75,7 +75,7 @@ static const ls_opt_t OPTIONS[] = {
     {.label = "Review installation", .kind = LS_OPT_ACTION, .act = review, .why_not = why_not, .leaves = true},
 };
 static const ls_opt_ctx_t MENU = {.name = "C6 FIRMWARE", .job = -1, .radio = LS_RSEL_NONE,
-    LS_OPT_ROWS(OPTIONS), .back_to_screen = true, .menu_arrows = true};
+    LS_OPT_ROWS(OPTIONS), .menu_arrows = true};
 
 
 static long number(const char *path, long fallback)

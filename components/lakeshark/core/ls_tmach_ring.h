@@ -55,6 +55,7 @@ const char *ls_tm_fmt_name(unsigned fmt);        /* "cu8", "cs8", "cs16", "?" */
 unsigned    ls_tm_fmt_parse(const char *name);   /* 0 when unknown            */
 const char *ls_tm_radio_name(unsigned radio);    /* "RTL-SDR", "HackRF", ...  */
 unsigned    ls_tm_radio_parse(const char *name);
+void        ls_tm_lora_is_sx(bool sx);           /* the board's LoRa chip, for its name */
 
 /* What a block of samples is. Anything here changing starts a new segment. */
 typedef struct {

@@ -54,6 +54,22 @@ static void notch_dc(float *db, int bins)
     for (int i = lo + 1; i < hi; i++) db[i] = a + step * (float)(i - lo);
 }
 
+/* The zoom the UI asked for, and the look the RX task has under way. */
+static unsigned          s_zoom = 1;
+static uint32_t          s_view_hz;
+static bool              s_looking;
+static int32_t           s_look_off;
+
+bool p25_spectrum_zoom(unsigned factor, uint32_t view_hz)
+{
+    if (!spectrum_zoom_ok(factor)) return false;
+    __atomic_store_n(&s_view_hz, factor > 1 ? view_hz : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_zoom, factor, __ATOMIC_RELEASE);
+    p25_spectrum_invalidate();
+    return true;
+}
+unsigned p25_spectrum_zoom_factor(void) { return __atomic_load_n(&s_zoom, __ATOMIC_ACQUIRE); }
+
 static uint32_t          s_filter_hz;
 static unsigned          s_stride_blocks;
 static p25_spectrum_snapshot_t s_snapshot;
@@ -72,6 +88,8 @@ void p25_spectrum_init(void)
     s_span_hz       = 0;
     s_filter_hz     = 0;
     s_stride_blocks = 0;
+    s_looking       = false;
+    s_zoom          = 1;
     __atomic_store_n(&s_pub_seq, 0u, __ATOMIC_RELEASE);
     __atomic_fetch_add(&s_epoch, 1u, __ATOMIC_ACQ_REL);
 }
@@ -118,19 +136,37 @@ p25_spectrum_feed_result_t p25_spectrum_feed_iq(
         s_span_hz       = span_hz;
         s_filter_hz     = filter_hz;
         s_stride_blocks = 0;
+        s_looking       = false;
     }
 
-    if (++s_stride_blocks < P25_SPECTRUM_BLOCK_STRIDE)
-        return P25_SPECTRUM_FEED_DEFERRED;
-    s_stride_blocks = 0;
-
-    spectrum_accum(iq, len);
-    if (!spectrum_read_db(s_db, P25_SPECTRUM_BINS)) {
+    const unsigned zoom = p25_spectrum_zoom_factor();
+    if (!s_looking) {
+        if (++s_stride_blocks < P25_SPECTRUM_BLOCK_STRIDE)
+            return P25_SPECTRUM_FEED_DEFERRED;
+        s_stride_blocks = 0;
+    }
+    if (zoom > 1) {
+        /* The closest look takes more than a block: the ones after it go on. */
+        spectrum_zoom_t *z = &spectrum_zoom_dongle;
+        if (!s_looking) {
+            s_look_off = spectrum_zoom_offset(zoom, center_hz, span_hz, __atomic_load_n(&s_view_hz, __ATOMIC_ACQUIRE));
+            s_looking = spectrum_zoom_begin(z, zoom, s_look_off, span_hz, 0);
+        }
+        if (!s_looking) return P25_SPECTRUM_FEED_INVALID;
+        if (!spectrum_zoom_u8(z, iq, len / 2)) return P25_SPECTRUM_FEED_DEFERRED;
+        s_looking = false;
+        spectrum_zoom_read(z, s_db);
+        center_hz = (uint32_t)((int64_t)center_hz + s_look_off);
+        span_hz /= zoom;
+    } else {
+        spectrum_accum(iq, len);
+        if (!spectrum_read_db(s_db, P25_SPECTRUM_BINS)) {
+            spectrum_reset();
+            return P25_SPECTRUM_FEED_INVALID;
+        }
         spectrum_reset();
-        return P25_SPECTRUM_FEED_INVALID;
+        notch_dc(s_db, P25_SPECTRUM_BINS);
     }
-    spectrum_reset();
-    notch_dc(s_db, P25_SPECTRUM_BINS);
 
     float range = P25_SPECTRUM_TOP_DB - P25_SPECTRUM_FLOOR_DB;
     __atomic_fetch_add(&s_pub_seq, 1u, __ATOMIC_ACQ_REL); /* odd: writing */

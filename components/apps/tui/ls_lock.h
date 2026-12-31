@@ -20,6 +20,8 @@ extern "C" {
 void ls_lock_init(void);
 /* The panel just went dark (auto-dim's screen off, a power mode). */
 void ls_lock_dark(void);
+/* The SLEEP key: the PIN page when there is a PIN, else the touch lock. */
+void ls_lock_now(void);
 
 bool ls_lock_has_pin(void);
 

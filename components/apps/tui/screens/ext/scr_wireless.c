@@ -184,7 +184,8 @@ static void wifi_saved_show(const ls_opt_t *o, char *out, size_t n)
     (void)o;
     snprintf(out, n, "%s", s_saved_selected >= 0 ? s_saved_name : s_view.saved_count ? "any saved" : "none saved");
 }
-static void wifi_watch_show(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%s", s_watch ? "every 10 s" : "off"); }
+static int wifi_watch_get(const ls_opt_t *o) { (void)o; return s_watch; }
+static void wifi_watch_set(const ls_opt_t *o, int v) { (void)o; s_watch = v != 0; }
 static const char *wifi_why(const ls_opt_t *o)
 {
     (void)o; ls_wireless_get(&s_view);
@@ -199,10 +200,10 @@ static const char *wifi_forget_why(const ls_opt_t *o)
     return s_saved_selected >= 0 ? NULL : "Tap a saved network first";
 }
 static const ls_opt_t WIFI_OPTIONS[] = {
-    {.label="WATCH THE AIR", .kind=LS_OPT_ACTION, .arg='a', .act=wifi_opt, .show=wifi_watch_show, .why_not=wifi_why},
+    {.label="AUTO SCAN", .kind=LS_OPT_TOGGLE, .get=wifi_watch_get, .set=wifi_watch_set, .why_not=wifi_why},
     {.label="CONNECT SAVED", .kind=LS_OPT_ACTION, .arg='r', .act=wifi_opt, .show=wifi_saved_show, .why_not=wifi_why},
     {.label="HIDDEN NETWORK", .kind=LS_OPT_ACTION, .arg='m', .act=wifi_opt, .leaves=true, .why_not=wifi_why},
-    {.label="FORGET SAVED", .kind=LS_OPT_ACTION, .arg='f', .act=wifi_opt, .show=wifi_saved_show, .leaves=true, .why_not=wifi_forget_why},
+    {.label="FORGET SAVED", .kind=LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg='f', .act=wifi_opt, .show=wifi_saved_show, .leaves=true, .why_not=wifi_forget_why},
     {.label="DRONE WATCH", .kind=LS_OPT_ACTION, .arg='g', .act=wifi_opt, .leaves=true},
 };
 static const ls_opt_ctx_t WIFI_CTX = {.name="WI-FI", .job=-1, .radio=LS_RSEL_NONE, LS_OPT_ROWS(WIFI_OPTIONS), .refresh_ms=250};
@@ -371,12 +372,12 @@ static const char *remote_why(const ls_opt_t *o)
 static const ls_opt_t REMOTE_OPTIONS[] = {
     {.label="PASSWORD", .kind=LS_OPT_ACTION, .arg='h', .act=remote_opt, .show=remote_pass_show, .why_not=remote_why},
     {.label="NEW PASSWORD", .kind=LS_OPT_ACTION, .arg='n', .act=remote_opt},
-    {.label="SET PASSWORD", .kind=LS_OPT_ACTION, .arg='p', .act=remote_opt, .leaves=true},
+    {.label="SET PASSWORD", .kind=LS_OPT_ACTION, .mark = LS_OPT_SETS, .arg='p', .act=remote_opt, .leaves=true},
     {.label="SIGN OUT BROWSERS", .kind=LS_OPT_ACTION, .arg='x', .act=remote_opt, .why_not=remote_why},
     {.label="KICK TERMINAL", .kind=LS_OPT_ACTION, .arg='k', .act=remote_opt, .why_not=remote_why},
-    {.label="SSH PORT", .kind=LS_OPT_ACTION, .arg='r', .act=remote_opt, .show=remote_port_show, .leaves=true},
+    {.label="SSH PORT", .kind=LS_OPT_ACTION, .mark = LS_OPT_SETS, .arg='r', .act=remote_opt, .show=remote_port_show, .leaves=true},
     {.label="LEARN SSH KEYS", .kind=LS_OPT_ACTION, .arg='l', .act=remote_opt, .show=remote_keys_show, .why_not=remote_why},
-    {.label="FORGET SSH KEYS", .kind=LS_OPT_ACTION, .arg='f', .act=remote_opt, .leaves=true, .why_not=remote_why},
+    {.label="FORGET SSH KEYS", .kind=LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg='f', .act=remote_opt, .leaves=true, .why_not=remote_why},
 };
 static const ls_opt_ctx_t REMOTE_CTX = {.name="REMOTE", .job=-1, .radio=LS_RSEL_NONE, LS_OPT_ROWS(REMOTE_OPTIONS), .refresh_ms=250};
 

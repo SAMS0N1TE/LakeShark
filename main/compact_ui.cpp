@@ -139,6 +139,7 @@ extern "C" void ls_bridge_console_register(void);
 extern "C" bool ls_wardrive_running(void);
 extern "C" bool ls_party_running(void);
 extern "C" bool ls_rtltcp_running(void);
+extern "C" bool ls_learn_poll(ls_notice_t *out);     /* learn/ln_run.c */
 extern "C" bool ls_routines_running(void);
 extern "C" void ls_rterm_picture_tx(uint32_t *bytes, uint32_t *lines, uint32_t *captures) __attribute__((weak));
 extern "C" void ls_carto_boot_reads_done(void) __attribute__((weak));
@@ -434,12 +435,7 @@ static struct {
 } s_back_cue;
 static EXT_RAM_BSS_ATTR uint16_t s_back_saved[LS_BACK_SWELL_SAVE][LS_BACK_SWELL_DEPTH];
 
-struct BackSwell {
-    ls_back_swell_t shape;
-    uint16_t ink[3];
-};
-
-static BackSwell touch_back_swell(unsigned cue)
+static ls_back_paint_t touch_back_swell(unsigned cue)
 {
     const auto shape = ls_back_swell(cue);
     return {shape, {
@@ -449,47 +445,27 @@ static BackSwell touch_back_swell(unsigned cue)
     }};
 }
 
-static void touch_back_pixels(const ls_panel_fb_t &fb, const BackSwell &self,
-                              const BackSwell &other, bool paint, int &low, int &high)
+static void touch_back_pixels(const ls_panel_fb_t &fb, const ls_back_paint_t &self,
+                              const ls_back_paint_t &other, bool paint, int &low, int &high)
 {
-    const auto shape = self.shape;
-    if (!shape.depth) return;
-    const int along = shape.turn ? fb.width : fb.height;
-    const int max_depth = shape.turn ? fb.height : fb.width;
-    const int span = shape.half + LS_BACK_SWELL_PITCH / 2;
-    const int first = std::max(0, shape.centre - span);
-    const int last = std::min(along, shape.centre + span + 1);
-    const int dy = shape.turn == 1 ? -1 : shape.turn == 2 ? 1 : 0;
-    const int stride = dy ? dy * fb.width : 1;
-    for (int at = first; at < last; at++) {
-        const auto lane = ls_back_swell_lane(shape, at);
-        const auto peer = shape.turn == other.shape.turn ?
-            ls_back_swell_lane(other.shape, at) : ls_back_lane_t{};
-        const int depth = std::min(lane.depth, max_depth);
-        const int shared = std::min(depth, peer.depth);
-        const int begin = paint ? 0 : shared;
-        int x, y;
-        ls_back_native(shape.turn, fb.width, fb.height, begin, at, &x, &y);
-        if (begin == depth) continue;
-        auto *pixel = fb.pixels + y * fb.width + x;
-        auto *saved = s_back_saved[at % LS_BACK_SWELL_SAVE];
-        for (int in = begin; in < depth; in++, y += dy) {
-            const uint16_t ink = self.ink[ls_back_swell_ink(lane, in)];
-            uint16_t value = ink;
-            if (paint) {
-                if (in >= shared || *pixel != other.ink[ls_back_swell_ink(peer, in)])
-                    saved[in] = *pixel;
-            } else {
-                value = *pixel == ink ? saved[in] : *pixel;
-            }
-            if (*pixel != value) {
-                *pixel = value;
-                if (y < low) low = y;
-                if (y + 1 > high) high = y + 1;
-            }
-            if (in + 1 < depth) pixel += stride;
-        }
-    }
+    ls_back_pixels(fb.pixels, fb.width, fb.height, &self, &other, s_back_saved, paint, &low, &high);
+}
+
+/* Rows the cue was lifted off for a frame, not on the glass yet. */
+static int s_back_low = INT_MAX, s_back_high;
+
+/* Off, before the grid draws its frame. The app's black over the cue's looks
+   like the cue: lifted afterwards, it would put back what the app had there
+   before, the last app's words on HOME. And a waterfall that moves its own
+   pixels would take the cue along. */
+static void touch_back_lift()
+{
+    const unsigned shown = __atomic_load_n(&s_back_cue.shown, __ATOMIC_RELAXED);
+    ls_panel_fb_t fb;
+    if (!shown || !ls_panel_fb(&fb)) return;
+    if (fb.pixels == s_back_cue.fb.pixels && fb.width == s_back_cue.fb.width && fb.height == s_back_cue.fb.height)
+        touch_back_pixels(fb, touch_back_swell(shown), touch_back_swell(0), false, s_back_low, s_back_high);
+    __atomic_store_n(&s_back_cue.shown, 0u, __ATOMIC_RELAXED);
 }
 
 static void touch_back_paint(unsigned cue, bool refresh = false)
@@ -502,7 +478,8 @@ static void touch_back_paint(unsigned cue, bool refresh = false)
                       fb.width == s_back_cue.fb.width && fb.height == s_back_cue.fb.height;
     const auto old = touch_back_swell(same ? shown : 0);
     const auto next = touch_back_swell(cue);
-    int low = INT_MAX, high = 0;
+    int low = s_back_low, high = s_back_high;
+    s_back_low = INT_MAX; s_back_high = 0;
     /* Restore only the pixels leaving the swell. Overlap keeps its saved
        background and receives at most one write before the row present. */
     if (shown != cue) touch_back_pixels(fb, old, next, false, low, high);
@@ -516,6 +493,7 @@ static int tui_present_with_back()
 {
     if (!s_cue_lock) return ls_tui_present();
     xSemaphoreTake(s_cue_lock, portMAX_DELAY);
+    touch_back_lift();
     const int drawn = ls_tui_present();
     touch_back_paint(__atomic_load_n(&s_back_input.cue, __ATOMIC_ACQUIRE), true);
     xSemaphoreGive(s_cue_lock);
@@ -2206,11 +2184,26 @@ static int64_t s_rebuild_started;
 
 static volatile bool s_tui_rebuilding;
 
+/* 'display pose N' stands in for turning the board on the bench; -1 reads the sensor. */
+static int s_bench_pose = -1;
+static ls_imu_pose_t tui_pose(void)
+{
+    return s_bench_pose >= 0 ? (ls_imu_pose_t)s_bench_pose : ls_imu_pose();
+}
+
 static void tui_manual_rotation_taken(void)
 {
     s_keyboard_pose_pending = false;
-    s_manual_pose = s_imu_ok ? ls_imu_pose() : LS_IMU_FLAT;
+    s_manual_pose = s_imu_ok ? tui_pose() : LS_IMU_FLAT;
     s_manual_held = true;
+}
+
+/* The sensor turns the picture only for somebody looking at it: a dark or a
+   locked screen stays as it was left, and turns when it is lit and unlocked. */
+static bool tui_sensor_may_turn(void)
+{
+    return s_imu_ok && settings_get_auto_rotate() && !display_ctl_off() && !ls_tui_locked() &&
+           !ls_tui_pocket_locked() && !ls_field_calibrating() && !ls_tui_screen_holds_rotation();
 }
 
 /* Console calls queue screen changes; only the UI runs lifecycle hooks. */
@@ -2280,10 +2273,9 @@ static void tui_turn_tick(void)
         ls_nvs_call(save_rotation, &s_rotation, 0);
     }
     const int64_t now = esp_timer_get_time();
-    if (now - s_read_us < 28000 || !s_imu_ok || !settings_get_auto_rotate() || display_ctl_off() ||
-        ls_field_calibrating() || ls_tui_screen_holds_rotation()) return;
+    if (now - s_read_us < 28000 || !tui_sensor_may_turn()) return;
     s_read_us = now;
-    const ls_imu_pose_t pose = ls_imu_pose();
+    const ls_imu_pose_t pose = tui_pose();
     if (s_manual_held && pose != s_manual_pose && pose != LS_IMU_FLAT) s_manual_held = false;
     const int want = ls_imu_pose_quarter(pose, false);
     if (held || s_manual_held || want < 0 || want == s_rotation || !tui_turn_to(want)) return;
@@ -2376,8 +2368,21 @@ static volatile int s_boot_pct;
 static const char *volatile s_boot_label;
 static volatile bool s_boot_splash_wanted, s_boot_splash_shown, s_boot_splash_handed;
 
+/* One writer until READY hands the screen to the UI task. */
+static struct { const char *label; uint32_t ms; } s_boot_times[20];
+static unsigned s_boot_count;
+static void boot_stamp(const char *label)
+{
+    const unsigned i = __atomic_load_n(&s_boot_count, __ATOMIC_ACQUIRE);
+    if (i >= sizeof(s_boot_times) / sizeof(s_boot_times[0]) ||
+        (i && !strcmp(s_boot_times[i-1].label, "FIRST FRAME"))) return;
+    s_boot_times[i] = {label, (uint32_t)(esp_timer_get_time()/1000)};
+    __atomic_store_n(&s_boot_count, i+1, __ATOMIC_RELEASE);
+}
+
 void compact_ui_boot_progress(int pct, const char *label)
 {
+    if (label) boot_stamp(label);
     if (pct > 100) pct = 100;
     if (pct > s_boot_pct) s_boot_pct = pct;
     if (label) s_boot_label = label;
@@ -2441,6 +2446,7 @@ static void boot_splash_run(void)
         if (shown >= 100.0f) break;
         vTaskDelay(pdMS_TO_TICKS(BOOT_SPLASH_STEP_MS));
     }
+    boot_stamp("SPLASH END");
     s_boot_splash_shown = true;
     printf("tui: boot splash %lld ms\n", (esp_timer_get_time() - t0) / 1000);
 }
@@ -2566,7 +2572,7 @@ static bool tui_session(void)
                                  ls_scr_adsb, ls_scr_falls, ls_scr_mesh,
                                  ls_scr_rec, ls_scr_diag, ls_scr_settings,
                                  ls_scr_map, ls_scr_tiles, ls_scr_gps, ls_scr_radios, ls_scr_wireless,
-                                 ls_scr_labs, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_subghz, ls_scr_mixrf, ls_scr_cell,
+                                 ls_scr_labs, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_dect, ls_scr_subghz, ls_scr_mixrf, ls_scr_cell,
                                  ls_scr_notes, ls_scr_compass, ls_scr_music, ls_scr_rfsurvey, ls_scr_fox,
                                  ls_scr_files, ls_scr_experiments, ls_scr_terminal,
                                  ls_scr_update, ls_scr_tmach, ls_scr_meters, ls_scr_freqs;
@@ -2612,6 +2618,8 @@ static bool tui_session(void)
 #if LS_HAS_LORA_LR20XX_PROBE
             { "zigbee", "ZIGBEE", "802.15.4", LS_ICON_ZIGBEE, TUI_GREEN,
               LS_APP_EXTRA, &ls_scr_zigbee, nullptr, &ls_doc_zigbee },
+            { "dect", "DECT", "cordless phones", LS_ICON_DECT, TUI_GREEN,
+              LS_APP_EXTRA, &ls_scr_dect, nullptr, &ls_doc_dect },
 #endif
             { "experiments", "EXPERIMENTS", "RF trials", LS_ICON_EXPERIMENT, TUI_MAGENTA,
               LS_APP_EXTRA, &ls_scr_experiments, tui_live_exp, &ls_doc_experiments },
@@ -2777,6 +2785,11 @@ static bool tui_session(void)
                 LS_ICON_XLATE, TUI_CYAN,
                 LS_APP_EXTRA, &ls_scr_xlate, nullptr, &ls_doc_xlate };
             ls_app_register(&xlate);
+            extern const ls_tui_screen_t ls_scr_learn;
+            const ls_app_t learn = { "learn", "LEARN", "found by the 1W",
+                LS_ICON_LEARN, TUI_CYAN,
+                LS_APP_EXTRA, &ls_scr_learn, nullptr, &ls_doc_learn };
+            ls_app_register(&learn);
         }
 #if LS_HAS_LAKE_TV
         if (!cell_performance_active()) {
@@ -2812,6 +2825,7 @@ static bool tui_session(void)
            that already knows which apps this build has - see ls_notify.h. */
         ls_notify_add_probe(ls_scr_mesh_notice);
         ls_notify_add_probe(ls_rid_notice);
+        ls_notify_add_probe(ls_learn_poll);
         ls_sweep_init();
 
         /* And what a notice is allowed to DO when one arrives.
@@ -2825,8 +2839,11 @@ static bool tui_session(void)
 
         /* User apps last, so they land after the built-ins in the directory
            and can never displace one. A missing card is not an error. */
+        boot_stamp("INTERNAL APPS");
         if (!cell_performance_active()) ls_lap_scan_internal();
+        boot_stamp("SD APPS");
         const int user = cell_performance_active()?0:ls_userapp_load_dir("/sdcard/apps");
+        boot_stamp("PINS");
         if (user) printf("tui: %d user app(s) from /sdcard/apps\n", user);
         ls_lap_pins_boot();             /* the user pin map, /sdcard/lakeshark/pins.txt */
         if (ls_userapp_last_error())
@@ -2922,6 +2939,7 @@ static bool tui_session(void)
     const int64_t first_start = esp_timer_get_time();
     tui_draw_frame(sf);
     int full = ls_tui_present();
+    boot_stamp("FIRST FRAME");
     ls_ui_perf_frame(&s_perf, first_start, esp_timer_get_time());
     tui_perf_service();
     ls_tui_last_cost(&us, &drawn);
@@ -2997,6 +3015,7 @@ static bool tui_session(void)
                               (display_ctl_dimmed() ||
                                display_ctl_idle_s() >= (unsigned)display_ctl_autodim_timeout()));
             if (due && !s_was_due) ls_lock_dark();
+            if (!due && s_was_due) ls_tui_pocket_say();
             s_was_due = due;
         }
         input.mark("lock");
@@ -3040,7 +3059,7 @@ static bool tui_session(void)
         }
         if (false)
 #else
-        if (!s_tui_stop && s_imu_ok && settings_get_auto_rotate() && !ls_field_calibrating() && !ls_tui_screen_holds_rotation())
+        if (!s_tui_stop && tui_sensor_may_turn())
 #endif
         {
             const int64_t ph_imu = esp_timer_get_time();
@@ -3052,7 +3071,7 @@ static bool tui_session(void)
             static ls_imu_pose_t s_imu_last = LS_IMU_FLAT;
             if (ph_imu - s_imu_read_us >= 100000) {
                 s_imu_read_us = ph_imu;
-                s_imu_last = ls_imu_pose();
+                s_imu_last = tui_pose();
             }
             const ls_imu_pose_t pose = s_imu_last;
             if (s_keyboard_pose_pending && pose != LS_IMU_FLAT) {
@@ -3641,12 +3660,18 @@ static void tui_task(void *arg)
 
 static int perf_cmd(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "boot")) {
+        const unsigned n = __atomic_load_n(&s_boot_count, __ATOMIC_ACQUIRE);
+        for (unsigned i = 0; i < n; ++i)
+            printf("boot_ms=%lu %s\n", (unsigned long)s_boot_times[i].ms, s_boot_times[i].label);
+        return 0;
+    }
     const bool reset = argc == 2 && !strcmp(argv[1], "reset");
     const bool tray = argc >= 2 && !strcmp(argv[1], "tray");
     const unsigned mode = tray && argc == 3 ?
         !strcmp(argv[2], "live") ? 3u : !strcmp(argv[2], "fast") ? 4u : 0u : 0u;
     if (argc != 1 && !reset && !(tray && (argc == 2 || mode))) {
-        printf("usage: perf [reset|tray [live|fast]]\n");
+        printf("usage: perf [boot|reset|tray [live|fast]]\n");
         return 1;
     }
     if (__atomic_load_n(&s_perf_request, __ATOMIC_ACQUIRE)) {
@@ -5266,6 +5291,9 @@ static int lora_cmd(int argc, char **argv)
         int bins = argc >= 5 ? atoi(argv[4]) : 32;
         if (bins < 2) bins = 2;
         if (bins > 64) bins = 64;
+        /* lora scan LO HI BINS HOP_US SPAN_MHZ: the SX1262's hop, to measure it. */
+        if (argc >= 7 && ls_lora_chip() == LS_LORA_CHIP_SX126X)
+            ls_lora_sx_hop((uint32_t)atoi(argv[5]), (uint32_t)(atof(argv[6]) * 1e6));
 
         /* The mesh first, and loudly if it will not let go: a sweep that
            silently retuned the radio under a running node would look like
@@ -5551,8 +5579,9 @@ static int adsb_cmd(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "window")) {
         const bool start = argc == 3 && !strcmp(argv[2], "start");
-        if ((argc != 2 && !start) || adsb_active_source() != ADSB_SRC_LORA) {
-            puts("adsb window [start] needs LR 1090 only");
+        const adsb_source_t src = adsb_active_source();
+        if ((argc != 2 && !start) || (src != ADSB_SRC_LORA && src != ADSB_SRC_IQ)) {
+            puts("adsb window [start] needs one live 1090 source");
             return 1;
         }
         adsb_window_t w;
@@ -6192,6 +6221,9 @@ static int display_cmd(int argc,char **argv)
         if (strcmp(argv[2], "on") && strcmp(argv[2], "off")) return 1;
         settings_set_auto_rotate(!strcmp(argv[2], "on"));
         if (!strcmp(argv[2], "on")) s_manual_held = s_keyboard_pose_pending = false;
+    } else if (argc == 3 && !strcmp(argv[1], "pose")) {
+        const int pose = atoi(argv[2]);
+        s_bench_pose = pose >= 0 && pose <= (int)LS_IMU_RIGHT ? pose : -1;
     } else if (argc == 2 && !strcmp(argv[1], "rotate")) {
         tui_manual_rotation_taken();
         tui_rotate_to((s_rotation + 1) % 4);
@@ -6219,7 +6251,7 @@ static int display_cmd(int argc,char **argv)
            display_ctl_write_failures());
     LS_PRINTF(fmt_compact_ui_autorotate_imu_keyboard_pose, "autorotate=%s imu=%s keyboard=%s pose=%d held=%d\n",
            settings_get_auto_rotate()?"on":"off",s_imu_ok?"ready":"unavailable",
-           ls_keypad_present()?"present":"absent",(int)ls_imu_pose(),s_manual_held);
+           ls_keypad_present()?"present":"absent",(int)tui_pose(),s_manual_held);
 #if defined(LS_BOARD_LIVE_TURN)
     printf("turn: %lu so far, last took %lu us\n", (unsigned long)s_turns, (unsigned long)s_turn_us);
 #endif

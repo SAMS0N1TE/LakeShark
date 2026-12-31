@@ -377,7 +377,7 @@ extern "C" {
 #define LAP_API_219 1
 #define LAP_API_220 1
 #define LAP_API_221 1
-#else /* LAP_TARGET_API_222, LAP_TARGET_API_223, LAP_TARGET_API_224 or the default */
+#else /* LAP_TARGET_API_222, _223, _224, LAP_TARGET_API_225 or the default */
 #if defined(LAP_TARGET_API_222)
 #define LAP_API_MAJOR 2
 #define LAP_API_MINOR 22
@@ -385,11 +385,18 @@ extern "C" {
 #define LAP_API_MAJOR 2
 #define LAP_API_MINOR 23
 #define LAP_API_223 1
-#else
+#elif defined(LAP_TARGET_API_224)
 #define LAP_API_MAJOR 2
 #define LAP_API_MINOR 24
 #define LAP_API_223 1
 #define LAP_API_224 1
+#else
+/* API 2.25: a band watched as FALLS watches it, any range or live span (at the end). */
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 25
+#define LAP_API_223 1
+#define LAP_API_224 1
+#define LAP_API_225 1
 #endif
 #define LAP_API_222 1
 #define LAP_API_21 1
@@ -985,7 +992,7 @@ enum {
     LAP_RADIO_KIND_RTL = 1,     /* RTL-SDR dongle on USB */
     LAP_RADIO_KIND_HACKRF,      /* HackRF One on USB */
     LAP_RADIO_KIND_LR2021,      /* the LR2021 in the LoRa socket: 125 kHz I/Q */
-    LAP_RADIO_KIND_SX1262,      /* the SX1262 in the LoRa socket: no I/Q */
+    LAP_RADIO_KIND_SX1262,      /* the SX1262 in the LoRa socket: I/Q where LAP_RXF_IQ says so (the T-Display) */
     LAP_RADIO_KIND_SIM,         /* the host simulator's test signal */
 };
 /* What a radio can do for an app. */
@@ -1546,7 +1553,10 @@ void lap_replay_close(int h);
  * again at the physical send boundary, also for firmware LoRa/MeshCore/MIX-RF.
  * status error: EPOWER, EDUTY, ETHERMAL, ERXPORT or normal LAP_RX_E*.
  * Cancelling/unloading stops queued work; in-flight packet finishes its bounded
- * frame. Raw IQ observes cancel between FIFO chunks. No automatic retries. */
+ * frame. Raw IQ observes cancel between FIFO chunks. No automatic retries.
+ * I/Q for an SX1262 (LAP_MODE_TX_IQ set) must keep one level, as FSK, GFSK and
+ * FM do, within 60 kHz of the frequency: it sends the frequency, 50000 values
+ * a second. Anything else ends in EUNSUPPORTED. */
 int lap_tx_packet(int radio, const lap_packet_config_t *cfg, const void *data, size_t len);
 int lap_tx_iq(int radio, const lap_packet_config_t *cfg, const int8_t *iq, int pairs, uint32_t rate_hz);
 int lap_tx_replay(int radio, const lap_packet_config_t *cfg, const char *name);
@@ -1594,6 +1604,7 @@ typedef struct {
     uint8_t screen_class, radio_count;
     union { uint16_t reserved; uint16_t display_flags; };     /* LAP_DISPLAY_* */
     uint8_t radio_kind[LAP_RADIOS_MAX]; /* kind at each radio-list index */
+    char country[2]; /* Board region, two upper-case letters or zero. No terminator. */
 } lap_caps_t;
 uint32_t lap_api_version(void); /* (major << 16) | minor */
 int lap_caps(lap_caps_t *out, size_t size); /* 0 or LAP_RX_E* */
@@ -2810,7 +2821,10 @@ typedef struct {
     uint8_t channel, lqi_quarter_db, fcs_ok, length, psdu[127];
 } lap_zb_frame_t;
 
-/* Fitted socket features, zero on other boards. Requires LAP_CAP_RADIO_RX. */
+/* Fitted socket features, zero on other boards. Requires LAP_CAP_RADIO_RX.
+   An SX1262 reports LAP_RADIO_MULTI_SCAN and LAP_RADIO_CHIP_SWEEP too, from
+   150 to 960 MHz: its channels are gone through one by one, so on a long list
+   it misses short preambles, and it hands out no packet with a bad check sum. */
 int lap_radio_features(void);
 /* Queue a scan using a private copy of the channel table. Returns a handle. */
 int lap_lrscan_start(const lap_lrscan_config_t *cfg);
@@ -2901,7 +2915,10 @@ enum {
    centred to signed). Needs LAP_CAP_RADIO_RX. One burst session per radio;
    an app may hold one on each radio. Closing the app stops them.
 
-   SX1262 burst capture reconstructs 100000 signed I/Q pairs per second.
+   An SX1262 with LAP_RXF_IQ captures real I/Q, 125000 pairs a second, when
+   rate_hz asks for that or rate_hz and bandwidth_hz are both zero. Its level
+   is relative to the noise and stops about 18 dB over it.
+   Otherwise SX1262 burst capture reconstructs 100000 signed I/Q pairs per second.
    Set bandwidth_hz to zero for OOK (RSSI edges), or request a receive
    filter for FSK packets using the SUB-GHZ bitrate, sync and deviation.
    FSK deviation must be below 50000 Hz. Status gives the actual RF filter.
@@ -2974,7 +2991,7 @@ typedef struct {
     uint32_t rate_hz, bandwidth_hz;
     int32_t gain_tenths_db;     /* the gain in use now */
     int16_t floor_tenths_dbfs;  /* the noise floor the trigger compares against */
-    int16_t level_tenths_dbfs;  /* the latest 1 ms level, for a live meter */
+    int16_t level_tenths_dbfs;  /* the loudest 1 ms since the last look, for a live meter */
     uint32_t bursts;            /* kept since start */
     uint32_t waiting;           /* kept and not yet taken by lap_burst_next */
     uint32_t dropped;           /* kept but lost: the PSRAM queue was full (newest dropped) */
@@ -3017,7 +3034,9 @@ int lap_burst_save(int h, const char *name);
 /* Stops listening and frees every waiting burst; the handle is gone. */
 void lap_burst_stop(int h);
 /* The listening stream's power spectrum, as lap_rx_spectrum: dBFS, low
-   frequency first, `bins` 8..512, about 10 lines a second while listening. */
+   frequency first, `bins` 8..512, about 10 lines a second while listening.
+   A line is the loudest moment since the one before, so short bursts show;
+   lines missed for up to a second are held into the next one read. */
 int lap_burst_spectrum(int h, float *db, int bins, uint32_t *seq);
 
 /* ---- raw-bit transmit ---------------------------------------------------
@@ -3025,7 +3044,9 @@ int lap_burst_spectrum(int h, float *db, int bins, uint32_t *seq);
    whitening is added, so an app replays or edits a captured frame bit for
    bit. Needs LAP_CAP_RADIO_TX; the same hardware protection as lap_tx_*
    (power, airtime ledger, heat, RX-only port), no band or region gates.
-   Poll lap_tx_status / cancel with lap_tx_cancel, as any transmit. */
+   Poll lap_tx_status / cancel with lap_tx_cancel, as any transmit.
+   An SX1262 takes FSK and GFSK at 500 to 12500 bits a second with 200 to
+   50000 Hz deviation, and OOK at 100 to 10000 bits a second. */
 enum {
     LAP_BITS_FSK = 1,           /* 2-FSK: 1 = frequency + deviation */
     LAP_BITS_GFSK,              /* 2-FSK through a Gaussian filter (bt_tenths) */
@@ -3943,6 +3964,34 @@ typedef struct {
 /* Recent aircraft and Remote ID fixes. Requires RADIO_RX. Starts no receivers. */
 int lap_air_picture(lap_air_fix_t *out, int max);
 #endif /* API 2.22 */
+#if defined(LAP_API_225)
+/* ---- API 2.25: a band, row after row --------------------------------------- */
+/* What FALLS draws, for an app: lo_hz..hi_hz on the LoRa radio as rows of up to
+   LAP_BAND_COLUMNS levels, low frequency first. 125 kHz is a frequency to stay
+   on, 26 MHz a sweep; both are the same call. Between 104 and 1500 MHz or 1500
+   and 2740 MHz, never across. A column is the strongest signal under it, so a
+   carrier stays one line at any width. Show rows with lap_wf_push, which takes
+   as many. An SX1262 looks at one frequency at a time, 150 to 960 MHz, and
+   gives the columns that fit in half a second: about 200 over 26 MHz, 16 over
+   125 kHz. Requires LAP_CAP_RADIO_RX and LAP_RADIO_CHIP_SWEEP. */
+#define LAP_BAND_COLUMNS 640
+typedef struct {
+    uint32_t lo_hz, hi_hz;      /* what this row covers */
+    uint32_t serial;            /* counts rows; a jump is rows not read */
+    uint32_t period_ms;         /* what the row took */
+    uint32_t points;            /* measured points across it, at least one a column */
+    uint32_t missed_ms;         /* a shorter burst can fall between two looks, 0 not known */
+} lap_band_row_t;
+/* Queue the watch. columns 64..LAP_BAND_COLUMNS: as many as are drawn. */
+int lap_band_start(uint32_t lo_hz, uint32_t hi_hz, unsigned columns);
+/* Another range or span, without stopping. Rows of the old one may still come. */
+int lap_band_tune(int h, uint32_t lo_hz, uint32_t hi_hz);
+/* The newest row in dBm: its columns, 0 when there is none newer, or an error.
+   Fewer columns than asked come from a chip that has to step, also fewer than 64. */
+int lap_band_row(int h, float *dbm, unsigned capacity, lap_band_row_t *row);
+/* Give the radio back. */
+int lap_band_stop(int h);
+#endif /* API 2.25 */
 #ifdef __cplusplus
 }
 #endif

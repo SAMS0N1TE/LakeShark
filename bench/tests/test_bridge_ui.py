@@ -36,31 +36,26 @@ g, err = run("port")
 assert "BRIDGE ON  relayed 2  dropped 1  limited 0" in g, g
 print("PASS both directions relay tagged, another bridge's relay is dropped, the counter shows")
 
-OPEN_OPTIONS = "40:7,~3,@pgdn,~3"
-OPEN_BRIDGE = OPEN_OPTIONS + ",19:64,~3"
+OPEN_OPTIONS = "40:7,~3"
+OPEN_BRIDGE = OPEN_OPTIONS + ",32:64,~3"
 g, err = run("options", "-x", OPEN_OPTIONS, layout=True)
-assert re.search(r"(?m)^ *\d+ +MESH OPTIONS / SX1262 +2/2 *$", g), g
-assert "\tBRIDGE\tON 1 pair\n" in g and "layout-hit 9\n" in g and "|ON 1 pair  |" in g, g
+assert re.search(r"(?m)^ *\d+ +MESH OPTIONS / SX1262 *$", g), g
+assert "\tBRIDGE\tON 1 pair\n" in g and "layout-hit 11\n" in g and "| ON 1 pair |" in g, g
 
 g, err = run("bridge-pair", "-x", OPEN_BRIDGE, layout=True)
-assert re.search(r"(?m)^ *\d+ +BRIDGE OPTIONS +1/2 *$", g), g
-for want in ("|  armed    |", "\tMESHTASTIC CHANNEL\t0\n", "\tMESHCORE CHANNEL\t0\n", "\tPAIR\tPAIRED\n", "|  paired   |", "|   BACK    |"):
-    assert want in g, (want, g)
-assert re.search(r"\| +- +MESHTASTIC +\+ +\|\| +- +MESHCORE +\+ +\|[^\n]*\n *\d+ \| +0 +\|\| +0 +\|", g), g
+assert re.search(r"(?m)^ *\d+ +MESH > BRIDGE *$", g), g
+cells = {}
+for line in g.splitlines():
+    if line.startswith("layout-cell "):
+        head, name, value, *_ = line.split("\t")
+        cells[name] = (int(head.split()[1]), value)
+assert cells["BACK"][0] == 0, g
+for name, value in (("BRIDGE", "on"), ("PAIR THEM", "on"), ("MESHTASTIC", "0"), ("MESHCORE", "0"),
+                    ("SENT MC>MT", "1"), ("SENT MT>MC", "1"), ("SKIP MC>MT", "0"), ("SKIP MT>MC", "1"),
+                    ("HELD MC>MT", "0"), ("HELD MT>MC", "0")):
+    assert cells[name][1].lower() == value, (name, cells[name], g)
 
-g, err = run("bridge-counts", "-x", OPEN_BRIDGE + ",@pgdn,~3")
-assert re.search(r"(?m)^ *\d+ +BRIDGE OPTIONS +2/2 *$", g), g
-rows = {int(line[:3]): line[4:] for line in g.splitlines() if line[:3].strip().isdigit() and line[3:4] == ' '}
-for y, x, label, count in ((63, 13, "REL MC>MT", "1"), (63, 26, "REL MT>MC", "1"),
-                           (63, 39, "DROP MC>MT", "0"), (67, 0, "DROP MT>MC", "1"),
-                           (67, 13, "LIM MC>MT", "0"), (67, 26, "LIM MT>MC", "0")):
-    face = tuple(rows[row][x:x + 13].strip(" |") for row in (y, y + 1))
-    assert face == (label, count), (label, face, g)
-for y in (63, 64, 67, 68):
-    assert rows[y].rstrip().endswith("|"), rows[y]
-
-g, err = run("back", "-x", OPEN_BRIDGE + ",5:63,~3")
-assert re.search(r"(?m)^ *\d+ +MESH OPTIONS / SX1262 +1/2 *$", g) and "BRIDGE OPTIONS" not in g, g
-g, err = run("back-pair", "-x", OPEN_BRIDGE + ",5:63,~3,@pgdn,~3", layout=True)
-assert "\tBRIDGE\tON 1 pair\n" in g and "layout-hit 9\n" in g, g
-print("PASS OPTIONS > BRIDGE opens its list, fits 48 columns and BACK returns to MESH OPTIONS")
+g, err = run("back", "-x", OPEN_BRIDGE + ",5:55,~3", layout=True)
+assert re.search(r"(?m)^ *\d+ +MESH OPTIONS / SX1262 *$", g) and "MESH > BRIDGE" not in g, g
+assert "\tBRIDGE\tON 1 pair\n" in g and "layout-hit 11\n" in g, g
+print("PASS OPTIONS > BRIDGE opens its list on one page and BACK returns to MESH OPTIONS")

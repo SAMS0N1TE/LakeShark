@@ -71,7 +71,7 @@ static uint8_t to_bcd(uint8_t v)   { return (uint8_t)(((v / 10) << 4) | (v % 10)
 static esp_err_t rd(uint8_t reg, uint8_t *buf, size_t len)
 {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
-    return i2c_master_transmit_receive(s_dev, &reg, 1, buf, len, 100);
+    return ls_i2c_primary_read(s_dev, &reg, 1, buf, len, 100);
 }
 
 static esp_err_t wr(uint8_t reg, const uint8_t *buf, size_t len)
@@ -81,7 +81,7 @@ static esp_err_t wr(uint8_t reg, const uint8_t *buf, size_t len)
     if (len + 1 > sizeof(tmp)) return ESP_ERR_INVALID_SIZE;
     tmp[0] = reg;
     memcpy(&tmp[1], buf, len);
-    return i2c_master_transmit(s_dev, tmp, len + 1, 100);
+    return ls_i2c_primary_write(s_dev, tmp, len + 1, 100);
 }
 
 esp_err_t ls_rtc_start(void)

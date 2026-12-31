@@ -76,6 +76,7 @@ static struct {
 EXT_RAM_BSS_ATTR static rtltcp_watch_t s_watch;
 static atomic_uint s_only;          /* IPv4 address let in, 0 for anyone */
 
+static const char *lora_name(void) { return lr_wf_sx() ? "SX1262" : "LR2021"; }
 static uint32_t now_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
 
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -198,7 +199,7 @@ static void lr_release(void)
 
 static esp_err_t lr_open(void)
 {
-    if (ls_lora_chip() != LS_LORA_CHIP_LR20XX) return ESP_ERR_NOT_SUPPORTED;
+    if (!lr_wf_available()) return ESP_ERR_NOT_SUPPORTED;
     if (ls_field_owned() || ls_lora_scanning()) return ESP_ERR_INVALID_STATE;
     if (!s.held) { ls_mesh_radio_hold(true); s.held = true; }
     for (int i = 0; i < 40 && !ls_mesh_radio_held(); i++) {
@@ -256,7 +257,7 @@ static void apply_tune(uint32_t old_hz)
         lr_release();
         e = lr_open();
     }
-    if (e != ESP_OK) { s.req.hz = old_hz; say("LR2021 retune failed: %s", esp_err_to_name(e)); }
+    if (e != ESP_OK) { s.req.hz = old_hz; say("%s retune failed: %s", lora_name(), esp_err_to_name(e)); }
 }
 
 static void apply_rate(uint32_t old_rate)
@@ -307,9 +308,9 @@ static void on_command(void *ctx, const rtltcp_command_t *c)
     case RTLTCP_ACT_PPM: apply_ppm(); break;
     case RTLTCP_ACT_REFUSED:
         if (c->id == RTLTCP_SET_FREQUENCY)
-            say("%" PRIu32 " Hz is outside the %s", c->value, s.rtl ? "RTL-SDR range" : "LR2021 range (84 MHz and up)");
+            say("%" PRIu32 " Hz is outside the %s", c->value, s.rtl ? "RTL-SDR range" : lr_wf_sx() ? "SX1262 range (150 to 960 MHz)" : "LR2021 range (84 MHz and up)");
         else
-            say("rate %" PRIu32 " not offered by the %s", c->value, s.rtl ? "RTL-SDR" : "LR2021 path");
+            say("rate %" PRIu32 " not offered by the %s", c->value, s.rtl ? "RTL-SDR" : lora_name());
         break;
     default: break;
     }
@@ -370,14 +371,14 @@ static void client_open(int fd, const struct sockaddr_in *from)
     } else {
         const esp_err_t e = lr_open();
         if (e != ESP_OK) {
-            say("LR2021 not available: %s", esp_err_to_name(e));
-            client_close("LR2021 busy");
+            say("%s not available: %s", lora_name(), esp_err_to_name(e));
+            client_close("LoRa radio busy");
             return;
         }
     }
     uint8_t hdr[RTLTCP_HEADER_BYTES];
     rtltcp_header(hdr, tuner, gains);
-    say("%s: %s %" PRIu32 ".%03" PRIu32 " MHz", s.peer, s.rtl ? "RTL-SDR" : "LR2021", s.req.hz / 1000000u, (s.req.hz / 1000u) % 1000u);
+    say("%s: %s %" PRIu32 ".%03" PRIu32 " MHz", s.peer, s.rtl ? "RTL-SDR" : lora_name(), s.req.hz / 1000000u, (s.req.hz / 1000u) % 1000u);
     if (!send_all(hdr, sizeof(hdr))) client_close("header");
 }
 
@@ -428,7 +429,7 @@ static void serve_lr(int64_t now, int64_t *check_at)
         lr_wf_stats st;
         lr_wf_get_stats(&st);
         if (s.streaming && st.done) {
-            ESP_LOGW(TAG, "LR2021 run ended (%s); restarting", esp_err_to_name(st.error));
+            ESP_LOGW(TAG, "%s run ended (%s); restarting", lora_name(), esp_err_to_name(st.error));
             lr_release();
             if (lr_open() != ESP_OK) { client_close("radio lost"); return; }
         }
@@ -592,7 +593,7 @@ bool rtltcp_start(uint16_t port, bool rtl, char *why, size_t why_len)
     if (atomic_load(&s.want)) { fail(why, why_len, "already on"); return false; }
     char ip[20];
     if (!board_ip(ip, sizeof(ip))) { fail(why, why_len, "no network address yet (join Wi-Fi or plug Ethernet first)"); return false; }
-    if (!rtl && ls_lora_chip() != LS_LORA_CHIP_LR20XX) { fail(why, why_len, "no LR2021 on this board; use the RTL-SDR source"); return false; }
+    if (!rtl && !lr_wf_available()) { fail(why, why_len, "the LoRa radio on this board has no I/Q; use the RTL-SDR source"); return false; }
     if (!ensure_started()) { fail(why, why_len, "no memory for the server"); return false; }
     if (port) s.port = port;
     s.next_rtl = rtl;
@@ -632,7 +633,7 @@ void rtltcp_get_status(rtltcp_status_t *out)
     out->client = s.client_fd >= 0;
     out->streaming = s.streaming || s.session;
     /* Until someone picks, the source is one this board can have. */
-    out->rtl = out->client ? s.rtl : out->on || s.picked ? s.next_rtl : ls_lora_chip() != LS_LORA_CHIP_LR20XX;
+    out->rtl = out->client ? s.rtl : out->on || s.picked ? s.next_rtl : !lr_wf_available();
     out->rtl_present = rtl_present();
     out->port = s.port;
     board_ip(out->ip, sizeof(out->ip));
@@ -672,7 +673,7 @@ int rtltcp_console_command(int argc, char **argv)
         char ip[20];
         board_ip(ip, sizeof(ip));
         printf("rtltcp: on, %s:%u, source %s. No password: anyone who can reach the port can tune this radio. 'rtltcp off' when done.\n",
-               ip, s.port, rtl ? "RTL-SDR" : "LR2021");
+               ip, s.port, rtl ? "RTL-SDR" : lora_name());
         return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "off")) {
@@ -683,7 +684,7 @@ int rtltcp_console_command(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "source")) {
         if (strcmp(argv[2], "lr") && strcmp(argv[2], "rtl")) { puts("rtltcp source lr|rtl"); return 1; }
         if (!rtltcp_set_source(!strcmp(argv[2], "rtl"))) { puts("rtltcp: a client is connected; the source changes for the next one"); return 1; }
-        printf("rtltcp: next client gets the %s\n", s.next_rtl ? "RTL-SDR" : "LR2021");
+        printf("rtltcp: next client gets the %s\n", s.next_rtl ? "RTL-SDR" : lora_name());
         return 0;
     }
     if (argc >= 3 && !strcmp(argv[1], "only")) {

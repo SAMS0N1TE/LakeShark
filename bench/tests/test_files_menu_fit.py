@@ -12,7 +12,7 @@ import sys
 ROW = 48
 src = Path(__file__).resolve().parents[2] / "components/apps/tui/screens/ext/scr_files.c"
 text = src.read_text(encoding="utf-8")
-pat = re.compile(r'menu_add\(\s*\'.\'\s*,\s*(?:LS_TEXT\(\w+,\s*)?"([^"]+)"\)?\s*,\s*'
+pat = re.compile(r'menu_add\(\s*\'.\'\s*,\s*LS_PICK_\w+\s*,\s*(?:LS_TEXT\(\w+,\s*)?"([^"]+)"\)?\s*,\s*'
                  r'(?:LS_TEXT\(\w+,\s*)?"([^"]+)"')
 rows = pat.findall(text)
 assert len(rows) >= 15, rows

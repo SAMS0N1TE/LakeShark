@@ -68,7 +68,7 @@ INSPECT offers TRACE (P), TELEM (T), STATUS (S), LOGIN (L), OPTIONS (O) and BACK
 O, or the OPTIONS tab, opens the list. BACK goes up one level.
 
 - MESH (start or stop), TRANSMIT (arm) and SEND ADVERT.
-- INSPECT: TIMEOUT, MIN INTERVAL, AUTO REPEAT, LOGIN PASSWORD, ANSWER THIS NODE and FORGET CONTACT.
+- INSPECT: TIMEOUT, MIN INTERVAL, AUTO REPEAT, PASSWORD, ANSWER and FORGET CONTACT.
 - NODE: NAME, ADVERT EVERY, ROLE (chat node, repeater, room server or sensor), FORWARDING, LOCATION (off, GPS or manual), LATITUDE and LONGITUDE.
 - RADIO: BAND, FREQUENCY, SPREADING, BANDWIDTH, CODING RATE, POWER, SYNC WORD, CRC and RESET RADIO.
 - CHANNELS: SEND ON, and CHANNEL 0 to 3. Channel 0 is the fixed public channel; the others take a base64 key.

@@ -47,6 +47,7 @@
 #include "lr_wf_session.h"
 #include "ls_sigid_live.h"
 #include "radio_endpoint.h"
+#define TM_LORA_NAME (lr_wf_sx() ? "SX1262" : "LR2021")
 static SemaphoreHandle_t s_lock;
 static portMUX_TYPE s_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool lock_try(void) { return s_lock && xSemaphoreTake(s_lock, 0) == pdTRUE; }
@@ -60,6 +61,7 @@ static void yield_ms(int ms) { vTaskDelay(pdMS_TO_TICKS(ms) ? pdMS_TO_TICKS(ms) 
 #define TM_LOG(...) ESP_LOGI("tmach", __VA_ARGS__)
 #else
 #define TM_DEVICE 0
+#define TM_LORA_NAME "LR2021"
 static bool lock_try(void) { return true; }
 static void lock(void) {}
 static void unlock(void) {}
@@ -331,6 +333,7 @@ static void tap_sdr(const char *id, const ls_radio_iq_config_t *t, const void *d
 static void tap_lr(uint32_t hz, const uint8_t *iq16, size_t bytes)
 {
     const int64_t now = esp_timer_get_time();
+    ls_tm_lora_is_sx(lr_wf_sx());
     const ls_tm_src_t src = { .center_hz = hz, .rate_hz = 125000, .fmt = LS_TM_FMT_CS16, .radio = LS_TM_RADIO_LR2021 };
     ls_sigid_tap(&src, bytes ? iq16 : NULL, bytes, now);
     if (!iq16 || !bytes) { ls_tm_tap_end(LS_TM_Q_LR, now); return; }
@@ -452,7 +455,7 @@ static void pump_timeline(void)
 
 /* ------------------------------------------------------------- capture --- */
 
-static const char *source_word(int q) { return q == LS_TM_Q_LR ? "LR2021" : "SDR"; }
+static const char *source_word(int q) { return q == LS_TM_Q_LR ? TM_LORA_NAME : "SDR"; }
 
 static void drain(int64_t now)
 {
@@ -902,6 +905,9 @@ uint32_t ls_tm_events(ls_tm_event_t *out, uint32_t first, uint32_t max, uint32_t
 bool ls_tm_status(ls_tm_status_t *o)
 {
     if (!lock_try()) return false;
+#if TM_DEVICE
+    ls_tm_lora_is_sx(lr_wf_sx());
+#endif
     memset(o, 0, sizeof(*o));
     o->enabled = atomic_load(&s_enabled);
     o->allocated = s_ring_mem != NULL;

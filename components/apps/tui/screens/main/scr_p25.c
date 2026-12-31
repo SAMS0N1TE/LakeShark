@@ -1116,10 +1116,6 @@ static void draw_signal(tui_surface *sf, tui_rect area)
         area.h--;
     }
 
-    if (P25.lora_rx && !P25.lr_iq_active) {
-        ls_panel_notice(sf, area, "SPECTRUM", "SX1262 / C4FM", "No I/Q spectrum on this receiver");
-        return;
-    }
     const char *why = ls_wf_idle_reason();
     /* Keep HOLD reachable while the shared display is paused. */
     if (why && !ls_wf_cfg()->paused) {
@@ -1384,7 +1380,7 @@ static void open_radio(void) { ls_rsel_open_capture(LS_RSEL_P25, radio_chosen, s
 static void o_p25_act(const ls_opt_t *o)
 {
     ps_selected = o->arg;
-    ps_change(1, true);
+    ps_change(1);
 }
 static void o_p25_show(const ls_opt_t *o, char *out, size_t n) { ps_value(o->arg, out, n); }
 static double o_p25_num(const ls_opt_t *o)
@@ -1395,20 +1391,41 @@ static void o_p25_set_num(const ls_opt_t *o, double v)
 {
     ps_selected = o->arg; ps_number(v);
 }
+/* The settings with an ON and OFF. ps_change(+1/-1) sets one, not flips it. */
+static int o_p25_on(const ls_opt_t *o)
+{
+    char value[48]; ps_value(o->arg, value, sizeof(value)); return !strncmp(value, "ON", 2);
+}
+static void o_p25_set_on(const ls_opt_t *o, int v) { ps_selected = o->arg; ps_change(v ? 1 : -1); }
+#define P25_ACT(l, i, ...) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_p25_act, .show = o_p25_show, ##__VA_ARGS__ }
+#define P25_ON(l, i, ...) { .label = (l), .kind = LS_OPT_TOGGLE, .arg = (i), .get = o_p25_on, .set = o_p25_set_on, .show = o_p25_show, ##__VA_ARGS__ }
+#define P25_LEVEL(l, i, low, high, by, ...) { .label = (l), .kind = LS_OPT_LEVEL, .arg = (i), .num = o_p25_num, .set_num = o_p25_set_num, \
+    .lo = (low), .hi = (high), .step = (by), .show = o_p25_show, ##__VA_ARGS__ }
+static int o_hold_get(const ls_opt_t *o) { (void)o; return P25.hold_tg != 0; }
+static void o_hold_set(const ls_opt_t *o, int v) { (void)v; o_p25_act(o); }
+static const char *const LIST_MODES[] = { "ALL", "ALLOWED ONLY", "NONE" };
+static int o_mode_get(const ls_opt_t *o) { (void)o; return P25.list_mode; }
+static void o_mode_set(const ls_opt_t *o, int v) { (void)o; (void)p25_ui_policy(P25_UI_LIST_MODE, (uint16_t)v); }
+/* Asks for a talkgroup number, then does the row's job with it. */
+static void o_p25_tg(const ls_opt_t *o)
+{
+    ps_selected = o->arg;
+    ls_numpad_open(ls_tr(o->label), "TG 1..65535", 1, ps_number);
+}
 static const ls_opt_t OPT_P25_POLICY[] = {
     /* Everything in this menu belongs to the system on the air: another
        system has its own list, and one with none follows every call. */
-    { .label = "This system", .kind = LS_OPT_ACTION, .arg = LS_P25_SETTING_THIS_SYSTEM, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Follow on this system", .kind = LS_OPT_ACTION, .arg = LS_P25_SETTING_FOLLOW_HERE, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Hold current talkgroup", .kind = LS_OPT_ACTION, .arg = 18, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Lockout current talkgroup", .kind = LS_OPT_ACTION, .arg = 19, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Lockout list", .kind = LS_OPT_ACTION, .arg = 25, .act = o_p25_act, .show = o_p25_show, .leaves = true },
-    { .label = "Remove lockout TG", .kind = LS_OPT_NUMBER, .arg = 20, .num = o_p25_num, .set_num = o_p25_set_num, .lo = 1, .hi = 65535 },
-    { .label = "Allow list mode", .kind = LS_OPT_ACTION, .arg = 21, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Allowed list", .kind = LS_OPT_ACTION, .arg = 26, .act = o_p25_act, .show = o_p25_show, .leaves = true },
-    { .label = "Add allowed TG", .kind = LS_OPT_NUMBER, .arg = 22, .num = o_p25_num, .set_num = o_p25_set_num, .lo = 1, .hi = 65535 },
-    { .label = "Remove allowed TG", .kind = LS_OPT_NUMBER, .arg = 23, .num = o_p25_num, .set_num = o_p25_set_num, .lo = 1, .hi = 65535 },
-    { .label = "Forget this system's list", .kind = LS_OPT_ACTION, .arg = LS_P25_SETTING_FORGET_LIST, .act = o_p25_act, .show = o_p25_show },
+    { .label = "This system", .kind = LS_OPT_ACTION, .arg = LS_P25_SETTING_THIS_SYSTEM, .show = o_p25_show },
+    { .label = "Play calls", .kind = LS_OPT_CYCLE, .names = LIST_MODES, .n = 3, .get = o_mode_get, .set = o_mode_set },
+    P25_ON("Follow this system", LS_P25_SETTING_FOLLOW_HERE),
+    { .label = "Hold talkgroup", .kind = LS_OPT_TOGGLE, .arg = 18, .get = o_hold_get, .set = o_hold_set, .show = o_p25_show },
+    P25_ACT("Lockout list", 25, .mark = LS_OPT_OPENS),
+    P25_ACT("Allowed list", 26, .mark = LS_OPT_OPENS),
+    P25_ACT("Lock out talkgroup", 19),
+    { .label = "Add allowed TG", .kind = LS_OPT_ACTION, .arg = 22, .act = o_p25_tg },
+    { .label = "Remove lockout TG", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = 20, .act = o_p25_tg },
+    { .label = "Remove allowed TG", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = 23, .act = o_p25_tg },
+    { .label = "Forget this system's list", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = LS_P25_SETTING_FORGET_LIST, .act = o_p25_act },
 };
 static const ls_opt_ctx_t CTX_P25_POLICY = { .name = "Talkgroups", .job = LS_RSEL_P25, LS_OPT_ROWS(OPT_P25_POLICY) };
 
@@ -1508,18 +1525,16 @@ static void o_svc_show(const ls_opt_t *o, char *out, size_t n)
     snprintf(out, n, "%s", ok ? v.s : "--");
 }
 static void o_svc_act(const ls_opt_t *o) { (void)o; pack_call("loc.tap"); }
-static void o_here_act(const ls_opt_t *o) { (void)o; here_open(); }
-static void o_here_show(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%s", ls_here_count(&HERE)); }
 static void o_packs_act(const ls_opt_t *o) { (void)o; ls_packs_app_open(); }
 
+/* The page's HERE key opens the sites, so they are not in this list. */
 static const ls_opt_t OPT_P25_SITES[] = {
-    { .label = "Sites near here",    .kind = LS_OPT_ACTION, .act = o_here_act, .show = o_here_show, .leaves = true },
-    { .label = "Data packs",         .kind = LS_OPT_ACTION, .arg = 1, .act = o_packs_act, .show = o_svc_show, .leaves = true },
-    { .label = "GPS",                .kind = LS_OPT_ACTION, .arg = 0, .act = o_svc_act, .show = o_svc_show },
-    { .label = "GPS sites",          .kind = LS_OPT_ACTION, .arg = LS_P25_SETTING_GPS_SITES, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Following",          .kind = LS_OPT_ACTION, .act = o_geo_resume, .show = o_geo_show },
+    { .label = "Data packs",         .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .arg = 1, .act = o_packs_act, .show = o_svc_show, .leaves = true },
+    { .label = "GPS",                .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .arg = 0, .act = o_svc_act, .show = o_svc_show },
+    P25_ON("GPS sites", LS_P25_SETTING_GPS_SITES),
+    { .label = "Site by GPS",        .kind = LS_OPT_ACTION, .act = o_geo_resume, .show = o_geo_show },
 };
-static const ls_opt_ctx_t CTX_P25_SITES = { .name = "Data for here", .job = LS_RSEL_P25, .refresh_ms = 250,
+static const ls_opt_ctx_t CTX_P25_SITES = { .name = "GPS and packs", .job = LS_RSEL_P25, .refresh_ms = 250,
                                             LS_OPT_ROWS(OPT_P25_SITES) };
 /* Save to FREQS: the channel P25 is on, into mine.csv; FREQS says how it
    went in a banner. */
@@ -1537,44 +1552,67 @@ static void o_p25_freqs_show(const ls_opt_t *o, char *out, size_t n)
 /* Issue 36: load the last profile when P25 opens. The card is read once,
    then the cached value is shown; a tap flips it and saves. */
 static int s_last_auto = -1;
-static void o_last_show(const ls_opt_t *o, char *out, size_t n)
+static int o_last_get(const ls_opt_t *o)
 {
     (void)o;
     if (s_last_auto < 0) s_last_auto = p25_program_last_auto(-1);
-    snprintf(out, n, "%s", s_last_auto ? "ON" : "OFF");
+    return s_last_auto;
 }
-static void o_last_act(const ls_opt_t *o) { (void)o; s_last_auto = p25_program_last_auto(s_last_auto == 0); }
+static void o_last_set(const ls_opt_t *o, int v) { (void)o; s_last_auto = p25_program_last_auto(v); }
+static const char *const DEMODS[] = { "AUTO", "C4FM", "CQPSK", "DIFF 4FSK", "FSK4 TRACKING" };
+static int o_demod_get(const ls_opt_t *o) { (void)o; return p25_demod_get_preference() - P25_DEMOD_AUTO; }
+static void o_demod_set(const ls_opt_t *o, int v) { (void)o; p25_p2_enable(false); p25_demod_set_preference(v + P25_DEMOD_AUTO); }
+static const char *const POLARITIES[] = { "NORMAL", "INVERTED" };
+static int o_pol_get(const ls_opt_t *o) { (void)o; return lakeshark_p25_polarity_inverted(); }
+/* The loop gains have their own ladder: one step up or down it. */
+static int o_loop_get(const ls_opt_t *o) { (void)o; return 1; }
+static void o_loop_set(const ls_opt_t *o, int v) { ps_selected = o->arg; ps_change(v == 2 ? 1 : -1); }
+#define P25_LOOP(l, i) { .label = (l), .kind = LS_OPT_CYCLE, .arg = (i), .n = 3, .get = o_loop_get, .set = o_loop_set, .show = o_p25_show, .radios = LS_OPT_SDR }
+
+static const ls_opt_t OPT_P25_DECODER[] = {
+    { .label = "Demodulation", .kind = LS_OPT_CYCLE, .names = DEMODS, .n = sizeof(DEMODS) / sizeof(DEMODS[0]), .get = o_demod_get, .set = o_demod_set, .show = o_p25_show, .radios = LS_OPT_SDR },
+    { .label = "Polarity", .kind = LS_OPT_CYCLE, .names = POLARITIES, .n = 2, .arg = 1, .get = o_pol_get, .set = o_p25_set_on },
+    P25_LEVEL("Voice gate", 5, 0, 99, 1),
+    P25_ON("Phase II (exp)", 15),
+    P25_LOOP("CQPSK timing gain", 10),
+    P25_LOOP("CQPSK carrier gain", 11),
+    { .label = "Reset CQPSK tuning", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = 12, .act = o_p25_act, .radios = LS_OPT_SDR },
+};
+static const ls_opt_ctx_t CTX_P25_DECODER = { .name = "Decoder", .job = LS_RSEL_P25, LS_OPT_ROWS(OPT_P25_DECODER) };
+static const ls_opt_t OPT_P25_FOLLOW[] = {
+    P25_ON("Follow calls", 7),
+    P25_ON("Phase II follow (exp)", 17),
+    P25_ON("Leave encrypted calls", 8),
+    P25_LEVEL("Follow linger (ms)", LS_P25_SETTING_LINGER, 0, P25_FOLLOW_LINGER_MAX_MS, 100),
+    P25_LEVEL("Encrypted skip (s)", 9, 1, 3600, 5),
+    { .label = "Last grant", .kind = LS_OPT_ACTION, .arg = LS_P25_SETTING_LAST_GRANT, .show = o_p25_show },
+};
+static const ls_opt_ctx_t CTX_P25_FOLLOW = { .name = "Following", .job = LS_RSEL_P25, LS_OPT_ROWS(OPT_P25_FOLLOW) };
+static const ls_opt_t OPT_P25_SCAN[] = {
+    P25_LEVEL("Scan threshold (%)", 13, 1, 100, 1),
+    P25_LEVEL("Scan hang (ms)", 14, 0, 30000, 500),
+    P25_ACT("Control survey", 24),
+};
+static const ls_opt_ctx_t CTX_P25_SCAN = { .name = "Scanning", .job = LS_RSEL_P25, LS_OPT_ROWS(OPT_P25_SCAN) };
+static bool p25_on_page(const ls_opt_t *o);
 static const ls_opt_t OPT_P25[] = {
+    P25_LEVEL("Volume", 4, 0, 100, 5),
+    P25_LEVEL("Receiver gain (dB)", 3, 0, 50, 1, .radios = LS_OPT_SDR),
+    P25_ON("Automatic gain", 2, .radios = LS_OPT_SDR),
+    P25_ON("Sync beep", 6),
+    { .label = "Last profile at start", .kind = LS_OPT_TOGGLE, .get = o_last_get, .set = o_last_set },
+    { .label = "Talkgroups", .kind = LS_OPT_MENU, .sub = &CTX_P25_POLICY },
+    { .label = "Following", .kind = LS_OPT_MENU, .sub = &CTX_P25_FOLLOW },
+    { .label = "Scanning", .kind = LS_OPT_MENU, .sub = &CTX_P25_SCAN },
+    { .label = "Decoder", .kind = LS_OPT_MENU, .sub = &CTX_P25_DECODER },
+    P25_ACT("Profile from card", 16, .mark = LS_OPT_OPENS),
+    { .label = "GPS and packs", .kind = LS_OPT_MENU, .sub = &CTX_P25_SITES },
     LS_CALLS_MENU,
-    { .label = "Save to FREQS", .kind = LS_OPT_ACTION, .act = o_p25_freqs, .show = o_p25_freqs_show },
-    { .label = "Talkgroup policy", .kind = LS_OPT_MENU, .sub = &CTX_P25_POLICY },
-    { .label = "Data for here", .kind = LS_OPT_MENU, .sub = &CTX_P25_SITES },
-    { .label = "Control survey", .kind = LS_OPT_ACTION, .arg = 24, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Demodulation",          .kind = LS_OPT_ACTION, .arg = 0,  .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
-    { .label = "Polarity",              .kind = LS_OPT_ACTION, .arg = 1,  .act = o_p25_act, .show = o_p25_show },
-    { .label = "Automatic gain",        .kind = LS_OPT_ACTION, .arg = 2,  .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
-    { .label = "Receiver gain (dB)",    .kind = LS_OPT_LEVEL, .arg = 3,  .num = o_p25_num, .set_num = o_p25_set_num, .lo = 0, .hi = 50, .step = 1, .radios = LS_OPT_SDR, .show = o_p25_show },
     LS_RFFE_MENUS,
-    { .label = "Volume",                .kind = LS_OPT_LEVEL, .arg = 4,  .num = o_p25_num, .set_num = o_p25_set_num, .lo = 0, .hi = 100, .step = 5, .show = o_p25_show },
-    { .label = "Voice gate",            .kind = LS_OPT_LEVEL, .arg = 5,  .num = o_p25_num, .set_num = o_p25_set_num, .lo = 0, .hi = 99, .step = 1, .show = o_p25_show },
-    { .label = "Sync beep",             .kind = LS_OPT_ACTION, .arg = 6,  .act = o_p25_act, .show = o_p25_show },
-    { .label = "Trunking auto-follow",  .kind = LS_OPT_ACTION, .arg = 7,  .act = o_p25_act, .show = o_p25_show },
-    { .label = "Follow linger (ms)",    .kind = LS_OPT_LEVEL, .arg = LS_P25_SETTING_LINGER, .num = o_p25_num, .set_num = o_p25_set_num, .lo = 0, .hi = P25_FOLLOW_LINGER_MAX_MS, .step = 100, .show = o_p25_show },
-    { .label = "Last grant",            .kind = LS_OPT_ACTION, .arg = LS_P25_SETTING_LAST_GRANT, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Leave encrypted calls", .kind = LS_OPT_ACTION, .arg = 8,  .act = o_p25_act, .show = o_p25_show },
-    { .label = "Encrypted skip (s)",    .kind = LS_OPT_LEVEL, .arg = 9,  .num = o_p25_num, .set_num = o_p25_set_num, .lo = 1, .hi = 3600, .step = 5, .show = o_p25_show },
-    { .label = "Scan threshold (%)",    .kind = LS_OPT_LEVEL, .arg = 13, .num = o_p25_num, .set_num = o_p25_set_num, .lo = 1, .hi = 100, .step = 1, .show = o_p25_show },
-    { .label = "Scan hang (ms)",        .kind = LS_OPT_LEVEL, .arg = 14, .num = o_p25_num, .set_num = o_p25_set_num, .lo = 0, .hi = 30000, .step = 500, .show = o_p25_show },
-    { .label = "Phase II (exp)",        .kind = LS_OPT_ACTION, .arg = 15, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Phase II follow (exp)", .kind = LS_OPT_ACTION, .arg = 17, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Profile from card",     .kind = LS_OPT_ACTION, .arg = 16, .act = o_p25_act, .show = o_p25_show },
-    { .label = "Last profile at start", .kind = LS_OPT_ACTION, .act = o_last_act, .show = o_last_show },
-    { .label = "CQPSK timing gain", .kind = LS_OPT_ACTION, .arg = 10, .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
-    { .label = "CQPSK carrier gain", .kind = LS_OPT_ACTION, .arg = 11, .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
-    { .label = "Reset CQPSK tuning", .kind = LS_OPT_ACTION, .arg = 12, .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
+    { .label = "Save to FREQS", .kind = LS_OPT_ACTION, .act = o_p25_freqs, .show = o_p25_freqs_show },
 };
 static const ls_opt_ctx_t CTX_P25 = { .name = "P25", .job = LS_RSEL_P25, .radio = LS_RSEL_NONE,
-    .refresh_ms = 250, .covers_screen = true, LS_OPT_ROWS(OPT_P25) };
+    .refresh_ms = 250, .covers_screen = true, .page_has = p25_on_page, LS_OPT_ROWS(OPT_P25) };
 static void open_options(void) { ls_opt_open(s_dmr ? &CTX_DMR : &CTX_P25); }
 
 static const char *s_said;      /* the name last given to the bar, NULL the screen's own */
@@ -1686,6 +1724,8 @@ static ls_slider_drag_t s_deck_drag;   /* a finger carrying a card's bar */
 static int  s_deck_flash = -1;
 static bool s_deck_flash_up;
 static int  s_deck_flash_ttl;
+/* The receiver page's own bars: OPTIONS leaves those rows to them. */
+static bool p25_on_page(const ls_opt_t *o) { return o->arg == 4 ? s_deck_n > 0 : o->arg == 3 && s_deck_n > 1; }
 #define P25_FLASH_FRAMES 6
 
 /* The legacy deck uses SDR dB. The tray handles LR IQ steps. */

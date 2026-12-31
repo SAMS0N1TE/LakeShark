@@ -78,6 +78,7 @@ void ls_picker_open(const char *title, ls_picker_done_t done) {
     snprintf(lap_kit_seen.what, sizeof(lap_kit_seen.what), "%s", title);
 }
 bool ls_picker_add(const char *label, const char *detail) { (void)label; (void)detail; lap_kit_seen.picker_rows++; return true; }
+void ls_picker_kind(int row, ls_pick_kind_t kind, bool active) { (void)row; (void)kind; (void)active; }
 void ls_picker_select(int index) { (void)index; }
 void ls_picker_close(void) { picker = NULL; lap_kit_seen.picker_closes++; }
 bool ls_picker_active(void) { return picker != NULL; }

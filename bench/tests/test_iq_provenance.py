@@ -46,7 +46,9 @@ typedef struct {bool known,fifo_reset_known,counters_saturated;uint64_t epoch;} 
 enum {LS_RADIO_OK=0,LS_RADIO_ERR_IO=-1,LS_RADIO_ERR_BUSY=-2,LS_RADIO_ERR_NO_MEMORY=-3,
  LS_RADIO_ERR_INVALID=-4,ESP_LIBUSB_ERR_BUSY=-2,ESP_LIBUSB_ERR_NO_MEM=-3};
 static int s_provenance_mux,reset_error,start_error,tune_error,resets,host_resets,starts,stops;
-static bool s_read_cancelled,s_adapter_streaming,streaming;
+static bool s_read_cancelled,s_adapter_streaming,streaming,s_hop;
+#define RTL_MAX_HZ 1766000000u
+static int rtlsdr_get_direct_sampling(rtlsdr_dev_t*d){(void)d;return 0;}
 static uint64_t s_fifo_reset_epoch,epoch=1,center=100100000;
 #define portENTER_CRITICAL(x) ((void)(x))
 #define portEXIT_CRITICAL(x) ((void)(x))
@@ -74,6 +76,9 @@ int main(void){rtlsdr_dev_t d=0;ls_radio_iq_transport_t p;uint64_t actual;
  CHECK(rtl_iq_retune(&d,100100000,false,&actual)==0);CHECK(resets==3 && gains==2); /* Both retunes restore gain before restarting the FIFO. */
  CHECK(rtl_transport_status(&d,&p)&&p.fifo_reset_known);
  ++epoch;CHECK(rtl_transport_status(&d,&p)&&!p.fifo_reset_known); /* pipe reprime */
+ /* A sweep's hop leaves the stream and the gain alone and drops what is waiting. */
+ {int st=stops,sa=starts,h=host_resets;s_hop=true;CHECK(rtl_iq_retune(&d,152000000,false,&actual)==0);
+  CHECK(stops==st&&starts==sa&&gains==2&&host_resets==h+1&&actual==152000000&&s_adapter_streaming&&!s_fifo_reset_epoch);s_hop=false;}
  tune_error=-1;CHECK(rtl_iq_retune(&d,100300000,false,&actual)==LS_RADIO_ERR_IO);
  CHECK(!rtl_transport_status(&d,&p));CHECK(!s_fifo_reset_epoch);
  tune_error=0;start_error=ESP_LIBUSB_ERR_BUSY;CHECK(rtl_iq_start(&d)==LS_RADIO_ERR_BUSY);

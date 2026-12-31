@@ -17,18 +17,10 @@ typedef enum {
     FLEX_MODE_COUNT
 } flex_mode_t;
 
-/* 32-bit A word (frame sync).  Fixed across all modes: a receiver correlates
-   the incoming bit stream against this, then reads the mode word that follows
-   to learn the rate/level of the payload. */
+/* The 32-bit marker and the 16-bit codes of the real air format, the ones the
+   PAGERS app decodes off the air (app-sdk/lib/lap_pager.c). */
 extern const uint32_t FLEX_SYNC_A;
-
-/* 32-bit B word - one per mode.  Structured as B16 | ~B16 so a random 32-bit
-   word has near-zero probability of matching any of them. */
-extern const uint32_t FLEX_MODE_WORDS[FLEX_MODE_COUNT];
-
-/* Best-match classifier: which mode does `word` look most like, accepting up
-   to `tol` bit errors?  Returns -1 if nothing is close enough. */
-int flex_mode_of(uint32_t word, int tol);
+extern const uint16_t FLEX_MODE_CODES[FLEX_MODE_COUNT];
 
 int flex_mode_bit_rate(flex_mode_t m);   /* bits/second */
 int flex_mode_sym_rate(flex_mode_t m);   /* symbols/second */
@@ -52,7 +44,7 @@ typedef struct {
 
 void flex_tx_defaults(flex_tx_cfg_t *cfg);
 
-/* Render one FLEX frame carrying one page.  Returns samples written to `out`,
+/* Render one whole FLEX frame, 1.9 s, carrying one page in its last phase.  Returns samples written to `out`,
    or samples required if `out` is NULL. */
 size_t flex_tx_page(const flex_tx_cfg_t *cfg, uint32_t address,
                     flex_msg_type_t msg_type, const char *text,

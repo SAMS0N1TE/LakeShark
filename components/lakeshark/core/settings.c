@@ -65,6 +65,7 @@ static uint32_t s_fm_mode = UINT32_MAX;
 static uint32_t s_p25_step;
 static uint32_t s_drone_watch = SETTINGS_DRONE_WATCH_DEFAULT;
 static uint32_t s_wf_display = UINT32_MAX;
+EXT_RAM_BSS_ATTR static uint64_t s_wf_view[SETTINGS_WF_VIEWS];
 static uint32_t s_map_layers;
 static uint64_t s_map_view;
 static bool s_map_layers_valid;
@@ -429,6 +430,11 @@ bool settings_init(void)
     /**/  settings_apply_schema();
     settings_drop_sam_voice_keys();
     nvs_get_u32(s_nvs, "wf_display", &s_wf_display);
+    for (int i = 0; i < SETTINGS_WF_VIEWS; i++) {
+        const char k[] = { 'w', 'f', '_', 'v', (char)('0' + i), 0 };
+        s_wf_view[i] = 0;
+        nvs_get_u64(s_nvs, k, &s_wf_view[i]);
+    }
     nvs_get_u32(s_nvs,"drone_watch_v1",&s_drone_watch);
     if(!settings_drone_watch_valid(s_drone_watch))s_drone_watch=SETTINGS_DRONE_WATCH_DEFAULT;
     nvs_get_u32(s_nvs, "fm_step_v1", &s_fm_step);
@@ -1558,6 +1564,17 @@ void settings_set_waterfall(uint32_t value)
 {
     __atomic_store_n(&s_wf_display, value, __ATOMIC_RELEASE);
     (void)sput_u32("wf_display", value);
+}
+uint64_t settings_get_wf_view(int slot)
+{
+    return slot >= 0 && slot < SETTINGS_WF_VIEWS ? s_wf_view[slot] : 0;
+}
+void settings_set_wf_view(int slot, uint64_t value)
+{
+    if (slot < 0 || slot >= SETTINGS_WF_VIEWS || s_wf_view[slot] == value) return;
+    s_wf_view[slot] = value;
+    const char k[] = { 'w', 'f', '_', 'v', (char)('0' + slot), 0 };
+    (void)sput_u64(k, value);
 }
 uint32_t settings_get_fm_hf(uint32_t fallback)
 {

@@ -3,6 +3,7 @@ static const char gain_owner;
 #include "subghz_card.h"
 #include "square_key.h"
 #include "../../subghz_presses.h"
+#include "rec_lr_iq.h"
 #include "rec_sidecar.h"
 #include "ls_board.h"
 #include "../../ls_tui_screen.h"
@@ -28,9 +29,7 @@ static const char gain_owner;
 #include "ls_mesh.h"
 #include "ls_mixrf.h"
 #include "../../ls_waterfall.h"
-#ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
-#endif
 #include "../../ls_wf_source.h"
 #include "../../ls_tui_touch.h"
 #include "../../ls_drag_scroll.h"
@@ -41,6 +40,7 @@ static const char gain_owner;
 #include "../../ls_radio_panel.h"
 #include "settings.h"
 #include "ls_lora.h"
+#include "lr_wf_session.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "core/ls_tz.h"
@@ -191,15 +191,14 @@ static uint32_t source_frequency[REC_SOURCE_COUNT]={433920000,433920000,43392000
 static ls_rsel_radio_t source_radio(void) { return rec_source_radio(rec_watch_source()); }
 static bool lr_ook(void)
 {
-    return rec_watch_source()==REC_SOURCE_SX1262 && ls_lora_chip()==LS_LORA_CHIP_LR20XX &&
+    return rec_watch_source()==REC_SOURCE_SX1262 && lr_wf_available() &&
            !rec_watch_lr_fsk();
 }
 static const char *source_name(void) { return ls_rsel_name(source_radio()); }
 /* How READ and RECORD listen on the radio in use, as a choice a person can
    make: the SDR slices OOK or 2-FSK (REC's own FM discriminator), the
-   LR2021 reads OOK or 2-FSK from its I/Q stream, raw or as sync-matched
-   packets; the SX1262 receives 2-FSK packets and the CC1101 OOK, each with
-   no other way to listen. */
+   LoRa chip reads OOK or 2-FSK from its I/Q stream, raw or as sync-matched
+   packets (an SX1262 without I/Q only the packets), and the CC1101 OOK. */
 enum { MOD_OOK, MOD_FSK_RAW, MOD_FSK_PACKET };
 static int mod_now(void)
 {
@@ -207,7 +206,7 @@ static int mod_now(void)
     case REC_SOURCE_RTL:    return rec_get_mod()==REC_MOD_FSK?MOD_FSK_RAW:MOD_OOK;
     case REC_SOURCE_CC1101: return MOD_OOK;
     default:
-        if(ls_lora_chip()!=LS_LORA_CHIP_LR20XX)return MOD_FSK_PACKET;
+        if(!lr_wf_available())return MOD_FSK_PACKET;
         return !rec_watch_lr_fsk()?MOD_OOK:rec_watch_lr_raw()?MOD_FSK_RAW:MOD_FSK_PACKET;
     }
 }
@@ -699,13 +698,13 @@ static void setup_done(int i)
     ls_numpad_open(title[i],unit[i],value[i],setup_value);
 }
 /* RECORD keeps a raw copy of one burst: REC's slicer on an SDR, or the
-   LR2021's own I/Q. The CC1101 and the SX1262 have neither. */
+   LoRa chip's own I/Q. The CC1101 has neither. */
 static bool can_record(void)
 {
     /* An SDR source with no dongle fitted can no more record than the
        CC1101: say so at once, not after five seconds of RECORDING. */
     return (rec_watch_source()==REC_SOURCE_RTL && !ls_rsel_absent(source_radio())) ||
-           (rec_watch_source()==REC_SOURCE_SX1262 && ls_lora_chip()==LS_LORA_CHIP_LR20XX);
+           (rec_watch_source()==REC_SOURCE_SX1262 && lr_wf_available());
 }
 /* LEARN measures a 2-FSK transmitter, which only the LoRa chip demodulates. */
 static bool can_learn(void) { return rec_watch_source()==REC_SOURCE_SX1262; }
@@ -1249,7 +1248,7 @@ static EXT_RAM_BSS_ATTR uint8_t wf_ring[WF_ROWS][REC_SCAN_BINS];   /* dB over fl
 static int wf_head, wf_count, wf_progress = -1;
 static int wf_total, wf_pix_total = -1;   /* passes into the ring, ever; and into the picture */
 static int64_t wf_last_us;
-static uint32_t wf_lo_hz;
+static uint32_t wf_lo_hz, wf_hi_hz;
 static int wf_n;
 
 static void wf_push(const rec_scan_bin_t *bins, int n, float floor_dbm)
@@ -1257,8 +1256,9 @@ static void wf_push(const rec_scan_bin_t *bins, int n, float floor_dbm)
     (void)floor_dbm;   /* each bin carries its own now */
     const int64_t now = esp_timer_get_time();
     const int progress = rec_watch_scan_progress();
-    if (n != wf_n || (n && bins[0].hz != wf_lo_hz)) {        /* another band: start again */
-        wf_head = wf_count = 0; wf_n = n; wf_lo_hz = n ? bins[0].hz : 0; wf_last_us = 0;
+    const uint32_t lo = n ? bins[0].hz : 0, hi = n ? bins[n - 1].hz : 0;
+    if (n != wf_n || lo != wf_lo_hz || hi != wf_hi_hz) {        /* another band: start again */
+        wf_head = wf_count = 0; wf_n = n; wf_lo_hz = lo; wf_hi_hz = hi; wf_last_us = 0;
         wf_pix_total = -1;
     }
     const bool wrapped = wf_progress >= 0 && progress < wf_progress;
@@ -2070,6 +2070,13 @@ static void scan_start(int index)
         scan_took_watch=false;
         return;
     }
+    /* The first page opened after a start is still reading the card. The frame
+       tick starts the sweep when that is done. */
+    if(!rec_watch_start()) {
+        scan_next=index;
+        snprintf(feedback,sizeof(feedback),"Reading the card, then sweeping %s...",SCAN_AT[index].name);
+        return;
+    }
     scan_next=-1;
     scan_wait_until=0;
     iq_live=false;
@@ -2153,6 +2160,10 @@ static void learn_toggle(void)
         snprintf(feedback,sizeof(feedback),"Stopping LEARN...");
         return;
     }
+    if(!s.ready) {
+        snprintf(feedback,sizeof(feedback),"%s","Still loading capture history from the card");
+        return;
+    }
     const bool was_watching=rec_watch_enabled();
     if(was_watching && !watch_set(false)) {
         snprintf(feedback,sizeof(feedback),"Could not pause WATCH to learn");
@@ -2186,7 +2197,7 @@ static void learn_finish(const char *result)
         if(rec_watch_learn_apply()) {
             /* The LR2021 reads OOK off its I/Q until told otherwise; what
                LEARN measured is for its FSK packet receiver. */
-            if(ls_lora_chip()==LS_LORA_CHIP_LR20XX)rec_watch_set_lr_fsk(true);
+            if(lr_wf_available()){rec_watch_set_lr_fsk(true);if(lr_wf_sx())(void)rec_watch_set_lr_raw(false);}
             learn_undo_fsk=before;learn_undo_lr=lr_before;learn_undo_ok=true;
             /* With its confidence: a number offered without one gets
                treated as fact. The rest of what it measured is in the
@@ -2213,7 +2224,7 @@ static void learn_undo(void)
     const bool was_watching=rec_watch_enabled();
     if(was_watching)watch_set(false);
     const bool ok=rec_watch_fsk_set(&learn_undo_fsk);
-    if(ok && ls_lora_chip()==LS_LORA_CHIP_LR20XX)rec_watch_set_lr_fsk(learn_undo_lr);
+    if(ok && lr_wf_available())rec_watch_set_lr_fsk(learn_undo_lr);
     if(was_watching)watch_set(true);
     feedback_undo=false;
     if(!ok){snprintf(feedback,sizeof(feedback),"The radio refused the old settings");return;}
@@ -2241,11 +2252,11 @@ static void style_done(int index)
 }
 static void style_open(void)
 {
-    static const char *const WHY[SCAN_GRAINS] = {
+    const char *const WHY[SCAN_GRAINS] = {
         "Eighth-height, smoothest tops",
         "Text ramp, no glyphs needed",
         "A row a pass, colour by dB over the floor",
-        "LR2021 only: 125 kHz around READ, live"
+        lr_wf_sx() ? "SX1262: 125 kHz around READ, live" : "LR2021 only: 125 kHz around READ, live"
     };
     ls_picker_open("ANALYZER CHART", style_done);
     for (int i = 0; i < SCAN_GRAINS; i++)
@@ -2438,10 +2449,21 @@ static int menu_sel;
 static bool menu_cursor;
 static void expert_load(void);
 static bool iq_can(void);
+static uint32_t newest_capture(void);
+static int capture_index(uint32_t id);
+/* When this boot last stored a capture. The count of bursts heard goes up
+   before the archive has the new one, so a card opens on a newer time only. */
+static uint64_t card_since;
+static uint64_t newest_stamp(void)
+{
+    const int i=capture_index(newest_capture());
+    return i>=0 && s.event[i].last_boot==s.boot_id?s.event[i].last_ms:0;
+}
+static void card_arm(void) { card_since=newest_stamp(); subghz_card_arm(&card,s.received); }
 static void go_read(void)
 {
     go(PG_READ);
-    if (rec_watch_enabled() || listen_pending || retune_pending) subghz_card_arm(&card,s.received);
+    if (rec_watch_enabled() || listen_pending || retune_pending) card_arm();
 }
 static void scan_result_list(void) { go(PG_BAND);sweep_hits=true; }
 static bool on_band(void) { return page == PG_BAND; }
@@ -2834,10 +2856,10 @@ static void file_row(const saved_file_t *f,char *top,size_t tn,char *top_r,size_
     const char *how=f->proto[0] && strcmp(f->proto,"RAW") && !iq?f->proto:f->mod;
     const char *gap=how[0]?" ":"";
     char kind[80];
-    if(!strncmp(f->name,"lriq_",5))snprintf(kind,sizeof(kind),"LR2021 I/Q");
+    if(!strncmp(f->name,"lriq_",5))snprintf(kind,sizeof(kind),"I/Q");
     else if(!strncmp(f->name,"LS_",3))snprintf(kind,sizeof(kind),"SDR%s%s",gap,how);
     else if(!strncmp(f->name,"pattern-",8))snprintf(kind,sizeof(kind),"WATCH%s%s",gap,how);
-    else if(iq)snprintf(kind,sizeof(kind),"LR2021 I/Q  %s",stem);
+    else if(iq)snprintf(kind,sizeof(kind),"I/Q  %s",stem);
     else if(how[0])snprintf(kind,sizeof(kind),"%s  %s",how,stem);
     else snprintf(kind,sizeof(kind),"%s",stem);
     if(f->freq_hz)snprintf(top,tn,"%.3f MHz  %s",f->freq_hz/1e6,kind);
@@ -2924,6 +2946,27 @@ static void file_show_loaded(const char *path,sg_page_t from)
     go(PG_PLAYER);
 }
 
+/* An I/Q recording has no edges of its own: its card shows the pulses in it.
+   Runs where the file was read, never on the drawing task. */
+static char player_iq_radio[16];
+static void player_iq_pulses(const char *path)
+{
+    if(!subghz_file_is_iq(&player_sub))return;
+    char dir[160],base[64];
+    rec_sidecar_t sc;
+    const char *slash=strrchr(path,'/');
+    snprintf(player_iq_radio,sizeof(player_iq_radio),"--");
+    if(slash) {
+        snprintf(dir,sizeof(dir),"%.*s",(int)(slash-path),path);
+        snprintf(base,sizeof(base),"%.*s",(int)strlen(slash+1)-4,slash+1);
+        if(rec_sidecar_read(dir,base,&sc))snprintf(player_iq_radio,sizeof(player_iq_radio),"%s",sc.radio);
+    }
+    uint8_t *iq=heap_caps_malloc(REC_LR_IQ_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    uint32_t hz;size_t bytes;
+    if(iq && rec_lr_iq_load(path,&hz,iq,REC_LR_IQ_BYTES,&bytes))
+        player_sub.edges=rec_lr_iq_pulses(iq,bytes,player_edges,PLAYER_EDGES);
+    heap_caps_free(iq);
+}
 #ifdef ESP_PLATFORM
 static atomic_int file_load_state;
 static char file_load_path[160];
@@ -2933,6 +2976,7 @@ static void file_load_task(void *arg)
     (void)arg;
     const bool ok=subghz_file_load(file_load_path,&player_sub,player_edges,PLAYER_EDGES,
                                    player_line,sizeof(player_line));
+    if(ok)player_iq_pulses(file_load_path);
     atomic_store(&file_load_state,ok?1:2);
     vTaskDeleteWithCaps(NULL);
 }
@@ -2952,6 +2996,7 @@ static void file_show(const char *path,sg_page_t from)
     atomic_store(&file_load_state,0);
 #else
     if (subghz_file_load(path,&player_sub,player_edges,PLAYER_EDGES,player_line,sizeof(player_line))) {
+        player_iq_pulses(path);
         file_show_loaded(path,from);
         return;
     }
@@ -3191,7 +3236,7 @@ static void record_toggle(void)
             return;
         }
     } else {
-        subghz_card_arm(&card,s.received);
+        card_arm();
 #ifdef ESP_PLATFORM
         rec_arm_capture_card();
 #else
@@ -3327,7 +3372,7 @@ static void action(char c)
             const char *why=rec_watch_error();snprintf(feedback,sizeof(feedback),"%s",why && *why?why:"Could not stop - try again");
         } else if(watch_set(on)) {
             tx_paused_watch=false;
-            if(on) {if(page!=PG_READ)go(PG_READ);subghz_card_arm(&card,s.received);}
+            if(on) {if(page!=PG_READ)go(PG_READ);card_arm();}
         } else {
             rec_watch_snapshot(&s);
             /* The receiver that refused knows why; ask it before falling back
@@ -4593,7 +4638,7 @@ static ls_rsel_radio_t other_radio(void)
     static const ls_rsel_radio_t TRY[]={LS_RSEL_SDR_RTL,LS_RSEL_SDR_HACKRF,LS_RSEL_LORA};
     for(unsigned i=0;i<sizeof(TRY)/sizeof(TRY[0]);i++)
         if(TRY[i]!=source_radio() && !ls_rsel_absent(TRY[i]) && rec_source_of_radio(TRY[i])<REC_SOURCE_COUNT &&
-           (TRY[i]!=LS_RSEL_LORA || ls_lora_chip()==LS_LORA_CHIP_LR20XX))return TRY[i];
+           (TRY[i]!=LS_RSEL_LORA || lr_wf_available()))return TRY[i];
     return LS_RSEL_NONE;
 }
 /* Why it cannot, and the key that mends it; answers the row under them. */
@@ -4872,12 +4917,12 @@ static void band_armed(tui_surface *sf,tui_rect body,bool sweeping)
                 armed?TUI_ATTR(TUI_BLACK,TUI_GREEN|TUI_BRIGHT):
                       TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
 }
-/* Whether the LR2021's live I/Q can be the chart: that radio, nothing else
+/* Whether the LoRa chip's live I/Q can be the chart: that radio, nothing else
    holding it, and no SDR fitted to do the job better. */
 static bool iq_can(void)
 {
     ls_rsel_hw_t hw; ls_rsel_hw(&hw);
-    return !rec_watch_scan_busy() && !band_catch && !rec_watch_enabled() && hw.lora_lr20xx &&
+    return !rec_watch_scan_busy() && !band_catch && !rec_watch_enabled() && (hw.lora_lr20xx || hw.sx_iq) &&
            hw.present[LS_RSEL_LORA] && !hw.present[LS_RSEL_SDR_RTL] &&
            !hw.present[LS_RSEL_SDR_HACKRF];
 }
@@ -5011,7 +5056,7 @@ static void draw_band(tui_surface *sf,tui_rect a)
     if(iq_live) {
         LS_DF_ART(sf,inner,analyzer_chart(sf,inner));
         hint_line(sf,a,feedback[0]?feedback:
-                     "LR IQ / 125 kHz around READ's frequency",LS_ATTR_DIM);
+                     lr_wf_sx()?"SX IQ / 125 kHz around READ's frequency":"LR IQ / 125 kHz around READ's frequency",LS_ATTR_DIM);
         return;
     }
     band_armed(sf,body,sweeping);
@@ -5457,7 +5502,7 @@ static void draw_signal_card(tui_surface *sf,tui_rect in,const signal_card_t *v)
     y=stats_y;
     if(!wrap)for(int col=0;col<in.w;col++)tui_put_char(sf,in,in.x+col,y-1,'-',LS_ATTR_DIM);
     char line[90],rate[40]="";
-    if(v->samples)snprintf(line,sizeof(line),"%lu I/Q pairs  |  %.2f ms",(unsigned long)v->samples,v->span/1000.);
+    if(v->samples)snprintf(line,sizeof(line),"%d edges in %lu I/Q pairs  |  %.0f ms",v->edges,(unsigned long)v->samples,v->span/1000.);
     else if(v->heard)snprintf(line,sizeof(line),"%d edges  |  %.2f ms  |  heard x%lu",v->edges,v->span/1000.,(unsigned long)v->heard);
     else snprintf(line,sizeof(line),"%d edges  |  %.2f ms",v->edges,v->span/1000.);
     if(v->baud)snprintf(rate,sizeof(rate),"%lu bd  /  %lu Hz dev",(unsigned long)v->baud,(unsigned long)v->dev);
@@ -5571,10 +5616,10 @@ static void draw_player(tui_surface *sf,tui_rect a)
         if(pick>=n)ls_rec_player_select(pick=n-1);
     }
     const signal_card_t v={
-        .mod=iq?"I/Q":subghz_file_is_ook(file)?"OOK":"2-FSK",.identity=file->protocol,
-        .preset=file->preset[0]?file->preset:"--",.radio=iq?"LR2021":"--",.time=when[0]?when:"--",.path=path,
+        .mod=iq?"I/Q":subghz_file_is_ook(file)?"OOK":"2-FSK",.identity=iq?n?"PULSES":"":file->protocol,
+        .preset=file->preset[0]?file->preset:"--",.radio=iq?player_iq_radio:"--",.time=when[0]?when:"--",.path=path,
         .hz=file->freq_hz,.baud=baud,.dev=dev,.sync=file->sync_word,.span=file->span_us,
-        .samples=file->iq_samples,.pulse=edges,.edges=file->edges_total,.preview=n,.pick=n && pick<n?pick:-1};
+        .samples=file->iq_samples,.pulse=edges,.edges=iq?n:file->edges_total,.preview=n,.pick=n && pick<n?pick:-1};
     if(card.info)card_facts(sf,in,&v);
     else {
         draw_signal_card(sf,in,&v);
@@ -5671,15 +5716,32 @@ static void o_row_show(const ls_opt_t *o,char *out,size_t n)
 static const char *o_row_why(const ls_opt_t *o) { return disabled_reason(SETTING_KEY[o->arg]); }
 static double o_gate(const ls_opt_t *o) { (void)o;return rec_watch_scan_threshold(); }
 static void o_gate_set(const ls_opt_t *o,double v) { (void)o;scan_threshold_set(v); }
-#define SG_ROW(name,row) { .label=(name), .kind=LS_OPT_ACTION, .arg=(row), .act=o_row, \
+static int o_row_get(const ls_opt_t *o)
+{
+    if(o->arg==4)return (int)rec_watch_scan_on_hit_get();
+    if(o->arg==8)return notes;
+    ls_scan_look_load();
+    return o->arg==6?ls_scan_grain:ls_scan_palette;
+}
+static void o_row_set(const ls_opt_t *o,int v)
+{
+    if(o->arg==4)on_hit_done(v);
+    else if(o->arg==6)style_done(v);
+    else if(o->arg==7)colour_done(v);
+    else action(SETTING_KEY[o->arg]);
+}
+#define SG_ROW(name,row) { .label=(name), .kind=LS_OPT_ACTION, .mark=LS_OPT_SETS, .arg=(row), .act=o_row, \
                            .show=o_row_show, .why_not=o_row_why }
+#define SG_ONE(name,row,words) { .label=(name), .kind=LS_OPT_CYCLE, .arg=(row), .names=(words), \
+                           .n=sizeof(words)/sizeof(*(words)), .get=o_row_get, .set=o_row_set, .why_not=o_row_why }
+#define SG_ON(name,row) { .label=(name), .kind=LS_OPT_TOGGLE, .arg=(row), .get=o_row_get, .set=o_row_set, .why_not=o_row_why }
 /* How READ and RECORD listen, for the radio in use (mod_now). The list is
    that radio's: subghz_options swaps the names in when it opens. */
 static const char *const MOD_SDR_NAMES[]={"OOK (AM)","2-FSK (FM)"};
 static const char *const MOD_LR_NAMES[]={"OOK (I/Q)","2-FSK RAW (I/Q)","2-FSK PACKET (sync)"};
 static const char *const MOD_SX_NAMES[]={"2-FSK PACKET (sync)"};
 static const char *const MOD_CC_NAMES[]={"OOK"};
-static bool mod_lr(void){return rec_watch_source()==REC_SOURCE_SX1262 && ls_lora_chip()==LS_LORA_CHIP_LR20XX;}
+static bool mod_lr(void){return rec_watch_source()==REC_SOURCE_SX1262 && lr_wf_available();}
 /* The names are the radio in use's, and RADIO can change it while this list
    is open: the row takes them again each time it is read. */
 static void mod_names_for(const char *const **names,int *n)
@@ -5777,15 +5839,16 @@ static int o_tx_view(const ls_opt_t *o){(void)o;return air_mode;}
 static void o_tx_view_set(const ls_opt_t *o,int v){(void)o;air_mode=v!=0;expert_save();}
 
 static const char *const RCLEAN_NAMES[]={"AS RECORDED","CLEAN PACKET"};
-static int o_rclean(const ls_opt_t *o){(void)o;return rec_watch_replay_clean()?1:0;}
+/* The SX1262 has no I/Q input: a 2-FSK recording goes as a packet when it holds one. */
+static int o_rclean(const ls_opt_t *o){(void)o;return ls_lora_chip()==LS_LORA_CHIP_SX126X || rec_watch_replay_clean()?1:0;}
 static void o_rclean_set(const ls_opt_t *o,int v){(void)o;if(tx_busy())return;rec_watch_set_replay_clean(v!=0);expert_save();}
 static const char *o_rclean_why(const ls_opt_t *o)
 {
     (void)o;
+    if(ls_lora_chip()==LS_LORA_CHIP_SX126X)return "Always on the SX1262";
     if(ls_lora_chip()!=LS_LORA_CHIP_LR20XX)return "LR2021 only";
     return tx_busy()?"Wait for the send to finish":NULL;
 }
-static const char *const ONOFF_NAMES[]={"OFF","ON"};
 static int o_inspect(const ls_opt_t *o){(void)o;return inspector?1:0;}
 static void o_inspect_set(const ls_opt_t *o,int v){(void)o;inspector=v!=0;expert_save();}
 static const char *const WINDOW_NAMES[]={"30 s","15 s","60 s"};
@@ -5794,7 +5857,7 @@ static void o_window_set(const ls_opt_t *o,int v){(void)o;if(v>=0 && v<3 && !rec
 static const char *o_window_why(const ls_opt_t *o){(void)o;return rec_watch_learn_busy()?"LEARN is measuring":NULL;}
 static void o_learn(const ls_opt_t *o){(void)o;action('l');}
 static void o_learn_show(const ls_opt_t *o,char *out,size_t n)
-{(void)o;snprintf(out,n,"%s",rec_watch_learn_busy()?"STOP":"measure a 2-FSK remote");}
+{(void)o;snprintf(out,n,"%s",rec_watch_learn_busy()?"STOP":"");}
 static const char *o_learn_why(const ls_opt_t *o)
 {
     (void)o;
@@ -5808,7 +5871,7 @@ static void o_undo_show(const ls_opt_t *o,char *out,size_t n)
 {
     (void)o;
     if(learn_undo_ok)snprintf(out,n,"back to %lu bd",(unsigned long)learn_undo_fsk.bitrate);
-    else snprintf(out,n,"nothing to undo");
+    else out[0]=0;
 }
 static const char *o_undo_why(const ls_opt_t *o){(void)o;return learn_undo_ok?NULL:"Nothing learned to undo";}
 static void o_apply(const ls_opt_t *o){(void)o;action('A');}
@@ -5816,7 +5879,7 @@ static void o_apply_show(const ls_opt_t *o,char *out,size_t n)
 {
     (void)o;rec_learn_t r;
     if(rec_watch_learn_result(&r))snprintf(out,n,"%lu bd, %u%%",(unsigned long)r.bitrate,r.confidence);
-    else snprintf(out,n,"LEARN first");
+    else out[0]=0;
 }
 static const char *o_apply_why(const ls_opt_t *o)
 {
@@ -5826,11 +5889,10 @@ static const char *o_apply_why(const ls_opt_t *o)
 /* Straight to RECORD's view: action('v') is VIEW on the BAND page. */
 static void o_burst(const ls_opt_t *o){(void)o;if(!tx_busy())burst_open(false);}
 static void o_recview(const ls_opt_t *o){(void)o;go(PG_RECORD);}
-static void o_recview_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,"level, trigger");}
-static const char *o_recview_why(const ls_opt_t *o){(void)o;return can_record()?NULL:"Needs the SDR or the LR2021";}
+static const char *o_recview_why(const ls_opt_t *o){(void)o;return can_record()?NULL:lr_wf_sx()?"Needs the SDR or the SX1262":"Needs the SDR or the LR2021";}
 #if !LS_LR_EDITION_BUILD
 static void o_catch(const ls_opt_t *o){(void)o;action('x');}
-static void o_catch_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,"%s",ls_catch_running()?"STOP":"RTL spots, LoRa decodes");}
+static void o_catch_show(const ls_opt_t *o,char *out,size_t n){(void)o;snprintf(out,n,"%s",ls_catch_running()?"STOP":"");}
 static const char *o_catch_why(const ls_opt_t *o){(void)o;return LS_LR_EDITION?"Needs the USB port on":NULL;}
 #endif
 /* Save to FREQS: what READ is tuned to, as it receives it, into mine.csv.
@@ -5849,42 +5911,44 @@ static const ls_opt_t OPT_SUBGHZ[]={
      .set=o_tx_set,.why_not=o_tx_why},
     {.label="TX limits",.kind=LS_OPT_CYCLE,.names=TXLIM_NAMES,.n=2,.get=o_txlim,
      .set=o_txlim_set,.why_not=o_txlim_why},
-    {.label="After a send",.kind=LS_OPT_CYCLE,.names=RESUME_NAMES,.n=2,.get=o_resume,
+    {.label="After send",.kind=LS_OPT_CYCLE,.names=RESUME_NAMES,.n=2,.get=o_resume,
      .set=o_resume_set},
-    {.label="Replay 2-FSK",.kind=LS_OPT_CYCLE,.names=RCLEAN_NAMES,.n=2,.get=o_rclean,
+    {.label="Replay as",.kind=LS_OPT_CYCLE,.names=RCLEAN_NAMES,.n=2,.get=o_rclean,
      .set=o_rclean_set,.why_not=o_rclean_why},
-    {.label="TX view",.kind=LS_OPT_CYCLE,.names=TX_VIEW_NAMES,.n=2,.get=o_tx_view,.set=o_tx_view_set,.step=1},
+    {.label="Send view",.kind=LS_OPT_CYCLE,.names=TX_VIEW_NAMES,.n=2,.get=o_tx_view,.set=o_tx_view_set,.step=1},
     /* READ: how it listens, and LEARN, which sets that from a transmitter. */
     {.label="Modulation",.kind=LS_OPT_CYCLE,.names=MOD_SDR_NAMES,.n=2,.get=o_mod,
      .set=o_mod_set,.why_not=o_mod_why},
     SG_ROW("Capture setup",2),
     {.label="LEARN a remote",.kind=LS_OPT_ACTION,.act=o_learn,.leaves=true,.show=o_learn_show,.why_not=o_learn_why},
-    {.label="LEARN window",.kind=LS_OPT_CYCLE,.names=WINDOW_NAMES,.n=3,.get=o_window,
+    {.label="Learn for",.kind=LS_OPT_CYCLE,.names=WINDOW_NAMES,.n=3,.get=o_window,
      .set=o_window_set,.why_not=o_window_why},
     /* LEARN applies what it finds by itself, so taking it back - and putting
        it back again - has to be somewhere other than a toast that the next
        key press clears. */
     {.label="Undo LEARN",.kind=LS_OPT_ACTION,.act=o_undo,.show=o_undo_show,.why_not=o_undo_why},
     {.label="Apply last LEARN",.kind=LS_OPT_ACTION,.act=o_apply,.show=o_apply_show,.why_not=o_apply_why},
-    {.label="Pulse inspector",.kind=LS_OPT_CYCLE,.names=ONOFF_NAMES,.n=2,.get=o_inspect,.set=o_inspect_set},
-    SG_ROW("List legend",8),
+    {.label="Pulse inspector",.kind=LS_OPT_TOGGLE,.get=o_inspect,.set=o_inspect_set},
+    SG_ON("List legend",8),
     /* The analyzer. */
     {.label="Detect threshold",.kind=LS_OPT_LEVEL,.arg=3,.num=o_gate,.set_num=o_gate_set,
      .lo=REC_SCAN_DETECT_MIN,.hi=REC_SCAN_DETECT_MAX,.step=1,.unit="dB over floor",
      .show=o_row_show,.why_not=o_row_why},
-    SG_ROW("On detection",4),SG_ROW("Analyzer chart",6),SG_ROW("Chart colour",7),
+    SG_ONE("When found",4,ON_HIT_NAME),SG_ONE("Analyzer chart",6,SCAN_GRAIN_NAME),SG_ONE("Chart colour",7,SCAN_LOOK_NAME),
     SG_ROW("Mesh alerts",5),
     /* REC's full level view, for setting RECORD RAW's trigger. */
-    {.label="C6 2.4 GHz envelope",.kind=LS_OPT_ACTION,.act=o_burst,.leaves=true},
-    {.label="Recorder view",.kind=LS_OPT_ACTION,.act=o_recview,.leaves=true,.show=o_recview_show,.why_not=o_recview_why},
+    {.label="2.4 GHz bursts",.kind=LS_OPT_ACTION,.act=o_burst,.leaves=true},
+    {.label="Recorder view",.kind=LS_OPT_ACTION,.act=o_recview,.leaves=true,.why_not=o_recview_why},
     {.label="Save to FREQS",.kind=LS_OPT_ACTION,.act=o_freqs,.show=o_freqs_show},
 #if !LS_LR_EDITION_BUILD
     {.label="CATCH bursts",.kind=LS_OPT_ACTION,.act=o_catch,.leaves=true,.show=o_catch_show,.why_not=o_catch_why},
 #endif
     /* CATCH's own settings, under its name, filled in at run time: the
        table is const and the CATCH context is another file's. Last. */
-    {.label="Catch",.kind=LS_OPT_MENU}};
+    {.label="Catch setup",.kind=LS_OPT_MENU}};
 #undef SG_ROW
+#undef SG_ONE
+#undef SG_ON
 #define OPT_ROWS ((int)(sizeof(OPT_SUBGHZ)/sizeof(OPT_SUBGHZ[0])))
 #define OPT_CATCH (OPT_ROWS-1)
 /* Which pages show each row, in OPT_SUBGHZ's order. A page's SETTINGS key
@@ -5934,7 +5998,9 @@ static const char *page_opt_name(void)
     }
 }
 _Static_assert(OPT_ROWS<=OPT_ROWS_MAX,"page_options holds every row");
-static ls_opt_ctx_t option_ctx={.name="SUB-GHZ",.radio=LS_RSEL_NONE};
+/* The square menu has a RADIO key. */
+static bool radio_key(const ls_opt_t *o) { return o->act==o_row && o->arg==1 && page==PG_MENU && ls_tui_is_square(); }
+static ls_opt_ctx_t option_ctx={.name="SUB-GHZ",.radio=LS_RSEL_NONE,.page_has=radio_key};
 static const ls_opt_ctx_t *subghz_options(void)
 {
     /* While CATCH's bursts are the body, the list is CATCH's, as it was when
@@ -6089,7 +6155,7 @@ static void draw_content(tui_surface *sf,tui_rect a)
         const uint32_t hz=listen_in;listen_in=0;listen_in_since=0;
         bool mode_ok=true;
         if(listen_in_fsk>=0 && rec_watch_source()==REC_SOURCE_SX1262 &&
-           ls_lora_chip()==LS_LORA_CHIP_LR20XX && rec_watch_lr_fsk()!=(listen_in_fsk==1)) {
+           lr_wf_available() && rec_watch_lr_fsk()!=(listen_in_fsk==1)) {
             if(rec_watch_enabled())watch_set(false);
             mode_ok=rec_watch_set_lr_fsk(listen_in_fsk==1);
         }
@@ -6130,7 +6196,7 @@ static void draw_content(tui_surface *sf,tui_rect a)
     /* A band, or a zoom, picked mid-sweep, now that the old sweep has let
        go - after the hand-off test above, which a new sweep's start would
        otherwise read as a sweep that stopped by itself. */
-    if(scan_next>=0 && !sweeping && (!rec_watch_stopping() || esp_timer_get_time()>=scan_wait_until))
+    if(scan_next>=0 && !sweeping && s.ready && (!rec_watch_stopping() || esp_timer_get_time()>=scan_wait_until))
         scan_start(scan_next);
     else if(zoom_next && !sweeping)zoom_start(zoom_next);
     was_sweeping=sweeping;
@@ -6151,7 +6217,7 @@ static void draw_content(tui_surface *sf,tui_rect a)
        session has started, so on this source enabled is listening. */
     if(rec_watch_source()==REC_SOURCE_SX1262){rx.freq_hz=rec_get_freq();rx.receiver_streaming=s.enabled;}
     record_poll(&rx);
-    if (card.waiting && !rec_mine && s.received!=card.seen &&
+    if (card.waiting && !rec_mine && s.received!=card.seen && newest_stamp()>card_since &&
         (page==PG_READ || page==PG_RAW || page==PG_RECORD)) {
         const uint32_t id=newest_capture();
         if (subghz_card_arrived(&card,s.received,id)) {

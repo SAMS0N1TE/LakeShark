@@ -108,8 +108,7 @@ uint32_t hid_pairing_passkey(uint32_t *passkey)
 #include "ls_panel.h"
 #include "ls_waterfall.h"
 #include "ls_wf_source.h"
-#include "lr_chip_wf.h"
-#include "../../app-sdk/include/lakeshark_fft_window.h"
+#include "lssim_wf_tone.h"
 #include "lr_iq_spectrum.h"
 #include "ls_map.h"
 #include "settings.h"
@@ -127,6 +126,8 @@ uint32_t hid_pairing_passkey(uint32_t *passkey)
 #include "apps/adsb/uat_stream.h"
 #include "apps/adsb/uat_weather.h"
 #include "apps/fm/fm_state.h"
+#include "../../components/apps/tui/ls_falls_range.h"
+#include "apps/p25/p25_state.h"
 #include "ls_radio_select.h"
 #include "apps/acars/acars_app.h"
 #include "apps/fm/same_store.h"
@@ -402,7 +403,7 @@ static void dump_grid(FILE *f)
 extern const ls_tui_screen_t ls_scr_home, ls_scr_p25, ls_scr_fm, ls_scr_adsb,
                              ls_scr_rec, ls_scr_diag, ls_scr_settings,
                              ls_scr_gps, ls_scr_map, ls_scr_falls,
-                             ls_scr_mesh, ls_scr_radios, ls_scr_labs, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_subghz, ls_scr_mixrf, ls_scr_upins,
+                             ls_scr_mesh, ls_scr_radios, ls_scr_labs, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_dect, ls_scr_subghz, ls_scr_mixrf, ls_scr_upins,
                              ls_scr_notes, ls_scr_compass, ls_scr_music, ls_scr_experiments,
                              ls_scr_terminal, ls_scr_update, ls_scr_packs, ls_scr_tiles, ls_scr_rfsurvey, ls_scr_fox,
                              ls_scr_store, ls_scr_files, ls_scr_chat;
@@ -427,6 +428,7 @@ extern const ls_tui_screen_t ls_scr_party;
 bool ls_party_running(void);
 extern const ls_tui_screen_t ls_scr_rtltcp;
 bool ls_rtltcp_running(void);
+extern const ls_tui_screen_t ls_scr_learn;
 extern const ls_tui_screen_t ls_scr_routines;
 extern const ls_tui_screen_t ls_scr_bridge;
 extern const ls_tui_screen_t ls_scr_xlate;
@@ -488,6 +490,7 @@ static const ls_app_t APPS[] = {
     { "labs", "LORA LABS", "experiments", LS_ICON_LABS, TUI_CYAN, LS_APP_EXTRA, &ls_scr_labs, NULL, &ls_doc_labs },
     { "lorasniff", "LORA SNIFF", "packets", LS_ICON_MESH, TUI_MAGENTA, LS_APP_EXTRA, &ls_scr_lorasniff, NULL, &ls_doc_lorasniff },
     { "zigbee", "ZIGBEE", "802.15.4", LS_ICON_WIRELESS, TUI_GREEN, LS_APP_EXTRA, &ls_scr_zigbee, NULL, &ls_doc_zigbee },
+    { "dect", "DECT", "cordless phones", LS_ICON_DECT, TUI_GREEN, LS_APP_EXTRA, &ls_scr_dect, NULL, &ls_doc_dect },
     { "experiments", "EXPERIMENTS", "LR2021 and friends", LS_ICON_EXPERIMENT, TUI_MAGENTA, LS_APP_EXTRA, &ls_scr_experiments, NULL, &ls_doc_experiments },
     { "notes", "NOTES", "field notes", LS_ICON_JOURNAL, TUI_GREEN, LS_APP_EXTRA, &ls_scr_notes, NULL, &ls_doc_notes },
     { "compass", "COMPASS", "bearings", LS_ICON_COMPASS, TUI_YELLOW, LS_APP_EXTRA, &ls_scr_compass, NULL, &ls_doc_compass },
@@ -510,6 +513,8 @@ static const ls_app_t APPS[] = {
       LS_APP_EXTRA, &ls_scr_party, ls_party_running, &ls_doc_party },
     { "rtltcp", "RTL_TCP", "network SDR", LS_ICON_RTLTCP, TUI_CYAN,
       LS_APP_EXTRA, &ls_scr_rtltcp, ls_rtltcp_running, &ls_doc_rtltcp },
+    { "learn", "LEARN", "found by the 1W", LS_ICON_LEARN, TUI_CYAN,
+      LS_APP_EXTRA, &ls_scr_learn, NULL, &ls_doc_learn },
     { "routines", "ROUTINES", "when this, do that", LS_ICON_ROUTINES, TUI_CYAN,
       LS_APP_EXTRA, &ls_scr_routines, ls_routines_running, &ls_doc_routines },
     { "bridge", "BRIDGE", "two meshes, one talk", LS_ICON_BRIDGE, TUI_MAGENTA,
@@ -648,84 +653,98 @@ static void seed_tmach(void)
 
 /* LSSIM_LR_CHIP supplies rows only. FALLS still owns the session and the
    source pump has to restart it to move the simulated receiver. */
-static uint32_t chip_center, chip_seq;
-/* Timed replay feeds the same power window as the device. A synthetic
-   two-segment frame arrives every 5 ms, independently of UI draws. */
-static struct {
-    lap_fft_window_t window;
-    float lut[256], last[256];
-    uint32_t start, elapsed, frames, per_row, stamp, rows;
-} replay;
 
-static bool chip_replay(float *bins, lr_spec_line *line, uint32_t now, bool baseline)
+/* LSSIM_FALLS_HOPS: every switch from one view to another, through the real
+   source and waterfall. Two seconds later the middle of the noise has to be
+   in the lowest quarter of the trace and dark under it, row after row. */
+extern void ls_wf_noise_at(int *percent, int *level);
+static uint32_t s_hop_lo, s_hop_hi;
+static bool hop_c6_start(ls_wf_view_t v, uint32_t lo, uint32_t hi, const char **why) { (void)v; (void)why; s_hop_lo = lo; s_hop_hi = hi; return true; }
+static bool hop_c6_pump(void)
 {
-    if (!replay.frames) {
-        replay.start = now;
-        for (int k = 0; k < 256; k++) replay.lut[k] = powf(10.f, k / 20.f);
-    }
-    replay.elapsed = now - replay.start;
-    while (replay.frames * 5 <= replay.elapsed) {
-        uint8_t codes[256];
-        for (int k = 0; k < 256; ++k) codes[k] = 40 + (k + replay.frames) % 7;
-        if (replay.frames >= 200) {
-            codes[41] = 142;
-            codes[43] = 126;
-        }
-        uint32_t ms = replay.frames++ * 5;
-        if (baseline) {
-            for (int k = 0; k < 256; ++k) replay.window.power[0][k] += replay.lut[codes[k]];
-            ++replay.window.count[0];
-            if (ms - replay.stamp < LR_SPEC_PERIOD_MS) continue;
-            memcpy(replay.last, replay.window.power[0], sizeof(replay.last));
-            replay.per_row = replay.window.count[0];
-            memset(&replay.window, 0, sizeof(replay.window));
-        } else {
-            if (!lap_fft_feed(&replay.window, codes, replay.lut, ms * 1000LL, LR_CHIP_WF_HOP_MS * 1000)) continue;
-            replay.per_row = lap_fft_sum(&replay.window, replay.last);
-        }
-        lap_fft_levels(replay.last, replay.per_row, 2, 106.36447f);
-        replay.stamp = ms;
-        ++replay.rows;
-        ++chip_seq;
-    }
-    if (!replay.rows) return false;
-    memcpy(bins, replay.last, sizeof(replay.last));
-    *line = (lr_spec_line){.center_hz=chip_center, .sequence=chip_seq, .captured_ms=replay.start+replay.stamp};
+    static uint32_t noise = 1; static int64_t at;
+    static float bins[512];
+    ls_wf_claim(LS_WF_OWNER_C6, "C6");
+    if (esp_timer_get_time() - at < 60000) return true;
+    at = esp_timer_get_time();
+    for (int i = 0; i < 512; i++) { noise = noise * 1664525u + 1013904223u; bins[i] = 0.12f + (float)(noise >> 24) / 4096 + (i > 200 && i < 260 && (noise & 0x100000) ? 0.4f : 0); }
+    const ls_wf_feed_t f = { .center_hz = s_hop_lo + (s_hop_hi - s_hop_lo) / 2, .span_hz = s_hop_hi - s_hop_lo, .floor_db = -110, .top_db = 0, .live = true, .period_ms = 60 };
+    ls_wf_push(LS_WF_OWNER_C6, bins, 512, &f);
     return true;
 }
-
-esp_err_t lr_chip_wf_start(uint32_t hz)
+static void hop_c6_stop(void) { }
+static void falls_hops(void)
 {
-    if (!getenv("LSSIM_LR_CHIP")) return ESP_ERR_NOT_SUPPORTED;
-    static bool failed_once;
-    if (chip_center == hz && !failed_once && getenv("LSSIM_LR_CHIP_CRC")) {
-        failed_once = true;
-        return ESP_ERR_INVALID_CRC;
+    static const ls_wf_c6_ops_t c6 = { .start = hop_c6_start, .pump = hop_c6_pump, .stop = hop_c6_stop };
+    static const struct { const char *name; ls_rsel_radio_t radio; ls_wf_src_t src; ls_wf_view_t view; uint32_t lo, hi; int ms; } V[] = {
+        { "live 250k",   LS_RSEL_LORA, LS_WF_SRC_LORA, LS_WF_VIEW_LIVE,  433795000, 434045000, 2000 },
+        { "live 2M",     LS_RSEL_LORA, LS_WF_SRC_LORA, LS_WF_VIEW_LIVE,  914000000, 916000000, 2000 },
+        { "sweep 433",   LS_RSEL_LORA, LS_WF_SRC_LORA, LS_WF_VIEW_SWEEP, 433050000, 434790000, 2000 },
+        { "sweep 902",   LS_RSEL_LORA, LS_WF_SRC_LORA, LS_WF_VIEW_SWEEP, 902000000, 928000000, 2000 },
+        { "custom 860",  LS_RSEL_LORA, LS_WF_SRC_LORA, LS_WF_VIEW_SWEEP, 860000000, 886000000, 2000 },
+        { "sweep 150",   LS_RSEL_LORA, LS_WF_SRC_LORA, LS_WF_VIEW_SWEEP, 150000000, 960000000, 3000 },
+        { "C6",          LS_RSEL_LORA, LS_WF_SRC_C6,   LS_WF_VIEW_SWEEP, 2400000000u, 2483500000u, 2000 },
+        { "SDR",         LS_RSEL_SDR_RTL, LS_WF_SRC_P25,  LS_WF_VIEW_LIVE,  0, 0, 2000 },
+    };
+    enum { N = sizeof(V) / sizeof(V[0]) };
+    ls_wf_source_c6_register(&c6);
+    int bad = 0, pairs = 0;
+    /* LSSIM_HOP_MS: how long the screen takes between two looks at the radio. */
+    const int slow = getenv("LSSIM_HOP_MS") ? atoi(getenv("LSSIM_HOP_MS")) : 2;
+    for (int from = 0; from < N; from++) for (int to = 0; to < N; to++) {
+        if (from == to) continue;
+        int high = -1, level = -1, low = 999, seen = 0, over = 0;
+        for (int leg = 0; leg < 2; leg++) {
+            const int k = leg ? to : from;
+            /* The sim steps the radio once a look: 2 s of the board's rows take that much longer. */
+            const int grace = slow > 10 && V[k].src == LS_WF_SRC_LORA ? 8 : 1;
+            const char *why = NULL;
+            ls_rsel_set(LS_RSEL_WATERFALL, V[k].radio);
+            ls_rsel_set(LS_RSEL_P25, LS_RSEL_SDR_RTL);
+            ls_wf_source_select(V[k].src);
+            if (V[k].hi && !ls_wf_source_set_view(V[k].src, V[k].view, V[k].lo, V[k].hi, &why)) printf("hop: %s refused: %s\n", V[k].name, why);
+            const int64_t t0 = esp_timer_get_time();
+            for (int64_t t = 0; t < (leg ? V[k].ms * grace + 2500 : 1300) * 1000LL; t = esp_timer_get_time() - t0) {
+                ls_wf_source_pump();
+                ls_shim_time_advance(slow * 1000);
+                int p, l;
+                ls_wf_noise_at(&p, &l);
+                if (!leg || t < V[k].ms * grace * 1000LL) continue;
+                seen += p >= 0;
+                if (p > high) high = p;
+                if (p < low) low = p;
+                if (l > level) level = l;
+                over += p > 25 || l > 2;
+            }
+        }
+        /* A burst half as wide as the picture lifts the middle of its own rows. */
+        const bool ok = seen && over * 10 <= seen && low >= 0;
+        if (!ok) bad++;
+        pairs++;
+        printf("hop: %-10s -> %-10s noise at %d to %d %%, level %d%s%s\n", V[from].name, V[to].name, low, high, level, ok ? "" : "  BAD ",
+               seen ? "" : ls_wf_source_idle_reason());
     }
-    if (chip_center != hz) printf("lssim: LR chip center %u\n", (unsigned)hz);
-    if (chip_center != hz) memset(&replay, 0, sizeof(replay));
-    chip_center = hz;
-    return ESP_OK;
-}
-void lr_chip_wf_stop(void) { chip_center = 0; }
-bool lr_chip_wf_failed(void) { return false; }
-bool lr_chip_wf_read(float *bins, lr_spec_line *line, uint32_t now)
-{
-    if (!chip_center) return false;
-    const char *mode = getenv("LSSIM_LR_CHIP");
-    if (mode && (!strcmp(mode, "baseline") || !strcmp(mode, "timed")))
-        return chip_replay(bins, line, now, !strcmp(mode, "baseline"));
-    for (int i = 0; i < LR_SPEC_BINS; i++) {
-        double hz = (double)chip_center + LR_CHIP_WF_SPAN_HZ * ((double)i / LR_SPEC_BINS - 0.5);
-        const bool burst = chip_seq % 16 >= 4 && fabs(hz - 433960000) < 3000;
-        bins[i] = burst ? 0.43f : 0.12f;
-    }
-    *line = (lr_spec_line){ .center_hz = chip_center, .sequence = ++chip_seq, .captured_ms = now };
-    return true;
+    printf("hops: %d of %d good\n", pairs - bad, pairs);
 }
 
+static int lrf_rows(void) { ls_wf_stats_t st; ls_wf_stats(&st); return (int)st.pushes; }
 static void feed_waterfall(void)
 {
+    if (getenv("LSSIM_FALLS_HOPS")) { falls_hops(); return; }
+    /* LSSIM_LR_FALLS=live|sweep:LO:HI in Hz: that view of the made-up band. */
+    if (getenv("LSSIM_LR_FALLS")) {
+        char how[8]; unsigned lo, hi; const char *why = NULL;
+        ls_rsel_set(LS_RSEL_WATERFALL, LS_RSEL_LORA);
+        ls_wf_source_select(LS_WF_SRC_LORA);
+        if (sscanf(getenv("LSSIM_LR_FALLS"), "%7[a-z]:%u:%u", how, &lo, &hi) == 3 &&
+            !ls_wf_source_set_view(LS_WF_SRC_LORA, how[0] == 'l' ? LS_WF_VIEW_LIVE : LS_WF_VIEW_SWEEP, lo, hi, &why))
+            printf("lssim: view refused: %s\n", why);
+        for (int i = 0; i < 20000 && lrf_rows() < 124; i++) { ls_wf_source_pump(); ls_shim_time_advance(16000); }
+        uint32_t pts = 0, per = 0;
+        (void)ls_wf_source_detail(&pts, &per);
+        printf("lssim: LR view %u points, %u Hz each\n", pts, per);
+        return;
+    }
     if (getenv("LSSIM_W16_SWEEP") && ls_wf_source_w16()) {
         ls_rsel_set(LS_RSEL_WATERFALL, LS_RSEL_LORA);
         ls_wf_source_select(LS_WF_SRC_LORA);
@@ -735,12 +754,24 @@ static void feed_waterfall(void)
         ls_wf_source_select(LS_WF_SRC_LORA);
         ls_wf_source_view(433920000);
     }
+    /* LSSIM_WF_FM=HZ: the receiver live on that channel, FM's own spectrum.
+       =0: a dongle is fitted and nothing runs on it. */
+    if (getenv("LSSIM_WF_FM") && !atoi(getenv("LSSIM_WF_FM"))) {
+        P25.iq_bytes_sec = FM.iq_bytes_sec = 0;
+        ls_wf_source_select(LS_WF_SRC_AUTO);
+    } else if (getenv("LSSIM_WF_FM")) {
+        FM.mode = FM_MODE_LISTEN; FM.freq_hz = (uint32_t)strtoul(getenv("LSSIM_WF_FM"), NULL, 10);
+        P25.iq_bytes_sec = 0; FM.iq_bytes_sec = 2400000;
+        ls_wf_source_select(LS_WF_SRC_FM);
+    }
     if (getenv("LSSIM_LR_IQ")) {
         /* Synthetic IQ passes through the real FFT and source, including a gap. */
         uint8_t raw[1280]; uint64_t pair = 0; uint32_t noise = 1;
         uint32_t center = 433920000;
         if (getenv("LSSIM_FM_LR")) {
-            center = 162550000;
+            static bool again;                    /* the second time the radio is where it was put */
+            center = again && lssim_tone_on() ? FM.freq_hz : 162550000;
+            again = true;
             FM.mode = FM_MODE_LISTEN; FM.freq_hz = center;
             FM.lr_iq_active = true; FM.lr_channel_hz = 25000;
             FM.lr_lost_pairs = 2000; FM.lr_gaps = 1; FM.lr_audio_drops = 3;
@@ -768,6 +799,10 @@ static void feed_waterfall(void)
         if (path && !recording && !span) {
             fprintf(stderr,"Cannot open the tray IQ fixture\n");
             exit(2);
+        }
+        if (lssim_tone_on()) {
+            for (int k = 0; k < 13000; k++) { lssim_tone_feed(); if (k % 16 == 0) ls_wf_source_pump(); ls_shim_time_advance(5120); }
+            return;
         }
         for (int row = 0; row < 100; ++row) {
             if (span) {
@@ -1197,7 +1232,7 @@ static bool carto_perf_wait(unsigned *serial, uint32_t *worker_us)
         const int64_t t0 = perf_now_us();
         lssim_cartocore_pump();
         const int64_t t1 = perf_now_us();
-        lssim_tick_state();
+        lssim_tick_state(); lssim_tone_tick();
         ls_input_drain();
         const unsigned now = lssim_carto_picture(&z, &a, &b, &c, &d) + lssim_carto_frame_serial();
         const int64_t t2 = perf_now_us();
@@ -1939,7 +1974,7 @@ static void frame(int n)
         if (getenv("LSSIM_HEAP")) lssim_heap_tick();
             if (s_step_us) ls_shim_time_advance(s_step_us);
             lssim_cartocore_pump();
-            lssim_tick_state();
+            lssim_tick_state(); lssim_tone_tick();
             if (s_tmach_now) ls_tm_service(s_tmach_now);
             label_track_tick();
             for (int k = 0; k < 4; k++) ls_notes_io_step();
@@ -1962,7 +1997,7 @@ static void frame(int n)
         if (s_step_us) ls_shim_time_advance(s_step_us);
         if (getenv("LSSIM_HEAP")) lssim_heap_tick();
         lssim_cartocore_pump();
-        lssim_tick_state();
+        lssim_tick_state(); lssim_tone_tick();
         if (s_tmach_now) ls_tm_service(s_tmach_now);
         label_track_tick();
         /* The notes store's worker, which on the board is the field I/O task. */
@@ -2215,7 +2250,7 @@ static void time_frames(int n, bool moving)
     /* One outside the timing: the first draw of a screen fills caches that
        every later frame hits, and averaging it in reports a steady state
        nobody is ever in. */
-    lssim_tick_state();
+    lssim_tick_state(); lssim_tone_tick();
     ls_input_drain();
     tui_frame_begin(sf);
     ls_tui_router_draw(sf);
@@ -2277,7 +2312,7 @@ static void time_frames(int n, bool moving)
             }
 #endif
         }
-        lssim_tick_state();
+        lssim_tick_state(); lssim_tone_tick();
         ls_lap_poll();
         ls_input_drain();
         const int64_t q0 = costrow || wd_timing ? perf_now_us() : 0;
@@ -2759,7 +2794,6 @@ void lssim_unload_begin(void);
 int lssim_unload_run(void (*frame)(int));
 int main(int argc, char **argv)
 {
-    ls_wf_source_lr_chip(getenv("LSSIM_LR_CHIP") != NULL);
     void ls_lap_sim_loader_check(void);
     ls_lap_sim_loader_check();
     lssim_unload_begin();
@@ -2940,6 +2974,8 @@ int main(int argc, char **argv)
     if (!strcmp(want, "party")) { void lssim_party_seed(void); lssim_party_seed(); }
     if (!strcmp(want, "routines")) { void lssim_routines_seed(const char *mode); lssim_routines_seed(getenv("LSSIM_ROUTINES")); }
     if (!strcmp(want, "rtltcp")) { void lssim_rtltcp_seed(const char *mode); lssim_rtltcp_seed(getenv("LSSIM_RTLTCP")); }
+    /* LEARN: a T-Beam 1W with its table on the link (LSSIM_LEARN=find|finds|none|empty|busy). */
+    if (!strcmp(want, "learn") || getenv("LSSIM_LEARN")) { void lssim_learn_seed(const char *mode); lssim_learn_seed(getenv("LSSIM_LEARN")); }
     /* LAKE TV: LSSIM_TV=live|rough|nosignal|off, LSSIM_TV_CH=n, LSSIM_TV_FRAME=a raw 576x320 RGB565 picture. */
     if (!strcmp(want, "tv")) { void lssim_tv_seed(const char *mode); lssim_tv_seed(getenv("LSSIM_TV")); }
     /* LSSIM_LANG=uk draws the interface in Ukrainian, as Settings > Device
@@ -3182,6 +3218,7 @@ int main(int argc, char **argv)
         if (rc < 0) { fprintf(stderr,"lssim: app %s refused: %s\n",APPS[i].id,ls_app_register_why(rc)); return 1; }
     }
     ls_notify_add_probe(ls_rid_notice);
+    { bool ls_learn_poll(ls_notice_t *); bool lssim_learn_tick(ls_notice_t *); ls_notify_add_probe(ls_learn_poll); ls_notify_add_probe(lssim_learn_tick); }
     ls_sweep_init();
     void lssim_sweep_seed(void);
     lssim_sweep_seed();
@@ -4013,14 +4050,21 @@ int main(int argc, char **argv)
         printf("WF rows=%u history=%u pushes=%u pixels=%u mark=%u\n", wf.rows, wf.hist_rows,
                (unsigned)wf.pushes, (unsigned)wf.pix_lines, (unsigned)ls_wf_pending());
     }
-    if (s_corep4x) printf("on: %s\n", ls_tui_screen_name(ls_tui_screen_current()));
-    if (replay.frames) {
-        ls_wf_stats_t stats;
-        ls_wf_stats(&stats);
-        printf("synthetic ms=%u frames=%u rows=%u accepted=%u per_row=%u bins=%u levels=%.5f,%.5f,%.5f\n",
-               replay.elapsed, replay.frames, replay.rows, stats.pushes, replay.per_row, stats.row_bins,
-               replay.last[169], replay.last[170], replay.last[171]);
+    /* LSSIM_FALLS_LIST=1: every key of the page, its tray and OPTIONS, and the view. */
+    if (getenv("LSSIM_FALLS_LIST")) {
+        ls_falls_control_t c[96];
+        const int n = ls_falls_controls(c, 96);
+        for (int i = 0; i < n; i++) printf("control %d %c %s\n", c[i].where, c[i].id ? c[i].id < 32 ? '0' + c[i].id : c[i].id : '-', c[i].label);
+        uint32_t lo = 0, hi = 0;
+        ls_wf_view_t v = LS_WF_VIEW_LIVE;
+        extern uint32_t lakeshark_p25_get_freq(void);
+        ls_wf_source_get_view(ls_wf_source_get(), &v, &lo, &hi);
+        printf("view %s %s %u %u on %s\n", ls_wf_source_label(ls_wf_source_get()), v == LS_WF_VIEW_SWEEP ? "SWEEP" : "LIVE",
+               (unsigned)lo, (unsigned)hi, ls_tui_screen_name(ls_tui_screen_current()));
+        printf("heard fm %u p25 %u\n", (unsigned)FM.freq_hz, (unsigned)lakeshark_p25_get_freq());
     }
+    if (getenv("LSSIM_WF_PROBE")) lssim_wf_probe_print(want);
+    if (s_corep4x) printf("on: %s\n", ls_tui_screen_name(ls_tui_screen_current()));
     printf("lssim: %s %s %dx%d cells -> %s\n", want,
            landscape ? "landscape" : "portrait", cols, rows, out);
     return 0;

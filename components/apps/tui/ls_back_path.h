@@ -123,3 +123,48 @@ static inline void ls_back_native(int turn, int w, int h, int in, int along, int
     *x = turn == 1 ? along : turn == 2 ? w - 1 - along : in;
     *y = turn == 1 ? h - 1 - in : turn == 2 ? in : along;
 }
+
+typedef struct { ls_back_swell_t shape; uint16_t ink[3]; } ls_back_paint_t;
+
+/* Paints `self` into the frame, or takes it off, keeping what it covers in
+   `saved`. `other` is the one before it or after it: what both have is written
+   once. A pixel with the cue's own colour counts as the cue, so an app must
+   not draw while it is on: take it off first (touch_back_lift). */
+static inline void ls_back_pixels(uint16_t *pixels, int w, int h, const ls_back_paint_t *self,
+                                  const ls_back_paint_t *other, uint16_t (*saved)[LS_BACK_SWELL_DEPTH],
+                                  bool paint, int *low, int *high)
+{
+    const ls_back_swell_t shape = self->shape;
+    if (!shape.depth) return;
+    const int along = shape.turn ? w : h, deepest = shape.turn ? h : w;
+    const int span = shape.half + LS_BACK_SWELL_PITCH / 2;
+    const int first = shape.centre > span ? shape.centre - span : 0;
+    const int last = shape.centre + span + 1 < along ? shape.centre + span + 1 : along;
+    const int dy = shape.turn == 1 ? -1 : shape.turn == 2 ? 1 : 0, stride = dy ? dy * w : 1;
+    for (int at = first; at < last; at++) {
+        const ls_back_lane_t lane = ls_back_swell_lane(shape, at);
+        ls_back_lane_t peer = lane;
+        if (shape.turn == other->shape.turn) peer = ls_back_swell_lane(other->shape, at);
+        else peer.depth = 0;
+        const int depth = lane.depth < deepest ? lane.depth : deepest;
+        const int shared = depth < peer.depth ? depth : peer.depth;
+        const int begin = paint ? 0 : shared;
+        if (begin == depth) continue;
+        int x, y;
+        ls_back_native(shape.turn, w, h, begin, at, &x, &y);
+        uint16_t *pixel = pixels + y * w + x, *kept = saved[at % LS_BACK_SWELL_SAVE];
+        for (int in = begin; in < depth; in++, y += dy) {
+            const uint16_t ink = self->ink[ls_back_swell_ink(lane, in)];
+            uint16_t value = ink;
+            if (paint) {
+                if (in >= shared || *pixel != other->ink[ls_back_swell_ink(peer, in)]) kept[in] = *pixel;
+            } else value = *pixel == ink ? kept[in] : *pixel;
+            if (*pixel != value) {
+                *pixel = value;
+                if (y < *low) *low = y;
+                if (y + 1 > *high) *high = y + 1;
+            }
+            if (in + 1 < depth) pixel += stride;
+        }
+    }
+}

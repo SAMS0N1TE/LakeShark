@@ -5,7 +5,7 @@ The general receiver: NFM, WFM, AM, SAM, USB, LSB, CW and DSB on any frequency t
 | | |
 |---|---|
 | HOME group | RADIO |
-| Radio | RTL-SDR or HackRF; POCSAG can also run on the LoRa chip |
+| Radio | RTL-SDR or HackRF; the LR2021, or the T-Display P4's SX1262 for narrow FM |
 
 <img src="../screenshots/tdp4/motion/fm-noaa.gif" width="300" alt="FM listening to a weather channel">
 
@@ -36,7 +36,7 @@ Calls that pass squelch can be recorded to the SD card and played back in CALLS.
 
 ## Radio
 
-RADIO on R opens the radio picker. RECEIVER runs on an RTL-SDR or a HackRF in the USB-A port, at any frequency the radio tunes. A common RTL-SDR hears nothing below 24 MHz, so the page says that the dongle cannot do shortwave; a dongle with its own converter or a HackRF can. On an LR2021 board it also runs on the chip from 84 to 2740 MHz: NFM, AM, SAM, USB, LSB, CW and DSB, but not WFM. The chip tunes exactly; what puts SSB or CW slightly off is its crystal (a fraction of a ppm, about 200 Hz at 915 MHz), so use CLARIFIER to put them exactly on. In POCSAG mode the picker also offers the LoRa chip, which decodes POCSAG by itself.
+RADIO on R opens the radio picker. RECEIVER runs on an RTL-SDR or a HackRF in the USB-A port, at any frequency the radio tunes. A common RTL-SDR hears nothing below 24 MHz, so the page says that the dongle cannot do shortwave; a dongle with its own converter or a HackRF can. On an LR2021 board it also runs on the chip from 85 to 2740 MHz: NFM, AM, SAM, USB, LSB, CW and DSB, but not WFM. The chip tunes exactly; what puts SSB or CW slightly off is its crystal (a fraction of a ppm, about 200 Hz at 915 MHz), so use CLARIFIER to put them exactly on. On a T-Display P4 with an SX1262 it runs on that chip from 150 to 960 MHz: NFM, POCSAG, FLEX, SAME and APRS. The chip gives only the sign of its I/Q, one bit each, so the meter shows how far the signal quiets the hiss and never a strength, GAIN has nothing to set, and AM, SSB and WFM need another radio. The waterfall is the 31 kHz around the dial. Without a dongle RECEIVER takes the LoRa chip by itself, and MESH waits while it does. The M5 CoreP4X's SX1262 has no I/Q; there it decodes POCSAG by itself.
 
 ## The band
 
@@ -53,7 +53,7 @@ The VFO page shows the band around the frequency: a live spectrum over a waterfa
 Under TUNE on the VFO page:
 
 - The mode strip: NFM WFM AM SAM USB LSB CW DSB. The lit key is the mode in use. D steps to the next mode, shift D to the one before.
-- FILTER: the width in the middle (a tap lists them), < narrower and > wider. F is one wider and wraps round to the narrowest; shift F is one narrower. Each mode keeps its own width. NFM's width (12.5 or 25 kHz) applies on the LR2021; on an SDR it reads FIXED.
+- FILTER: the width in the middle (a tap lists them), < narrower and > wider. F is one wider and wraps round to the narrowest; shift F is one narrower. Each mode keeps its own width. NFM's width (12.5 or 25 kHz) applies on the LoRa chip; on an SDR it reads FIXED.
 - AGC: FAST, SLOW or OFF for the AM family. G changes it.
 - STEP in TUNE: each mode keeps its own step. / cycles the mode's list: 10 Hz up for SSB and CW, 1 kHz up for AM, 5 kHz up for NFM.
 
@@ -92,14 +92,14 @@ On a decoded list, Up and Down move through it and Enter opens the selected entr
 
 O opens the settings for the mode in use. BACK goes up one level.
 
-- NFM: CHANNEL (12.5 or 25 kHz, LR2021), TONE (TONE SQUELCH with CTCSS or DCS, SHOW DETECTED), "Call archive", SQUELCH and GAIN.
-- AM, SAM, USB, LSB, CW and DSB: DEMOD, FILTER, CLARIFIER, BAND, SQUELCH (a level on the dB meter), GAIN, and AGC / BLANKER (AGC, NOISE BLANKER, CW PITCH, CW SIDE).
+- NFM: CHANNEL (12.5 or 25 kHz, LoRa chip), TONE (TONE SQUELCH with CTCSS or DCS, DETECTED), "Call archive", SQUELCH and GAIN.
+- AM, SAM, USB, LSB, CW and DSB: FILTER, CLARIFIER, BAND, SQUELCH (a level on the dB meter), GAIN, and HF SOUND (AGC, BLANKER, CW PITCH, CW SIDE).
 - WFM and FLEX: GAIN.
-- POCSAG: BAUD (AUTO, 512, 1200 or 2400 on an SDR; AUTO, 1200 or 2400 on the LoRa chip), POLARITY on the LoRa chip, and GAIN.
+- POCSAG: BAUD (AUTO, 512, 1200 or 2400 on an SDR; AUTO, 1200 or 2400 on the LoRa chip), POLARITY on the M5 CoreP4X's SX1262, and GAIN.
 - ACARS: CHANNEL (131.550, 130.025, 129.125, or the VDL2 channels 136.975, 136.725 and 136.775 MHz) and GAIN. On a VDL2 channel the decoder reads the RTL-SDR's I/Q for D8PSK and the same message list fills; aircraft positions go to MAP.
-- SAME: MY LOCATIONS (up to six FIPS codes), ONLY MY LOCATIONS, INCLUDE TESTS and LOG TO SD.
-- APRS: FREQUENCY (US 144.390, EU 144.800 or a custom frequency), KEEP STATIONS, MAX DISTANCE, SHOW MESSAGES and SHOW ON MAP.
-- AIS: VESSELS (KEEP VESSELS, MAX DISTANCE) and DISPLAY (SHOW NAMES, SHOW ON MAP).
+- SAME: MY LOCATIONS (up to six FIPS codes), ONLY MINE, TESTS and LOG TO SD.
+- APRS: FREQUENCY (US 144.390, EU 144.800 or a custom frequency), KEEP FOR, MAX DISTANCE, SHOW MSGS and ON MAP.
+- AIS: TRACKING (KEEP FOR, MAX DISTANCE) and DISPLAY (SHOW NAMES, ON MAP).
 
 GAIN runs from 0 to 49.6 dB on an SDR. 0 is automatic. MAX DISTANCE needs a fresh GPS fix; 0 shows everything.
 

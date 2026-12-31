@@ -352,6 +352,30 @@ LS_CASE(lr_callback_gap_backpressure_and_audio_cap)
     LS_CHECK(!FM.squelch_open);
 }
 
+/* Signs carry no level, so the meter is the quieting; and a block cannot be
+   moved to another dial the way 125 kHz of LR2021 I/Q can. */
+LS_CASE(sx_sign_iq_feeds_the_same_callback)
+{
+    memset(&FM,0,sizeof(FM)); s_lr_channel=25000; s_lr_hz=FM.freq_hz=162550000; FM.lr_sx=true;
+    fm_sx_init(&s_lr_dsp,s_lr_channel); fm_lr_reset_chain(); s_lr_dc_pending=true;
+    uint8_t iq[320]; double phase=0; writes=peak=0;
+    for (int block=0;block<200;block++) {
+        for (int i=0;i<80;i++) {
+            phase += 0.4*sin(2*3.14159265*(block*80+i)/31.25);
+            const int16_t re=(int16_t)(20000*cos(phase)), im=(int16_t)(20000*sin(phase));
+            iq[4*i]=re; iq[4*i+1]=(uint16_t)re>>8; iq[4*i+2]=im; iq[4*i+3]=(uint16_t)im>>8;
+        }
+        fm_lr_consume(NULL,iq,sizeof(iq),true);
+    }
+    LS_CHECK(writes>100 && peak>0); LS_CHECK(FM.squelch_open);
+    LS_CHECK(FM.iq_level>0.7f && FM.iq_level<=1.0f); LS_CHECK(!s_lr_dsp.dc_block);
+    const int before=writes; FM.freq_hz+=5000;
+    fm_lr_consume(NULL,iq,sizeof(iq),true);
+    LS_EQ_INT(before,writes); LS_CHECK(!FM.squelch_open);
+    LS_CHECK(!fm_pan_request(FM.freq_hz,2000,false));
+    memset(&FM,0,sizeof(FM)); fm_lr_reset_chain();
+}
+
 LS_CASE(manual_marker_lock_survives_an_asynchronous_sweep_exit)
 {
     FM.mode=FM_MODE_SCAN; FM.scan_start_hz=150000000; FM.scan_stop_hz=162000000;

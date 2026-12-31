@@ -6,6 +6,7 @@
 #include "ls_task_reap.h"
 #include "rec_watch.h"
 #include "ls_lap_sx_ook.h"
+#include "ls_sx_slope.h"
 #include <stdlib.h>
 
 static burst_hw_t burst_hw[2];
@@ -199,9 +200,53 @@ static int burst_sx_run(burst_hw_t *w)
     return result;
 }
 
+/* The T-Display's SX1262 as I/Q: OOK and FSK alike, at any bit rate the
+   125 kHz hold. Its level is relative to the noise (sx_sign_wide.h). */
+static int burst_sx_iq(burst_hw_t *w)
+{
+    esp_err_t e = ls_sx_wide_open(w->hz);
+    if (e != ESP_OK)
+        return e == ESP_ERR_NO_MEM ? LAP_RX_ENOMEM : e == ESP_ERR_INVALID_ARG ? LAP_RX_ERANGE : LAP_RX_EBUSY;
+    int16_t pairs[2 * 256];
+    int8_t iq[2 * 256];
+    uint64_t epoch = 0, count = 0;
+    int64_t heard = esp_timer_get_time();
+    int result = 0;
+    while (!atomic_load(&w->stop)) {
+        bool gap;
+        const int n = ls_sx_voice_read(pairs, 256, &gap);
+        const int64_t now = esp_timer_get_time();
+        if (n < 0 || (!n && now - heard > 1000000)) {
+            result = LAP_RX_EIO;
+            break;
+        }
+        if (!n) {
+            vTaskDelay(1);
+            continue;
+        }
+        heard = now;
+        if (gap) {
+            if (epoch) ls_lap_burst_gap(w->burst);
+            epoch = now - (uint64_t)n * 1000000u / LS_SX_WIDE_RATE;
+            count = 0;
+        }
+        /* Noise near 3, the strongest signal near 100. */
+        for (int i = 0; i < 2 * n; i++) {
+            const int v = pairs[i] * 3 / 512;
+            iq[i] = (int8_t)(v > 127 ? 127 : v < -127 ? -127 : v);
+        }
+        const bool more = ls_lap_burst_push(w->burst, iq, n, epoch + count * 1000000u / LS_SX_WIDE_RATE);
+        count += n;
+        atomic_store(&w->state, LAP_BURST_LISTENING);
+        if (!more) break;
+    }
+    ls_sx_voice_close();
+    return result;
+}
+
 static void burst_task_exit(burst_hw_t *w, int error)
 {
-    bool psram_stack = !w->secondary && !w->sx;
+    bool psram_stack = !w->secondary && (!w->sx || w->sx_iq);
     if (error < 0)
         atomic_store(&w->state, error);
     atomic_store(&w->running, false);
@@ -251,7 +296,7 @@ static void burst_capture_task(void *arg)
 #endif
     } else
 #endif
-        error = ls_lap_burst_a_run(w);
+        error = w->sx_iq ? burst_sx_iq(w) : ls_lap_burst_a_run(w);
     burst_task_exit(w, error);
 }
 
@@ -286,6 +331,7 @@ int ls_lap_burst_hw_start(ls_lap_burst_t *b, int radio, const lap_burst_config_t
     w->burst = b;
     bool secondary = w == &burst_hw[1];
     w->sx = !secondary && ls_lora_fitted() == LS_LORA_CHIP_SX126X;
+    w->sx_iq = w->sx && lr_wf_sx() && cfg->rate_hz == LS_SX_WIDE_RATE;
     if (!secondary) {
         if (!ls_lora_packet_rx_hz_ok(ls_lora_caps(), (uint32_t)hz))
             return LAP_RX_ERANGE;
@@ -324,7 +370,7 @@ int ls_lap_burst_hw_start(ls_lap_burst_t *b, int radio, const lap_burst_config_t
     atomic_store(&w->state, LAP_BURST_OPENING);
     atomic_store(&w->running, true);
     BaseType_t created;
-    if (w->sx || secondary) {
+    if ((w->sx && !w->sx_iq) || secondary) {
         created = xTaskCreatePinnedToCore(w->sx ? burst_sx_task : burst_capture_task,
             w->sx ? "lap_burst_sx" : "lap_burst_b", w->sx ? 4096 : 12288, w,
             w->sx ? 4 : configMAX_PRIORITIES - 4, NULL, secondary ? 1 : 0);
@@ -348,7 +394,7 @@ void ls_lap_burst_hw_gates(char *out, size_t cap)
         ls_lap_burst_sx_status(&status);
         snprintf(out, cap, "APP OK burst route=sx1262 mode=%s hz=%lu hold=%d running=%d"
                  " state=%d bursts=%lu dropped=%lu overflows=%lu",
-                 atomic_load(&w->bandwidth_hz) ? "fsk" : "ook", (unsigned long)status.center_hz,
+                 w->sx_iq ? "iq" : atomic_load(&w->bandwidth_hz) ? "fsk" : "ook", (unsigned long)status.center_hz,
                  (int)atomic_load(&w->hold), (int)atomic_load(&w->running), (int)status.state,
                  (unsigned long)status.bursts, (unsigned long)status.dropped, (unsigned long)status.overflows);
         return;

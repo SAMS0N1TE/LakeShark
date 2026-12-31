@@ -36,8 +36,8 @@ def tap(taps, word, wait, **fixture):
 with tempfile.TemporaryDirectory() as folder:
     # A large-font tray has one row per page. Walk every page with a
     # finger and check both painted rules, including the last partial row.
-    pages = {"home": (("FIND", "RADIO", "QUICK", "SLOTS"), ("SWIPE", "EDIT", "GROUP", "SAVE"), ("LOAD", "RESET")),
-             "radios": (("ANT", "MMCX1", "BT", "WI-FI"), ("RTL RF", "HRF RF", "LR RF", "BACK"))}
+    pages = {"home": (("SWIPE", "RADIO", "QUICK", "FIND"), ("SLOTS", "EDIT", "GROUP", "SAVE"), ("LOAD", "RESET")),
+             "radios": (("MMCX1", "BT", "WI-FI", "ANT"), ("RTL RF", "HRF RF", "LR RF"))}
     swipe = ",S25:15>5:15,~6"
     def options(app, page, action="", **fixture):
         return run(app, "+o,~4" + swipe * page + action, "--corep4x", "-F", "2",
@@ -65,22 +65,21 @@ with tempfile.TemporaryDirectory() as folder:
                 assert len({w for x, y, w, h in row}) == 1, row
                 for key, name in zip(keys, names):
                     x, y, w, h = key["box"]
-                    lines = 1 if name in ("ANT", "RTL RF", "HRF RF", "BACK") else 2
-                    assert len(key["labels"]) == lines, key
+                    assert len(key["labels"]) == 2, key
                     for lx, ly, lw, lh in key["labels"]:
                         assert abs(2*lx + lw - 2*x - w) <= 1 and y < ly < ly+lh < y+h, key
                     for edge in (y, y+h-1):
                         rule = im.crop((x, edge, x+w, edge+1)).convert("RGB")
                         assert rule.getbbox() and len(rule.getcolors()) == 1, (app, x, edge)
-        assert seen == list(range(10 if app == "home" else 8)), seen
+        assert seen == list(range(10 if app == "home" else 7)), seen
 
     for app, index, result in (
-        ("home", 0, "ALL APPS"), ("home", 1, "off||on"), ("home", 2, "on||off"),
-        ("home", 3, "QUICK STRIP"), ("home", 4, "RIGHT EDGE"), ("home", 5, "EDITING HOME"),
+        ("home", 0, "RIGHT EDGE"), ("home", 1, "off||on"), ("home", 2, "on||off"),
+        ("home", 3, "ALL APPS"), ("home", 4, "QUICK STRIP"), ("home", 5, "EDITING HOME"),
         ("home", 6, "NEW GROUP"), ("home", 7, "no sd"), ("home", 8, "no sd"), ("home", 9, "RESET HOME?"),
-        ("radios", 0, "RADIOS > ANTENNAS"), ("radios", 1, "rx+tx"), ("radios", 2, "off||on"),
-        ("radios", 3, "on||off"), ("radios", 4, "BIAS-T"), ("radios", 5, "RF AMP"),
-        ("radios", 6, "FRONT END / LR2021"), ("radios", 7, "not plugged in")):
+        ("radios", 0, "rx+tx"), ("radios", 1, "off||on"), ("radios", 2, "on||off"),
+        ("radios", 3, "RADIOS > ANTENNAS"), ("radios", 4, "rtl?"), ("radios", 5, "+0"),
+        ("radios", 6, "FRONT END / LR2021")):
         screen = options(app, index//4, f",{3+8*(index%4)}:15,~6", **chip).rsplit("layout-frame ", 1)[-1]
         grid = "\n".join(l[4:] for l in screen.splitlines() if l[:4].strip().isdigit())
         assert result.replace(" ", "") in grid.replace(" ", ""), (app, index, grid)
@@ -89,7 +88,7 @@ with tempfile.TemporaryDirectory() as folder:
     absent = run("home", signals, **missing)
     assert "LAKESHARK  FALLS" in absent and "No receiver detected" in absent, absent
     assert "Plug in an SDR or tap RADIO" in absent
-    radio = run("home", signals + ",6:2,~4", LSSIM_LAYOUT="1", **missing)
+    radio = run("home", signals + ",6:66,~4", LSSIM_LAYOUT="1", **missing)
     assert "LoRa\tNo LoRa chip answered at boot" in radio, radio
     assert re.search(r"(?m)^ *\d+ +RADIO *$", radio) and re.search(r"\| +LoRa +\|.*\n.*\| +No chip +\|", radio), radio
     radios = "8:29,~8,23:9,~8"
@@ -100,21 +99,14 @@ with tempfile.TemporaryDirectory() as folder:
         assert "LR2021 parked" in run("radios", "", *shape, **chip)
         assert "No receiver detected" in run("falls", "", *shape, **missing)
 
-    live = run("home", signals + ",~100", LSSIM_LR_CHIP="timed", **chip)
-    assert "on-chip FFT" in live and "LR CHIP 250k" in live, live
-    samples = []
-    for mode in ("baseline", "timed"):
-        grid = run("falls", frames=251, LSSIM_LR_CHIP=mode, **chip)
-        line = next(s for s in grid.splitlines() if s.startswith("synthetic "))
-        print(mode, line)
-        samples.append(dict(part.split("=") for part in line.split()[1:]))
-    before, after = samples
-    for key in ("ms", "frames", "per_row", "bins", "levels"):
-        assert before[key] == after[key], samples
-    assert int(after["bins"]) == 256 and int(after["per_row"]) == 20
-    assert int(after["accepted"]) >= 1.9 * int(before["accepted"]) > 0
-    left, valley, right = map(float, after["levels"].split(","))
-    assert left > right > valley + .35
+    live = run("home", signals + ",~100", LSSIM_LR_CHIP="1", **chip)
+    assert "FFT; bursts under" in live, live
+    # A point for every pixel of the plot, live and swept.
+    for view, points, each in (("live:433795000:434045000", 500, 500), ("live:432920000:434920000", 500, 4000),
+                               ("sweep:902000000:928000000", 2000, 13000)):
+        seen = subprocess.check_output([exe, "falls", "-o", "screen.bmp"], text=True, cwd=folder, timeout=30,
+                                       env={**{k: v for k, v in env.items() if k != "LSSIM_EMPTY"}, **chip, "LSSIM_LR_FALLS": view})
+        assert f"LR view {points} points, {each} Hz each" in seen, (view, seen)
 
     store = "8:29,~8,42:21,~10"
     offline = dict(card, LSSIM_STORE_OFFLINE="1")

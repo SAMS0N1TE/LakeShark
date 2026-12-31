@@ -37,7 +37,7 @@ LAP_ICON_PX("....................",
             "....................",
             "....................");
 
-#define BINS 128
+#define BINS 256
 
 static struct {
     lap_rx_config_t cfg;

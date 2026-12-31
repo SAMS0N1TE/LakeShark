@@ -50,7 +50,7 @@ int sx1262_receive_command(int argc, char **argv)
     const bool wide = (ls_lora_caps() & LS_LORA_CAP_WIDE_RX_BW) != 0;
     const double max_baud = wide ? 2000000 : 300000;
     const double max_dev = wide ? 500000 : 200000, max_bw = wide ? 3076923 : 467000;
-    if (!valid || mhz < 150 || mhz > 2500 ||
+    if (!valid || !(mhz >= 1 && mhz <= 4000) ||
         !ls_lora_rx_range_ok(ls_lora_caps(), (uint32_t)llround(mhz * 1e6), (uint32_t)llround(mhz * 1e6)) ||
         baud < (native ? 512 : 600) || baud > max_baud ||
         floor(baud) != baud || seconds < 1 || seconds > 120 ||

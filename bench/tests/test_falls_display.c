@@ -74,6 +74,7 @@ static void readout(int width, bool landscape, ls_wf_owner_t owner, bool marker)
     tui_rect area = tui_rect_make(3, 2, width, landscape ? 28 : 65);
     ls_wf_draw(&sf, area);
     if (marker && owner == LS_WF_OWNER_LORA) ls_wf_key(LS_TK_CHAR, 'm');
+    if (marker) ls_wf_key(LS_TK_RIGHT, 0);      /* at home it is the title's frequency, and not said twice */
     if (!marker && owner != LS_WF_OWNER_LORA) ls_wf_key(LS_TK_CHAR, 'm');
     tui_frame_begin(&sf);
     ls_wf_draw(&sf, area);

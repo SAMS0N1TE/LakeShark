@@ -214,3 +214,29 @@ LS_CASE(a_real_carrier_off_centre_survives_the_notch)
                  "the carrier only reads %.3f - the notch flattened it",
                  (double)bins[peak]);
 }
+
+LS_CASE(a_closer_look_runs_over_blocks_and_is_true)
+{
+    static uint8_t iq[4096];
+    static float bins[P25_SPECTRUM_BINS];
+    p25_spectrum_snapshot_t snap;
+    p25_spectrum_init(); p25_spectrum_enable(true);
+    for (unsigned z = 2; z <= 32; z *= 2) for (int want = 9; want < P25_SPECTRUM_BINS; want += 83) {
+        const double per = 240000.0 / z / P25_SPECTRUM_BINS, hz = 20000 + (want - P25_SPECTRUM_BINS / 2) * per;
+        double turn = 0;
+        LS_CHECK(p25_spectrum_zoom(z, 851032500u));
+        for (int n = 0; n < 40; n++) {
+            for (int i = 0; i < 2048; i++) {
+                turn = fmod(turn + 2.0 * M_PI * hz / 240000, 2.0 * M_PI);
+                iq[2 * i] = (uint8_t)(127.5 + 12.0 * cos(turn)); iq[2 * i + 1] = (uint8_t)(127.5 + 12.0 * sin(turn));
+            }
+            (void)p25_spectrum_feed_iq(P25_SPECTRUM_OWNER_RX, iq, sizeof(iq), 851012500u, 240000u, 0, false, 1000);
+        }
+        LS_CHECK(p25_spectrum_read(bins, P25_SPECTRUM_BINS, 1000, 500, &snap));
+        LS_EQ_UINT(851032500u, snap.center_hz); LS_EQ_UINT(240000u / z, snap.span_hz);
+        int best = 0;
+        for (int i = 1; i < P25_SPECTRUM_BINS; i++) if (bins[i] > bins[best]) best = i;
+        LS_CHECK_MSG(best == want, "zoom %u: point %d, not %d", z, best, want);
+    }
+    LS_CHECK(p25_spectrum_zoom(1, 0));
+}

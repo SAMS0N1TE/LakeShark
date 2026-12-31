@@ -641,6 +641,7 @@ void ls_slider1_draw(tui_surface *sf, tui_rect r, const char *label,
 }
 
 /* The bottom sheet's keys: decks an app was told to leave no rows for. */
+const uint8_t *ls_btn_deck_spans;
 #if LS_HAS_SLIDES
 static bool s_deck_on;
 static int s_deck_n;
@@ -681,7 +682,6 @@ bool ls_btn_label_visible(const char *label, size_t n)
 }
 /* A deck with no rows: its keys are kept here, and their hits lie on rows no
    screen has, so the app's own touch() answers for them unchanged. */
-const uint8_t *ls_btn_deck_spans;
 static void deck_take(const ls_btn_t *btn, int n, int slot, const uint8_t *hues, int first)
 {
     for (int i = 0; i < n && i < MAX_HITS; i++) {
@@ -745,6 +745,8 @@ static int sq_find(int col, int row, int slot)
     return hit_find(s_sq_hit, s_sq_n, col, row);
 }
 
+#endif
+
 static char key_fold(char ch) { return ch >= 'A' && ch <= 'Z' ? (char)(ch + 'a' - 'A') : ch; }
 
 bool ls_btn_key_visible(char ch)
@@ -754,12 +756,14 @@ bool ls_btn_key_visible(char ch)
     for (int slot = 0; slot < BTN_SLOTS; slot++) {
         for (int i = 0; i < s_btn_n[slot]; i++) {
             if (key_fold(s_btn_keys[slot][i]) != ch) continue;
-            if (s_btn_hit[slot][i].y0 < LS_DECK_ROW || (slot == s_sq_slot && i < s_sq_n)) return true;
+            if (s_btn_hit[slot][i].y0 < LS_DECK_ROW) return true;
+#if LS_HAS_SLIDES
+            if (slot == s_sq_slot && i < s_sq_n) return true;
+#endif
         }
     }
     return false;
 }
-#endif
 
 static int s_force_rows;
 static bool s_app_row;
@@ -2383,8 +2387,9 @@ __attribute__((optimize("Os")))
 #endif
 tui_rect ls_btn_page_bar(tui_surface *sf, tui_rect area, const ls_btn_t keys[2])
 {
+    const int n = keys[1].label ? 2 : 1;
     if (ls_tui_is_square()) {   /* no rows to spare: the bottom sheet */
-        ls_btn_bar_raised_slot(sf, tui_rect_make(area.x, area.y, area.w, 0), keys, 2, -1, LS_BTN_SLOT_QUICK);
+        ls_btn_bar_raised_slot(sf, tui_rect_make(area.x, area.y, area.w, 0), keys, n, -1, LS_BTN_SLOT_QUICK);
         return area;
     }
     /* Two face rows inside the handheld key frame. */
@@ -2394,6 +2399,6 @@ tui_rect ls_btn_page_bar(tui_surface *sf, tui_rect area, const ls_btn_t keys[2])
         return area;
     }
     const tui_rect bar = tui_rect_make(area.x, area.y, area.w, height);
-    ls_btn_bar_grid_slot(sf, bar, keys, 2, -1, LS_BTN_SLOT_QUICK, 1, NULL);
+    ls_btn_bar_grid_slot(sf, bar, keys, n, -1, LS_BTN_SLOT_QUICK, 1, NULL);
     return tui_rect_make(area.x, area.y + bar.h, area.w, area.h - bar.h);
 }

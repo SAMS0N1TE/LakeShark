@@ -22,9 +22,68 @@ bool ls_touch_cancel_take(void) { const bool c = s_cancel; s_cancel = false; ret
 static const ls_panel_desc_t *t_pd;
 #include "ls_i2c.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "ls_lora.h"
+#include "ls_nvs_safe.h"
+#if !defined(CONFIG_LS_LR2021_ONLY)
+#include "esp_libusb_private.h"
+#endif
 #include <string.h>
 static i2c_master_dev_handle_t gt_dev;
 static uint32_t gt_data;
+
+typedef enum { TOUCH_IDLE, TOUCH_FRAME, TOUCH_I2C_ERROR } touch_poll_t;
+static struct {
+    const char *op;
+    const char *radio;
+    int64_t start_us;
+    uint32_t reg;
+    size_t bytes;
+    esp_err_t error;
+    bool usb_stream, nvs, logged;
+} s_i2c_episode;
+static int64_t s_i2c_next_log_us;
+
+/* Log short episodes on recovery and ongoing ones after one second. Keep
+   the first failed transfer and sample activity at that failure. */
+static void touch_i2c_log(int64_t now, bool recovered)
+{
+    if (s_i2c_episode.logged || now < s_i2c_next_log_us) return;
+    s_i2c_episode.logged = true;
+    s_i2c_next_log_us = now + 1000000;
+    ESP_LOGW("touch_i2c", "i2c0 %s addr=0x%02x reg=0x%08lx bytes=%u err=%s(%d) "
+             "elapsed_ms=%lu recovered=%u radio=%s usb_stream=%u nvs_active=%u",
+             s_i2c_episode.op, (unsigned)t_pd->touch_addr,
+             (unsigned long)s_i2c_episode.reg, (unsigned)s_i2c_episode.bytes,
+             esp_err_to_name(s_i2c_episode.error), (int)s_i2c_episode.error,
+             (unsigned long)((now - s_i2c_episode.start_us) / 1000),
+             (unsigned)recovered, s_i2c_episode.radio, (unsigned)s_i2c_episode.usb_stream,
+             (unsigned)s_i2c_episode.nvs);
+}
+
+static touch_poll_t touch_i2c_fault(const char *op, uint32_t reg, size_t bytes, esp_err_t error)
+{
+    bus_fault();
+    if (s_i2c_episode.logged) return TOUCH_I2C_ERROR;
+    const int64_t now = esp_timer_get_time();
+    if (!s_i2c_episode.op) {
+        s_i2c_episode.op = op;
+        s_i2c_episode.start_us = now;
+        s_i2c_episode.reg = reg;
+        s_i2c_episode.bytes = bytes;
+        s_i2c_episode.error = error;
+        s_i2c_episode.nvs = ls_nvs_active();
+        s_i2c_episode.radio = ls_lora_is_transmitting() ? "tx" :
+                              ls_lora_fsk_active() ? "fsk" :
+                              ls_lora_is_receiving() ? "rx" : "idle";
+#if !defined(CONFIG_LS_LR2021_ONLY)
+        s_i2c_episode.usb_stream = esp_libusb_streaming();
+#endif
+    } else if (now - s_i2c_episode.start_us >= 1000000) {
+        touch_i2c_log(now, false);
+    }
+    return TOUCH_I2C_ERROR;
+}
 
 static uint16_t gt_last_x, gt_last_y;
 static uint16_t le16(const uint8_t *p) { return p[0] | (uint16_t)p[1] << 8; }
@@ -39,7 +98,7 @@ static bool checksum(const uint8_t *p, size_t n)
 static esp_err_t read_reg(uint32_t a, uint8_t *p, size_t n)
 {
     uint8_t reg[] = {a>>24, a>>16, a>>8, a};
-    return i2c_master_transmit_receive(gt_dev, reg, 4, p, n, 30);
+    return ls_i2c_primary_read(gt_dev, reg, 4, p, n, 30);
 }
 static esp_err_t gt9895_init(void)
 {
@@ -76,29 +135,36 @@ fail:
     i2c_master_bus_rm_device(gt_dev); gt_dev=NULL;
     return e;
 }
-static bool gt9895_read(uint16_t *x, uint16_t *y, bool *pressed)
+static touch_poll_t gt9895_read(uint16_t *x, uint16_t *y, bool *pressed)
 {
-    if (!gt_data) return false;
+    if (!gt_data) return TOUCH_IDLE;
     uint8_t p[8 + 10 * 8 + 2];
     /* Only a zero status is idle; a ready report with no contacts is a
        release and must still pass the full checksum and ack path below. */
-    if (read_reg(gt_data,p,1) != ESP_OK) return bus_fault();
-    if (!p[0]) return false;
-    if (read_reg(gt_data,p,18) != ESP_OK) return bus_fault();
-    if (!p[0]) return false;
-    if (!checksum(p,8)) return bus_fault();
+    esp_err_t err = read_reg(gt_data, p, 1);
+    if (err != ESP_OK) return touch_i2c_fault("read", gt_data, 1, err);
+    if (!p[0]) return TOUCH_IDLE;
+    err = read_reg(gt_data, p, 18);
+    if (err != ESP_OK) return touch_i2c_fault("read", gt_data, 18, err);
+    if (!p[0]) return TOUCH_IDLE;
+    if (!checksum(p,8)) return touch_i2c_fault("header", gt_data, 18, ESP_ERR_INVALID_RESPONSE);
     unsigned count=p[2]&15;
-    if (count>10) return bus_fault();
+    if (count>10) return touch_i2c_fault("count", gt_data, 18, ESP_ERR_INVALID_RESPONSE);
     bool down=(p[0]&0x80) && count;
     if (down && count > 1) {
         /* The first read includes the start of the second record. Read
            the complete report again before acknowledging the controller. */
-        if (read_reg(gt_data,p,10 + count*8) != ESP_OK || !checksum(p,8) ||
-            !(p[0]&0x80) || (p[2]&15)!=count) return bus_fault();
+        const size_t bytes = 10 + count * 8;
+        err = read_reg(gt_data, p, bytes);
+        if (err != ESP_OK) return touch_i2c_fault("read", gt_data, bytes, err);
+        if (!checksum(p,8) || !(p[0]&0x80) || (p[2]&15)!=count)
+            return touch_i2c_fault("header", gt_data, bytes, ESP_ERR_INVALID_RESPONSE);
     }
-    if (down && !checksum(p+8,count*8+2)) return bus_fault();
+    if (down && !checksum(p+8,count*8+2))
+        return touch_i2c_fault("checksum", gt_data, 10 + count*8, ESP_ERR_INVALID_RESPONSE);
     uint8_t ack[]={gt_data>>24,gt_data>>16,gt_data>>8,gt_data,0};
-    if (i2c_master_transmit(gt_dev,ack,sizeof(ack),30)!=ESP_OK) return bus_fault();
+    err = ls_i2c_primary_write(gt_dev, ack, sizeof(ack), 30);
+    if (err != ESP_OK) return touch_i2c_fault("ack", gt_data, sizeof(ack), err);
     ls_touch_contact_t contacts[5] = {0};
     unsigned n = down ? (count < 5 ? count : 5) : 0;
     for (unsigned i = 0; i < n; ++i) {
@@ -113,7 +179,7 @@ static bool gt9895_read(uint16_t *x, uint16_t *y, bool *pressed)
     *x=gt_last_x;
     *y=gt_last_y;
     *pressed=down;
-    return true;
+    return TOUCH_FRAME;
 }
 /* ---- HI8561 (TFT SKU) ---- */
 /* HI8561 touch (TFT SKU), adapted from LILYGO_L cpp_bus_driver
@@ -142,9 +208,13 @@ static esp_err_t read_mem(uint32_t a, uint8_t *p, size_t n)
     const uint8_t cmd[] = {0xF3, a>>24, a>>16, a>>8, a, 0x03};
     return i2c_master_transmit_receive(hi_dev, cmd, sizeof(cmd), p, n, 30);
 }
+static bool in_eram(uint32_t a, size_t n)
+{
+    return a >= ERAM && a + n <= ERAM + ERAM_SIZE;
+}
 static esp_err_t read_eram(uint32_t a, uint8_t *p, size_t n)
 {
-    if (a < ERAM || a + n > ERAM + ERAM_SIZE) return ESP_ERR_INVALID_ARG;
+    if (!in_eram(a, n)) return ESP_ERR_INVALID_ARG;
     return read_mem(a, p, n);
 }
 static esp_err_t section(uint32_t table, unsigned index, uint32_t *addr, uint32_t *len)
@@ -220,13 +290,17 @@ static uint16_t scale(uint16_t v, uint16_t range, int native)
     uint32_t n = range ? (uint32_t)v * native / range : v;
     return n < (uint32_t)native ? n : native - 1;
 }
-static bool hi8561_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
+static touch_poll_t hi8561_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
 {
-    if (!s_report) return false;
+    if (!s_report) return TOUCH_IDLE;
     /* count, sequence, gesture, then the first contact: x, y big-endian,
        pressure. All-ones coordinates mark an edge contact, not a point. */
     uint8_t p[13];
-    if (read_eram(s_report, p, s_two ? 13 : 8) != ESP_OK || p[0] > MAX_CONTACTS) return bus_fault();
+    const size_t bytes = s_two ? 13 : 8;
+    if (!in_eram(s_report, bytes)) return bus_fault();
+    const esp_err_t err = read_mem(s_report, p, bytes);
+    if (err != ESP_OK) return touch_i2c_fault("read", s_report, bytes, err);
+    if (p[0] > MAX_CONTACTS) return touch_i2c_fault("count", s_report, bytes, ESP_ERR_INVALID_RESPONSE);
     const uint16_t rx = (uint16_t)p[3] << 8 | p[4], ry = (uint16_t)p[5] << 8 | p[6];
     const bool down = p[0] && !(rx == 0xFFFF && ry == 0xFFFF);
     if (down) {
@@ -244,7 +318,7 @@ static bool hi8561_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
     *x=hi_last_x;
     *y=hi_last_y;
     *pressed=down;
-    return true;
+    return TOUCH_FRAME;
 }
 /* The panel that answered at boot says which controller is behind it. */
 esp_err_t ls_touch_init(void)
@@ -256,8 +330,14 @@ esp_err_t ls_touch_init(void)
 bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
 {
     if (!t_pd) return false;
-    return t_pd->touch == LS_TOUCH_KIND_HI8561 ? hi8561_touch_read(x, y, pressed)
-                                               : gt9895_read(x, y, pressed);
+    const touch_poll_t poll = t_pd->touch == LS_TOUCH_KIND_HI8561
+        ? hi8561_touch_read(x, y, pressed) : gt9895_read(x, y, pressed);
+    if (s_i2c_episode.op && poll != TOUCH_I2C_ERROR) {
+        if (!s_i2c_episode.logged) touch_i2c_log(esp_timer_get_time(), true);
+        s_i2c_episode.op = NULL;
+        s_i2c_episode.logged = false;
+    }
+    return poll == TOUCH_FRAME;
 }
 #elif defined(LS_BOARD_PANEL_RUNTIME)
 /* GT911 on a Waveshare DSI panel (ESP32-P4-NANO connector). Registers are

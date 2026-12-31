@@ -194,6 +194,14 @@ static lap_meter_security_t security(frame_t frame, unsigned length)
 bool lap_meter_decode(lap_meter_profile_t profile, const uint8_t *data, size_t bytes,
                       lap_meter_metadata_t *out)
 {
+    return lap_meter_decode_link(profile, data, bytes, out, NULL);
+}
+
+bool lap_meter_decode_link(lap_meter_profile_t profile, const uint8_t *data, size_t bytes,
+                           lap_meter_metadata_t *out, lap_meter_address_t *address)
+{
+    if (address)
+        *address = (lap_meter_address_t){0};
     if (!out)
         return false;
     *out = (lap_meter_metadata_t){0};
@@ -216,7 +224,21 @@ bool lap_meter_decode(lap_meter_profile_t profile, const uint8_t *data, size_t b
     }
     out->type = (uint8_t)octet(frame, 9);
     out->security = security(frame, length);
+    if (address)
+        for (unsigned i = 0; i < sizeof(address->bytes); ++i)
+            address->bytes[i] = (uint8_t)octet(frame, i + 2);
     return true;
+}
+
+int lap_meter_address_suffix(const lap_meter_address_t *address)
+{
+    if (!address)
+        return -1;
+    for (unsigned i = 2; i < 6; ++i)
+        if ((address->bytes[i] & 15) > 9 || address->bytes[i] >> 4 > 9)
+            return -1;
+    return (address->bytes[3] & 15) * 100 +
+           (address->bytes[2] >> 4) * 10 + (address->bytes[2] & 15);
 }
 
 const char *lap_meter_type(uint8_t type)

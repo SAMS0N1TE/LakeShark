@@ -129,6 +129,29 @@ static void frame_checks(void) {
     assert(lap_zb_stop(fresh) == 0);
 }
 
+static void band_checks(void) {
+    const uint32_t lo = 902000000u, hi = 928000000u;
+    float dbm[LAP_BAND_COLUMNS];
+    lap_band_row_t r;
+    assert(lap_band_start(hi, lo, 500) == LAP_IO_EINVAL);
+    assert(lap_band_start(1400000000u, 1600000000u, 500) == LAP_IO_EINVAL);
+    assert(lap_band_start(lo, hi, 63) == LAP_IO_EINVAL);
+    assert(lap_band_start(lo, hi, 641) == LAP_IO_ELIMIT);
+    int h = lap_band_start(lo, hi, 500);
+    assert(h > 0 && lap_band_row(h, dbm, 500, &r) == 0);
+    pump();
+    assert(lap_band_row(h, dbm, 499, &r) == LAP_IO_ELIMIT);
+    assert(lap_sweep_result(h, dbm, 500) == LAP_IO_ECLOSED);
+    assert(lap_band_row(h, dbm, 500, &r) == 500 && r.lo_hz == lo && r.hi_hz == hi && r.points >= 500);
+    assert(dbm[250] > dbm[249] + 20);
+    assert(lap_band_row(h, dbm, 500, &r) == 0);
+    assert(lap_band_tune(h, 906812500u, 906937500u) == 0);
+    pump();
+    assert(lap_band_row(h, dbm, 500, &r) == 500 && r.hi_hz - r.lo_hz == 125000u && r.serial == 2);
+    assert(lap_band_stop(h) == 0 && lap_band_row(h, dbm, 500, &r) == LAP_IO_ECLOSED);
+    pump();
+}
+
 static void sweep_checks(void) {
     const uint32_t lo = 104000000u;
     assert(lap_sweep_start(lo, lo, 0) == LAP_IO_EINVAL);
@@ -232,6 +255,7 @@ int main(void) {
     owner_checks();
     frame_checks();
     sweep_checks();
+    band_checks();
     lr211_checks();
     end();
     puts("API 2.10 LR2021 receive and API 2.11 frequency/route contracts passed");

@@ -22,9 +22,12 @@ extern "C" {
    past the end, not a layout bug. */
 #define LS_WF_BTNS      12
 
-#define LS_WF_BINS_MAX  256
+#define LS_WF_BINS_MAX  640      /* a point to a pixel on every upright plot */
 #define LS_WF_ROWS_MAX  128
 void ls_wf_prepare(int width, int height);
+/* Pixels across the plot as last drawn, 0 when it is drawn in cells: how many
+   points a source has use for. */
+int ls_wf_plot_px(void);
 
 typedef enum {
     LS_WF_OWNER_NONE = 0,
@@ -38,6 +41,7 @@ typedef enum {
        durations. */
     LS_WF_OWNER_LORA,
     LS_WF_OWNER_USER,
+    LS_WF_OWNER_C6,       /* the ESP32-C6 receiving (ls_wf_source_c6_register) */
 } ls_wf_owner_t;
 
 typedef struct {
@@ -55,6 +59,8 @@ typedef struct {
        them to be seen, so the waterfall draws them through a fixed window
        instead of stretching its own around them. */
     bool     scaled;
+    uint8_t  dark;       /* Scaled: the noise is here, 0..255. Colour starts
+                            above it, the trace shows what is under it too. */
     bool     full_scale; /* A swept row in dB of full scale, not dBm (the W16). */
     bool     iq;        /* LR IQ levels are dBFS, not swept RSSI in dBm. */
     bool     gap;       /* Retain a capture-gap marker in this history row. */
@@ -86,9 +92,10 @@ typedef enum {
     LS_WF_GRAIN_ASCII,
     LS_WF_GRAIN_DENSE,
     LS_WF_GRAIN_BARS,
-    /* Pixels again, drawn for looks: rows blended into a steady scroll at
-       the frame rate, bins blended across the width, a continuous colour
-       map. Same data as PIXEL, never more than one row behind it. */
+    /* Pixels again, drawn for looks: a steady scroll at the frame rate, the
+       first half of a row blended from the one before, a continuous colour
+       map. Never blended across the width: a point has hard edges. Same data
+       as PIXEL, never more than one row behind it. */
     LS_WF_GRAIN_SMOOTH,
     LS_WF_GRAIN__COUNT
 } ls_wf_grain_t;
@@ -229,6 +236,27 @@ typedef bool (*ls_wf_zoom_fn)(ls_wf_owner_t owner, unsigned factor, uint32_t hz)
 void ls_wf_set_zoomer(ls_wf_zoom_fn zoomer);
 /* The source can no longer zoom (a sweep started, the radio changed). */
 void ls_wf_zoom_drop(void);
+/* Another view was asked for: the mark and the drag of the old one are gone. */
+void ls_wf_scope_drop(void);
+
+#ifndef ESP_PLATFORM
+/* For the host: what the last draw put on the glass, read back from the
+   trace's and the picture's own pixels. Columns are pixels from the plot's
+   left edge, -1 where there is none. */
+typedef struct {
+    int box[4], px;              /* the plot in cells, and its width         */
+    double left, width;          /* the band across it, Hz                   */
+    int bins, trace, fall;       /* points across it; the highest and the brightest column     */
+    int dial, mark; uint32_t dial_hz, mark_hz;
+    int noise, level;            /* ls_wf_noise_at                           */
+    int gaps;                    /* columns the newest line left empty       */
+    int lines, stray;            /* lines on the glass, and those whose
+                                    brightest column is somewhere else       */
+    float peak_db;
+} ls_wf_probe_t;
+bool ls_wf_probe(ls_wf_probe_t *out);
+bool ls_wf_probe_band(ls_wf_probe_t *out);      /* the RECEIVER's own strip, fm_band.c */
+#endif
 
 /* How many rows have ever been accepted. */
 

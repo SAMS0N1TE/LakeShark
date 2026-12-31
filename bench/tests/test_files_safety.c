@@ -116,6 +116,7 @@ void ls_keyboard_open(const char *t, const char *s, int n, ls_keyboard_done_t cb
 }
 void ls_picker_back(void (*cb)(void)) { picker_parent = cb; }
 void ls_picker_options(int depth, bool settings) { (void)depth; (void)settings; }
+void ls_picker_as(ls_pick_kind_t kind) { (void)kind; }
 void ls_picker_stepper_words(int i, void (*cb)(int, int))
 {
     if (i == 0) picker_sort_step = cb;

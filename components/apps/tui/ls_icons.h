@@ -86,6 +86,8 @@ typedef enum {
     LS_ICON_MUTED,      /* the speaker crossed out                         */
     LS_ICON_TV,         /* LAKE TV: a 90s set, rabbit ears, a picture on   */
     LS_ICON_BRIDGE,     /* BRIDGE: a span between two shores                */
+    LS_ICON_LEARN,      /* LEARN: one of many signals, found and marked     */
+    LS_ICON_DECT,       /* DECT: a cordless handset in its base             */
     LS_ICON_XLATE,      /* XLATE: a line in one language, then in another   */
     LS_ICON__COUNT
 } ls_icon_t;

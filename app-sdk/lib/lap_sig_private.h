@@ -1,6 +1,10 @@
 #ifndef LAP_SIG_PRIVATE_H
 #define LAP_SIG_PRIVATE_H
 
+/* Mostly loops over every sample: worth the space, where apps are built small. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize ("O2")
+#endif
 #include "lap_sig.h"
 #include <limits.h>
 #include <math.h>
@@ -10,6 +14,7 @@
 #define LAP_SIG_FFT_MAX 4096u
 #define LAP_SIG_FIXED (LAP_SIG_FFT_MAX * 5u * sizeof(float))
 #define LAP_SIG_TICK 65536u
+#define LAP_SIG_JOB 512u     /* an estimate under way, after the samples' part of the workspace */
 
 /* Use the app ABI's 32-bit integer conversions. */
 
@@ -93,6 +98,8 @@ unsigned lap_sig_fsk_radius(float sps, float deviation, uint32_t rate);
 uint32_t lap_sig_isqrt(uint32_t x);
 void lap_sig_demod_values_at_rate(const int8_t *iq, uint32_t pairs, const lap_sig_params_t *p,
                                   float rate, int16_t *out);
+unsigned lap_sig_ask_radius(const lap_sig_params_t *p);
+void lap_sig_smooth_ask(const int8_t *iq, uint32_t n, uint32_t noise_sq, unsigned radius, int16_t *v);
 void lap_sig_prime_fsk(const int8_t *iq, uint32_t n, const lap_sig_params_t *p, int16_t *v);
 #define LAP_SIG_PHASE_BLOCK 8u
 /* Narrower tones already use the sample-rate discriminator's long filter. */
@@ -104,6 +111,8 @@ static inline bool lap_sig_use_phase_blocks(float sps, float deviation, uint32_t
 
 void lap_sig_prepare_fsk(const int8_t *iq, uint32_t n, uint32_t rate, const lap_sig_params_t *p,
                          int16_t *v, unsigned radius, int32_t *ring);
+void lap_sig_shape_fsk(int16_t *v, uint32_t n, uint32_t rate, const lap_sig_params_t *p,
+                       unsigned radius, int32_t *ring);
 void lap_sig_gate_tones(int16_t *v, uint32_t n, int16_t center, int dev, uint32_t confirm);
 uint32_t lap_sig_phase_blocks(const int8_t *iq, uint32_t n, int16_t *v);
 int16_t lap_sig_angle(int re, int im);

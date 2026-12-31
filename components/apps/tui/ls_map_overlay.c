@@ -95,9 +95,12 @@ bool ls_layer_menu(int base,int selected)
         if(selected<start) {
             if(wx && wx->active() && !((const ls_weather *)wx)->points()) wx->pick(-1);
             heat->pick(selected-base);
-            /* The first row opens the list of radios over this one. */
-            if(selected==base) { ls_picker_back(layers_again);return true; }
-        } else if(wx) wx->pick(selected-start);
+            /* Each opens a list over this one, as the weather's first does. */
+            ls_picker_back(layers_again);return true;
+        } else if(wx) {
+            wx->pick(selected-start);
+            if(selected==start) { ls_picker_back(layers_again);return true; }
+        }
     }
     if(heat) heat->options(selected<0?base:-base);
     if(wx) wx->options(selected<0?start:-start);

@@ -12,6 +12,9 @@ extern "C" {
 #define LS_DW_HISTORY 32
 typedef enum { LS_DW_ELRS900, LS_DW_ELRS24, LS_DW_HOPPER900,
     LS_DW_WIDE24, LS_DW_ANALOG58, LS_DW_RID, LS_DW_SOURCES } ls_dw_source_t;
+/* An entry's source beyond the watch's own six: LS_DW_SOURCES is gear (ls_rid_wifi.h), this one the page's search for
+ * digital video (ls_drone_video.h), with a switch of its own. */
+#define LS_DW_VIDEO24 ((ls_dw_source_t)(LS_DW_SOURCES + 1))
 /* SEEN: a signal that is no drone by itself. Shown on DRONES, never an alert, a count or a WARDRIVE find. */
 typedef enum { LS_DW_SEEN, LS_DW_POSSIBLE, LS_DW_LIKELY, LS_DW_CONFIRMED } ls_dw_confidence_t;
 typedef enum { LS_DW_STEADY, LS_DW_APPROACHING, LS_DW_RECEDING } ls_dw_trend_t;
@@ -82,6 +85,8 @@ void ls_drone_watch_spectrum(ls_dw_source_t source, const float *dbm, size_t n,
 bool ls_drone_watch_video(const float *power, size_t n, uint32_t sample_rate);
 void ls_drone_watch_analog(unsigned channel, const float *power, size_t n,
     uint32_t sample_rate, float level, bool calibrated, int64_t us);
+/* A digital video link the page has made sure of. key: the same for the same link. Any task. */
+void ls_drone_watch_video24(unsigned key, uint64_t hz, float db, const char *channel, int64_t us);
 /* Strict v1 numeric JSON schema, validated atomically; worker only, idle. */
 bool ls_drone_watch_configure(const char *json, size_t len);
 #ifdef __cplusplus

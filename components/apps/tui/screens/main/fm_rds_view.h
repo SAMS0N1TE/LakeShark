@@ -18,6 +18,8 @@ void fm_rds_station(char *out, int n);
 bool fm_rds_stereo(void);
 bool fm_rds_synced(void);
 const ls_opt_ctx_t *fm_wfm_settings(void);
+/* The receiver page shows its own gain (scr_fm.c). */
+bool fm_gain_on_page(void);
 
 #ifdef __cplusplus
 }

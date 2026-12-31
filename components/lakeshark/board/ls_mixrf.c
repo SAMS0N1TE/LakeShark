@@ -429,7 +429,9 @@ static int suite_exchange(const uint8_t *tx,unsigned bits,uint8_t *rx,unsigned c
     uint8_t fifo[65]={0x9f},result[65];if(!nfc_bytes(fifo,result,count+1))return 1;
     memcpy(rx,result+1,count);unsigned last=(flags>>1)&7;*received=(count-(last?1:0))*8+last;return 0;
 }
-static const ls_nfc_suite_io_t suite_io={suite_begin,suite_end,suite_exchange};
+static const ls_nfc_suite_io_t suite_io={suite_begin,suite_end,suite_exchange,nfc_bytes};
+static ls_mixrf_look_t nfc_look;
+static ls_mixrf_job_t tag_job;
 static void status_text(const char *text)
 {portENTER_CRITICAL(&lock);snprintf(state.status,sizeof(state.status),"%s",text);portEXIT_CRITICAL(&lock);}
 static bool probe_radios(void)
@@ -692,7 +694,7 @@ typedef struct {
     bool active,confirmed;
 } detector_t;
 
-static bool detector_step(detector_t *d,bool watch,bool cards)
+static bool detector_step(detector_t *d,bool watch,bool cards,ls_mixrf_look_t look)
 {
     if(!d->active){
         if(!(cards?card_start() && nfc_write(0x2a,9) && nfc_write(0x2b,8) && nfc_write(2,0x81)
@@ -718,7 +720,7 @@ static bool detector_step(detector_t *d,bool watch,bool cards)
         uint16_t atqa;
         uint8_t level;
         bool sent,error;
-        bool ok=card_poll(&atqa,&sent,&error,&level);
+        bool ok=look?look(&suite_io,&atqa,&sent,&error,&level):card_poll(&atqa,&sent,&error,&level);
         d->poll=now_ms();
         if(!ok && !collision)return false;
         if(ok){
@@ -922,6 +924,8 @@ static bool worker_turn(worker_state_t *w)
     bool on=state.receive_requested,scan=state.scan_requested;
     bool watch=want_nfc,cards=want_card,packets=state.packets;
     unsigned cc=cc_epoch,nrf=nrf_epoch,nfc=nfc_epoch;
+    ls_mixrf_look_t look=nfc_look;
+    ls_mixrf_job_t job=tag_job;
     ls_mixrf_owner_t owner=state.cc_owner;
     cc_plan_t p=plan;
     packet_plan_t pipe=pipe_config;
@@ -933,6 +937,7 @@ static bool worker_turn(worker_state_t *w)
         portENTER_CRITICAL(&lock);
         ls_mixrf_detached(&state);
         want_nfc=want_card=automatic=tag_pending=state.tag_busy=false;
+        tag_job=NULL;
         portEXIT_CRITICAL(&lock);
         if(suite)ls_nfc_suite_stop();
         status_text(LS_TEXT(mixrf_keyboard_absent_reconnect_and_probe, "Keyboard absent, reconnect and probe"));
@@ -981,7 +986,18 @@ static bool worker_turn(worker_state_t *w)
         }
         return true;
     }
-    if(tag){tag_once();return true;}
+    if(tag){
+        if(!job)tag_once();
+        else {
+            job(&suite_io);
+            nfc_watch_stop();
+            portENTER_CRITICAL(&lock);
+            tag_job=NULL;
+            state.tag_busy=false;
+            portEXIT_CRITICAL(&lock);
+        }
+        return true;
+    }
     if(nfc_dev && !w->detector.active)nfc_watch_stop();
     if(on && !receive_slice(w,p,owner)){
         cc_off();
@@ -1014,7 +1030,7 @@ static bool worker_turn(worker_state_t *w)
         state.scanning=w->scanning && !packets;
         portEXIT_CRITICAL(&lock);
     }
-    if((watch || cards) && !detector_step(&w->detector,watch,cards)){
+    if((watch || cards) && !detector_step(&w->detector,watch,cards,look)){
         nfc_watch_stop();
         w->detector=(detector_t){0};
         portENTER_CRITICAL(&lock);
@@ -1237,7 +1253,7 @@ bool ls_mixrf_nfc_watch(bool on){return detector_request(LS_MIXRF_OWNER_MONITOR,
 bool ls_mixrf_card_scan(bool on){return detector_request(LS_MIXRF_OWNER_MONITOR,on,false,true)==LS_MIXRF_OK;}
 bool ls_mixrf_nfc_auto(bool on){return detector_request(LS_MIXRF_OWNER_MONITOR,on,true,true)==LS_MIXRF_OK;}
 
-static bool request_tag(const uint8_t *data,size_t len)
+static bool request_tag(const uint8_t *data,size_t len,ls_mixrf_job_t job)
 {
     portENTER_CRITICAL(&lock);
     bool ok=state.nfc && !state.busy && !state.tag_busy && !tx_active && !ls_nfc_suite_busy() &&
@@ -1246,6 +1262,7 @@ static bool request_tag(const uint8_t *data,size_t len)
     if(ok){
         if(len)memcpy(tag_input,data,len);
         tag_len=len;
+        tag_job=job;
         state.tag_busy=tag_pending=true;
     }
     portEXIT_CRITICAL(&lock);
@@ -1253,7 +1270,16 @@ static bool request_tag(const uint8_t *data,size_t len)
     else status_text(LS_TEXT(mixrf_check_nfc_owner_and_read, "Check NFC owner and read a writable tag first"));
     return ok;
 }
-bool ls_mixrf_tag_read(void){return request_tag(NULL,0);}
+bool ls_mixrf_tag_read(void){return request_tag(NULL,0,NULL);}
+bool ls_mixrf_nfc_job(ls_mixrf_job_t job){return request_tag(NULL,0,job);}
+void ls_mixrf_nfc_look(ls_mixrf_look_t look)
+{
+    portENTER_CRITICAL(&lock);
+    /* The two searches set the chip up differently: start it afresh. */
+    if(nfc_look!=look)nfc_epoch++;
+    nfc_look=look;
+    portEXIT_CRITICAL(&lock);
+}
 bool ls_mixrf_tag_write(const uint8_t *data,size_t len)
 {
     ls_nfc_ndef_record_t records[8];
@@ -1261,7 +1287,7 @@ bool ls_mixrf_tag_write(const uint8_t *data,size_t len)
         status_text(LS_TEXT(mixrf_use_1_141_bytes_of, "Use 1-141 bytes of valid NDEF, up to 8 records"));
         return false;
     }
-    return request_tag(data,len);
+    return request_tag(data,len,NULL);
 }
 
 /* Under the lock: what this owner holds, and only that. */
@@ -1300,7 +1326,7 @@ void ls_mixrf_stop(void)
     stop_monitor();
     if(!state.cc_owner && !state.scan_owner && !tx_active && !state.tag_busy && !ls_nfc_suite_busy())
         snprintf(state.status,sizeof(state.status),"Stopped, measurements retained");
-    if(tag_pending)state.tag_busy=tag_pending=false;
+    if(tag_pending){state.tag_busy=tag_pending=false;tag_job=NULL;}
     if(tx_async)tx_cancelled=true;
     portEXIT_CRITICAL(&lock);
     wake_worker();
@@ -1414,6 +1440,8 @@ bool ls_mixrf_packets(uint8_t c,uint32_t a,uint8_t w,bool r)
 bool ls_mixrf_burst_send(int dbm){(void)dbm;return false;}
 bool ls_mixrf_nfc_auto(bool on){return !on;}
 bool ls_mixrf_tag_read(void){return false;}
+bool ls_mixrf_nfc_job(ls_mixrf_job_t job){(void)job;return false;}
+void ls_mixrf_nfc_look(ls_mixrf_look_t look){(void)look;}
 bool ls_mixrf_tag_write(const uint8_t *p,size_t n){(void)p;(void)n;return false;}
 bool ls_mixrf_tag(ls_mixrf_tag_t *p){(void)p;return false;}
 bool ls_mixrf_spectrum(ls_mixrf_spectrum_t *p){(void)p;return false;}

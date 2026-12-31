@@ -1,42 +1,52 @@
-/* MORSE: a Morse (CW / on-off keyed carrier) decoder written as an app.
+/* MORSE: every Morse signal in the band at once, and how sure each letter is.
  *
- * The SDK 2.0 example of a decoder of your own. It opens a receive session,
- * reads every I/Q block with lap_rx_read, and does the whole decode itself:
- *   1. mixes the chosen tone to 0 Hz with a rotating phasor,
- *   2. integrates 1 ms at a time (a boxcar filter about 1 kHz wide) into an
- *      envelope,
- *   3. keys on/off against a threshold between a slow noise floor and a peak
- *      tracker, with hysteresis,
- *   4. times the marks and gaps against an adaptive dot length, and
- *   5. looks the dots and dashes up in the ITU table.
- * It also shows the other half of the audio API: TONE plays the decoded
- * keying as a sidetone through lap_audio_write.
+ * The radio picked under RADIO listens to about 250 kHz. lap_cw finds the keyed
+ * carriers in it and reads up to eight of them at the same time, from their first
+ * letter on. Only receiving; nothing is sent.
  *
- * Reference: ITU-R M.1677-1 (International Morse code) for the alphabet and
- * the 1:3:7 element, letter and word spacing. The envelope and timing are
- * written for this example.
+ * BAND     the spectrum with a number over each station, and a tape for each: its
+ *          level as it came, with every letter under its own dots and dashes. All
+ *          tapes run on one clock.
+ * STATION  one of them large, what it said, and the hand that sends: how long its
+ *          dots, dashes and gaps are against 1, 3 and 7.
+ * HISTORY  what was said, by whom, when and where; EXPORT and LOG write it as CSV.
  *
- * Taps: the strip under the header is the spectrum; tap a peak to listen to
- * it. Keys along the bottom: RADIO r, << , and >> . to step, HISTORY h,
- * OPTIONS o; TONE s, LOG l, CLEAR c, EXPORT e and FIND TONE f work from the
- * keyboard. */
-#define LAP_TARGET_API_23
+ * A letter is white when it is sure, yellow when it could be another one, and dim
+ * while it can still change. Nothing is filled in from a word list.
+ *
+ * Keys: v or tab the next page, up and down the next station, , . the band by half
+ * its width, r radio, s sidetone, l log, e export, o options. */
 #include "lakeshark_app.h"
 #include "lakeshark_ui.h"
+#include "lap_tabs.h"
+#include "../burst/trial_page.h"
+#include "lap_letters.h"
+#include "lap_cw.h"
+#include "lap_film.h"
 #include "morse_core.h"
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #define A(fg) LAP_ATTR((fg), LAP_BLACK)
-#define HIST 512                     /* timeline columns, 20 ms each */
+#define DIM LAP_UI_DIM
+#define TXT LAP_UI_TEXT
+#define WHT A(LAP_WHITE | LAP_BRIGHT)
+#define YEL A(LAP_YELLOW | LAP_BRIGHT)
+#define GRN A(LAP_GREEN | LAP_BRIGHT)
+#define CYN A(LAP_CYAN | LAP_BRIGHT)
+#define RED A(LAP_RED | LAP_BRIGHT)
+#define MAG A(LAP_MAGENTA | LAP_BRIGHT)
+#define DULL(a) ((uint8_t)((a) & ~LAP_BRIGHT))
 #define READ_PAIRS 2048
+#define WANT_RATE 250000u
 #define CARD_DIR "/sdcard/lakeshark"
 #define LOG_DIR "/sdcard/lakeshark/morse"
 #define LOG_CAP 4096
 #define SAVE_SLOT "morse"
 #define SAVE_SCHEMA 1u
+#define FILM_BINS 256
+#define FILM_SLOTS 240
+#define LINES_MAX 32
 
 LAP_ICON_PX("....................",
             "....................",
@@ -57,6 +67,8 @@ LAP_ICON_PX("....................",
             "....................",
             "....................");
 
+/* As 1.x saved it. offset, thr, snr, fixed, wpm and offset_chosen steered the old
+   decoder; they stay so that a saved record is still read. */
 typedef struct {
     uint64_t center;
     int32_t offset;
@@ -66,52 +78,57 @@ typedef struct {
     char radio[16];
 } morse_pref_t;
 
-enum { PAGE_LIVE, PAGE_HIST };
+enum { PAGE_BAND, PAGE_STATION, PAGE_HIST, PAGES };
 enum { JOB_NONE, JOB_DIR1, JOB_DIR2, JOB_LOG, JOB_EXPORT };
 
+/* What the app keeps of each place in lap_cw: the message that is coming in, and
+   the last one that was finished, so a station that pauses does not go blank. */
+typedef struct { int id; uint32_t taken; morse_seg_t seg; morse_msg_t last; char call[12]; } said_t;
+
 static struct {
-    lap_radio_info_t radios[LAP_RADIOS_MAX];
-    int nradios, radio, h;
-    lap_rx_config_t cfg;
-    lap_rx_status_t st;
-    char why[48];
+    trial_t t;
+    int src;                    /* the radio in use, to see a new pick */
+    uint32_t retry_ms;
     uint64_t center;
-    int32_t offset;                  /* the tone, Hz from the centre */
-    bool offset_chosen, restore_offset;
-    int16_t *iq;                     /* READ_PAIRS pairs */
-    float *spec, *hold;              /* spectrum strip */
-    int bins;
-    uint32_t spec_seq, lines;
-    /* mixer and integrator */
-    float pr, pi, wr, wi;            /* phasor and its step */
-    float ar, ai;
-    uint32_t acc_n, per_ms, renorm;
-    /* envelope and keying */
-    float env;
-    morse_dec_t dec;
-    /* what it decoded */
-    morse_seg_t seg;
+    lap_cw_t *cw;
+    int16_t *iq;
+    int fed;
+    uint64_t next;              /* the sample that should come */
+    uint32_t pumped_ms;
+    int32_t cut_ms, kept_ms;    /* the last time samples were lost, and the last time more stations were allowed */
+    bool full;                  /* there was no memory */
+    float *spec;
+    uint32_t spec_seq;
+    float quiet_db;
+    lap_film_t film;
+    void *film_mem;
+    said_t said[LAP_CW_MAX];
+    int pick;                   /* the slot of the picked station, -1 for the first */
+    int order[LAP_CW_MAX], norder, top, room;
+    int now;                    /* the slot whose letters stand large on BAND */
+    uint32_t from;              /* CLEAR SCREEN: messages before this one are in HISTORY only */
+    /* the sidetone */
+    int16_t pcm[4096];
+    int npcm, snd_slot;
+    int32_t snd_ms;
+    float tone_ph, snd_was;
+    /* HISTORY */
     morse_ring_t ring;
     morse_msg_t *store, msg;
-    uint32_t heard_from;
-    /* the timeline: per 20 ms, the peak envelope (0..7) and whether keyed */
-    uint8_t lvl[HIST];
-    bool on[HIST];
-    int head, sub;
-    float sub_peak;
-    bool sub_on;
-    /* the sidetone */
-    int16_t pcm[1024];
-    int npcm;
-    float tone_ph;
-    /* layout */
-    int strip_y, strip_h, heard_y;
-    int page, hsel, htop, hrows;
+    int hsel, htop, hrows, hy;
+    bool asked;                 /* whether there is a card */
     bool hopen, hist_new;
-    lap_btn_t keys[LAP_KEYS_MAX];
-    int nkeys, kh, ky;
-    char radio_val[16], hist_val[12], tone_val[12], log_val[12];
+    /* layout */
+    int page, cols, tab_y, tab_h, kh, ky, nkeys;
+    bool wide, small;
+    lap_btn_t keys[7];
+    char kt[7][16];
+    int sy, sh, sx, sw;         /* the strip */
+    int ly, lh, lcols, lw, lx;  /* the lanes */
+    uint16_t up[256], down[256];
+    int start[48], count[48];
     char tape[1600];
+    /* saved */
     morse_pref_t pref;
     bool dirty;
     uint32_t dirty_at;
@@ -119,7 +136,7 @@ static struct {
     bool sd_fitted, dirs;
     int dir_stage, job, job_kind, job_msgs, job_file;
     char log_path[96];
-    char logbuf[LOG_CAP], line[MORSE_MSG_MAX * 2 + 96];
+    char logbuf[LOG_CAP], line[MORSE_MSG_MAX * 2 + 128];
     int loglen, log_msgs, log_file, log_err;
     uint32_t log_written, log_dropped;
     char *exp_buf;
@@ -139,29 +156,20 @@ static void note(uint8_t attr, const char *fmt, ...)
     s.note_attr = attr;
     s.note_at = lap_millis() | 1u;
 }
-
-static void changed(void)
-{
-    s.dirty = true;
-    s.dirty_at = lap_millis();
-}
-
+static void changed(void) { s.dirty = true; s.dirty_at = lap_millis(); }
 static const char *base(const char *p)
 {
     const char *b = strrchr(p, '/');
     return b ? b + 1 : p;
 }
-
 static void fmt_mhz(char *out, size_t cap, uint64_t hz)
 {
-    snprintf(out, cap, "%lu.%03lu.%03lu", (unsigned long)(hz / 1000000u), (unsigned long)(hz / 1000u % 1000u),
-             (unsigned long)(hz % 1000u));
+    /* four digits: a receiver is off by more than the fifth */
+    const uint32_t d = (uint32_t)(hz % 1000000u);
+    snprintf(out, cap, "%lu.%04lu", (unsigned long)(hz / 1000000u), (unsigned long)(d / 100u));
 }
 
-static void apply_keying(void)
-{
-    morse_dec_tune(&s.dec, s.pref.thr, s.pref.snr, s.pref.fixed ? s.pref.wpm : 0);
-}
+/* ---- LOG and EXPORT --------------------------------------------------- */
 
 static void log_new_file(void)
 {
@@ -197,7 +205,7 @@ static void log_set(bool on)
     if (on && !s.sd_fitted) { note(A(LAP_UI_WARN), "no card in the slot: LOG stays off"); return; }
     s.pref.log_on = on;
     changed();
-    if (!on) { note(LAP_UI_DIM, "LOG off: HISTORY still keeps the last %d messages", MORSE_RING_MAX); return; }
+    if (!on) { note(LAP_UI_DIM, "LOG off, HISTORY keeps the last %d messages", MORSE_RING_MAX); return; }
     if (s.log_err || !s.log_path[0]) { s.log_err = 0; log_new_file(); }
     note(A(LAP_UI_LIVE), "LOG on: each message goes to %s", base(s.log_path));
 }
@@ -298,12 +306,14 @@ static void export_all(void)
     note(LAP_UI_DIM, "EXPORT writing %d messages to %s", s.exp_msgs, base(s.exp_path));
 }
 
+/* ---- what is kept between runs ----------------------------------------- */
+
 static uint8_t clamp8(int v, int lo, int hi) { return (uint8_t)(v < lo ? lo : v > hi ? hi : v); }
 
 static void load_prefs(void)
 {
     s.pref = (morse_pref_t){ .center = 433900000u, .gain = LAP_GAIN_AUTO, .pitch = 700, .thr = 55, .snr = 10,
-                             .wpm = 20, .gap_s = 4, .volume = 6 };   /* the SIM radio keys its test carrier at +20 kHz */
+                             .wpm = 20, .gap_s = 4, .volume = 6 };
     morse_pref_t p;
     uint32_t schema = 0;
     if (lap_save_read(SAVE_SLOT, &p, sizeof(p), &schema) != (int)sizeof(p) || schema != SAVE_SCHEMA) return;
@@ -325,8 +335,6 @@ static void load_prefs(void)
 static void save_now(void)
 {
     s.pref.center = s.center;
-    s.pref.offset = s.offset;
-    s.pref.offset_chosen = s.offset_chosen;
     const int j = lap_save_write(SAVE_SLOT, &s.pref, sizeof(s.pref), SAVE_SCHEMA);
     if (j >= 0) { s.save_job = j; s.dirty = false; }
     else if (j == LAP_SD_EBUSY) s.dirty_at = lap_millis();
@@ -342,9 +350,38 @@ static void save_step(void)
     if (s.dirty && lap_millis() - s.dirty_at >= 1500 && !lap_options_showing()) save_now();
 }
 
-static void finish_message(void)
+/* ---- the stations and what they say ------------------------------------ */
+
+static const lap_cw_station_t *station(int i) { return s.cw && i >= 0 && i < LAP_CW_MAX && s.cw->st[i].state != LAP_CW_FREE ? &s.cw->st[i] : NULL; }
+static bool reads(int i) { const lap_cw_station_t *x = station(i); return x && x->state == LAP_CW_READS; }
+static uint8_t ink(int slot)
 {
-    if (morse_seg_take(&s.seg, &s.msg) <= 0) return;
+    static const uint8_t C[LAP_CW_MAX] = { LAP_CYAN | LAP_BRIGHT, LAP_YELLOW | LAP_BRIGHT, LAP_GREEN | LAP_BRIGHT, LAP_MAGENTA | LAP_BRIGHT,
+                                           LAP_RED | LAP_BRIGHT, LAP_BLUE | LAP_BRIGHT, LAP_WHITE | LAP_BRIGHT, LAP_YELLOW };
+    return A(C[slot & 7]);
+}
+static uint64_t at_hz(const lap_cw_station_t *x)
+{
+    const float hz = x->tone_hz > 0 ? x->carrier_hz : x->hz;
+    return s.center + (int64_t)(int32_t)(hz < 0 ? hz - 0.5f : hz + 0.5f);
+}
+
+/* A keyed tone stands in the band several times until lap_cw sees that it is one sender. */
+static bool twin_of(const morse_msg_t *a, const morse_msg_t *b)
+{
+    const int64_t off = (int64_t)(a->freq_hz - b->freq_hz);
+    const int sec = (a->hour - b->hour) * 3600 + (a->minute - b->minute) * 60 + a->second - b->second;
+    if (off < 200 && off > -200) return false;      /* that is the same one, saying it again */
+    return off < 9000 && off > -9000 && sec < 4 && sec > -4 && b->len >= a->len && strstr(b->text, a->text);
+}
+static void finish_message(int i)
+{
+    said_t *q = &s.said[i];
+    if (morse_seg_take(&q->seg, &s.msg) <= 0) return;
+    for (int k = 0; k < LAP_CW_MAX; k++) if (k != i && !morse_seg_empty(&s.said[k].seg) && twin_of(&s.msg, &s.said[k].seg.m)) return;
+    for (int k = 0; k < 8; k++) { const morse_msg_t *m = morse_ring_at(&s.ring, k); if (m && twin_of(&s.msg, m)) return; }
+    if (s.msg.call[0]) snprintf(q->call, sizeof(q->call), "%s", s.msg.call);
+    q->last = s.msg;
     morse_ring_push(&s.ring, &s.msg);
     log_queue(&s.msg);
     if (s.page == PAGE_HIST && (s.hsel > 0 || s.hopen)) s.hsel++;
@@ -352,286 +389,294 @@ static void finish_message(void)
     if (s.page != PAGE_HIST) s.hist_new = true;
 }
 
-static void heard(char c)
+static void begin_message(int i, const lap_cw_station_t *x, const lap_cw_letter_t *l)
 {
-    if (c != ' ' && morse_seg_full(&s.seg)) finish_message();
-    if (c != ' ' && morse_seg_empty(&s.seg)) {
-        lap_time_t t;
-        lap_time(&t);
-        morse_msg_t *m = &s.seg.m;
-        m->year = (int16_t)t.year;
-        m->month = (uint8_t)t.month;
-        m->day = (uint8_t)t.day;
-        m->hour = (uint8_t)t.hour;
-        m->minute = (uint8_t)t.minute;
-        m->second = (uint8_t)t.second;
-        m->synced = t.synced;
-        m->freq_hz = s.center + (int64_t)s.offset;
-        m->tone_hz = s.offset;
-    }
-    morse_seg_add(&s.seg, c, lap_millis(), morse_dec_wpm(&s.dec), (int)morse_dec_snr_db(&s.dec));
+    lap_time_t t;
+    lap_time(&t);
+    /* it began when its first letter did, some seconds ago */
+    int sec = t.hour * 3600 + t.minute * 60 + t.second - (s.cw->now_ms - l->at_ms) / 1000;
+    if (sec < 0) sec = 0;
+    morse_msg_t *m = &s.said[i].seg.m;
+    m->year = (int16_t)t.year;
+    m->month = (uint8_t)t.month;
+    m->day = (uint8_t)t.day;
+    m->hour = (uint8_t)(sec / 3600);
+    m->minute = (uint8_t)(sec / 60 % 60);
+    m->second = (uint8_t)(sec % 60);
+    m->synced = t.synced;
+    m->freq_hz = at_hz(x);
+    m->tone_hz = (int32_t)x->hz;
 }
 
-static void clear_screen(void)
+static void hear(int i, const lap_cw_station_t *x, const lap_cw_letter_t *l)
 {
-    finish_message();
-    s.heard_from = s.ring.total;
-    s.dec.nsym = 0;
-    s.dec.sym[0] = 0;
+    morse_seg_t *g = &s.said[i].seg;
+    const char *name = lap_cw_name(l->c);
+    const char bit = l->sure < 80 ? (char)MORSE_DOUBT : 0;
+    char put[8];
+    int n = 0;
+    if (name[1]) { put[n++] = '<'; put[n++] = name[0]; put[n++] = name[1]; put[n++] = '>'; }
+    else put[n++] = name[0];
+    if (g->m.len + n + 1 > MORSE_MSG_MAX) finish_message(i);
+    if (morse_seg_empty(g)) begin_message(i, x, l);
+    else if (l->space) morse_seg_add(g, ' ', 0, 0, 0);
+    for (int k = 0; k < n; k++) morse_seg_add(g, (char)(put[k] | bit), (uint32_t)l->at_ms, (int)(x->wpm + 0.5f), (int)x->snr_db);
+    /* who it is, as soon as the word is over */
+    char c[12];
+    if (l->space && morse_call(g->m.text, g->m.len, c, sizeof(c))) snprintf(s.said[i].call, sizeof(s.said[i].call), "%s", c);
 }
+
+/* The letters that were settled since the last frame, and messages that are over. */
+static void gather(void)
+{
+    const int32_t gap = s.pref.gap_s * 1000;
+    for (int i = 0; s.cw && i < LAP_CW_MAX; i++) {
+        const lap_cw_station_t *x = &s.cw->st[i];
+        said_t *q = &s.said[i];
+        const int id = x->state == LAP_CW_FREE ? 0 : x->id;
+        if (id != q->id) {
+            finish_message(i);
+            memset(q, 0, sizeof(*q));
+            q->id = id;
+            if (s.pick == i) s.pick = -1;
+        }
+        if (x->state != LAP_CW_READS) continue;
+        if (q->taken > x->letters) q->taken = x->letters;       /* it took some back */
+        while (q->taken < x->letters) {
+            const lap_cw_letter_t *l = lap_cw_at(x, x->letters - 1 - q->taken);
+            q->taken++;
+            if (!l) continue;
+            if (!morse_seg_empty(&q->seg) && l->at_ms - (int32_t)q->seg.last_ms > gap + 3000) finish_message(i);
+            hear(i, x, l);
+        }
+        const bool more = x->nnext && x->next[x->nnext - 1].at_ms > (int32_t)q->seg.last_ms;
+        if (!more && morse_seg_due(&q->seg, (uint32_t)s.cw->now_ms, (uint32_t)gap + 2000u, false)) finish_message(i);
+    }
+}
+static void all_over(void) { for (int i = 0; i < LAP_CW_MAX; i++) finish_message(i); }
+
+/* The ones that are read, lowest frequency first, as they stand in the strip. */
+static void sort(void)
+{
+    s.norder = 0;
+    for (int i = 0; i < LAP_CW_MAX; i++) {
+        if (!reads(i)) continue;
+        int k = s.norder++;
+        while (k > 0 && s.cw->st[s.order[k - 1]].hz > s.cw->st[i].hz) { s.order[k] = s.order[k - 1]; k--; }
+        s.order[k] = i;
+    }
+}
+static int picked(void)
+{
+    for (int k = 0; k < s.norder; k++) if (s.order[k] == s.pick) return k;
+    return 0;
+}
+static int chosen(void) { return s.norder ? s.order[picked()] : -1; }
+
+/* ---- the radio ---------------------------------------------------------- */
+
+static void film_begin(void)
+{
+    if (s.film_mem) lap_film_init(&s.film, s.film_mem, FILM_BINS, FILM_SLOTS, 100, -140);
+}
+static void begin_band(void)
+{
+    all_over();
+    if (s.cw) lap_cw_forget(s.cw);
+    s.pick = -1;
+    s.next = 0;
+    s.quiet_db = 0;
+    film_begin();
+}
+static void close_rx(void)
+{
+    all_over();
+    trial_close(&s.t);
+    s.t.on = false;
+    s.next = 0;
+}
+static void open_rx(void)
+{
+    close_rx();
+    s.src = s.t.src;
+    s.retry_ms = lap_millis();
+    s.t.on = trial_open(&s.t, s.center, WANT_RATE);
+    if (!s.t.on) return;
+    if (s.t.h > 0 && s.pref.gain != LAP_GAIN_AUTO) lap_rx_gain(s.t.h, s.pref.gain);
+    begin_band();
+}
+static uint32_t rate(void) { return s.t.st.rate_hz ? s.t.st.rate_hz : s.t.cfg.rate_hz ? s.t.cfg.rate_hz : WANT_RATE; }
+
+/* A radio that was taken away or is held by something else is tried again when it is there. */
+static void keep_radio(void)
+{
+    if (s.t.src != s.src) {
+        snprintf(s.pref.radio, sizeof(s.pref.radio), "%s", s.t.src >= 0 && s.t.src < s.t.nradios ? s.t.radios[s.t.src].name : "");
+        changed();
+        open_rx();
+        return;
+    }
+    if (s.t.h > 0 || s.t.settling || lap_millis() - s.retry_ms < 2000) return;
+    const int i = trial_choose(&s.t);
+    if (i >= 0 && trial_usable(&s.t.radios[i])) open_rx();
+    else s.retry_ms = lap_millis();
+}
+
+static void tune_to(uint64_t hz)
+{
+    const lap_radio_info_t *r = s.t.radio >= 0 ? &s.t.radios[s.t.radio] : NULL;
+    if (r && (hz < r->min_hz || hz > r->max_hz)) {
+        note(A(LAP_UI_WARN), "%s tunes %lu to %lu MHz", r->name, (unsigned long)(r->min_hz / 1000000u), (unsigned long)(r->max_hz / 1000000u));
+        return;
+    }
+    s.center = hz;
+    changed();
+    if (s.t.h > 0 && lap_rx_tune(s.t.h, hz) == 0) begin_band();
+    else open_rx();
+}
+static void step(int way) { tune_to((uint64_t)((int64_t)s.center + way * (int64_t)(rate() / 2u))); }
+static void set_gain(int g)
+{
+    s.pref.gain = g;
+    if (s.t.h > 0) lap_rx_gain(s.t.h, g);
+    else if (s.t.settling) s.t.cfg.gain_tenths_db = g;
+    changed();
+}
+
+/* Samples were lost. The place in time is kept with silence, or letters around the
+   hole would be read wrong; and when it goes on, the board is too slow for so many. */
+static void hole(uint64_t from)
+{
+    const uint64_t miss = from - s.next;
+    if (miss > s.cw->rate) { all_over(); lap_cw_forget(s.cw); return; }
+    memset(s.iq, 0, READ_PAIRS * 4);
+    for (uint64_t k = 0; k < miss; k += READ_PAIRS) lap_cw_feed(s.cw, s.iq, (int)(miss - k < READ_PAIRS ? miss - k : READ_PAIRS));
+    int held = 0;
+    for (int i = 0; i < LAP_CW_MAX; i++) held += s.cw->st[i].state != LAP_CW_FREE;
+    if (s.cut_ms && s.cw->now_ms - s.cut_ms < 10000 && held > 1 && s.cw->now_ms - s.kept_ms > 3000) { s.cw->most = held - 1; s.kept_ms = s.cw->now_ms; }
+    s.cut_ms = s.cw->now_ms;
+}
+
+/* Everything that waits, so that the queue is empty afterwards. */
+static void drain(void)
+{
+    for (int k = 0; k < 64; k++) {
+        const int n = lap_rx_read(s.t.h, s.iq, READ_PAIRS, &s.t.meta);
+        if (n <= 0) break;
+        if (s.next && s.t.meta.first_sample > s.next) {
+            s.t.meta.first_sample += (uint64_t)n;       /* the block that was read is gone as well, it was the buffer for the silence */
+            hole(s.t.meta.first_sample);
+            s.next = s.t.meta.first_sample;
+            continue;
+        }
+        s.next = s.t.meta.first_sample + (uint64_t)n;
+        lap_cw_feed(s.cw, s.iq, n);
+        s.fed += n;
+        if (s.fed >= (int)(s.cw->rate / 30)) { s.fed = 0; lap_cw_work(s.cw); }
+    }
+}
+
+static void sound(void);
+static void pump(void)
+{
+    const uint32_t began = lap_millis();
+    const uint32_t rest = lap_since(began, s.pumped_ms);
+    /* Apply the saved gain after opening. A gain outside the new
+       radio's range must not keep the receiver from starting. */
+    const bool reopening = s.t.settling;
+    const bool live = trial_live(&s.t);
+    if (reopening && s.t.h > 0 && s.pref.gain != LAP_GAIN_AUTO) lap_rx_gain(s.t.h, s.pref.gain);
+    if (!live) return;
+    if (!s.cw || s.cw->rate != rate()) {
+        if (s.full) return;
+        lap_cw_close(s.cw);
+        s.cw = lap_cw_open(rate());
+        memset(s.said, 0, sizeof(s.said));
+        if (!s.cw) { s.full = true; return; }
+        s.cw->later = true;
+    }
+    drain();
+    /* The speeds of new stations can wait, samples cannot: they are tried while the queue is
+       empty, and it is emptied again in between. Behind a dark panel the pictures are far apart. */
+    const uint32_t may = rest > 160 ? 160 : 28;
+    for (uint32_t read = lap_millis(); lap_cw_guess(s.cw);) {
+        const uint32_t now = lap_millis();
+        if (lap_since(now, began) >= may) break;
+        if (lap_since(now, read) > 24) { drain(); read = lap_millis(); }
+    }
+    drain();
+    s.pumped_ms = lap_millis();
+    if (s.cw->most && s.cw->now_ms - s.kept_ms > 60000) { s.cw->most = s.cw->most >= LAP_CW_MAX - 1 ? 0 : s.cw->most + 1; s.kept_ms = s.cw->now_ms; }
+    uint32_t seq;
+    if (s.film_mem && lap_rx_spectrum(s.t.h, s.spec, FILM_BINS, &seq) == FILM_BINS && seq != s.spec_seq) {
+        s.spec_seq = seq;
+        lap_film_add(&s.film, s.spec, FILM_BINS, lap_millis());
+        /* the level most of the band is at */
+        float lo = 0;
+        for (int k = 0; k < FILM_BINS; k += 32) {
+            float sum = 0;
+            for (int j = 0; j < 32; j++) sum += s.spec[k + j];
+            if (!k || sum / 32 < lo) lo = sum / 32;
+        }
+        s.quiet_db = s.quiet_db < 0 ? s.quiet_db + 0.1f * (lo - s.quiet_db) : lo;
+    }
+    gather();
+    sound();
+}
+
+/* The picked station as a tone: loud where its own level is, so the hand is heard as it is. */
+static void sound(void)
+{
+    const int i = chosen();
+    if (!s.pref.tone_on || i < 0) { s.npcm = 0; return; }
+    const int32_t now = s.cw->now_ms;
+    if (i != s.snd_slot || s.snd_ms < now - 500 || s.snd_ms > now) { s.snd_slot = i; s.snd_ms = now - 150; }
+    const float turn = 6.2831853f * (float)s.pref.pitch / 16000.0f, loud = 800.0f * (float)s.pref.volume;
+    while (s.snd_ms < now - 4 && s.npcm + 16 <= (int)(sizeof(s.pcm) / sizeof(s.pcm[0]))) {
+        float v = lap_cw_level(s.cw, i, s.snd_ms, 4);
+        v = v < 0.35f ? 0 : v > 1 ? 1 : (v - 0.35f) / 0.65f;        /* the noise in the pauses stays out */
+        for (int k = 0; k < 16; k++) {
+            s.tone_ph += turn;
+            if (s.tone_ph > 6.2831853f) s.tone_ph -= 6.2831853f;
+            s.pcm[s.npcm++] = (int16_t)(loud * (s.snd_was + (v - s.snd_was) * (float)k / 16.0f) * sinf(s.tone_ph));
+        }
+        s.snd_was = v;
+        s.snd_ms++;
+    }
+    const int took = lap_audio_write(s.pcm, s.npcm);
+    if (took > 0 && took < s.npcm) memmove(s.pcm, s.pcm + took, (size_t)(s.npcm - took) * 2);
+    s.npcm = took > 0 ? s.npcm - took : 0;
+}
+
+/* ---- OPTIONS ------------------------------------------------------------- */
+
+/* Where Morse is sent: the low ends of the amateur bands. */
+static const double PLACE_MHZ[] = { 7.03, 14.06, 21.06, 28.22, 50.09, 144.1, 432.1, 433.9 };
+static const char *const PLACE_NAME[] = { "40 m", "20 m", "15 m", "10 m beacons", "6 m", "2 m", "70 cm", "433.9" };
+#define PLACE_N ((int)(sizeof(PLACE_MHZ) / sizeof(PLACE_MHZ[0])))
+enum { O_RADIO, O_FREQ, O_AUTOGAIN, O_GAIN, O_GAP, O_SIDE, O_PITCH, O_VOL, O_LOG, O_NEWFILE, O_EXPORT, O_CLEARHIST, O_CLEAR, O_PLACE };
 
 static void clear_history(void)
 {
     const int n = s.ring.count;
     morse_ring_clear(&s.ring);
-    s.heard_from = s.ring.total;
     s.hsel = s.htop = 0;
     s.hopen = s.hist_new = false;
-    note(LAP_UI_DIM, "HISTORY cleared (%d messages); files on the card stay", n);
+    note(DIM, "HISTORY cleared (%d messages), files on the card stay", n);
 }
-
-/* ---- one millisecond of envelope ----------------------------------------- */
-
-static void sidetone(bool on)
+/* What is still coming in is finished and kept; the pages start empty. */
+static void clear_screen(void)
 {
-    if (!s.pref.tone_on) return;
-    const float step = 6.2831853f * (float)s.pref.pitch / 16000.0f, amp = 800.0f * (float)s.pref.volume;
-    for (int i = 0; i < 16 && s.npcm < (int)(sizeof(s.pcm) / sizeof(s.pcm[0])); i++) {
-        s.tone_ph += step;
-        if (s.tone_ph > 6.2831853f) s.tone_ph -= 6.2831853f;
-        s.pcm[s.npcm++] = on ? (int16_t)(amp * sinf(s.tone_ph)) : 0;
-    }
+    all_over();
+    s.from = s.ring.total;
+    for (int i = 0; i < LAP_CW_MAX; i++) memset(&s.said[i].last, 0, sizeof(s.said[i].last));
 }
-
-static void envelope_ms(float e)
-{
-    s.env = e;
-    const char c = morse_dec_ms(&s.dec, e);
-    if (c) heard(c);
-    sidetone(s.dec.key);
-    /* the timeline, 20 ms a column */
-    if (e > s.sub_peak) s.sub_peak = e;
-    s.sub_on |= s.dec.key;
-    if (++s.sub >= 20) {
-        const float span = s.dec.peak_e - s.dec.floor_e;
-        float t = span > 0 ? (s.sub_peak - s.dec.floor_e) / span : 0;
-        if (t < 0) t = 0;
-        if (t > 1) t = 1;
-        s.head = (s.head + 1) % HIST;
-        s.lvl[s.head] = (uint8_t)(t * 255.0f + 0.5f);
-        s.on[s.head] = s.sub_on;
-        s.sub = 0; s.sub_peak = 0; s.sub_on = false;
-    }
-}
-
-/* Mix the tone down and integrate 1 ms at a time. */
-static void process(const int16_t *iq, int n)
-{
-    for (int i = 0; i < n; i++) {
-        const float x = iq[2 * i], y = iq[2 * i + 1];
-        s.ar += x * s.pr - y * s.pi;
-        s.ai += x * s.pi + y * s.pr;
-        const float r = s.pr * s.wr - s.pi * s.wi;
-        s.pi = s.pr * s.wi + s.pi * s.wr;
-        s.pr = r;
-        if (++s.renorm >= 1024) {    /* keep the phasor on the unit circle */
-            const float m = 1.0f / sqrtf(s.pr * s.pr + s.pi * s.pi);
-            s.pr *= m; s.pi *= m; s.renorm = 0;
-        }
-        if (++s.acc_n >= s.per_ms) {
-            envelope_ms(sqrtf(s.ar * s.ar + s.ai * s.ai) / (float)s.acc_n);
-            s.ar = s.ai = 0;
-            s.acc_n = 0;
-        }
-    }
-}
-
-static uint32_t rate(void)
-{
-    return s.st.rate_hz ? s.st.rate_hz : s.cfg.rate_hz;
-}
-
-static void set_offset(int32_t hz)
-{
-    const uint32_t rt = rate();
-    s.offset = hz;
-    const float w = -6.2831853f * (float)hz / (float)(rt ? rt : 48000);
-    s.wr = cosf(w); s.wi = sinf(w);
-    s.pr = 1; s.pi = 0;
-    s.per_ms = rt / 1000 ? rt / 1000 : 1;
-    s.ar = s.ai = 0; s.acc_n = 0;
-    morse_dec_rest(&s.dec);
-}
-
-/* ---- the radio ------------------------------------------------------- */
-
-static void close_rx(void)
-{
-    if (s.h > 0) lap_rx_close(s.h);
-    s.h = 0;
-}
-
-static void reset_hold(void)
-{
-    s.offset_chosen = false;
-    s.lines = 0;
-    for (int i = 0; s.hold && i < 512; i++) s.hold[i] = -200;
-}
-
-static void open_rx(void)
-{
-    close_rx();
-    if (s.radio < 0 || s.radio >= s.nradios) return;
-    const lap_radio_info_t *r = &s.radios[s.radio];
-    if (!r->present || r->busy || !(r->features & LAP_RXF_IQ)) {
-        snprintf(s.why, sizeof(s.why), "%s: %s", r->name, r->why[0] ? r->why : "no I/Q");
-        return;
-    }
-    if (s.center < r->min_hz || s.center > r->max_hz) s.center = (r->min_hz + r->max_hz) / 2;
-    const int g = s.pref.gain;
-    const bool fixed_gain = (r->features & LAP_RXF_GAIN) && g != LAP_GAIN_AUTO && g >= r->gain_min && g <= r->gain_max;
-    /* The lowest rate the radio has: the least work for the decoder. */
-    s.cfg = (lap_rx_config_t){ s.center, r->min_rate, fixed_gain ? g : LAP_GAIN_AUTO, 0 };
-    memset(&s.st, 0, sizeof(s.st));
-    s.h = lap_rx_open(s.radio, &s.cfg);
-    if (s.h < 0) snprintf(s.why, sizeof(s.why), "%s would not open (%d)", r->name, s.h);
-    else {
-        s.why[0] = 0;
-        if (strcmp(s.pref.radio, r->name)) { snprintf(s.pref.radio, sizeof(s.pref.radio), "%s", r->name); changed(); }
-    }
-    reset_hold();
-    set_offset(0);
-    if (s.restore_offset) {
-        s.restore_offset = false;
-        const int64_t half = (int64_t)rate() / 2;
-        if (s.pref.offset > -half && s.pref.offset < half) { set_offset(s.pref.offset); s.offset_chosen = true; }
-    }
-}
-
-static bool usable(const lap_radio_info_t *r) { return r->present && !r->busy && (r->features & LAP_RXF_IQ); }
-
-static void next_radio(void)
-{
-    s.nradios = lap_radio_list(s.radios, LAP_RADIOS_MAX);
-    if (s.nradios <= 0) return;
-    for (int k = 1; k <= s.nradios; k++) {
-        const int i = (s.radio + k) % s.nradios;
-        if (usable(&s.radios[i]) || k == s.nradios) { s.radio = i; break; }
-    }
-    open_rx();
-}
-
-static void first_radio(void)
-{
-    for (int i = 0; s.pref.radio[0] && i < s.nradios; i++)
-        if (!strcmp(s.radios[i].name, s.pref.radio) && usable(&s.radios[i])) { s.radio = i; open_rx(); return; }
-    next_radio();
-}
-
-static void radio_picked(int index)
-{
-    if (index < 0 || index >= s.nradios) return;
-    s.radio = index;
-    open_rx();
-}
-
-static void choose_radio(void)
-{
-    s.nradios = lap_radio_list(s.radios, LAP_RADIOS_MAX);
-    if (s.nradios <= 0) { note(A(LAP_UI_WARN), "no radios on this board"); return; }
-    if (!lap_picker_open("RADIO", radio_picked)) { next_radio(); return; }
-    for (int i = 0; i < s.nradios; i++) {
-        const lap_radio_info_t *r = &s.radios[i];
-        static char detail[40];
-        if (usable(r))
-            snprintf(detail, sizeof(detail), "%lu-%lu MHz", (unsigned long)(r->min_hz / 1000000u),
-                     (unsigned long)(r->max_hz / 1000000u));
-        else
-            snprintf(detail, sizeof(detail), "%s", r->why[0] ? r->why : "no I/Q");
-        lap_picker_add(r->name, detail);
-    }
-    if (s.radio >= 0) lap_picker_select(s.radio);
-}
-
-static void step(int dir)
-{
-    if (s.h <= 0) return;
-    const lap_radio_info_t *r = &s.radios[s.radio];
-    int64_t hz = (int64_t)s.center + dir * (int64_t)rate() / 2;
-    if (hz < (int64_t)r->min_hz || hz > (int64_t)r->max_hz) return;
-    if (lap_rx_tune(s.h, (uint64_t)hz) == 0) {
-        s.center = (uint64_t)hz;
-        reset_hold();
-        changed();
-    }
-}
-
-static void tune_to(uint64_t hz)
-{
-    const lap_radio_info_t *r = s.radio >= 0 && s.radio < s.nradios ? &s.radios[s.radio] : NULL;
-    if (r && (hz < r->min_hz || hz > r->max_hz)) {
-        note(A(LAP_UI_WARN), "%s tunes %lu to %lu MHz", r->name, (unsigned long)(r->min_hz / 1000000u),
-             (unsigned long)(r->max_hz / 1000000u));
-        return;
-    }
-    if (s.h > 0 && lap_rx_tune(s.h, hz) != 0) return;
-    s.center = hz;
-    reset_hold();
-    changed();
-}
-
-static void set_gain(int g)
-{
-    s.pref.gain = g;
-    if (s.h > 0) lap_rx_gain(s.h, g);
-    changed();
-}
-
-/* Read everything waiting (within a frame's budget) and decode it. */
-static void pump(void)
-{
-    lap_iq_meta_t meta;
-    for (int budget = 0; budget < 40; budget++) {
-        const int n = lap_rx_read(s.h, s.iq, READ_PAIRS, &meta);
-        if (n <= 0) break;
-        if (meta.flags & (LAP_IQ_GAP | LAP_IQ_RETUNED)) { s.ar = s.ai = 0; s.acc_n = 0; }
-        if (meta.rate_hz && meta.rate_hz / 1000 != s.per_ms) set_offset(s.offset);
-        process(s.iq, n);
-    }
-    if (s.npcm) {
-        const int took = lap_audio_write(s.pcm, s.npcm);
-        if (took > 0 && took < s.npcm) memmove(s.pcm, s.pcm + took, (size_t)(s.npcm - took) * 2);
-        s.npcm = took > 0 ? s.npcm - took : 0;
-    }
-}
-
-/* The strongest steady signal off the centre, from the held spectrum. */
-static void auto_offset(void)
-{
-    const uint32_t rt = rate();
-    int best = -1;
-    for (int i = 0; i < s.bins; i++) {
-        if (i > s.bins / 2 - s.bins / 40 && i < s.bins / 2 + s.bins / 40) continue;   /* not the centre spur */
-        if (best < 0 || s.hold[i] > s.hold[best]) best = i;
-    }
-    if (best >= 0) set_offset((int32_t)(((int64_t)(2 * best + 1) * rt) / (2 * s.bins) - rt / 2));
-}
-
-enum { O_RADIO, O_FREQ, O_AUTOGAIN, O_GAIN, O_TONE, O_FIND, O_THR, O_SNR, O_SPEED, O_WPM, O_GAP,
-       O_SIDE, O_PITCH, O_VOL, O_LOG, O_NEWFILE, O_EXPORT, O_CLEARHIST, O_CLEAR };
-
 static double opt_get(int id)
 {
     switch (id) {
-    case O_RADIO: return s.radio < 0 ? 0 : s.radio;
-    case O_FREQ: return (double)(s.center / 1000u) / 1000.0;
+    case O_FREQ: return (double)(uint32_t)(s.center / 100u) / 10000.0;
     case O_AUTOGAIN: return s.pref.gain == LAP_GAIN_AUTO;
     case O_GAIN: return s.pref.gain == LAP_GAIN_AUTO ? 0 : s.pref.gain / 10.0;
-    case O_TONE: return s.offset;
-    case O_THR: return s.pref.thr;
-    case O_SNR: return s.pref.snr;
-    case O_SPEED: return s.pref.fixed;
-    case O_WPM: return s.pref.wpm;
     case O_GAP: return s.pref.gap_s;
     case O_SIDE: return s.pref.tone_on;
     case O_PITCH: return s.pref.pitch;
@@ -640,22 +685,20 @@ static double opt_get(int id)
     default: return 0;
     }
 }
-
 static void opt_set(int id, double v)
 {
     const int iv = (int)(v + (v < 0 ? -0.5 : 0.5));
-    const lap_radio_info_t *r = s.radio >= 0 && s.radio < s.nradios ? &s.radios[s.radio] : NULL;
+    const lap_radio_info_t *r = s.t.radio >= 0 ? &s.t.radios[s.t.radio] : NULL;
+    if (id >= O_PLACE && id < O_PLACE + PLACE_N) {
+        tune_to((uint64_t)(PLACE_MHZ[id - O_PLACE] * 1e6 + 0.5));
+        lap_options_close();
+        return;
+    }
     switch (id) {
-    case O_RADIO: radio_picked(iv); return;
-    case O_FREQ: tune_to((uint64_t)(v * 1000000.0 + 0.5)); return;
+    case O_RADIO: trial_pick_radio(&s.t); return;
+    case O_FREQ: tune_to((uint64_t)(uint32_t)(v * 10000.0 + 0.5) * 100u); return;
     case O_AUTOGAIN: set_gain(iv ? LAP_GAIN_AUTO : r ? (r->gain_min + r->gain_max) / 2 : 0); return;
     case O_GAIN: set_gain((int)(v * 10.0 + (v < 0 ? -0.5 : 0.5))); return;
-    case O_TONE: set_offset(iv); s.offset_chosen = true; break;
-    case O_FIND: auto_offset(); s.offset_chosen = true; break;
-    case O_THR: s.pref.thr = clamp8(iv, 30, 80); apply_keying(); break;
-    case O_SNR: s.pref.snr = clamp8(iv, 3, 20); apply_keying(); break;
-    case O_SPEED: s.pref.fixed = iv != 0; apply_keying(); break;
-    case O_WPM: s.pref.wpm = clamp8(iv, 5, 50); apply_keying(); break;
     case O_GAP: s.pref.gap_s = clamp8(iv, 1, 30); break;
     case O_SIDE: s.pref.tone_on = iv != 0; s.npcm = 0; break;
     case O_PITCH: s.pref.pitch = (uint16_t)(iv < 400 ? 400 : iv > 1000 ? 1000 : iv); break;
@@ -663,25 +706,15 @@ static void opt_set(int id, double v)
     case O_LOG: log_set(iv != 0); return;
     case O_NEWFILE:
         if (s.pref.log_on && !s.log_err) { log_new_file(); note(A(LAP_UI_LIVE), "LOG: new file %s", base(s.log_path)); }
-        else { s.log_path[0] = 0; note(LAP_UI_DIM, "LOG is off: l starts it in a new file"); }
+        else { s.log_path[0] = 0; note(DIM, "LOG is off, it will start in a new file"); }
         return;
     case O_EXPORT: export_all(); return;
     case O_CLEARHIST: clear_history(); return;
-    case O_CLEAR: clear_screen(); return;
+    case O_CLEAR: clear_screen(); lap_options_close(); return;
     default: return;
     }
     changed();
 }
-
-static const char *const SPEEDS[] = { "AUTO", "FIXED" };
-static const lap_opt_t KEYING_ROWS[] = {
-    { .label = "THRESHOLD", .kind = LAP_OPT_LEVEL, .id = O_THR, .lo = 30, .hi = 80, .step = 5, .unit = "%" },
-    { .label = "MIN SNR", .kind = LAP_OPT_LEVEL, .id = O_SNR, .lo = 3, .hi = 20, .step = 1, .unit = "dB" },
-    { .label = "SPEED", .kind = LAP_OPT_CYCLE, .id = O_SPEED, .names = SPEEDS, .n = 2 },
-    { .label = "FIXED WPM", .kind = LAP_OPT_LEVEL, .id = O_WPM, .lo = 5, .hi = 50, .step = 1, .unit = "WPM" },
-    { .label = "MESSAGE GAP", .kind = LAP_OPT_LEVEL, .id = O_GAP, .lo = 1, .hi = 30, .step = 1, .unit = "s" },
-};
-static const lap_opt_list_t KEYING = { "KEYING", KEYING_ROWS, 5, NULL, NULL };
 static const lap_opt_t SIDETONE_ROWS[] = {
     { .label = "SIDETONE", .kind = LAP_OPT_TOGGLE, .id = O_SIDE },
     { .label = "PITCH", .kind = LAP_OPT_LEVEL, .id = O_PITCH, .lo = 400, .hi = 1000, .step = 50, .unit = "Hz" },
@@ -692,369 +725,570 @@ static const lap_opt_t LOG_ROWS[] = {
     { .label = "SAVE TO CARD", .kind = LAP_OPT_TOGGLE, .id = O_LOG },
     { .label = "NEW FILE", .kind = LAP_OPT_ACTION, .id = O_NEWFILE },
     { .label = "EXPORT HISTORY", .kind = LAP_OPT_ACTION, .id = O_EXPORT },
-    { .label = "CLEAR HISTORY", .kind = LAP_OPT_ACTION, .id = O_CLEARHIST },
+    { .label = "CLEAR HISTORY", .kind = LAP_OPT_ACTION, .id = O_CLEARHIST, .step = LAP_OPT_ERASES },
 };
 static const lap_opt_list_t LOG_LIST = { "LOG", LOG_ROWS, 4, NULL, NULL };
-static const char *radio_names[LAP_RADIOS_MAX];
-static lap_opt_t radio_rows[4], root_rows[7];
-static lap_opt_list_t radio_list, root;
-
+/* A cycle takes at most eight choices. Keep all presets in the tray
+   and leave direct frequency entry independent of the selected band. */
+static lap_opt_t places[PLACE_N];
+static const lap_opt_list_t place_list = { "PLACE", places, PLACE_N, NULL, NULL };
+static lap_opt_t rows[9];
+static lap_opt_list_t root;
 static void open_options(void)
 {
-    const int n = lap_radio_list(s.radios, LAP_RADIOS_MAX);
-    if (n >= 0) s.nradios = n;
-    const lap_radio_info_t *r = s.radio >= 0 && s.radio < s.nradios ? &s.radios[s.radio] : NULL;
+    const lap_radio_info_t *r = s.t.radio >= 0 ? &s.t.radios[s.t.radio] : NULL;
     int k = 0;
-    for (int i = 0; i < s.nradios; i++) radio_names[i] = s.radios[i].name;
-    if (s.nradios > 0)
-        radio_rows[k++] = (lap_opt_t){ .label = "RADIO", .kind = LAP_OPT_CYCLE, .id = O_RADIO, .names = radio_names, .n = s.nradios };
-    radio_rows[k++] = (lap_opt_t){ .label = "FREQUENCY", .kind = LAP_OPT_NUMBER, .id = O_FREQ,
-                                   .lo = r ? r->min_hz / 1e6 : 1, .hi = r ? r->max_hz / 1e6 : 6000, .unit = "MHz" };
+    for (int i = 0; i < PLACE_N; i++)
+        places[i] = (lap_opt_t){ .label = PLACE_NAME[i], .kind = LAP_OPT_ACTION, .id = O_PLACE + i };
+    rows[k++] = (lap_opt_t){ .label = "PLACE", .kind = LAP_OPT_MENU, .sub = &place_list };
+    rows[k++] = (lap_opt_t){ .label = "FREQUENCY", .kind = LAP_OPT_NUMBER, .id = O_FREQ, .lo = r ? (double)(r->min_hz / 1000u) / 1e3 : 1,
+                             .hi = r ? (double)(r->max_hz / 1000u) / 1e3 : 6000, .unit = "MHz" };
+    rows[k++] = (lap_opt_t){ .label = "RADIO", .kind = LAP_OPT_ACTION, .id = O_RADIO, .step = LAP_OPT_OPENS };
     if (r && (r->features & LAP_RXF_GAIN)) {
-        radio_rows[k++] = (lap_opt_t){ .label = "AUTO GAIN", .kind = LAP_OPT_TOGGLE, .id = O_AUTOGAIN };
-        radio_rows[k++] = (lap_opt_t){ .label = "GAIN", .kind = LAP_OPT_LEVEL, .id = O_GAIN, .lo = r->gain_min / 10.0,
-                                       .hi = r->gain_max / 10.0, .step = 3, .unit = "dB" };
+        rows[k++] = (lap_opt_t){ .label = "AUTO GAIN", .kind = LAP_OPT_TOGGLE, .id = O_AUTOGAIN };
+        rows[k++] = (lap_opt_t){ .label = "GAIN", .kind = LAP_OPT_LEVEL, .id = O_GAIN, .lo = r->gain_min / 10.0, .hi = r->gain_max / 10.0, .step = 3, .unit = "dB" };
     }
-    radio_list = (lap_opt_list_t){ "RADIO", radio_rows, k, NULL, NULL };
-    const double half = (double)(rate() ? rate() : 48000u) / 2.0;
-    int m = 0;
-    root_rows[m++] = (lap_opt_t){ .label = "RADIO", .kind = LAP_OPT_MENU, .sub = &radio_list };
-    root_rows[m++] = (lap_opt_t){ .label = "TONE", .kind = LAP_OPT_LEVEL, .id = O_TONE, .lo = -half, .hi = half, .step = 50, .unit = "Hz" };
-    root_rows[m++] = (lap_opt_t){ .label = "FIND TONE", .kind = LAP_OPT_ACTION, .id = O_FIND };
-    root_rows[m++] = (lap_opt_t){ .label = "KEYING", .kind = LAP_OPT_MENU, .sub = &KEYING };
-    root_rows[m++] = (lap_opt_t){ .label = "SIDETONE", .kind = LAP_OPT_MENU, .sub = &SIDETONE };
-    root_rows[m++] = (lap_opt_t){ .label = "LOG", .kind = LAP_OPT_MENU, .sub = &LOG_LIST };
-    root_rows[m++] = (lap_opt_t){ .label = "CLEAR SCREEN", .kind = LAP_OPT_ACTION, .id = O_CLEAR };
-    root = (lap_opt_list_t){ "MORSE", root_rows, m, opt_get, opt_set };
+    rows[k++] = (lap_opt_t){ .label = "MESSAGE GAP", .kind = LAP_OPT_LEVEL, .id = O_GAP, .lo = 1, .hi = 30, .step = 1, .unit = "s" };
+    rows[k++] = (lap_opt_t){ .label = "SIDETONE", .kind = LAP_OPT_MENU, .sub = &SIDETONE };
+    rows[k++] = (lap_opt_t){ .label = "LOG", .kind = LAP_OPT_MENU, .sub = &LOG_LIST };
+    rows[k++] = (lap_opt_t){ .label = "CLEAR SCREEN", .kind = LAP_OPT_ACTION, .id = O_CLEAR, .step = LAP_OPT_ERASES };
+    root = (lap_opt_list_t){ "MORSE", rows, k, opt_get, opt_set };
     lap_options_open(&root);
 }
 
-/* ---- the screen ------------------------------------------------------- */
+/* ---- pieces of a page ----------------------------------------------------- */
 
-static const uint8_t BIT[2][4] = { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } };
+static const uint8_t BIT[2][4] = { { 0x40, 0x04, 0x02, 0x01 }, { 0x80, 0x20, 0x10, 0x08 } };    /* from the bottom up */
 
 static int put_seg(int x, int y, int end, const char *t, uint8_t attr)
 {
     for (; *t && x < end; t++, x++) lap_put_cell(x, y, (unsigned char)*t, attr);
     return x;
 }
-
-static void put_n(int x, int y, const char *t, int n, uint8_t attr)
+/* Text with its doubtful letters in yellow. */
+static void put_text(int x, int y, const char *t, int n, uint8_t attr)
 {
-    for (int i = 0; i < n; i++) lap_put_cell(x + i, y, (unsigned char)t[i], attr);
+    for (int i = 0; i < n; i++) lap_put_cell(x + i, y, (unsigned char)morse_plain(t[i]), morse_doubtful(t[i]) ? A(LAP_YELLOW) : attr);
 }
-
-static void draw_strip(int x, int w)
+static uint8_t letter_ink(const lap_cw_letter_t *l, bool settled)
 {
-    float lo = 0, hi = -200;
-    for (int i = 0; i < s.bins; i++) { if (i == 0 || s.spec[i] < lo) lo = s.spec[i]; if (s.spec[i] > hi) hi = s.spec[i]; }
-    if (hi - lo < 20) hi = lo + 20;
-    const int dots = s.strip_h * 4;
-    const uint32_t rt = rate();
-    const int mark = rt ? (int)(((int64_t)s.offset + rt / 2) * (w * 2) / rt) / 2 : -1;
-    for (int cx = 0; cx < w; cx++)
-        for (int cy = 0; cy < s.strip_h; cy++) {
-            uint8_t b = 0;
-            for (int k = 0; k < 2; k++) {
-                const int i = (cx * 2 + k) * s.bins / (w * 2);
-                const int top = s.lines ? dots - 1 - (int)((s.spec[i] - lo) / (hi - lo) * (float)(dots - 1)) : dots;
-                for (int r = 0; r < 4; r++) if (cy * 4 + r >= top) b |= BIT[k][r];
-            }
-            const uint8_t col = cx == mark ? LAP_YELLOW | LAP_BRIGHT : cy == s.strip_h - 1 ? LAP_BLUE | LAP_BRIGHT : LAP_CYAN;
-            lap_put_cell(x + cx, s.strip_y + cy, b ? LAP_BRAILLE(b) : ' ', A(col));
-        }
-    if (mark >= 0 && mark < w) lap_put_cell(x + mark, s.strip_y - 1, 'v', A(LAP_YELLOW | LAP_BRIGHT));
+    return l->c == '_' ? A(LAP_RED) : !settled ? A(LAP_CYAN) : l->sure >= 80 ? WHT : A(LAP_YELLOW);
 }
-
-static void draw_timeline(int x, int y, int w, int rows)
+/* The end of what a station said, over the rows there are; the newest at the bottom of them. */
+static void draw_said(int slot, int x, int y, int w, int h)
 {
-    /* Rows of braille, 4 dots of envelope height each, newest on the right;
-       keyed time in green, the gaps between in blue. */
-    const int dots = rows * 4;
-    for (int cx = 0; cx < w; cx++) {
-        int level[2];
-        bool on = false;
-        for (int k = 0; k < 2; k++) {
-            const int i = (s.head - (w * 2 - 1 - (cx * 2 + k)) + HIST * 4) % HIST;
-            level[k] = (s.lvl[i] * dots + 127) / 255;
-            on |= s.on[i];
-        }
-        const uint8_t col = on ? LAP_GREEN | LAP_BRIGHT : LAP_BLUE;
-        for (int row = 0; row < rows; row++) {
-            uint8_t b = 0;
-            for (int k = 0; k < 2; k++)
-                for (int r = 0; r < 4; r++)
-                    if (level[k] >= dots - (row * 4 + r)) b |= BIT[k][r];
-            const bool base_row = row == rows - 1;
-            lap_put_cell(x + cx, y + row, b ? LAP_BRAILLE(b) : base_row ? '.' : ' ', A(b || !base_row ? col : LAP_BLUE | LAP_BRIGHT));
+    const said_t *q = &s.said[slot];
+    const morse_msg_t *m = morse_seg_empty(&q->seg) ? &q->last : &q->seg.m;
+    int n = morse_wrap(m->text, m->len, w, s.start, s.count, 48);
+    const int from = n > h ? n - h : 0;
+    for (int i = from; i < n; i++) put_text(x, y + i - from, m->text + s.start[i], s.count[i], morse_seg_empty(&q->seg) ? A(LAP_WHITE) : GRN);
+}
+/* All it said, as far back as there are rows: each message with its time, the newest last. */
+static void draw_talk(int slot, int x, int y, int w, int h)
+{
+    const morse_seg_t *g = &s.said[slot].seg;
+    const uint64_t hz = at_hz(&s.cw->st[slot]);
+    int at = -1, row = y + h;               /* -1 is the one still coming in */
+    int first[24], used = 0;                /* the messages that fit, newest first */
+    for (int k = morse_seg_empty(g) ? 0 : -1; k < s.ring.count && row > y && used < 24; k++) {
+        const morse_msg_t *m = k < 0 ? &g->m : morse_ring_at(&s.ring, k);
+        if (k >= 0 && m->seq < s.from) break;
+        const int64_t off = (int64_t)(m->freq_hz - hz);
+        if (off > 100 || off < -100) continue;
+        const int n = morse_wrap(m->text, m->len, w - 6, s.start, s.count, 48);
+        row -= n;
+        first[used++] = k;
+    }
+    if (row < y) at = y - row; else at = 0;
+    row = y;
+    for (int i = used - 1; i >= 0; i--) {
+        const morse_msg_t *m = first[i] < 0 ? &g->m : morse_ring_at(&s.ring, first[i]);
+        const int n = morse_wrap(m->text, m->len, w - 6, s.start, s.count, 48);
+        for (int k = i == used - 1 ? at : 0; k < n && row < y + h; k++, row++) {
+            char t[8];
+            snprintf(t, sizeof(t), "%02d:%02d", m->hour, m->minute);
+            if (!k) lap_put_str(x, row, t, DIM);
+            put_text(x + 6, row, m->text + s.start[k], s.count[k], first[i] < 0 ? GRN : A(LAP_WHITE));
         }
     }
 }
 
+/* The level of a station as it came in, newest at the right, h rows high, and under it
+   each letter where its first mark is. A half cell is `span` ms. */
+static void draw_tape(int slot, int x, int y, int w, int h, int span)
+{
+    const lap_cw_station_t *st = &s.cw->st[slot];
+    const int32_t end = s.cw->now_ms / span * span, t0 = end - 2 * w * span;
+    const uint8_t on = ink(slot);
+    for (int c = 0; c < w; c++) {
+        float v[2];
+        for (int k = 0; k < 2; k++) v[k] = lap_cw_level(s.cw, slot, t0 + (2 * c + k) * span, span);
+        const bool mark = v[0] > 0.5f || v[1] > 0.5f;
+        for (int r = 0; r < h; r++) {
+            uint8_t b = 0;
+            for (int k = 0; k < 2; k++) {
+                const int d = v[k] < 0 ? 0 : (int)(v[k] * 0.85f * (float)(4 * h) + 0.5f) + 1;
+                for (int j = 0; j < 4; j++) if (d > 4 * (h - 1 - r) + j) b |= BIT[k][j];
+            }
+            if (b) lap_put_cell(x + c, y + r, LAP_BRAILLE(b), mark ? on : A(LAP_BLUE));
+        }
+    }
+    int free_at = x;
+    const int kept = st->letters < LAP_CW_KEEP ? (int)st->letters : LAP_CW_KEEP;
+    for (int k = kept - 1 + st->nnext; k >= 0; k--) {
+        const bool settled = k >= st->nnext;
+        const lap_cw_letter_t *l = settled ? lap_cw_at(st, (uint32_t)(k - st->nnext)) : &st->next[st->nnext - 1 - k];
+        if (!l || l->at_ms < t0) continue;
+        int c = x + (int)((l->at_ms - t0) / (2 * span));
+        if (c < free_at) c = free_at;
+        const char *name = lap_cw_name(l->c);
+        if (c + (int)strlen(name) > x + w) break;
+        lap_put_str(c, y + h, name, letter_ink(l, settled));
+        free_at = c + (int)strlen(name);
+    }
+}
+
+/* Whether the key is down now, and the dots and dashes of the letter that is being keyed. */
+static bool key_down(int slot) { return lap_cw_level(s.cw, slot, s.cw->now_ms - 40, 40) > 0.5f; }
+static void sign_now(int slot, char *out, int cap)
+{
+    const float wpm = s.cw->st[slot].wpm;
+    const int step = wpm > 0 && wpm < 60 ? (int)(300.0f / wpm) : 15;      /* a quarter of a dot */
+    char back[8];
+    int n = 0, run = 0;
+    bool on = false;
+    for (int k = 1; k < 120 && n < (int)sizeof(back); k++) {
+        const bool here = lap_cw_level(s.cw, slot, s.cw->now_ms - k * step, step) > 0.5f;
+        if (here == on) { run++; if (!on && run >= 8) break; continue; }
+        if (on && run >= 2) back[n++] = run >= 8 ? '-' : '.';
+        on = here;
+        run = 1;
+    }
+    int k = 0;
+    while (n > 0 && k < cap - 1) out[k++] = back[--n];
+    out[k] = 0;
+}
 static void meter_row(int x, int y, int w, const char *label, float frac, uint8_t hue, const char *val, uint8_t vattr)
 {
     const int lw = (int)strlen(label), vw = (int)strlen(val), mw = w - lw - vw - 2;
-    lap_put_str(x, y, label, LAP_UI_DIM);
+    lap_put_str(x, y, label, DIM);
     if (mw >= 4) lap_ui_meter(x + lw + 1, y, mw, frac < 0 ? 0 : frac > 1 ? 1 : frac, hue);
     put_seg(x + w - vw, y, x + w, val, vattr);
 }
-
-static void draw_log_line(int x, int y, int w)
+/* The lamp, the letter being keyed and the speed; under it how strong, and how long until the message counts as over. */
+static void draw_key(int slot, int x, int y, int w)
 {
+    const lap_cw_station_t *st = &s.cw->st[slot];
+    const bool down = key_down(slot);
+    char t[24];
+    lap_put_str(x, y, down ? "(#) KEY DOWN" : "( ) key up", down ? GRN : DIM);
+    sign_now(slot, t, sizeof(t));
+    lap_put_str(x + 14, y, t, YEL);
+    snprintf(t, sizeof(t), "%.0f WPM", (double)st->wpm);
+    lap_put_str(x + w - (int)strlen(t), y, t, CYN);
+    const int half = w / 2;
+    snprintf(t, sizeof(t), "%2.0f dB", (double)st->snr_db);
+    meter_row(x, y + 1, half - 1, "SNR", st->snr_db / 40.0f, st->snr_db > 6 ? LAP_UI_LIVE : LAP_UI_WARN, t, st->snr_db > 6 ? GRN : YEL);
+    const int gap = s.pref.gap_s * 1000 + 2000, quiet = down ? 0 : s.cw->now_ms - st->last_ms;
+    const bool open = !morse_seg_empty(&s.said[slot].seg);
+    snprintf(t, sizeof(t), "%ds", !open ? gap / 1000 : quiet >= gap ? 0 : (gap - quiet + 999) / 1000);
+    meter_row(x + half + 1, y + 1, w - half - 1, "MSG", open ? (float)quiet / (float)gap : 0, LAP_CYAN | LAP_BRIGHT, t, open ? GRN : DIM);
+}
+/* The newest letters large, as they settle: five rows. */
+static void draw_large(int slot, int x, int y, int w)
+{
+    const said_t *q = &s.said[slot];
+    const bool over = morse_seg_empty(&q->seg);
+    const morse_msg_t *m = over ? &q->last : &q->seg.m;
+    const int fit = w / LAP_LETTER_W, n = m->len < fit ? m->len : fit, first = m->len - n;
+    for (int k = 0; k < n; k++) {
+        const char c = m->text[first + k];
+        if (c != ' ') lap_letter(x + LAP_LETTER_W * k, y, morse_plain(c), morse_doubtful(c) ? A(LAP_YELLOW) : over ? A(LAP_WHITE) : ink(slot));
+    }
+}
+
+/* The band with each station's number over it. */
+static void draw_strip(int x, int y, int w, int h)
+{
+    s.sx = x; s.sw = w; s.sy = y; s.sh = h + 2;
+    const lap_cw_t *c = s.cw;
+    if (!c || c->frames < 2) return;
+    const float floor = c->floor[c->nfft / 64] > 0 ? c->floor[c->nfft / 64] : 1e-12f;
+    float hi = 25;
+    for (int i = 0; i < 2 * w && i < (int)(sizeof(s.up) / sizeof(s.up[0])); i++) {
+        float top = 0;
+        for (int k = i * c->nfft / (2 * w); k < (i + 1) * c->nfft / (2 * w); k++) if (c->avg[k] > top) top = c->avg[k];
+        const float db = top > floor ? 10.0f * log10f(top / floor) : 0;
+        s.up[i] = (uint16_t)(db * 10);
+        if (db > hi) hi = db;
+    }
+    const int dots = 4 * h;
+    for (int col = 0; col < w; col++) {
+        const float best = (float)(s.up[2 * col] > s.up[2 * col + 1] ? s.up[2 * col] : s.up[2 * col + 1]) / 10;
+        for (int r = 0; r < h; r++) {
+            uint8_t b = 0;
+            for (int k = 0; k < 2; k++) {
+                const int d = 1 + (int)((float)s.up[2 * col + k] / 10 / hi * (float)(dots - 1));
+                for (int j = 0; j < 4; j++) if (d > 4 * (h - 1 - r) + j) b |= BIT[k][j];
+            }
+            if (b) lap_put_cell(x + col, y + 1 + r, LAP_BRAILLE(b), best < 8 ? A(LAP_BLUE | LAP_BRIGHT) : trial_ramp(best));
+        }
+    }
+    for (int i = 0; i < LAP_CW_MAX; i++) {
+        const lap_cw_station_t *st = station(i);
+        if (!st || st->state == LAP_CW_NEW) continue;
+        const int col = x + (int)((st->hz / (float)c->rate + 0.5f) * (float)w);
+        if (col < x || col >= x + w) continue;
+        if (st->state == LAP_CW_READS) lap_put_cell(col, y, '1' + i, i == chosen() ? LAP_ATTR(LAP_BLACK, ink(i) & 7) : ink(i));
+        else lap_put_cell(col, y, st->state == LAP_CW_CARRIER ? '|' : 'x', DIM);
+    }
+    /* the scale: the ends and the middle */
+    char t[24];
+    for (int k = 0; k < 3; k++) {
+        fmt_mhz(t, sizeof(t), (uint64_t)((int64_t)s.center + (k - 1) * (int64_t)(c->rate / 2)));
+        const int n = (int)strlen(t);
+        lap_put_str(k == 0 ? x : k == 1 ? x + (w - n) / 2 : x + w - n, y + 1 + h, t, k == 1 ? A(LAP_CYAN) : DIM);
+    }
+}
+
+static void radios_view(int x, int y, int w, int h)
+{
+    trial_rule(x, y, w, "RADIOS", NULL, LAP_WHITE | LAP_BRIGHT);
+    int yy = y + 2;
+    for (int i = 0; i < s.t.nradios && yy < y + h; i++) {
+        const lap_radio_info_t *r = &s.t.radios[i];
+        lap_put_str(x + 1, yy, r->name, trial_usable(r) ? GRN : TXT);
+        put_seg(x + 14, yy, x + w, trial_usable(r) ? "free" : r->why[0] ? r->why : !r->present ? "not there" : r->busy ? "in use by something else" : "gives no I/Q", trial_usable(r) ? GRN : YEL);
+        yy += 2;
+    }
+    if (!s.t.nradios) trial_wrap(x + 1, yy, w - 2, y + h - yy, "none found: an LR2021 goes into the LoRa socket, an RTL-SDR or HackRF into USB", YEL);
+}
+static void ago(int32_t ms, char *out, size_t n)
+{
+    const int sec = ms > 0 ? ms / 1000 : 0;
+    if (sec < 100) snprintf(out, n, "%d s", sec);
+    else snprintf(out, n, "%d:%02d", sec / 60, sec % 60);
+}
+
+/* ---- BAND ----------------------------------------------------------------- */
+
+static void draw_lane(int i, int x, int y, int w, int h)
+{
+    const lap_cw_station_t *st = &s.cw->st[i];
+    char t[48], a[24];
     const int end = x + w;
-    char t[64];
-    if (s.note_at && lap_millis() - s.note_at < 6000) { put_seg(x, y, end, s.note, s.note_attr); return; }
-    int cx = put_seg(x, y, end, "LOG ", LAP_UI_DIM);
-    if (s.pref.log_on && s.log_err) {
-        snprintf(t, sizeof(t), "stopped: card write failed (%d)", s.log_err);
-        cx = put_seg(cx, y, end, t, A(LAP_UI_ALARM));
-        put_seg(cx, y, end, "  l tries again", LAP_UI_DIM);
+    snprintf(t, sizeof(t), " %d ", i + 1);
+    int cx = put_seg(x, y, end, t, LAP_ATTR(LAP_BLACK, ink(i) & 7)) + 1;
+    fmt_mhz(a, sizeof(a), at_hz(st));
+    cx = put_seg(cx, y, end, a, i == chosen() ? WHT : TXT) + 1;
+    snprintf(t, sizeof(t), "%.0f wpm", (double)st->wpm);
+    cx = put_seg(cx, y, end, t, CYN) + 1;
+    snprintf(t, sizeof(t), "%+.0f dB", (double)st->snr_db);
+    cx = put_seg(cx, y, end, t, st->snr_db > 6 ? GRN : st->snr_db > 0 ? YEL : RED) + 1;
+    const int32_t quiet = s.cw->now_ms - st->last_ms;
+    if (quiet > 5000) { ago(quiet, a, sizeof(a)); snprintf(t, sizeof(t), "quiet %s", a); }
+    else if (st->tone_hz > 0) snprintf(t, sizeof(t), "as %.0f Hz", (double)st->tone_hz);
+    else t[0] = 0;
+    const char *call = s.said[i].call;
+    const int nc = (int)strlen(call), nt = (int)strlen(t);
+    if (nc && end - nc > cx) { lap_put_str(end - nc, y, call, ink(i)); if (nt && end - nc - nt - 1 > cx) lap_put_str(end - nc - nt - 1, y, t, DIM); }
+    else if (nt && end - nt >= cx) lap_put_str(end - nt, y, t, DIM);
+    /* the tape as high as there is room, then the text */
+    int text = h >= 5 ? (h - 1) / 4 : 0, high = h - 2 - text;
+    if (high > 5) { text += high - 5; high = 5; }
+    if (high < 1) return;
+    draw_tape(i, x, y + 1, w, high, w <= 76 ? 50 : 3800 / w);       /* eight seconds are kept */
+    if (text) draw_said(i, x, y + 2 + high, w, text);
+}
+
+/* What stands in the band and is not read, in one line: the word once, then the places. */
+static void draw_others(int x, int y, int w)
+{
+    static const char *const WORD[] = { "steady", "no Morse", "trying", "at the edge" };
+    struct { uint64_t hz; int word; } o[LAP_CW_MAX + 4];
+    int n = 0, cx = x;
+    if (!s.cw) return;
+    for (int i = 0; i < LAP_CW_MAX; i++) {
+        const lap_cw_station_t *st = station(i);
+        /* what stands at the middle is the receiver's own */
+        if (!st || (st->state != LAP_CW_CARRIER && st->state != LAP_CW_OTHER) || fabsf(st->hz) < 2 * s.cw->bin_hz) continue;
+        o[n].word = st->state == LAP_CW_OTHER;
+        o[n++].hz = at_hz(st);
+    }
+    /* its place is given up after a while, but the signal still stands there */
+    lap_cw_place_t p[4];
+    for (int k = 0, m = lap_cw_unread(s.cw, p, 4); k < m; k++) {
+        o[n].word = p[k].why == LAP_CW_REFUSED ? 1 : p[k].why == LAP_CW_WAITS ? 2 : 3;
+        o[n++].hz = (uint64_t)((int64_t)s.center + (int64_t)p[k].hz);
+    }
+    int left = n;
+    for (int word = 0; word < 4; word++) {
+        bool said = false;
+        for (int k = 0; k < n; k++) {
+            if (o[k].word != word) continue;
+            char f[24], t[48];
+            fmt_mhz(f, sizeof(f), o[k].hz);
+            if (said) snprintf(t, sizeof(t), "%s", f);
+            else snprintf(t, sizeof(t), "%s%s %s", cx > x ? " " : "", WORD[word], f);
+            if (cx + (int)strlen(t) > x + w - (left > 1 ? 4 : 0)) {
+                snprintf(t, sizeof(t), "+%d", left);
+                lap_put_str(cx, y, t, DIM);
+                return;
+            }
+            lap_put_str(cx, y, t, DIM);
+            cx += (int)strlen(t) + 1;
+            said = true;
+            left--;
+        }
+    }
+}
+
+/* The station whose letters stand large: the picked one while it sends, or the one that does, until it pauses. */
+static bool sends(int i) { return reads(i) && s.cw->now_ms - s.cw->st[i].last_ms < 5000; }
+static int now_slot(void)
+{
+    if (s.pick >= 0 && sends(s.pick)) return s.now = s.pick;
+    if (s.now >= 0 && sends(s.now)) return s.now;
+    int best = -1;
+    for (int k = 0; k < s.norder; k++) if (best < 0 || s.cw->st[s.order[k]].last_ms > s.cw->st[best].last_ms) best = s.order[k];
+    if (best >= 0 && (sends(best) || s.now < 0 || !reads(s.now))) s.now = best;
+    return s.now >= 0 && reads(s.now) ? s.now : -1;
+}
+
+static void page_band(trial_rect_t in)
+{
+    if (s.t.h <= 0) { radios_view(in.x, in.y, in.w, in.h); return; }
+    if (s.full) { trial_wrap(in.x + 1, in.y + 1, in.w - 2, 4, "Not enough memory to read a band: 3.7 MB are needed. Closing other apps frees some.", RED); return; }
+    const int sh = s.small ? 2 : in.h > 40 ? 7 : in.h > 24 ? 4 : 3;
+    draw_strip(in.x, in.y, in.w, sh);
+    const bool rest = !s.small || s.norder < 3;       /* the strip marks them as well */
+    int y = in.y + sh + 2, h = in.y + in.h - y - rest;
+    const int now = !s.wide && !s.small && h >= 9 + 5 * (s.norder > 3 ? s.norder : 3) ? now_slot() : -1;
+    if (now >= 0) {
+        char t[32], f[16];
+        fmt_mhz(f, sizeof(f), at_hz(&s.cw->st[now]));
+        snprintf(t, sizeof(t), "%d  %s%s%s", now + 1, f, s.said[now].call[0] ? "  " : "", s.said[now].call);
+        trial_rule(in.x, y, in.w, sends(now) ? "ON THE KEY" : "LAST ON THE KEY", t, ink(now));
+        draw_large(now, in.x, y + 1, in.w);
+        draw_key(now, in.x, y + 6, in.w);
+        y += 9; h -= 9;
+    }
+    if (rest) draw_others(in.x, y + h, in.w);
+    s.lcols = s.wide && s.norder > 1 ? 2 : 1;
+    const int cw = (in.w - 2 * (s.lcols - 1)) / s.lcols, least = s.small ? 4 : 5;
+    int down = h / least;
+    const int want = (s.norder + s.lcols - 1) / s.lcols;
+    if (down > want) down = want;
+    if (down < 1) down = 1;
+    s.room = down * s.lcols;
+    if (s.top > s.norder - s.room) s.top = s.norder - s.room;
+    if (s.top < 0) s.top = 0;
+    int lh = h / down;
+    if (lh > 14) lh = 14;
+    s.ly = y; s.lh = lh; s.lw = cw + 2; s.lx = in.x;
+    for (int k = 0; k < s.room && s.top + k < s.norder; k++)
+        draw_lane(s.order[s.top + k], in.x + k / down * (cw + 2), y + k % down * lh, cw, lh - (lh > 4 ? 1 : 0));
+    /* The rest shows everything that keyed since the start, read or not. */
+    const int used = s.norder ? down * lh : 0;
+    if (s.film_mem && s.film.used && h - used >= 4) {
+        lap_film_draw(&s.film, in.x, y + used, in.w, h - used - 1, s.quiet_db + 10, s.quiet_db + 45);
+        char a[16];
+        ago((int32_t)(s.film.ms > 86400000u ? 86400000u : s.film.ms), a, sizeof(a));
+        const int fh = h - used - 1;
+        int r = 1;
+        while (r < fh && lap_film_row_ms(&s.film, fh, r) < s.film.ms) r++;
+        lap_put_str(in.x, y + used + r, a, DIM);
+        lap_put_str(in.x + (int)strlen(a), y + used + r, " ago", DIM);
+    }
+}
+
+/* ---- STATION ---------------------------------------------------------------- */
+
+/* The lengths of what came, in dots: marks above the line, gaps below it. */
+static void draw_hand(const lap_cw_station_t *st, const lap_cw_fist_t *f, int x, int y, int w, int h, int slot)
+{
+    trial_rule(x, y, w, "THE HAND", NULL, LAP_WHITE | LAP_BRIGHT);
+    y++; h--;
+    const int bins = 2 * w > 256 ? 256 : 2 * w, half = (h - 1) / 2;
+    if (half < 1 || f->dot_ms <= 0) return;
+    memset(s.up, 0, sizeof(s.up));
+    memset(s.down, 0, sizeof(s.down));
+    const float per = (float)bins / 8.5f / f->dot_ms;
+    int most_up = 1, most_down = 1;
+    for (uint32_t k = 0; k < LAP_CW_KEEP; k++) {
+        const lap_cw_letter_t *l = lap_cw_at(st, k), *b = lap_cw_at(st, k + 1);
+        if (!l) break;
+        if (l->sure < 80) continue;
+        for (int i = 0; i < l->parts; i++) {
+            const int p = (int)((float)l->len[i] * per);
+            uint16_t *to = i & 1 ? s.down : s.up;
+            if (p < bins && ++to[p] > (i & 1 ? most_down : most_up)) *(i & 1 ? &most_down : &most_up) = to[p];
+        }
+        if (!b || b->sure < 80) continue;
+        int32_t end = b->at_ms;
+        for (int i = 0; i < b->parts; i++) end += b->len[i];
+        const int p = (int)((float)(l->at_ms - end) * per);
+        if (p >= 0 && p < bins && ++s.down[p] > most_down) most_down = s.down[p];
+    }
+    for (int c = 0; c < bins / 2; c++)
+        for (int r = 0; r < half; r++) {
+            uint8_t u = 0, d = 0;
+            for (int k = 0; k < 2; k++) {
+                const int hu = (s.up[2 * c + k] * 4 * half + most_up - 1) / most_up, hd = (s.down[2 * c + k] * 4 * half + most_down - 1) / most_down;
+                for (int j = 0; j < 4; j++) {
+                    if (hu > 4 * (half - 1 - r) + j) u |= BIT[k][j];
+                    if (hd > 4 * r + j) d |= BIT[k][3 - j];
+                }
+            }
+            if (u) lap_put_cell(x + c, y + r, LAP_BRAILLE(u), ink(slot));
+            if (d) lap_put_cell(x + c, y + half + 1 + r, LAP_BRAILLE(d), A(LAP_WHITE));
+        }
+    lap_hline(x, y + half, w, '-', LAP_UI_FAINT);
+    for (int k = 1; k <= 7; k += k == 1 ? 2 : 4) lap_put_cell(x + (int)((float)k * f->dot_ms * per / 2), y + half, '0' + k, CYN);
+    lap_put_str(x + w - 5, y + half - 1, "marks", DIM);
+    lap_put_str(x + w - 4, y + half + 1, "gaps", DIM);
+}
+
+static int fact(int x, int y, int w, const char *name, const char *text, uint8_t a)
+{
+    lap_put_str(x, y, name, DIM);
+    return trial_wrap(x + 7, y, w - 7, 2, text, a);
+}
+static void draw_facts(const lap_cw_station_t *st, const lap_cw_fist_t *f, int x, int y, int w, int h)
+{
+    char t[96], a[24];
+    const int y1 = y + h;
+    fmt_mhz(a, sizeof(a), at_hz(st));
+    if (st->tone_hz > 0) snprintf(t, sizeof(t), "%.0f Hz on a carrier at %s MHz", (double)st->tone_hz, a);
+    else snprintf(t, sizeof(t), fabsf(st->drift_hz) < 1.5f ? "%s MHz, %+.1f kHz, steady" : "%s MHz, %+.1f kHz, moved %+.0f Hz", a, (double)st->hz / 1000, (double)st->drift_hz);
+    if (y < y1) y += fact(x, y, w, "TONE", t, TXT);
+    snprintf(t, sizeof(t), "%.0f dBFS, %+.0f dB in 500 Hz", (double)st->level_db, (double)st->snr_db);
+    if (y < y1) y += fact(x, y, w, "LEVEL", t, st->snr_db > 6 ? GRN : st->snr_db > 0 ? YEL : RED);
+    if (f->dot_ms > 0) snprintf(t, sizeof(t), "%.1f wpm, a dot is %.0f ms", (double)st->wpm, (double)f->dot_ms);
+    else snprintf(t, sizeof(t), "%.1f wpm", (double)st->wpm);
+    if (y < y1) y += fact(x, y, w, "SPEED", t, CYN);
+    int sure = 0, n = 0;
+    for (uint32_t k = 0; k < LAP_CW_KEEP; k++) { const lap_cw_letter_t *l = lap_cw_at(st, k); if (!l) break; n++; sure += l->sure >= 80; }
+    snprintf(t, sizeof(t), "%d of the last %d letters", sure, n);
+    if (y < y1) y += fact(x, y, w, "SURE", t, sure * 10 >= n * 9 ? GRN : YEL);
+    if (f->marks >= 20 && f->dash > 0) {
+        snprintf(t, sizeof(t), f->word > 0 ? "dash %.1f, gaps %.1f  %.1f  %.1f dots" : "dash %.1f, gaps %.1f  %.1f dots", (double)f->dash, (double)f->gap, (double)f->between, (double)f->word);
+        if (y < y1) y += fact(x, y, w, "RATIO", t, TXT);
+        /* noise moves the ends of a mark as well, so a weak one says nothing about the hand */
+        if (st->snr_db > 10) {
+            snprintf(t, sizeof(t), "%.0f %%, %s", (double)f->swing, f->swing < 3 ? "as even as a machine" : f->swing < 7 ? "very even" : f->swing < 14 ? "sent by hand" : "a rough hand");
+            if (y < y1) y += fact(x, y, w, "SWING", t, f->swing < 3 ? CYN : MAG);
+        }
+    }
+}
+
+static void page_station(trial_rect_t in)
+{
+    if (s.t.h <= 0) { radios_view(in.x, in.y, in.w, in.h); return; }
+    if (!s.norder) { page_band(in); return; }
+    const int i = chosen();
+    const lap_cw_station_t *st = &s.cw->st[i];
+    lap_cw_fist_t f;
+    lap_cw_fist(st, &f);
+    char t[48], a[24];
+    int cx = in.x;
+    for (int k = 0; k < s.norder && cx + 3 < in.x + in.w; k++) {
+        const int o = s.order[k];
+        snprintf(t, sizeof(t), o == i ? "[%d]" : " %d ", o + 1);
+        lap_put_str(cx, in.y, t, ink(o));
+        cx += 3;
+    }
+    const int32_t quiet = s.cw->now_ms - st->last_ms;
+    if (quiet > 5000) { ago(quiet, a, sizeof(a)); snprintf(t, sizeof(t), "%s%squiet %s", s.said[i].call, s.said[i].call[0] ? "  " : "", a); }
+    else snprintf(t, sizeof(t), "%s", s.said[i].call);
+    if (in.x + in.w - (int)strlen(t) > cx) lap_put_str(in.x + in.w - (int)strlen(t), in.y, t, ink(i));
+    int y = in.y + 1;
+    const int end = in.y + in.h;
+    if (!s.small) {
+        draw_large(i, in.x, y + 1, in.w);
+        y += 7;
+    }
+    draw_key(i, in.x, y, in.w);
+    y += 2;
+    const int high = s.small ? 3 : s.wide ? 3 : 6;
+    draw_tape(i, in.x, y, in.w, high, s.wide ? 30 : 40);
+    y += high + 2;
+    if (s.wide) {
+        const int l = in.w / 2 - 1;
+        const int fh = end - y > 8 ? 6 : 4;
+        draw_talk(i, in.x, y, l, end - y - fh);
+        draw_facts(st, &f, in.x, end - fh, l, fh);
+        draw_hand(st, &f, in.x + l + 2, y, in.w - l - 2, end - y, i);
         return;
     }
-    if (!s.pref.log_on) {
-        cx = put_seg(cx, y, end, "off", A(LAP_UI_VALUE));
-        put_seg(cx, y, end, "  l saves each message to the card", LAP_UI_DIM);
-        return;
+    if (s.small) { draw_talk(i, in.x, y, in.w, end - y - 7); draw_facts(st, &f, in.x, end - 6, in.w, 6); return; }
+    const int facts = 7, hand = (end - y - facts) / 2, said = end - y - facts - hand - 2;
+    trial_rule(in.x, y, in.w, "SAID", NULL, LAP_WHITE | LAP_BRIGHT);
+    /* who else is on the band, where there is room for it under the text */
+    const int strip = said >= 14 ? said >= 18 ? 9 : 8 : 0;
+    draw_talk(i, in.x, y + 1, in.w, said - strip);
+    if (strip) {
+        trial_rule(in.x, y + 1 + said - strip, in.w, "THE BAND", NULL, LAP_WHITE | LAP_BRIGHT);
+        draw_strip(in.x, y + 2 + said - strip, in.w, strip - 4);
     }
-    if (!s.sd_fitted) { put_seg(cx, y, end, "on, but no card in the slot", A(LAP_UI_WARN)); return; }
-    cx = put_seg(cx, y, end, "ON ", A(LAP_UI_LIVE));
-    cx = put_seg(cx, y, end, s.log_path[0] ? base(s.log_path) : "next message", A(LAP_UI_VALUE));
-    snprintf(t, sizeof(t), "  %lu saved", (unsigned long)s.log_written);
-    cx = put_seg(cx, y, end, t, A(LAP_UI_LIVE));
-    if (s.log_msgs) { snprintf(t, sizeof(t), "  %d waiting", s.log_msgs); cx = put_seg(cx, y, end, t, LAP_UI_DIM); }
-    if (s.log_dropped) { snprintf(t, sizeof(t), "  %lu not saved", (unsigned long)s.log_dropped); cx = put_seg(cx, y, end, t, A(LAP_UI_WARN)); }
-    lap_time_t now;
-    lap_time(&now);
-    if (!now.synced) put_seg(cx, y, end, "  clock not set", A(LAP_UI_WARN));
+    draw_hand(st, &f, in.x, y + said + 2, in.w, hand - 1, i);
+    draw_facts(st, &f, in.x, end - facts, in.w, facts);
 }
 
-static void draw_header(int W)
-{
-    /* Header: a straight key, and what is tuned. */
-    lap_put_str(0, 0, " _o_ ", A(LAP_YELLOW | LAP_BRIGHT));
-    lap_put_str(0, 1, "[___]", A(LAP_WHITE));
-    lap_put_str(6, 0, "MORSE", A(LAP_GREEN | LAP_BRIGHT));
-    const lap_radio_info_t *r = s.radio >= 0 && s.radio < s.nradios ? &s.radios[s.radio] : NULL;
-    char t[64], f[24];
-    snprintf(t, sizeof(t), "%s", r ? r->name : "no radio");
-    const int rx = W - (int)strlen(t) - 1;
-    const char *code = s.page == PAGE_HIST ? ".... .. ... -" : "-- --- .-. ... .";
-    if (12 + (int)strlen(code) < rx) lap_put_str(12, 0, code, A(LAP_GREEN));
-    lap_put_str(rx, 0, t, A(LAP_UI_VALUE));
-    fmt_mhz(f, sizeof(f), s.center + (int64_t)s.offset);
-    snprintf(t, sizeof(t), "%s MHz", f);
-    lap_put_str(6, 1, t, LAP_UI_TEXT);
-    const int fx = 6 + (int)strlen(t) + 2;
-    snprintf(t, sizeof(t), "tone %+ld Hz", (long)s.offset);
-    if (fx + (int)strlen(t) >= W) snprintf(t, sizeof(t), "%+ldHz", (long)s.offset);
-    if (fx + (int)strlen(t) < W) lap_put_str(W - (int)strlen(t) - 1, 1, t, A(LAP_UI_VALUE));
-}
-
-static void draw_heard(int x, int y, int w, int h)
-{
-    const int pre = w >= 24 ? 6 : 0, tw = w - pre;
-    int start[32], count[32], row = y + h - 1;
-    bool any = false;
-    for (int k = -1; row >= y; k++) {
-        const morse_msg_t *m;
-        const bool cur = k < 0;
-        if (cur) {
-            if (morse_seg_empty(&s.seg)) continue;
-            m = &s.seg.m;
-        } else {
-            m = morse_ring_at(&s.ring, k);
-            if (!m || m->seq < s.heard_from) break;
-        }
-        any = true;
-        const int n = morse_wrap(m->text, m->len, tw, start, count, 32);
-        for (int i = n - 1; i >= 0 && row >= y; i--, row--) {
-            put_n(x + pre, row, m->text + start[i], count[i], cur ? LAP_UI_TEXT : A(LAP_GREEN));
-            if (i == 0 && pre) {
-                char t[8];
-                snprintf(t, sizeof(t), "%02d:%02d", m->hour, m->minute);
-                lap_put_str(x, row, t, cur ? A(LAP_UI_LIVE) : LAP_UI_DIM);
-            }
-        }
-    }
-    if (!any) lap_put_str(x + 1, y, "listening for keying...", LAP_UI_DIM);
-}
-
-static void draw_live(int W, int H)
-{
-    /* Taller graphs when the screen is tall (portrait), the same layout otherwise. */
-    const int tl_rows = H >= 48 ? 4 : 2;
-    s.strip_y = 3; s.strip_h = H >= 48 ? 5 : 3;
-    const int sx = 1, sw = W - 2;
-    const int y = s.strip_y + s.strip_h + 1, my = y + 1 + tl_rows, ly = my + 1;
-    char t[64];
-    if (s.h <= 0 || s.st.state < 0) {
-        const char *m = s.why[0] ? s.why : "no radio open yet";
-        const char *hint = "tap RADIO or press r to pick a radio";
-        lap_put_str((W - (int)strlen(m)) / 2 > 0 ? (W - (int)strlen(m)) / 2 : 0, s.strip_y + 1, m,
-                    s.why[0] ? A(LAP_UI_ALARM) : A(LAP_UI_WARN));
-        lap_put_str((W - (int)strlen(hint)) / 2 > 0 ? (W - (int)strlen(hint)) / 2 : 0, s.strip_y + 2, hint, LAP_UI_DIM);
-    } else {
-        draw_strip(sx, sw);
-        lap_hline(sx, s.strip_y + s.strip_h, sw, '-', LAP_UI_FAINT);
-        /* Lamp, keying and timing. */
-        lap_put_str(sx, y, s.dec.key ? "(#)" : "( )", s.dec.key ? A(LAP_UI_LIVE) : LAP_UI_FAINT);
-        lap_put_str(sx + 4, y, s.dec.key ? "KEY DOWN" : "key up", s.dec.key ? A(LAP_UI_LIVE) : LAP_UI_DIM);
-        lap_put_str(sx + 14, y, s.dec.sym, A(LAP_YELLOW | LAP_BRIGHT));
-        snprintf(t, sizeof(t), "%2d WPM%s", morse_dec_wpm(&s.dec), s.pref.fixed ? " FIXED" : "");
-        lap_put_str(W - (int)strlen(t) - 1, y, t, s.pref.fixed ? A(LAP_UI_VALUE) : A(LAP_UI_LIVE));
-        draw_timeline(sx, y + 1, sw, tl_rows);
-        const float snr = morse_dec_snr_db(&s.dec);
-        const int half = sw / 2;
-        snprintf(t, sizeof(t), "%2d dB", (int)snr);
-        meter_row(sx, my, half - 1, "SNR", snr / 40.0f, snr > 10 ? LAP_UI_LIVE : LAP_UI_WARN, t,
-                  snr > 10 ? A(LAP_UI_LIVE) : A(LAP_UI_WARN));
-        const uint32_t gap = (uint32_t)s.pref.gap_s * 1000u;
-        if (morse_seg_empty(&s.seg)) {
-            snprintf(t, sizeof(t), "%us", (unsigned)s.pref.gap_s);
-            meter_row(sx + half + 1, my, sw - half - 1, "MSG", 0, LAP_CYAN | LAP_BRIGHT, t, A(LAP_UI_VALUE));
-        } else {
-            const uint32_t quiet = s.dec.key ? 0 : lap_millis() - s.seg.last_ms;
-            const uint32_t left = quiet >= gap ? 0 : (gap - quiet + 999u) / 1000u;
-            snprintf(t, sizeof(t), "%lus", (unsigned long)left);
-            meter_row(sx + half + 1, my, sw - half - 1, "MSG", (float)quiet / (float)gap, LAP_CYAN | LAP_BRIGHT, t, A(LAP_UI_LIVE));
-        }
-    }
-    draw_log_line(sx, ly, sw);
-    /* The newest letters large, as a headline, when there is room for them. */
-    int ty = ly + 2;
-    if (s.ky - ty - 1 >= 12) {
-        const bool cur = !morse_seg_empty(&s.seg);
-        const morse_msg_t *m = cur ? &s.seg.m : morse_ring_at(&s.ring, 0);
-        if (m && (cur || m->seq >= s.heard_from)) {
-            const int fit = (W - 2) / 4;
-            const int n = m->len < fit ? m->len : fit, first = m->len - n;
-            for (int i = 0; i < n; i++) {
-                const char c = m->text[first + i];
-                const bool newest = first + i == m->len - 1;
-                if (c != ' ') lap_big_char(1 + i * 4, ty, c, A(newest ? LAP_YELLOW | LAP_BRIGHT : LAP_GREEN));
-            }
-        }
-        ty += 7;
-    }
-    const int th = s.ky - ty - 1;
-    s.heard_y = th > 0 ? ty - 1 : s.ky;
-    if (th > 0 && W > 6) {
-        lap_box(0, ty - 1, W, th + 2, "HEARD", A(LAP_UI_FRAME));
-        if (s.ring.count) {
-            snprintf(t, sizeof(t), " %d in HISTORY ", s.ring.count);
-            if ((int)strlen(t) + 10 < W) lap_put_str(W - (int)strlen(t) - 2, ty - 1, t, LAP_UI_DIM);
-        }
-        draw_heard(1, ty, W - 2, th);
-    }
-}
-
-static void draw_empty(int x, int y, int w, int h)
-{
-    static const char *const REEL[5] = {
-        "   .-----.",
-        "  /  .-.  \\",
-        " |  ( o )  |",
-        "  \\  '-'  /",
-        "   '-----'",
-    };
-    static const char TAPE[] = "===[ .-.. --- --. ]===";
-    char t[64];
-    const int aw = 12 + (int)sizeof(TAPE) - 1, ah = 8;
-    const int ax = x + (w > aw ? (w - aw) / 2 : 0), ay = y + (h > ah ? (h - ah) / 2 : 0);
-    const int end = x + w;
-    for (int i = 0; i < 5 && ay + i < y + h; i++) put_seg(ax, ay + i, end, REEL[i], A(LAP_WHITE));
-    if (ay + 2 < y + h) {
-        int cx = ax + 12;
-        for (const char *p = TAPE; *p && cx < end; p++, cx++)
-            lap_put_cell(cx, ay + 2, (unsigned char)*p, *p == '.' || *p == '-' ? A(LAP_GREEN | LAP_BRIGHT) : A(LAP_UI_FRAME));
-    }
-    if (ay + 6 < y + h) put_seg(ax, ay + 6, end, "no messages yet", LAP_UI_TEXT);
-    snprintf(t, sizeof(t), "each one is kept after %u s of quiet", (unsigned)s.pref.gap_s);
-    if (ay + 7 < y + h) put_seg(ax, ay + 7, end, t, LAP_UI_DIM);
-}
+/* ---- HISTORY ---------------------------------------------------------------- */
 
 static void draw_message(int x, int y, int w, int h, const morse_msg_t *m)
 {
-    char t[48], f[24];
+    char t[64], f[24];
     const int end = x + w, bottom = y + h;
-    int start[48], count[48];
     snprintf(t, sizeof(t), "%02d:%02d:%02d", m->hour, m->minute, m->second);
-    int cx = put_seg(x, y, end, t, LAP_UI_TEXT);
+    int cx = put_seg(x, y, end, t, WHT);
     snprintf(t, sizeof(t), "  %04d-%02d-%02d", m->year, m->month, m->day);
-    cx = put_seg(cx, y, end, t, LAP_UI_DIM);
+    cx = put_seg(cx, y, end, t, DIM);
     if (!m->synced) put_seg(cx, y, end, "  clock not set", A(LAP_UI_WARN));
     fmt_mhz(f, sizeof(f), m->freq_hz);
-    cx = put_seg(x, y + 1, end, f, LAP_UI_TEXT);
-    cx = put_seg(cx, y + 1, end, " MHz   tone ", LAP_UI_DIM);
-    snprintf(t, sizeof(t), "%+ld", (long)m->tone_hz);
-    cx = put_seg(cx, y + 1, end, t, LAP_UI_TEXT);
-    put_seg(cx, y + 1, end, " Hz", LAP_UI_DIM);
-    snprintf(t, sizeof(t), "%d", m->wpm);
-    cx = put_seg(x, y + 2, end, t, LAP_UI_TEXT);
-    cx = put_seg(cx, y + 2, end, " WPM   SNR ", LAP_UI_DIM);
-    snprintf(t, sizeof(t), "%d", m->snr_db);
-    cx = put_seg(cx, y + 2, end, t, LAP_UI_TEXT);
-    cx = put_seg(cx, y + 2, end, " dB   ", LAP_UI_DIM);
-    snprintf(t, sizeof(t), "%d", m->len);
-    cx = put_seg(cx, y + 2, end, t, LAP_UI_TEXT);
-    put_seg(cx, y + 2, end, " characters", LAP_UI_DIM);
-    lap_hline(x, y + 3, w, '-', LAP_UI_FAINT);
+    snprintf(t, sizeof(t), "%s MHz  %d wpm  %+d dB  %d %% sure", f, m->wpm, m->snr_db, m->sure);
+    put_seg(x, y + 1, end, t, CYN);
+    if (m->call[0]) { cx = put_seg(x, y + 2, end, "from ", DIM); put_seg(cx, y + 2, end, m->call, MAG); }
     int row = y + 4;
-    const int n = morse_wrap(m->text, m->len, w, start, count, 48);
-    for (int i = 0; i < n && row < bottom; i++) put_n(x, row++, m->text + start[i], count[i], LAP_UI_TEXT);
+    const int n = morse_wrap(m->text, m->len, w, s.start, s.count, 48);
+    for (int i = 0; i < n && row < bottom; i++) put_text(x, row++, m->text + s.start[i], s.count[i], WHT);
     if (row + 2 >= bottom) return;
     row++;
-    lap_put_str(x, row, "TAPE", LAP_UI_DIM);
-    if (w > 6) lap_hline(x + 5, row, w - 5, '-', LAP_UI_FAINT);
-    row++;
-    const int tl = morse_tape(m->text, m->len, s.tape, sizeof(s.tape));
-    const int k = morse_wrap(s.tape, tl, w, start, count, 48);
-    for (int i = 0; i < k && row < bottom; i++) put_n(x, row++, s.tape + start[i], count[i], A(LAP_GREEN | LAP_BRIGHT));
+    const int tl = morse_tape(m->text, m->len, s.tape, sizeof(s.tape)), k = morse_wrap(s.tape, tl, w, s.start, s.count, 48);
+    for (int i = 0; i < k && row < bottom; i++) put_text(x, row++, s.tape + s.start[i], s.count[i], A(LAP_GREEN));
 }
-
-static void hist_row(int x, int y, int w, const morse_msg_t *m, bool sel)
+static void hist_row(int x, int y, int w, const morse_msg_t *m, bool sel, int high)
 {
-    char t[40], f[24];
+    char t[48], f[24];
     const int end = x + w;
-    lap_put_cell(x, y, sel ? '>' : ' ', A(LAP_UI_VALUE));
+    if (sel) for (int r = 0; r < high; r++) lap_put_cell(x, y + r, LAP_BLOCK, YEL);
     snprintf(t, sizeof(t), "%02d:%02d:%02d", m->hour, m->minute, m->second);
-    int cx = put_seg(x + 2, y, end, t, sel ? LAP_UI_TEXT : LAP_UI_DIM) + 1;
-    if (w >= 72) {
-        fmt_mhz(f, sizeof(f), m->freq_hz);
-        snprintf(t, sizeof(t), "%12s %+6ld", f, (long)m->tone_hz);
-        cx = put_seg(cx, y, end, t, A(LAP_CYAN)) + 1;
-        snprintf(t, sizeof(t), "%3d %3d", m->wpm, m->snr_db);
-    } else
-        snprintf(t, sizeof(t), "%3d", m->wpm);
-    cx = put_seg(cx, y, end, t, A(LAP_CYAN)) + 1;
-    if (cx >= end) return;
-    const int room = end - cx;
-    const uint8_t at = sel ? LAP_UI_TEXT : A(LAP_GREEN);
-    if (m->len <= room) put_n(cx, y, m->text, m->len, at);
-    else if (room > 2) {
-        put_n(cx, y, m->text, room - 2, at);
-        put_seg(cx + room - 2, y, end, "..", LAP_UI_DIM);
-    }
+    int cx = put_seg(x + 2, y, end, t, sel ? WHT : TXT) + 1;
+    fmt_mhz(f, sizeof(f), m->freq_hz);
+    cx = put_seg(cx, y, end, f, CYN) + 1;
+    snprintf(t, sizeof(t), w >= 90 ? "%2d wpm %+3d dB" : "%2dw %+3d", m->wpm, m->snr_db);
+    cx = put_seg(cx, y, end, t, DIM) + 1;
+    put_seg(cx, y, end, m->call, MAG);
+    if (high > 1) { x += 2; w -= 2; y++; }
+    else { cx += 9; if (cx >= end) return; x = cx; w = end - cx; }
+    if (m->len <= w) put_text(x, y, m->text, m->len, GRN);
+    else { put_text(x, y, m->text, w - 2, GRN); put_seg(x + w - 2, y, x + w, "..", DIM); }
 }
-
-static void draw_history(int W)
+static void page_hist(trial_rect_t in)
 {
-    const int top = 2, bh = s.ky - top;
-    char t[64];
-    if (bh < 5) return;
-    lap_box(0, top, W, bh, s.hopen ? "MESSAGE" : "HISTORY", A(LAP_UI_FRAME));
-    const int x = 2, iw = W - 4, y0 = top + 1, last = s.ky - 3;
-    draw_log_line(x, s.ky - 2, iw);
-    s.hrows = last - y0;
-    if (!s.ring.count) { s.hopen = false; draw_empty(x, y0, iw, last - y0 + 1); return; }
+    const int high = s.wide ? 1 : 2, each = s.wide ? 1 : 3;     /* text of its own line where it is narrow */
+    s.hrows = in.h / each; s.hy = in.y;
+    if (!s.ring.count) {
+        /* nothing is over yet: what is coming in now is the first line of it */
+        s.hopen = false;
+        if (s.norder) { trial_rule(in.x, in.y, in.w, "STILL COMING IN", NULL, LAP_WHITE | LAP_BRIGHT); draw_said(chosen(), in.x, in.y + 2, in.w, in.h - 2); }
+        else page_band(in);
+        return;
+    }
     if (s.hsel >= s.ring.count) s.hsel = s.ring.count - 1;
     if (s.hsel < 0) s.hsel = 0;
-    snprintf(t, sizeof(t), " %d of %d ", s.hsel + 1, s.ring.count);
-    if ((int)strlen(t) + 12 < W) lap_put_str(W - (int)strlen(t) - 2, top, t, LAP_UI_DIM);
-    if (s.hopen) { draw_message(x, y0, iw, last - y0 + 1, morse_ring_at(&s.ring, s.hsel)); return; }
-    if (iw >= 72) snprintf(t, sizeof(t), "  %-8s %12s %6s %3s %3s %s", "TIME", "MHz", "TONE", "WPM", "SNR", "TEXT");
-    else snprintf(t, sizeof(t), "  %-8s %3s %s", "TIME", "WPM", "TEXT");
-    put_seg(x, y0, x + iw, t, LAP_UI_DIM);
+    if (s.hopen) { draw_message(in.x, in.y, in.w, in.h, morse_ring_at(&s.ring, s.hsel)); return; }
     if (s.hrows < 1) return;
     if (s.hsel < s.htop) s.htop = s.hsel;
     if (s.hsel >= s.htop + s.hrows) s.htop = s.hsel - s.hrows + 1;
@@ -1063,204 +1297,289 @@ static void draw_history(int W)
     for (int i = 0; i < s.hrows; i++) {
         const morse_msg_t *m = morse_ring_at(&s.ring, s.htop + i);
         if (!m) break;
-        hist_row(x, y0 + 1 + i, iw, m, s.htop + i == s.hsel);
+        hist_row(in.x, in.y + i * each, in.w, m, s.htop + i == s.hsel, high);
     }
 }
 
-static void add_key(const char *label, const char *value, char k, bool on, bool dim, bool badge)
-{
-    if (s.nkeys < LAP_KEYS_MAX) s.keys[s.nkeys++] = (lap_btn_t){ label, value, k, on, dim, badge };
-}
+/* ---- the frame --------------------------------------------------------------- */
 
-static void build_keys(void)
+/* Sideways with the keyboard fitted the keys leave the glass. The call is new in 3.7.0 and would keep the app
+   off 3.6.0, so it waits: take the slashes off this one line once 3.7.0 is out. */
+//#define KEYS_LEAVE_THE_GLASS
+static bool real_keys(void)
 {
-    const lap_radio_info_t *r = s.radio >= 0 && s.radio < s.nradios ? &s.radios[s.radio] : NULL;
-    const bool roomy = lap_ui_keys_rows(7) == lap_ui_keys_rows(5);
-    const bool logging = s.pref.log_on && !s.log_err;
-    snprintf(s.log_val, sizeof(s.log_val), "%s", !s.pref.log_on ? "off" : s.log_err ? "stopped" : !s.sd_fitted ? "no card" : "on");
-    s.nkeys = 0;
-    if (s.page == PAGE_LIVE) {
-        snprintf(s.radio_val, sizeof(s.radio_val), "%s", r ? r->name : "none");
-        snprintf(s.hist_val, sizeof(s.hist_val), "%d", s.ring.count);
-        if (s.pref.tone_on) snprintf(s.tone_val, sizeof(s.tone_val), "%u Hz", (unsigned)s.pref.pitch);
-        else snprintf(s.tone_val, sizeof(s.tone_val), "off");
-        add_key("RADIO", s.radio_val, 'r', false, false, false);
-        add_key("<<", NULL, ',', false, s.h <= 0, false);
-        add_key(">>", NULL, '.', false, s.h <= 0, false);
-        if (roomy) {
-            add_key("TONE", s.tone_val, 's', s.pref.tone_on, false, false);
-            add_key("LOG", s.log_val, 'l', logging, false, false);
-        }
-        add_key("HISTORY", s.hist_val, 'h', false, false, s.hist_new);
-    } else {
-        add_key("LIVE", NULL, 'h', false, false, false);
-        add_key("OLDER", NULL, ',', false, s.hsel >= s.ring.count - 1, false);
-        add_key("NEWER", NULL, '.', false, s.hsel <= 0, false);
-        add_key(s.hopen ? "CLOSE" : "OPEN", NULL, 'v', s.hopen, !s.ring.count, false);
-        if (roomy) {
-            add_key("EXPORT", NULL, 'e', false, !s.ring.count || s.exp_buf, false);
-            add_key("LOG", s.log_val, 'l', logging, false, false);
-        }
-    }
-    add_key("OPTIONS", NULL, 'o', false, false, false);
-    s.kh = lap_ui_keys_rows(s.nkeys);
-    s.ky = lap_rows() - s.kh;
+#ifdef KEYS_LEAVE_THE_GLASS
+    return s.wide && lap_ui_real_keys();
+#else
+    return false;
+#endif
 }
-
-static void draw(void)
+static void put_key(const char *label, const char *value, char k, bool on, bool dim)
+{
+    char *t = s.kt[s.nkeys];
+    snprintf(t, 16, "%s", value ? value : "");
+    s.keys[s.nkeys++] = (lap_btn_t){ label, value ? t : NULL, k, on, dim, false };
+}
+static void layout(void)
 {
     const int W = lap_cols(), H = lap_rows();
-    lap_clear(LAP_UI_DIM);
+    s.cols = W;                 /* a tap comes outside of draw, where the size is not known */
+    s.wide = W >= 90;
+    s.small = W < 60 && H < 34;
+    s.nkeys = 0;
+    char t[16];
+    const char *log = !s.pref.log_on ? "OFF" : s.log_err ? "STOPPED" : !s.sd_fitted ? "NO CARD" : "ON";
+    if (s.pref.tone_on) snprintf(t, sizeof(t), "%u Hz", (unsigned)s.pref.pitch); else snprintf(t, sizeof(t), "OFF");
+    if (s.page == PAGE_BAND || (s.page == PAGE_STATION && !s.norder)) {
+        if (!real_keys()) { put_key("<<", "BAND", ',', false, s.t.h <= 0); put_key(">>", "BAND", '.', false, s.t.h <= 0); }
+        put_key("RADIO", s.t.radio >= 0 ? s.t.radios[s.t.radio].name : s.t.src >= 0 && s.t.src < s.t.nradios ? s.t.radios[s.t.src].name : "ANY", 'r', false, false);
+        if (!s.small) put_key("LOG", log, 'l', s.pref.log_on && !s.log_err, false);
+    } else if (s.page == PAGE_STATION) {
+        if (!real_keys()) { put_key("<<", NULL, 'p', false, s.norder < 2); put_key(">>", NULL, 'n', false, s.norder < 2); }
+        put_key("TONE", t, 's', s.pref.tone_on, false);
+        if (!s.small) put_key("LOG", log, 'l', s.pref.log_on && !s.log_err, false);
+    } else {
+        put_key(s.hopen ? "CLOSE" : "OPEN", NULL, '\r', s.hopen, !s.ring.count);
+        put_key("EXPORT", "CSV", 'e', false, !s.ring.count || s.exp_buf);
+        if (!s.small) put_key("LOG", log, 'l', s.pref.log_on && !s.log_err, false);
+    }
+    put_key("OPTIONS", NULL, 'o', false, false);
+    s.kh = s.small ? 4 : lap_ui_keys_rows(s.nkeys);
+    s.ky = H - s.kh;
+    s.tab_y = 2;
+    s.tab_h = lap_ui_keys_rows(PAGES) ? 4 : 3;
+}
+static void head(void)
+{
+    const int W = s.cols;
+    char t[96], a[24];
+    lap_put_str(1, 0, "MORSE", GRN);
+    fmt_mhz(a, sizeof(a), s.center);
+    snprintf(t, sizeof(t), "%s MHz", a);
+    lap_put_str(8, 0, t, WHT);
+    const int at = 9 + (int)strlen(t);
+    snprintf(t, sizeof(t), s.small ? "%luk" : "%lu kHz wide", (unsigned long)(rate() / 1000u));
+    lap_put_str(at, 0, t, DIM);
+    if (s.t.radio >= 0) { const char *n = s.t.radios[s.t.radio].name; lap_ui_chip(W - (int)strlen(n) - 4, 0, n, true, LAP_GREEN); }
+    if (s.t.settling) { lap_put_str(1, 1, "opening the radio", A(LAP_CYAN)); return; }
+    if (s.t.h <= 0) { snprintf(t, sizeof(t), "! %s", s.t.why[0] ? s.t.why : "no radio yet"); lap_put_str(1, 1, t, YEL); return; }
+    if (!s.t.run_ms || !s.cw) { lap_put_str(1, 1, "starting", DIM); return; }
+    int now = 0;
+    for (int k = 0; k < s.norder; k++) now += s.cw->now_ms - s.cw->st[s.order[k]].last_ms < 5000;
+    ago(s.cw->now_ms, a, sizeof(a));
+    if (!s.norder) snprintf(t, sizeof(t), "listening %s, no Morse in this band yet", a);
+    else snprintf(t, sizeof(t), "listening %s, %d station%s, %d sending now", a, s.norder, s.norder == 1 ? "" : "s", now);
+    if (lap_rx_lost(a, sizeof(a), &s.t.st)[0]) {
+        const int at1 = W - (int)strlen(a) - 4;
+        char *c;                        /* whole pieces, never half a word under the box */
+        while ((int)strlen(t) >= at1 - 1 && (c = strrchr(t, ','))) *c = 0;
+        lap_ui_chip(at1, 1, a, true, LAP_RED | LAP_BRIGHT);
+        lap_put_str(1, 1, t, s.norder ? GRN : DIM);
+        return;
+    }
+    lap_put_str(1, 1, t, s.norder ? GRN : DIM);
+    if (s.cw->most) {
+        snprintf(t, sizeof(t), "the board keeps up with %d", s.cw->most);
+        if (!s.small && W - (int)strlen(t) - 1 > 48) lap_put_str(W - (int)strlen(t) - 1, 1, t, YEL);
+    }
+}
+static void tabs(void)
+{
+    static const char *const NAME[PAGES] = { "BAND", "STATION", "HISTORY" };
+    char label[PAGES][16];
+    lap_btn_t tab[PAGES] = {0};
+    for (int i = 0; i < PAGES; i++) {
+        char *t = label[i];
+        if (i == PAGE_BAND && s.norder) snprintf(t, sizeof(label[i]), "%s %d", NAME[i], s.norder);
+        else if (i == PAGE_STATION && s.norder) snprintf(t, sizeof(label[i]), "%s %d", NAME[i], chosen() + 1);
+        else if (i == PAGE_HIST && s.ring.count) snprintf(t, sizeof(label[i]), "%s %d%s", NAME[i], s.ring.count, s.hist_new ? "*" : "");
+        else snprintf(t, sizeof(label[i]), "%s", NAME[i]);
+        tab[i].label = t;
+    }
+    lap_ui_tabs(s.tab_y, s.tab_h, tab, PAGES, s.page, LAP_GREEN);
+}
+/* LOG in one line, only when there is something to say. */
+static void foot(int x, int y, int w)
+{
+    char t[96];
+    if (s.note_at && lap_millis() - s.note_at < 6000) { put_seg(x, y, x + w, s.note, s.note_attr); return; }
+    if (!s.pref.log_on) return;
+    if (s.log_err) { snprintf(t, sizeof(t), "LOG stopped, the card would not write (%d). LOG tries again", s.log_err); put_seg(x, y, x + w, t, RED); return; }
+    if (!s.sd_fitted) { put_seg(x, y, x + w, "LOG is on, but there is no card in the slot", A(LAP_UI_WARN)); return; }
+    if (!s.log_path[0]) return;
+    int cx = put_seg(x, y, x + w, base(s.log_path), DIM);
+    snprintf(t, sizeof(t), "  %lu saved", (unsigned long)s.log_written);
+    cx = put_seg(cx, y, x + w, t, GRN);
+    if (s.log_dropped) { snprintf(t, sizeof(t), "  %lu not saved", (unsigned long)s.log_dropped); put_seg(cx, y, x + w, t, YEL); }
+}
+
+static bool key(lap_key_t k, char ch);
+static void draw(void)
+{
+    lap_clear(DIM);
     if (!s.iq) {
         s.iq = malloc(READ_PAIRS * 4);
-        s.spec = calloc(512, sizeof(float));
-        s.hold = calloc(512, sizeof(float));
+        s.spec = calloc(FILM_BINS, sizeof(float));
         s.store = calloc(MORSE_RING_MAX, sizeof(morse_msg_t));
-        for (int i = 0; s.hold && i < 512; i++) s.hold[i] = -200;
-        if (!s.iq || !s.spec || !s.hold || !s.store) { lap_put_str(1, 1, "out of memory", A(LAP_UI_ALARM)); return; }
+        s.film_mem = malloc(lap_film_bytes(FILM_BINS, FILM_SLOTS));
+        if (!s.iq || !s.spec || !s.store) { lap_put_str(1, 1, "out of memory", RED); return; }
         morse_ring_init(&s.ring, s.store, MORSE_RING_MAX);
     }
-    if (!s.nradios || !(lap_frame() % 25)) {
-        const int n = lap_radio_list(s.radios, LAP_RADIOS_MAX);
-        if (n >= 0) s.nradios = n;
-        if (s.nradios && s.radio < 0) first_radio();
-    }
-    if (!(lap_frame() % 50)) {
-        lap_caps_t c;
+    trial_refresh(&s.t);
+    keep_radio();
+    if (!s.asked || !(lap_frame() % 50)) {
+        s.asked = true;
+        static lap_caps_t c;
         memset(&c, 0, sizeof(c));
         if (!lap_caps(&c, sizeof(c))) s.sd_fitted = (c.hardware & LAP_HW_SD) != 0;
     }
     if (s.pref.log_on && !s.log_err && s.sd_fitted && !s.log_path[0]) log_new_file();
-    build_keys();
-    const int sw = W - 2;
-    if (s.h > 0) {
-        lap_rx_status(s.h, &s.st);
-        if (s.st.state == LAP_RX_RUNNING) {
-            pump();
-            s.bins = sw * 2 > 512 ? 512 : sw * 2;
-            uint32_t seq;
-            if (lap_rx_spectrum(s.h, s.spec, s.bins, &seq) == s.bins && seq != s.spec_seq) {
-                s.spec_seq = seq;
-                s.lines++;
-                for (int i = 0; i < s.bins; i++) if (s.spec[i] > s.hold[i]) s.hold[i] = s.spec[i];
-                if (!s.offset_chosen && s.lines == 12) auto_offset();
-            }
-        } else if (s.st.state < 0)
-            snprintf(s.why, sizeof(s.why), "the radio stopped (%d)", s.st.state);
-    }
-    if (morse_seg_due(&s.seg, lap_millis(), (uint32_t)s.pref.gap_s * 1000u, s.dec.key)) finish_message();
+    pump();
+    sort();
     card_step();
     save_step();
-    draw_header(W);
-    if (s.page == PAGE_HIST) draw_history(W);
-    else draw_live(W, H);
-    lap_ui_keys(0, s.ky, W, s.kh, s.keys, s.nkeys, -1);
-}
-
-static void hist_move(int d)
-{
-    if (!s.ring.count) return;
-    s.hsel += d;
-    if (s.hsel >= s.ring.count) s.hsel = s.ring.count - 1;
-    if (s.hsel < 0) s.hsel = 0;
+    layout();
+    if (s.small || (s.page == PAGE_BAND && s.room < s.norder) || (s.page == PAGE_HIST && s.hrows < s.ring.count)) {
+        const int way = lap_swipe();
+        if (way == LAP_SWIPE_LEFT) key(LAP_KEY_RIGHT, 0);
+        else if (way == LAP_SWIPE_RIGHT) key(LAP_KEY_LEFT, 0);
+        else if (way == LAP_SWIPE_UP || way == LAP_SWIPE_DOWN) {
+            const int d = way == LAP_SWIPE_UP ? 1 : -1;
+            if (s.page == PAGE_BAND) { s.top += d * s.room; if (s.norder) s.pick = s.order[s.top < 0 ? 0 : s.top >= s.norder ? s.norder - 1 : s.top]; }
+            else if (s.page == PAGE_HIST && !s.hopen) { s.htop += d * s.hrows; s.hsel = s.htop < 0 ? 0 : s.htop; }
+            else key(d > 0 ? LAP_KEY_DOWN : LAP_KEY_UP, 0);
+        }
+    }
+    head();
+    tabs();
+    s.lh = s.sh = 0;
+    const trial_rect_t in = { 1, s.tab_y + s.tab_h, s.cols - 2, s.ky - 1 - s.tab_y - s.tab_h };
+    if (s.page == PAGE_BAND) page_band(in);
+    else if (s.page == PAGE_STATION) page_station(in);
+    else page_hist(in);
+    foot(1, s.ky - 1, s.cols - 2);
+    lap_ui_keys(0, s.ky, s.cols, s.kh, s.keys, s.nkeys, -1);
 }
 
 static void show_page(int page)
 {
-    s.page = page;
+    s.page = (page + PAGES) % PAGES;
     s.hopen = false;
-    if (page == PAGE_HIST) { s.hsel = s.htop = 0; s.hist_new = false; }
+    if (s.page == PAGE_HIST) { s.hsel = s.htop = 0; s.hist_new = false; }
 }
-
+static void move(int d)
+{
+    if (s.page == PAGE_HIST) {
+        s.hsel += d;
+        if (s.hsel >= s.ring.count) s.hsel = s.ring.count - 1;
+        if (s.hsel < 0) s.hsel = 0;
+        return;
+    }
+    if (!s.norder) return;
+    const int at = (picked() + (d > 0 ? 1 : s.norder - 1)) % s.norder;
+    s.pick = s.order[at];
+    if (at < s.top) s.top = at;
+    if (s.room && at >= s.top + s.room) s.top = at - s.room + 1;
+}
 static bool key(lap_key_t k, char ch)
 {
     const bool c = k == LAP_KEY_CHAR;
+    if (c && ch >= 'A' && ch <= 'Z') ch = (char)(ch + 'a' - 'A');
     if (k == LAP_KEY_BACK) {
-        if (s.page == PAGE_HIST && s.hopen) { s.hopen = false; return true; }
-        if (s.page == PAGE_HIST) { show_page(PAGE_LIVE); return true; }
+        if (s.hopen) { s.hopen = false; return true; }
         return false;
     }
+    if (k == LAP_KEY_TAB || k == LAP_KEY_RIGHT || (c && ch == 'v')) { show_page(s.page + 1); return true; }
+    if (k == LAP_KEY_LEFT) { show_page(s.page - 1); return true; }
+    if (k == LAP_KEY_UP || k == LAP_KEY_WHEEL_UP || (c && ch == 'p')) { move(-1); return true; }
+    if (k == LAP_KEY_DOWN || k == LAP_KEY_WHEEL_DOWN || (c && ch == 'n')) { move(1); return true; }
     if (s.page == PAGE_HIST) {
-        const int page = s.hrows > 1 ? s.hrows - 1 : 1;
-        if (k == LAP_KEY_UP || k == LAP_KEY_WHEEL_UP || (c && ch == '.')) { hist_move(-1); return true; }
-        if (k == LAP_KEY_DOWN || k == LAP_KEY_WHEEL_DOWN || (c && ch == ',')) { hist_move(1); return true; }
-        if (k == LAP_KEY_PGUP) { hist_move(-page); return true; }
-        if (k == LAP_KEY_PGDN) { hist_move(page); return true; }
+        if (k == LAP_KEY_PGUP) { move(-s.hrows); return true; }
+        if (k == LAP_KEY_PGDN) { move(s.hrows); return true; }
         if (k == LAP_KEY_HOME) { s.hsel = 0; return true; }
-        if (k == LAP_KEY_END) { hist_move(s.ring.count); return true; }
-        if (k == LAP_KEY_ENTER || (c && ch == 'v')) { if (s.ring.count) s.hopen = !s.hopen; return true; }
-    } else {
-        if (k == LAP_KEY_LEFT || (c && ch == ',')) { step(-1); return true; }
-        if (k == LAP_KEY_RIGHT || (c && ch == '.')) { step(1); return true; }
-        if (c && ch == 'v') { show_page(PAGE_HIST); s.hopen = s.ring.count > 0; return true; }
-    }
+        if (k == LAP_KEY_END) { move(s.ring.count); return true; }
+        if (k == LAP_KEY_ENTER || (c && ch == '\r')) { if (s.ring.count) s.hopen = !s.hopen; return true; }
+    } else if (k == LAP_KEY_ENTER) { show_page(PAGE_STATION); return true; }
     if (!c) return false;
     switch (ch) {
-    case 'r': choose_radio(); return true;
+    case ',': step(-1); return true;
+    case '.': step(1); return true;
+    case 'r': trial_pick_radio(&s.t); return true;
     case 's': opt_set(O_SIDE, !s.pref.tone_on); return true;
-    case 'c': clear_screen(); return true;
-    case 'h': show_page(s.page == PAGE_HIST ? PAGE_LIVE : PAGE_HIST); return true;
+    case 'h': show_page(s.page == PAGE_HIST ? PAGE_BAND : PAGE_HIST); return true;
     case 'l': log_key(); return true;
     case 'e': export_all(); return true;
-    case 'f': opt_set(O_FIND, 0); return true;
+    case 'c': clear_screen(); return true;
     case 'o': open_options(); return true;
     default: return false;
     }
 }
-
 static bool touch(int col, int row)
 {
-    const int W = lap_cols();
     const int k = lap_ui_key_hit(col, row);
     if (k >= 0) return key(LAP_KEY_CHAR, s.keys[k].key);
     if (row >= s.ky) return true;
+    if (row >= s.tab_y && row < s.tab_y + s.tab_h) {
+        const int i = lap_ui_tab_hit(col, s.cols, PAGES);
+        if (i >= 0) show_page(i);
+        return true;
+    }
     if (s.page == PAGE_HIST) {
-        if (s.hopen || row < 4 || row >= 4 + s.hrows || col < 1 || col >= W - 1) return false;
-        const int i = s.htop + row - 4;
-        if (i >= s.ring.count) return false;
-        if (i == s.hsel) s.hopen = true;
+        if (s.hopen) { s.hopen = false; return true; }
+        const int i = s.htop + (row - s.hy) / (s.wide ? 1 : 3);
+        if (row < s.hy || i >= s.ring.count) return false;
+        if (i == s.hsel) s.hopen = true;        /* a second tap opens it */
         else s.hsel = i;
         return true;
     }
-    /* The spectrum strip: listen to what was tapped. */
-    if (row >= s.strip_y - 1 && row < s.strip_y + s.strip_h && col >= 1 && col < W - 1 && s.h > 0) {
-        const uint32_t rt = rate();
-        const int w = W - 2;
-        set_offset((int32_t)(((int64_t)(col - 1) * 2 + 1) * rt / (2 * w) - rt / 2));
-        s.offset_chosen = true;
-        changed();
+    if (s.page == PAGE_STATION && s.norder && row == s.tab_y + s.tab_h) {
+        const int i = (col - 1) / 3;
+        if (i >= 0 && i < s.norder) s.pick = s.order[i];
         return true;
     }
-    if (row >= s.heard_y) { show_page(PAGE_HIST); return true; }
-    return false;
+    if (s.page == PAGE_HIST || !s.norder) return false;
+    int hit = -1;
+    if (s.sh && row >= s.sy && row < s.sy + s.sh) {
+        /* the strip: the station next to the finger */
+        float least = 1e9f;
+        for (int q = 0; q < s.norder; q++) {
+            const float at = (float)s.sx + (s.cw->st[s.order[q]].hz / (float)s.cw->rate + 0.5f) * (float)s.sw, d = fabsf(at - (float)col);
+            if (d < least) { least = d; hit = q; }
+        }
+        if (least > 4) return true;
+    } else if (s.lh && row >= s.ly) {
+        const int down = s.room / s.lcols, r = (row - s.ly) / s.lh, c = (col - s.lx) / s.lw;
+        if (r < down && c < s.lcols) hit = s.top + c * down + r;
+    }
+    if (hit < 0 || hit >= s.norder) return false;
+    s.pick = s.order[hit];
+    show_page(PAGE_STATION);
+    return true;
 }
 
 static void enter(void)
 {
     memset(&s, 0, sizeof(s));
-    s.radio = -1;
-    s.job = s.save_job = -1;
+    trial_init(&s.t, "morse", "MORSE", "Every Morse signal in the band at once", "a Morse signal in reach of the radio", "TRYING");
+    s.pick = s.now = s.job = s.save_job = -1;
     load_prefs();
     s.center = s.pref.center;
-    s.restore_offset = s.pref.offset_chosen;
-    morse_dec_init(&s.dec);
-    apply_keying();
-    lap_caps_t c;
-    memset(&c, 0, sizeof(c));
-    if (!lap_caps(&c, sizeof(c))) s.sd_fitted = (c.hardware & LAP_HW_SD) != 0;
+    trial_refresh(&s.t);
+    for (int i = 0; s.pref.radio[0] && i < s.t.nradios; i++) if (!strcmp(s.t.radios[i].name, s.pref.radio)) s.t.src = i;
+    s.src = s.t.src;
+    s.retry_ms = lap_millis() - 5000;
 }
-
 static void leave(void)
 {
-    finish_message();
+    close_rx();
     if (s.loglen && !s.log_err && s.sd_fitted && s.dirs) lap_sd_write(s.log_path, LAP_SD_APPEND, s.logbuf, (uint32_t)s.loglen);
     if (s.dirty) save_now();
-    close_rx();
-    free(s.iq); free(s.spec); free(s.hold); free(s.store); free(s.exp_buf);
+    lap_cw_close(s.cw);
+    free(s.iq); free(s.spec); free(s.store); free(s.film_mem); free(s.exp_buf);
     memset(&s, 0, sizeof(s));
 }
 
-LAP_APP(.id = "morse", .name = "MORSE", .sub = "CW decoder on I/Q", .version = "1.1",
+LAP_APP(.id = "morse", .name = "MORSE", .sub = "every Morse signal in the band", .version = "2.1.4",
         .author = "LakeShark", .icon = LAP_ICON_RECORD, .color = LAP_GREEN, .flags = LAP_CAP_RADIO_RX,
         .icon_art = { "   _o_    ", "  [___]   ", "          ", " .- -. .-.", " -- --- . ", "  MORSE   " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

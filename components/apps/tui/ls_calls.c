@@ -132,13 +132,6 @@ static void opt_set_text(const ls_opt_t *o, const char *s) {
   if (!call_archive_set_talkgroups(s))
     LS_SNPUTS(t_ls_calls_use_up_to_32, note, sizeof(note), "Use up to 32 talkgroups, 1..65535, separated by commas");
 }
-static void browse(const ls_opt_t *o) {
-  (void)o;
-  if (opened)
-    return;
-  const char *radio = ls_tui_radio_claimed();
-  ls_calls_open(radio && !strcmp(radio, "FM") ? "FM" : "P25");
-}
 static double utc_offset(const ls_opt_t *o) {
   (void)o;
   return call_archive_option(CALL_OPT_UTC_QUARTERS) / 4.0;
@@ -154,10 +147,6 @@ static void show_utc_offset(const ls_opt_t *o, char *out, size_t n) {
     snprintf(out, n, "%s", ls_tz_current_label());
 }
 static const ls_opt_t OPT_CALLS[] = {
-    {.label = "Recent calls",
-     .kind = LS_OPT_ACTION,
-     .act = browse,
-     .leaves = true},
     {.label = "Record P25",
      .kind = LS_OPT_TOGGLE,
      .arg = CALL_OPT_P25,
@@ -214,8 +203,7 @@ static const ls_opt_t OPT_CALLS[] = {
 const ls_opt_ctx_t ls_calls_options = {.name = "CALLS",
                                        .job = -1,
                                        .radio = LS_RSEL_NONE,
-                                       LS_OPT_ROWS(OPT_CALLS),
-                                       .back_to_screen = true};
+                                       LS_OPT_ROWS(OPT_CALLS)};
 
 /* Local dates belong to the operator; archive folders retain their UTC policy.
  */
@@ -570,8 +558,8 @@ static void action(int id) {
   } else if (id == DELETE) {
     ls_picker_open("DELETE CALL?", confirm_delete);
     ls_picker_back(cancel_delete);
-    ls_picker_add("CANCEL", "Keep this recording");
-    ls_picker_add("DELETE", LS_TEXT(t_ls_calls_remove_wav_and_metadata, "Remove WAV and metadata"));
+    ls_picker_add("CANCEL", "Keep this recording"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("DELETE", LS_TEXT(t_ls_calls_remove_wav_and_metadata, "Remove WAV and metadata")); ls_picker_as(LS_PICK_ERASE);
     ls_picker_select(0);
   } else if (id == FILES) {
 #ifdef ESP_PLATFORM

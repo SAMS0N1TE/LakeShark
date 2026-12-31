@@ -3,6 +3,21 @@
  * The existing DSD task owns sync, voice policy, call history and audio. */
 #include "ls_sx_slope.h"
 #include "p25_sx_frontend.h"
+/* The channel as the pages draw it: the same pairs the decoder gets. */
+static void p25_sx_look(const int16_t *pairs,int n,uint32_t hz)
+{
+    static EXT_RAM_BSS_ATTR uint8_t look[P25_SPECTRUM_BINS*2];
+    static int have;
+    if(!pairs || !p25_spectrum_enabled()) {have=0;return;}
+    for(int k=0;k<n;k++) {
+        look[2*have]=(uint8_t)((pairs[2*k]>>8)+128);
+        look[2*have+1]=(uint8_t)((pairs[2*k+1]>>8)+128);
+        if(++have<P25_SPECTRUM_BINS)continue;
+        have=0;
+        (void)p25_spectrum_feed_iq(P25_SPECTRUM_OWNER_RX,look,sizeof(look),hz,LS_SX_VOICE_RATE,
+                                   12500,P25.grant_on_traffic,(uint32_t)(esp_timer_get_time()/1000));
+    }
+}
 static void p25_sx_run(void)
 {
     _Static_assert(P25_IQ_BLOCK_BYTES>=4*512,"SX scratch space");
@@ -42,6 +57,7 @@ static void p25_sx_run(void)
             bool gap=false;
             int n=ls_sx_voice_read(pairs,512,&gap);
             if(n<0)break;
+            if(gap){p25_sx_look(NULL,0,0);lr_wf_capture_narrow(hz,NULL,0);}
             if(gap && started) {
                 p25_sx_init(&fe);
                 p25_decoder_retuned(hz);
@@ -53,6 +69,8 @@ static void p25_sx_run(void)
                 ls_iq_control_set_streaming(&s_radio_control,true,LS_RADIO_OK);
                 started=true;
             }
+            p25_sx_look(pairs,n,hz);
+            lr_wf_capture_narrow(hz,pairs,n);
             unsigned drops=0;
             for(int k=0;k<n;k++) {
                 int16_t samples[4];
@@ -80,6 +98,8 @@ static void p25_sx_run(void)
             if(n<511)vTaskDelay(1);
         }
         ls_sx_voice_close();
+        lr_wf_capture_narrow(hz,NULL,0);
+        p25_spectrum_invalidate();
         P25.iq_level=p25_rx_power=0;
         P25.lora_rssi_dbm=0;
         ls_iq_control_set_streaming(&s_radio_control,false,LS_RADIO_ERR_STOPPED);

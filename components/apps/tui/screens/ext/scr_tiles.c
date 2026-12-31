@@ -162,12 +162,12 @@ static const char *available(const ls_opt_t *o) {
     return NULL;
 }
 static const ls_opt_t region_opts[]={
-    {.label="OPEN SELECTED MAP",.kind=LS_OPT_ACTION,.arg=2,.act=action,.why_not=available,.leaves=true},
-    {.label="SHOW REGION LOCATION",.kind=LS_OPT_ACTION,.arg=6,.act=action,.why_not=available,.leaves=true},
-    {.label="DOWNLOAD / RE-DOWNLOAD",.kind=LS_OPT_ACTION,.arg=0,.act=action,.why_not=available,.leaves=true},
+    {.label="OPEN MAP",.kind=LS_OPT_ACTION,.arg=2,.act=action,.why_not=available,.leaves=true},
+    {.label="SHOW ON MAP",.kind=LS_OPT_ACTION,.arg=6,.act=action,.why_not=available,.leaves=true},
+    {.label="DOWNLOAD",.kind=LS_OPT_ACTION,.arg=0,.act=action,.why_not=available,.leaves=true},
     {.label="VERIFY",.kind=LS_OPT_ACTION,.arg=7,.act=action,.why_not=available,.leaves=true},
-    {.label="DELETE",.kind=LS_OPT_ACTION,.arg=3,.act=action,.why_not=available,.leaves=true},
-    {.label="INFO",.kind=LS_OPT_ACTION,.arg=4,.act=action,.why_not=available,.leaves=true}
+    {.label="DELETE",.kind=LS_OPT_ACTION, .mark = LS_OPT_ERASES,.arg=3,.act=action,.why_not=available,.leaves=true},
+    {.label="INFO",.kind=LS_OPT_ACTION,.mark=LS_OPT_OPENS,.arg=4,.act=action,.why_not=available,.leaves=true}
 };
 static const ls_opt_ctx_t region_ctx={.name="REGION",.job=-1,.radio=LS_RSEL_NONE,LS_OPT_ROWS(region_opts)};
 /* The world tiles MAP keeps on the card: what is there, fetching the ground
@@ -195,17 +195,17 @@ static void world_action(const ls_opt_t *o) {
 }
 static void search_action(const ls_opt_t *arg) { if(arg->arg)ls_place_search_progress();else ls_place_search_open(false); }
 static const ls_opt_t options[]={
-    {.label="REGION FILES",.kind=LS_OPT_ACTION,.arg=8,.act=action,.why_not=available,.leaves=true},
+    {.label="REGION FILES",.kind=LS_OPT_ACTION,.mark=LS_OPT_OPENS,.arg=8,.act=action,.why_not=available,.leaves=true},
     {.label="SELECTED REGION",.kind=LS_OPT_MENU,.sub=&region_ctx},
     {.label="REFRESH CATALOG",.kind=LS_OPT_ACTION,.arg=5,.act=action,.why_not=available,.leaves=true},
     {.label="RECEIVE FROM LAPTOP",.kind=LS_OPT_ACTION,.arg=1,.act=action,.why_not=available,.leaves=true},
-    {.label="SEARCH PLACES",.kind=LS_OPT_ACTION,.act=search_action,.leaves=true},
-    {.label="DOWNLOAD PROGRESS",.kind=LS_OPT_ACTION,.act=search_action,.arg=1,.leaves=true},
-    {.label="WORLD TILES ON CARD",.kind=LS_OPT_ACTION,.arg=0,.act=world_action,.show=world_show},
-    {.label="DOWNLOAD MAP AREA",.kind=LS_OPT_ACTION,.arg=1,.act=world_action,.show=world_show},
-    {.label="CLEAR WORLD TILES",.kind=LS_OPT_ACTION,.arg=2,.act=world_action,.show=world_show},
+    {.label="SEARCH PLACES",.kind=LS_OPT_ACTION,.mark=LS_OPT_OPENS,.act=search_action,.leaves=true},
+    {.label="PROGRESS",.kind=LS_OPT_ACTION,.mark=LS_OPT_OPENS,.act=search_action,.arg=1,.leaves=true},
+    {.label="COUNT TILES",.kind=LS_OPT_ACTION,.arg=0,.act=world_action,.show=world_show},
+    {.label="GET AREA",.kind=LS_OPT_ACTION,.arg=1,.act=world_action,.show=world_show},
+    {.label="CLEAR WORLD TILES",.kind=LS_OPT_ACTION, .mark = LS_OPT_ERASES,.arg=2,.act=world_action,.show=world_show},
 };
-static const ls_opt_ctx_t ctx={.name="TILES",.job=-1,.radio=LS_RSEL_NONE,.back_to_screen=true,LS_OPT_ROWS(options)};
+static const ls_opt_ctx_t ctx={.name="TILES",.job=-1,.radio=LS_RSEL_NONE,LS_OPT_ROWS(options)};
 static void enter(void) {
     focus=-1; page=0; refreshed=false;opening=false;
     ls_tiles_refresh(true);

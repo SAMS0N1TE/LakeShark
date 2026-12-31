@@ -1,5 +1,6 @@
 /* Production RS41 list, detail, options, recovery and MAP through the native simulator. */
 #include "ls_test.h"
+#include "lssim_drawn.h"
 #include <stdbool.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -88,22 +89,35 @@ LS_CASE(touch_picks_another_sonde_in_both_postures)
 LS_CASE(layered_frequency_uses_ten_khz_steps)
 {
     for (int wide = 0; wide < 2; ++wide) {
-        run("experiments","-k o -x @enter,@right",wide);
+        run("experiments","-k o -x @down,@enter,@right",wide);
         LS_CHECK(strstr(output,"PRESET MHZ"));
         const char *frequency = strstr(output,"403.010");
         const char *preset = frequency ? strstr(frequency,"custom") : NULL;
         const char *end = frequency ? strchr(frequency,'\n') : NULL;
         LS_CHECK(preset && end && preset < end);
-        run("experiments","-k o -x @enter,@right,@left",wide); LS_CHECK(strstr(output,"403.000"));
-        run("experiments","-k o -x @down,@enter,@right",wide); LS_CHECK(strstr(output,"KEEP HOURS")); LS_CHECK(strstr(output,"7 h"));
+        run("experiments","-k o -x @down,@enter,@right,@left",wide); LS_CHECK(strstr(output,"403.000"));
+        run("experiments","-k o -x @down,@down,@enter,@right",wide); LS_CHECK(strstr(output,"KEEP HOURS")); LS_CHECK(strstr(output,"7 h"));
     }
+}
+/* Opens LAYERS, taps the group and the layer in it, checks what the key says then, and closes both sheets. */
+static void layer_off(const char *group, const char *layer)
+{
+    int gc = 0, gr = 0, lc = 0, lr = 0;
+    char taps[120];
+    run("map", "-k l", false); LS_CHECK(drawn_at(output, group, &gc, &gr));
+    snprintf(taps, sizeof(taps), "-k l -x %d:%d", gc, gr);
+    run("map", taps, false); LS_CHECK(drawn_value(output, layer, " on ")); LS_CHECK(drawn_at(output, layer, &lc, &lr));
+    snprintf(taps, sizeof(taps), "-k l -x %d:%d,%d:%d", gc, gr, lc, lr);
+    run("map", taps, false); LS_CHECK(drawn_value(output, layer, " off "));
+    snprintf(taps, sizeof(taps), "-k l -x %d:%d,%d:%d,@esc,@esc", gc, gr, lc, lr);
+    run("map", taps, false); LS_CHECK(!strstr(output, "LAYERS >"));
 }
 LS_CASE(sonde_map_labels_and_layer_toggle)
 {
     for (int wide = 0; wide < 2; ++wide) {
         run("map","",wide); LS_CHECK(strstr(output,"N123456")); LS_CHECK(strstr(output,"RS41"));
     }
-    run("map","-k l -x @down,@down,@down,@down,@down,@down,@down,@down,@enter,@esc,@esc",false);
+    layer_off("STATIONS","SONDE");
     LS_CHECK(!strstr(output,"N123456")); LS_CHECK(strstr(output,"UAL442"));
 }
 

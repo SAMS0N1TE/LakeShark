@@ -637,24 +637,28 @@ static center_t center_now(void)
 }
 
 /* Screen dot back to lat/lon (degrees); false off the globe. */
-static bool unproject(float px, float py, float *lat, float *lon)
+static bool inverse_dot(center_t c, float px, float py, float *lat, float *dl)
 {
     const float x = (px - s_cx) / s_R, y = (s_cy - py) / (s_R * DOT_ASPECT);
     const float rho = sqrtf(x * x + y * y);
     if (rho > 1.0f) return false;
-    const center_t c = center_now();
-    if (rho < 1e-6f) { *lat = s_lat; *lon = s_lon; return true; }
+    if (rho < 1e-6f) { *lat = s_lat; *dl = 0; return true; }
     const float cc = asinf(rho), sc = sinf(cc), cs = cosf(cc);
     *lat = asinf(cs * c.sl0 + y * sc * c.cl0 / rho) * 180.0f / (float)M_PI;
-    *lon = s_lon + atan2f(x * sc, rho * c.cl0 * cs - y * c.sl0 * sc) * 180.0f / (float)M_PI;
-    if (*lon > 180) *lon -= 360;
-    if (*lon < -180) *lon += 360;
+    *dl = atan2f(x * sc, rho * c.cl0 * cs - y * c.sl0 * sc) * 180.0f / (float)M_PI;
     return true;
 }
 
-static bool in_region(const region_t *r, float lat, float lon)
+static float longitude(float dl)
 {
-    const int16_t qx = (int16_t)lrintf(lon * 100), qy = (int16_t)lrintf(lat * 100);
+    float lon = s_lon + dl;
+    if (lon > 180) lon -= 360;
+    if (lon < -180) lon += 360;
+    return lon;
+}
+
+static bool in_region_xy(const region_t *r, int16_t qx, int16_t qy)
+{
     if (qx < r->bb[0] || qx > r->bb[2] || qy < r->bb[1] || qy > r->bb[3]) return false;
     bool in = false;
     for (uint32_t k = 0; k < r->nring; k++) {
@@ -668,6 +672,11 @@ static bool in_region(const region_t *r, float lat, float lon)
         }
     }
     return in;
+}
+
+static bool in_region(const region_t *r, float lat, float lon)
+{
+    return in_region_xy(r, (int16_t)lrintf(lon * 100), (int16_t)lrintf(lat * 100));
 }
 
 /* in_region for a whole row of points at one latitude: the edges crossing
@@ -699,8 +708,9 @@ static bool row_inside(const float *xs, int n, int16_t qx)
 
 static int find_region(float lat, float lon, int level)
 {
+    const int16_t qx = (int16_t)lrintf(lon * 100), qy = (int16_t)lrintf(lat * 100);
     for (uint32_t i = 0; i < s_b.nreg; i++)
-        if (s_b.reg[i].level == level && in_region(&s_b.reg[i], lat, lon)) return (int)i;
+        if (s_b.reg[i].level == level && in_region_xy(&s_b.reg[i], qx, qy)) return (int)i;
     return -1;
 }
 
@@ -759,14 +769,8 @@ static unsigned exact_sample(float lat, float lon, int selected)
     return 0;
 }
 
-static unsigned coverage_sample(const center_t *c, float x, float y, int selected, bool exact)
+static unsigned coverage_at(float lat, float lon, int selected, bool exact)
 {
-    const float z2 = 1.0f - x * x - y * y;
-    if (z2 < 0.0f) return 0;
-    const float z = sqrtf(z2);
-    const float sin_lat = y * c->cl0 + z * c->sl0;
-    const float lat = asinf(fmaxf(-1.0f, fminf(1.0f, sin_lat))) * (180.0f / (float)M_PI);
-    float lon = s_lon + atan2f(x, z * c->cl0 - y * c->sl0) * (180.0f / (float)M_PI);
     if (lon >= 180.0f) lon -= 360.0f;
     if (lon < -180.0f) lon += 360.0f;
     if (!s_b.nreg) {
@@ -815,8 +819,20 @@ static void sample_coverage(tui_rect a, const center_t *c, int selected)
         if (exact && s_cover.rows && (s_cover.rows & 3) == 0 && esp_timer_get_time() > until) break;
         uint16_t *row = s_cover.dot + s_cover.rows * w;
         const float y = (h * 0.5f - s_cover.rows - 0.5f) * dy;
-        for (int col = 0; col < w; col++)
-            row[col] = (uint16_t)coverage_sample(c, (col + 0.5f - s_cx) * dx, y, selected, exact);
+        /* Two dots per cell put the meridian exactly between columns.
+           Mirror the projection, then sample the land on each side. */
+        for (int col = 0; col < a.w; col++) {
+            const int other = w - 1 - col;
+            const float x = (col + 0.5f - s_cx) * dx;
+            const float z2 = 1.0f - x * x - y * y;
+            if (z2 < 0.0f) { row[col] = row[other] = 0; continue; }
+            const float z = sqrtf(z2);
+            const float sin_lat = y * c->cl0 + z * c->sl0;
+            const float lat = asinf(fmaxf(-1.0f, fminf(1.0f, sin_lat))) * (180.0f / (float)M_PI);
+            const float dl = atan2f(x, z * c->cl0 - y * c->sl0) * (180.0f / (float)M_PI);
+            row[col] = (uint16_t)coverage_at(lat, s_lon + dl, selected, exact);
+            row[other] = (uint16_t)coverage_at(lat, s_lon - dl, selected, exact);
+        }
     }
 }
 
@@ -947,13 +963,19 @@ void ls_globe_draw(tui_surface *sf, tui_rect a, ls_globe_fill_fn fill, void *ctx
         if (s_fill_w != a.w || s_fill_h != a.h) {
             s_fill_w = a.w; s_fill_h = a.h; s_fill_row = 0; s_fill_valid = false;
         }
-        for (int n = 0; n < FILL_ROWS && s_fill_row < a.h; n++, s_fill_row++)
-                for (int col = 0; col < a.w; col++) {
-                    float lat, lon; int reg = -1;
-                    if (unproject(col * 2 + 1.0f, s_fill_row * 3 + 1.5f, &lat, &lon))
-                        reg = find_region(lat, lon, 1);
-                    s_cellreg[s_fill_row * a.w + col] = (uint16_t)(reg + 1);
+        for (int n = 0; n < FILL_ROWS && s_fill_row < a.h; n++, s_fill_row++) {
+            uint16_t *row = s_cellreg + s_fill_row * a.w;
+            for (int col = 0; col < (a.w + 1) / 2; col++) {
+                const int other = a.w - 1 - col;
+                float lat, dl;
+                if (!inverse_dot(c, col * 2 + 1.0f, s_fill_row * 3 + 1.5f, &lat, &dl)) {
+                    row[col] = row[other] = 0;
+                    continue;
                 }
+                row[col] = (uint16_t)(find_region(lat, longitude(dl), 1) + 1);
+                if (other != col) row[other] = (uint16_t)(find_region(lat, longitude(-dl), 1) + 1);
+            }
+        }
         if (s_fill_row >= a.h) s_fill_valid = true;
     }
 
@@ -1017,7 +1039,9 @@ int ls_globe_hit(int col, int row, char code[8], float *plat, float *plon)
 {
     if (!tui_rect_contains(s_area, col, row) || s_R <= 0) return -1;
     float lat, lon;
-    if (!unproject((col - s_area.x) * 2 + 1.0f, (row - s_area.y) * 3 + 1.5f, &lat, &lon)) return -1;
+    float dl;
+    if (!inverse_dot(center_now(), (col - s_area.x) * 2 + 1.0f, (row - s_area.y) * 3 + 1.5f, &lat, &dl)) return -1;
+    lon = longitude(dl);
     if (plat) *plat = lat;
     if (plon) *plon = lon;
     for (int level = 1; level >= 0; level--) {

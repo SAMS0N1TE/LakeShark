@@ -58,6 +58,9 @@
 #include "audio/tone.h"
 #include "core/settings.h"
 #include "core/ls_tz.h"
+#if !defined(LS_LAP_HOST_TEST)
+#include "core/ls_location.h"
+#endif
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
@@ -85,6 +88,14 @@
 #include "ls_mod.h"
 #define LS_LAP3D_MODULE 1
 #endif
+#ifdef LS_MOD_HAS_LAPKIT
+/* So are the SDK's controls, map, web, ping, UDP and MIXRF calls ("lapkit"). */
+#include "ls_mod.h"
+#define LS_LAP_EXPORTS "ls_lap_exports_fw.inc"
+#endif
+#endif
+#ifndef LS_LAP_EXPORTS
+#define LS_LAP_EXPORTS "ls_lap_exports.inc"
 #endif
 typedef union block block;
 union block {
@@ -497,10 +508,16 @@ int lap_caps(lap_caps_t *out, size_t size) {
     ls_lap_radio_caps(&c);
 #if defined(ESP_PLATFORM) && !defined(LS_LAP_HOST_TEST)
     c.display_flags = ls_units_imperial() ? LAP_DISPLAY_IMPERIAL : LAP_DISPLAY_METRIC;
+    ls_location_t loc;
+    ls_location_get(&loc);
+    const char *region = ls_location_enabled() ? loc.region : NULL;
 #else
     const char *units = getenv("LAPSIM_UNITS");
     c.display_flags = units && !strcmp(units, "metric") ? LAP_DISPLAY_METRIC : LAP_DISPLAY_IMPERIAL;
+    const char *region = getenv("LAPSIM_REGION");
 #endif
+    if (region && region[0] >= 'A' && region[0] <= 'Z' && region[1] >= 'A' && region[1] <= 'Z')
+        memcpy(c.country, region, 2);
     c.hardware |= ls_lap_io_caps() | ls_lap_input_hardware() | ls_lap_peripheral_caps();
     if (LAP_WORKER_DSP) c.hardware |= LAP_HW_WORKER_DSP;
     if (LAP_MDNS && (c.hardware & LAP_HW_WIFI)) c.hardware |= LAP_HW_MDNS;
@@ -1593,7 +1610,7 @@ int lap_p25(int op,void *buf,int n) {
 #define EXPORT(name, fn) {name, (uintptr_t)(fn)}
 /* Area blocks are mergeable; names are unique and checked against the public header and SDK exports.txt. */
 static const ls_lap_export_t export_table[] = {
-#include "ls_lap_exports.inc"
+#include LS_LAP_EXPORTS
 };
 #undef EXPORT
 /* Area blocks are sorted once before lookup, into a copy in PSRAM: the table
@@ -1643,6 +1660,17 @@ uintptr_t ls_lap_resolve(const char *name) {
         void *fn = ls_mod_sym("lap3d", name, true);
         if (fn)
             return (uintptr_t)fn;
+    }
+#endif
+#ifdef LS_MOD_HAS_LAPKIT
+    if (!strncmp(name, "lap_", 4)) {
+        void *fn = ls_mod_sym("lapkit", name, true);
+        if (fn)
+            return (uintptr_t)fn;
+        if (!runtime_state.missing[0] && !ls_mod_loaded("lapkit")) {
+            snprintf(runtime_state.missing, sizeof(runtime_state.missing), "needs the lapkit module (see 'mod')");
+            return 0;
+        }
     }
 #endif
     if (!runtime_state.missing[0])

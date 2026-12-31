@@ -11,7 +11,7 @@
 
 fm_state_t FM;
 
-#define SAMP_CAP 40000
+#define SAMP_CAP 64000      /* a frame is 61000 to 62000 samples */
 
 typedef struct {
     int         pages;
@@ -102,14 +102,12 @@ LS_CASE(interleaver_round_trips)
 
 LS_CASE(mode_words_are_distinct)
 {
-    /* If two modes were close in Hamming distance the receiver could pick the
-       wrong one on a lightly corrupted frame. */
+    /* The code is sent twice, so half the distance here counts double. */
     for (int a = 0; a < FLEX_MODE_COUNT; a++) {
         for (int b = a + 1; b < FLEX_MODE_COUNT; b++) {
-            uint32_t x = FLEX_MODE_WORDS[a] ^ FLEX_MODE_WORDS[b];
+            uint32_t x = FLEX_MODE_CODES[a] ^ FLEX_MODE_CODES[b];
             int d = 0; while (x) { x &= x - 1; d++; }
-            LS_CHECK_MSG(d >= 12,
-                "mode words %d/%d only differ in %d bits", a, b, d);
+            LS_CHECK_MSG(2 * d > 12, "mode codes %d/%d only differ in %d bits", a, b, d);
         }
     }
 }
@@ -198,12 +196,7 @@ LS_CASE(numeric_page_decodes_as_numeric)
                              LS_FLEX_MODE_1600_2);
     LS_CHECK_MSG(r.pages > 0, "numeric page produced nothing");
     LS_EQ_INT(r.type, 'N');
-    /* Numeric CWs pack 5 digits, so a 7-digit page rounds up to 10 chars
-       (last 3 padded with '0').  Confirming the first 7 digits is what
-       actually matters. */
-    LS_CHECK_MSG(strncmp(r.text, "5551234", 7) == 0,
-                 "numeric page read as [%s], want it to start 5551234",
-                 r.text);
+    LS_EQ_STR(r.text, "5551234");
 }
 
 LS_CASE(tone_only_frame_is_marked_tone)
@@ -211,8 +204,6 @@ LS_CASE(tone_only_frame_is_marked_tone)
     flex_tx_cfg_t cfg;
     flex_tx_defaults(&cfg);
 
-    /* Empty text -> BIW says msg_len_cws == 0, decoder emits a tone-only page
-       - a RIC that keyed up but carried no message. */
     rx_result_t r = run_page(&cfg, 0x1F00B, FLEX_MSG_ALPHA, NULL,
                              LS_FLEX_MODE_1600_2);
     LS_CHECK(r.pages > 0);
@@ -232,6 +223,58 @@ LS_CASE(two_pages_in_sequence_do_not_merge)
                              LS_FLEX_MODE_1600_2);
     LS_EQ_STR(a.text, "FIRST");
     LS_EQ_STR(b.text, "SECOND");
+}
+
+LS_CASE(long_text_runs_over_several_blocks)
+{
+    static const char TEXT[] = "TEST PAGE 4 OF OUR OWN: THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG 0123456789";
+    for (int m = 0; m < FLEX_MODE_COUNT; m++) {
+        flex_tx_cfg_t cfg;
+        flex_tx_defaults(&cfg);
+        cfg.mode = (flex_mode_t)m;
+        rx_result_t r = run_page(&cfg, 0x1F00E, FLEX_MSG_ALPHA, TEXT, (ls_flex_mode_t)m);
+        LS_EQ_INT(r.pages, 1);
+        LS_CHECK_MSG(!strncmp(r.text, TEXT, FM_PAGE_TEXT_MAX - 1), "mode %d read [%s]", m, r.text);
+        LS_EQ_UINT(r.cw_errs, 0);
+    }
+}
+
+LS_CASE(an_idle_frame_is_heard_and_gives_no_page)
+{
+    flex_tx_cfg_t cfg;
+    flex_tx_defaults(&cfg);
+    rx_result_t r = run_page(&cfg, 0, FLEX_MSG_ALPHA, NULL, LS_FLEX_MODE_1600_2);
+    LS_EQ_INT(r.frames, 1);
+    LS_EQ_INT(r.pages, 0);
+}
+
+/* The chip's 3200 symbols of four tones are the tightest: 10 samples each,
+   and the filter in front rounds the edges. */
+LS_CASE(filtered_edges_noise_and_offset_in_every_mode)
+{
+    for (int m = 0; m < FLEX_MODE_COUNT; m++) {
+        int ok = 0;
+        for (int trial = 0; trial < 6; trial++) {
+            memset(&FM, 0, sizeof(FM));
+            static float buf[SAMP_CAP];
+            flex_tx_cfg_t cfg;
+            flex_tx_defaults(&cfg);
+            cfg.mode = (flex_mode_t)m;
+            cfg.noise = 0.12f; cfg.dc = -0.3f; cfg.baud_err_ppm = 60; cfg.invert = trial & 1;
+            cfg.seed = 0x3100u + (uint64_t)trial;
+            const size_t n = flex_tx_page(&cfg, 0x1F014, FLEX_MSG_ALPHA, "FILTERED", buf, SAMP_CAP);
+            float a[5] = {0};                       /* five samples running mean */
+            for (size_t i = 0; i < n; i++) {
+                a[i % 5] = buf[i];
+                buf[i] = (a[0] + a[1] + a[2] + a[3] + a[4]) / 5;
+            }
+            flex_ctx_t *c = flex_create(&FM, (ls_flex_mode_t)m);
+            flex_process(c, buf, (int)n);
+            flex_destroy(c);
+            ok += FM.page_count == 1 && !strcmp(FM.pages[0].text, "FILTERED");
+        }
+        LS_CHECK_MSG(ok >= 5, "mode %d: %d of 6", m, ok);
+    }
 }
 
 /* --- abuse: one case each, matching the POCSAG coverage ---------------- */

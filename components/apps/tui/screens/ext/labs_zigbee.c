@@ -38,6 +38,7 @@
 #include "../../ls_rfmap.h"
 #include "../../ls_zb_watch.h"
 #include "../../ls_ble_names.h"
+#include "../../ls_app.h"
 #include "ls_lora.h"
 #include "ls_gps.h"
 #ifdef ESP_PLATFORM
@@ -1097,14 +1098,14 @@ static void o_count(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(
 static void o_clear(const ls_opt_t *o) { (void)o; clear_all(); }
 
 static const ls_opt_t OPT_ZB[] = {
-    { .label = "RECEIVER", .kind = LS_OPT_CYCLE, .names = ZB_MODES, .n = 3, .get = o_mode, .set = o_mode_set, .step = 1, .why_not = o_lr_why },
-    { .label = "CHANNEL", .kind = LS_OPT_LEVEL, .num = o_ch, .set_num = o_ch_set, .lo = CH_LO, .hi = CH_HI, .step = 1,
+    { .label = "RECEIVER", .kind = LS_OPT_CYCLE, .page_key = 's', .names = ZB_MODES, .n = 3, .get = o_mode, .set = o_mode_set, .step = 1, .why_not = o_lr_why },
+    { .label = "CHANNEL", .kind = LS_OPT_LEVEL, .page_key = ',', .num = o_ch, .set_num = o_ch_set, .lo = CH_LO, .hi = CH_HI, .step = 1,
       .unit = "802.15.4 channel, 11 to 26", .show = o_ch_show },
-    { .label = "SCAN DWELL", .kind = LS_OPT_LEVEL, .num = o_dwell, .set_num = o_dwell_set, .lo = 200, .hi = 3000, .step = 100,
+    { .label = "CH TIME", .kind = LS_OPT_LEVEL, .num = o_dwell, .set_num = o_dwell_set, .lo = 200, .hi = 3000, .step = 100,
       .unit = "ms on each channel" },
     { .label = "START ON OPEN", .kind = LS_OPT_TOGGLE, .get = o_auto, .set = o_auto_set },
-    { .label = "SAVE NETWORKS", .kind = LS_OPT_ACTION, .act = o_save, .show = o_count },
-    { .label = "CLEAR", .kind = LS_OPT_ACTION, .act = o_clear, .show = o_count },
+    { .label = "SAVE NETWORKS", .kind = LS_OPT_ACTION, .page_key = 'w', .act = o_save, .show = o_count },
+    { .label = "CLEAR", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .page_key = 'c', .act = o_clear, .show = o_count },
 };
 static const ls_opt_ctx_t CTX_ZB = { .name = "ZIGBEE", .job = -1, .radio = LS_RSEL_LORA, LS_OPT_ROWS(OPT_ZB) };
 
@@ -1118,6 +1119,14 @@ static void zb_enter(void)
     s_alone = true;
     cfg_load();
     labs_zb_enter();
+    /* A mark on a waterfall opens this on its channel (ls_tune_to.c). */
+    char ask[24];
+    int ch;
+    if (ls_app_asked(ask, sizeof(ask)) && sscanf(ask, "ch %d", &ch) == 1 && ch >= CH_LO && ch <= CH_HI && have_lr()) {
+        s_ch = ch;
+        start(MODE_LISTEN);
+        return;
+    }
     if (s_auto && have_lr() && s_mode == MODE_OFF) start(s_last_mode == MODE_LISTEN ? MODE_LISTEN : MODE_SCAN);
 }
 static void zb_leave(void) { labs_zb_leave(); s_alone = false; }

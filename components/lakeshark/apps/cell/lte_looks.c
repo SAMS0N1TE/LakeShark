@@ -82,7 +82,13 @@ unsigned lte_looks_add(lte_looks_t *l,const uint8_t *iq,size_t samples,double at
         }
         if(c->mibs && c->mib_us>=0 && frame_us>=0) {
             double frames=round((frame_us-c->mib_us)/FRAME_US);
-            if(frames<=0 || fmod(frames,1024)!=(m.sfn-c->mib.sfn+1024)%1024)continue;
+            if(frames<=0)continue;
+            if(fmod(frames,1024)!=(m.sfn-c->mib.sfn+1024)%1024) {
+                /* A lone bad frame number must not veto every later pair.
+                   Start a fresh candidate and still require a second match. */
+                if(c->mibs>=SURE)continue;
+                c->mibs=0;
+            }
         }
         c->mib=m;c->mib_us=frame_us;c->mibs++;
     }

@@ -302,6 +302,7 @@ static lr20xx_gfsk_rx_stats_t s_chip_stats;
 void p25_lr_get_cfg(p25_lr_cfg_t *out) { *out = s_gain; }
 esp_err_t lr20xx_get_gfsk_rx_stats(lr20xx_gfsk_rx_stats_t *out)
 { *out = s_chip_stats; return ESP_OK; }
+ls_lora_chip_t ls_lora_fitted(void) { return LS_LORA_CHIP_LR20XX; }
 uint32_t ls_lora_caps(void) { return s_caps; }
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz) { return hz; }
 esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg)

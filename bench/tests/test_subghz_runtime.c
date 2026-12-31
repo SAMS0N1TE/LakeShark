@@ -77,13 +77,16 @@ uint32_t ls_lora_scan_bin_hz(uint32_t lo,uint32_t hi,int n,int i){return lo+(uin
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz){return hz;}
 esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg){(void)cfg;fsk_begins++;return refuse_fsk?ESP_FAIL:ESP_OK;}
 esp_err_t ls_lora_fsk_end(void){fsk_ends++;return ESP_OK;}
+static uint32_t noise_after;
 int ls_lora_fsk_poll(uint8_t *b,size_t n,float *r)
 {
     memset(b,0,n);(void)r;polls++;if(cancel_poll)rec_watch_scan_stop();
     if(!frame_every_poll)return 0;
     /* The same frame each time: preamble, then 2DD42DD4. */
     static const uint8_t frame[]={0xAA,0xAA,0x2D,0xD4,0x2D,0xD4,0x12,0x34};
-    memcpy(b,frame,sizeof(frame)<n?sizeof(frame):n);return (int)n;
+    memcpy(b,frame,sizeof(frame)<n?sizeof(frame):n);
+    if(noise_after)for(size_t i=sizeof(frame);i<n;i++)b[i]=(uint8_t)((noise_after=noise_after*1664525u+1013904223u)>>24);
+    return (int)n;
 }
 bool ls_haptic_play(ls_haptic_effect_t effect){(void)effect;return true;}
 int settings_get_subghz_gate_db(void){return 12;}
@@ -179,6 +182,26 @@ LS_CASE(learn_search_waits_on_refusal_and_ends_when_every_rate_is_full)
 }
 /* A WATCH handed back while LEARN runs comes on when the job ends, even
    stopped; without the hand-back it stays off. */
+LS_CASE(a_learned_packet_length_ends_every_copy_alike)
+{
+    static int32_t first[2048];const int32_t *raw;float rssi;
+    reset();frame_every_poll=true;noise_after=1;
+    memset(&s_learn,0,sizeof(s_learn));
+    s_learn.valid=true;s_learn.bitrate=4800;s_learn.deviation_hz=5000;s_learn.sync_word=0x2DD44C53u;
+    s_learn.packet_bytes=8;s_learn.preamble_bits=40;s_fsk_run=false;
+    LS_CHECK(rec_watch_learn_apply());
+    rec_fsk_mod_t m;rec_watch_fsk_get(&m);
+    const int n=rec_watch_fsk_edges(&m,&raw,&rssi);
+    LS_CHECK(n>6);memcpy(first,raw,(size_t)n*sizeof(*raw));
+    LS_EQ_INT(rec_watch_fsk_edges(&m,&raw,&rssi),n);
+    LS_CHECK(!memcmp(first,raw,(size_t)n*sizeof(*raw)));
+    m.sync_word=0x12345678u;                       /* another setup: all of it */
+    LS_CHECK(rec_watch_fsk_edges(&m,&raw,&rssi)>n);
+    s_learn.packet_bytes=0;LS_CHECK(rec_watch_learn_apply());
+    rec_watch_fsk_get(&m);
+    LS_CHECK(rec_watch_fsk_edges(&m,&raw,&rssi)>n);
+    noise_after=0;memset(&s_learn,0,sizeof(s_learn));
+}
 LS_CASE(learn_job_restores_a_handed_back_watch)
 {
     reset();subghz_task=2;
@@ -499,13 +522,13 @@ LS_CASE(lr_learn_is_not_taught_by_a_tone_keyed_up_repeatedly)
 }
 
 static int press,presses;
-static bool press_proven;
+static bool press_proven,press_same;
 static void press_remote(void)
 {
     s_lrf_task=NULL;             /* no worker on the bench: lrf_work stands in */
     if(press>=presses)return;
     if(!press++)lrf_quiet(4000);
-    if(press_proven)lrf_frames(1,4000);else lrf_plain(0xCB89,press);
+    if(press_proven)lrf_frames(1,4000);else lrf_plain(0xCB89,press_same?1:press);
     lrf_work();
 }
 /* The whole LEARN: one press of a remote it cannot prove teaches nothing
@@ -541,6 +564,26 @@ LS_CASE(lr_learn_applies_nothing_from_one_unproven_burst)
     LS_EQ_INT(got.confidence,95);LS_EQ_INT(got.agreed,1);
     LS_CHECK(strstr(got.note,"one burst"));
     reset();
+}
+
+/* The same packet three times, no CRC: its length is what they agree on, 2
+   of its 6 bytes being in the 32 bits WATCH compares. One whose bytes change
+   early keeps everything that was heard. */
+LS_CASE(lr_learn_measures_a_packet_with_no_crc_from_its_repeats)
+{
+    char result[112];rec_learn_t got;
+    reset();subghz_lr_stream=1;s_learn_busy=true;lrf_seed=1;
+    press=0;presses=4;press_proven=false;press_same=true;on_delay=press_remote;
+    memset(&s_learn,0,sizeof(s_learn));
+    LS_CHECK(learn_run_iq(frequency,5,result,sizeof(result)));
+    LS_CHECK(rec_watch_learn_result(&got));LS_EQ_UINT(got.packet_bytes,4);
+
+    fsk_pkt_t a={.baud=4800,.len=14},b;
+    for(int i=0;i<14;i++)a.data[i]=(uint8_t)(i*37+1);
+    b=a;b.data[10]^=0x40;b.data[13]^=1;b.len=13;
+    LS_EQ_UINT(lr_learn_common(&a,&b),10);          /* noise after byte 10 */
+    b.data[5]^=1;LS_EQ_UINT(lr_learn_common(&a,&b),0); /* a counter, not noise */
+    press_same=false;reset();
 }
 
 /* ---- The gate's captures as the LR2021 gives them ---------------------- */
@@ -693,6 +736,106 @@ LS_CASE(lr_fsk_reads_every_burst_of_a_real_capture)
     LS_EQ_INT(read,10);
     LS_EQ_UINT(s_lrf_cands,1);
     s_lrf_learning=s_lrf_learned=false;
+}
+/* Four copies of a 17-byte packet with no CRC as the SX1262's I/Q gives them,
+   30 ms apart: LEARN has to find the ten bytes after 2DD4 and stop there. */
+LS_CASE(lr_learn_measures_the_packet_in_a_real_sx1262_capture)
+{
+    static int16_t iq[2*REC_LR_IQ_SAMPLES];
+    char path[512];
+    snprintf(path,sizeof(path),"%s",__FILE__);
+    char *slash=strrchr(path,'/');
+    LS_CHECK(slash!=NULL);
+    if(!slash)return;
+    strcpy(slash+1,"data/fsk_sx1262.iq16le");
+    FILE *f=fopen(path,"rb");
+    LS_CHECK(f!=NULL);
+    if(!f)return;
+    const size_t n=fread(iq,4,REC_LR_IQ_SAMPLES,f);
+    fclose(f);
+    lrf_begin();
+    s_lrf_cands=0;s_lrf_learned=false;s_lrf_learning=true;
+    for(int k=0;k<7000;k++)lrf_put(iq[2*(k%800)],iq[2*(k%800)+1]);
+    LS_CHECK(!s_lrf.on || s_lrf.n<LRF_PAIRS/2);
+    for(size_t k=0;k<5*n;k++) {
+        const int was=s_lrf.buf;
+        lrf_put(iq[2*(k%n)],iq[2*(k%n)+1]);
+        if(s_lrf.buf==was)continue;
+        lrf_work();
+    }
+    LS_EQ_UINT(s_lrf_learn_len,10);
+    s_lrf_learning=s_lrf_learned=false;
+}
+/* A strong packet with no CRC sent three times, one capture each: LEARN stops
+   at its last byte whatever follows the carrier, and keeps a last byte that
+   is zero. */
+static int lrf_learned_len(int model,int baud,int n,uint8_t last,uint32_t seed)
+{
+    static const uint8_t HEAD[6]={0xAA,0xAA,0xAA,0xAA,0x2D,0xD4};
+    uint8_t pkt[6+32];
+    memcpy(pkt,HEAD,6);
+    for(int i=0;i<n;i++)pkt[6+i]=(uint8_t)(0x4C+i*29);
+    pkt[5+n]=last;
+    const float dev=baud<=2400?5000.0f:10000.0f;
+    const double spb=(double)REC_LR_IQ_RATE/baud;
+    lrf_begin();
+    lrf_seed=seed;lrf_ni=lrf_nq=0;s_lrf_learn_len=0;
+    s_lrf_cands=0;s_lrf_learning=true;
+    lrf_hush(model,6000,false);lrf_work();
+    s_lrf_learned=false;s_lrf_cands=0;
+    for(int r=0;r<3;r++) {
+        float ph=0;
+        const int len=(int)((6+n)*8*spb);
+        for(int k=0;k<len;k++) {
+            const int b=(int)(k/spb);
+            ph+=((pkt[b/8]>>(7-b%8))&1?1.0f:-1.0f)*2.0f*3.14159265f*dev/(float)REC_LR_IQ_RATE;
+            lrf_air(model,lrf_amp(model,k),ph,model==LRF_AGC?3.6f:28.0f);
+        }
+        lrf_hush(model,4000,true);lrf_work();
+    }
+    const int got=s_lrf_learned && s_lrf_learn_pkt.sync==0x2DD4?
+        s_lrf_learn_len?s_lrf_learn_len:s_lrf_learn_pkt.len:-1;
+    s_lrf_learning=s_lrf_learned=false;
+    return got;
+}
+LS_CASE(lr_learn_stops_where_the_carrier_did)
+{
+    static const int BAUD[]={1200,2400,4800,9600},N[]={6,11,12,19,31};
+    static const uint8_t LAST[]={0x47,0x01,0x80,0x00};
+    int bad=0,all=0;
+    for(int m=LRF_BENCH;m<=LRF_AGC;m+=LRF_AGC-LRF_BENCH)
+        for(int b=0;b<4;b++)
+            for(int i=0;i<5;i++)
+                for(int e=0;e<4;e++) {
+                    const int got=lrf_learned_len(m,BAUD[b],N[i],LAST[e],(uint32_t)(91+m*7+b*5+i*3+e));
+                    all++;
+                    if(got==N[i])continue;
+                    if(bad++<12)printf("  model %d %d bd %d bytes ending %02X: learned %d\n",m,BAUD[b],N[i],LAST[e],got);
+                }
+    printf("  %d of %d wrong\n",bad,all);
+    LS_EQ_INT(bad,0);
+}
+/* What a packet capture holds is what SEND puts on the air: the sync word
+   once, the CRC and the whitening, and the learned length where no CRC says. */
+LS_CASE(lr_packet_capture_is_the_packet_as_it_was_sent)
+{
+    ls_fsk_capture_t c={.bitrate=4800};
+    fsk_pkt_t p={.baud=4800,.sync=0x2DD4,.sync_bits=16,.sync_repeats=1,.sync_known=true,.len=13,
+                 .data={0x4C,0x53,0x54,0x45,0x53,0x54,0x10,0x20,0x30,0x47,0x80,0,0}};
+    s_fsk_bytes=8;s_fsk_bytes_sync=0x2DD44C53u;s_fsk_bytes_rate=4800;
+    LS_CHECK(lr_fsk_packet_capture(&p,&c));
+    LS_EQ_UINT(c.sync_word,0x2DD44C53u);LS_EQ_UINT(c.len,8);
+    LS_CHECK(!memcmp(c.data,p.data+2,8));
+    c.bitrate=9600;LS_CHECK(lr_fsk_packet_capture(&p,&c));LS_EQ_UINT(c.len,11);   /* another setup */
+    s_fsk_bytes=0;
+
+    p.sync=0xD391;p.sync_repeats=2;p.len=2;p.crc_kind=FSK_CRC_CC1101;p.crc=0xA55A;p.inverted=true;
+    LS_CHECK(lr_fsk_packet_capture(&p,&c));
+    LS_EQ_UINT(c.sync_word,~0xD391D391u);LS_EQ_UINT(c.len,4);
+    static const uint8_t WANT[4]={0x4C^0xFF,0x53^0xFF,0xA5^0xFF,0x5A^0xFF};
+    LS_CHECK(!memcmp(c.data,WANT,4));
+    LS_CHECK(lr_fsk_sync_ok(&p,0xD391D391u) && lr_fsk_sync_ok(&p,~0xD391D391u));
+    p.inverted=false;LS_CHECK(!lr_fsk_sync_ok(&p,~0xD391D391u));
 }
 /* Noise is no packet: 20 s of the chip's own, then its floor stepping back
    up as it does after a burst, which opens the gate on nothing. */

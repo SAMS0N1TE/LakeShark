@@ -37,6 +37,7 @@ int      lakeshark_fm_get_mode(void);
    it is holding, so the readout says why nothing moved. */
 bool     lakeshark_fm_tune(int delta_hz);
 bool     lakeshark_fm_set_freq(uint32_t hz);
+void     lakeshark_fm_ais_bench(uint32_t hz);   /* 0 = the marine channels */
 /* HF on `hz` (500 kHz up): AM mode, lock released, the AM family's squelch
    (open until set). The demod comes from fm_hf.h; fm_hf_tune() sets it and
    calls this. */

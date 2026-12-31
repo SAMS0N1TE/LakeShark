@@ -101,15 +101,28 @@ bool settings_get_auto_rotate(void) { return s_auto_rotate; }
 uint32_t settings_get_rec(const char *name, uint32_t deflt);
 void settings_set_rec(const char *name, uint32_t value);
 static uint32_t s_rec_wd_units = 2;   /* host: only WARDRIVE's units are kept */
+/* METERS' two: LSSIM_REC="mtr_eu=1,mtr_wm=0" is what an earlier run saved,
+   and with it set each save is printed. */
 uint32_t settings_get_rec(const char *name, uint32_t deflt)
-{ return name && !strcmp(name, "wd_units") && s_rec_wd_units != 2 ? s_rec_wd_units : deflt; }
-void settings_set_rec(const char *name, uint32_t value) { if (name && !strcmp(name, "wd_units")) s_rec_wd_units = value; }
+{
+    if (name && !strcmp(name, "wd_units") && s_rec_wd_units != 2) return s_rec_wd_units;
+    const char *at = getenv("LSSIM_REC");
+    const size_t n = name ? strlen(name) : 0;
+    for (; at && n; at = strchr(at, ',') ? strchr(at, ',') + 1 : NULL)
+        if (!strncmp(at, name, n) && at[n] == '=') return (uint32_t)strtoul(at + n + 1, NULL, 10);
+    return deflt;
+}
+void settings_set_rec(const char *name, uint32_t value)
+{
+    if (name && !strcmp(name, "wd_units")) s_rec_wd_units = value;
+    if (name && getenv("LSSIM_REC")) printf("saved %s=%lu\n", name, (unsigned long)value);
+}
 void settings_set_auto_rotate(bool v) { s_auto_rotate = v; }
 bool settings_get_alert_vibe(void) { return s_alert_vibe; }
 /* Sub-GHz display preferences. Real state, because the screen reads them
    back to draw the option lists with the current choice marked. */
 static int s_sg_style, s_sg_colour;
-int  settings_get_subghz_style(void) { return s_sg_style; }
+int  settings_get_subghz_style(void) { return !s_sg_style && getenv("LSSIM_SUBGHZ_STYLE") ? atoi(getenv("LSSIM_SUBGHZ_STYLE")) : s_sg_style; }
 void settings_set_subghz_style(int v) { s_sg_style = v; }
 static int s_compass_opt;
 int  settings_get_compass_options(void) { return s_compass_opt; }
@@ -234,7 +247,8 @@ void rec_disarm_only(void) { s_rec_armed = false; }
 
 /* ------------------------------------------------------------- radios -- */
 
-fm_state_t FM;
+static float s_scan_db[FM_SCAN_BINS_MAX];
+fm_state_t FM = { .scan_db = s_scan_db };
 p25_state_t P25;
 scan_state_t SCAN;
 uint32_t s_tune_freq_hz = 851012500u;
@@ -566,7 +580,7 @@ void lssim_seed_hf(const char *demod)
 
 void lssim_seed_state(void)
 {
-    memset(&FM, 0, sizeof(FM));
+    memset(&FM, 0, sizeof(FM)); FM.scan_db = s_scan_db;
     FM.freq_hz = getenv("LSSIM_LAND_BAND") ? 151000000u : 162550000u;
     FM.gain_tenths = getenv("LSSIM_SAVED_GAIN") ? 120 : 280;
     FM.squelch_tenths = 12;
@@ -735,7 +749,12 @@ void lssim_set_empty(bool on)
 bool lssim_is_empty(void) { return s_no_radio != 0; }
 
 void p25_spectrum_enable(bool on) { s_spec_on = on; }
+static unsigned s_p25_zoom = 1;
+static uint32_t s_p25_view;
+bool p25_spectrum_zoom(unsigned factor, uint32_t view_hz) { s_p25_zoom = factor; s_p25_view = view_hz; return true; }
+unsigned p25_spectrum_zoom_factor(void) { return s_p25_zoom; }
 #include "apps/fm/fm_spectrum.h"
+#include "lssim_wf_tone.h"
 static bool s_fm_spec_on;
 void fm_spectrum_enable(bool on) { s_fm_spec_on = on; }
 /* The LSSIM_HF band is a formula in Hz, so it zooms as the IQ path would:
@@ -763,6 +782,7 @@ bool fm_spectrum_read(float *out, int n, uint32_t now,
 {
     if (!s_fm_spec_on || s_no_radio || !out || n < 1) return false;
     const uint32_t view = pan_dial==FM.freq_hz && pan_hz ? pan_hz : FM.freq_hz;
+    if (lssim_tone_on()) return lssim_tone_fm_read(out, n, now, snap, view + (s_hf_seeded && view == FM.freq_hz ? 20000u : 0), s_fm_zoom, s_fm_view);
     if (s_hf_seeded) {
         const uint32_t hw = view==FM.freq_hz ? FM.freq_hz + 20000u : view;
         int64_t shift = s_fm_view ? (int64_t)s_fm_view - hw : 0;
@@ -850,11 +870,13 @@ bool p25_spectrum_read(float *out, int n, uint32_t now_ms, uint32_t max_age_ms,
 {
     (void)max_age_ms;
     if (!out || n <= 0 || s_no_radio) return false;
+    if (lssim_tone_on()) return lssim_tone_p25_read(out, n, now_ms, max_age_ms, snap, s_tune_freq_hz ? s_tune_freq_hz : 851012500u, s_p25_zoom, s_p25_view);
 
     s_spec_seq++;
     const int mid = n / 2;
 
-    for (int i = 0; i < n; i++) {
+    for (int x = 0; x < n; x++) {
+        const int i = mid + (x - mid) / (int)s_p25_zoom;
 
         const float a = (float)((i * 7) % 23) / 23.0f;
         const float b = (float)((i * 3 + s_spec_seq / 7) % 11) / 11.0f;
@@ -867,13 +889,13 @@ bool p25_spectrum_read(float *out, int n, uint32_t now_ms, uint32_t max_age_ms,
         v += peak_at(i, mid + n / 9, n / 50 + 1,
                      0.36f * (float)((s_spec_seq / 3) % 5) / 4.0f);
 
-        out[i] = (v > 1.0f) ? 1.0f : v;
+        out[x] = (v > 1.0f) ? 1.0f : v;
     }
 
     if (snap) {
         memset(snap, 0, sizeof(*snap));
         snap->center_hz = 851012500u;
-        snap->span_hz   = 240000u;
+        snap->span_hz   = 240000u / s_p25_zoom;
         snap->filter_hz = 0;
         snap->captured_ms = now_ms;
         snap->sequence = s_spec_seq;

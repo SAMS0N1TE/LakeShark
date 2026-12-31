@@ -150,7 +150,7 @@ static int dialog_begin(int kind) {
     if (ls_lap_system_picker_active()) return LAP_RX_EBUSY;
     if (!ls_lap_api_inside() || !p4_k.live) return LAP_RX_EINVAL;
     if (p4_dialog.id || ls_picker_is(picked) || (WIDGET_AVAILABLE(ls_picker_active) && ls_picker_active()) ||
-        (WIDGET_AVAILABLE(ls_keyboard_active) && ls_keyboard_active()) || p4_k.numpad_ours || options_up()) return LAP_RX_EBUSY;
+        (WIDGET_AVAILABLE(ls_keyboard_active) && ls_keyboard_active()) || (p4_k.numpad_ours && ls_numpad_active()) || options_up()) return LAP_RX_EBUSY;
     memset(&p4_dialog, 0, sizeof(p4_dialog));
     p4_dialog.id = (int)(dialog_serial = dialog_serial % 0x3fffffff + 1);
     p4_dialog.kind = kind;
@@ -440,6 +440,7 @@ static void tr_set(const ls_opt_t *o, int v) { call_set(o, v); }
 static double tr_num(const ls_opt_t *o) { return call_get(o); }
 static void tr_set_num(const ls_opt_t *o, double v) { call_set(o, v); }
 static void tr_act(const ls_opt_t *o) { call_set(o, 0); }
+static void tr_show(const ls_opt_t *o, char *out, size_t n) { snprintf(out, n, "%s", o->unit); }
 
 /* One list of the app's tree into ctx[index]; false when the table is not
    the app's or does not fit. Depth and the list count bound a loop. */
@@ -486,7 +487,7 @@ static int add_list(opt_tree_t *t, const lap_opt_list_t *l, double (*pget)(int),
             o->n = n;
             o->get = tr_get;
             o->set = tr_set;
-            o->step = R.kind == LAP_OPT_CYCLE ? 1 : 0;   /* < and > step a choice too */
+            o->step = 0;
             break;
         }
         case LAP_OPT_NUMBER:
@@ -498,6 +499,9 @@ static int add_list(opt_tree_t *t, const lap_opt_list_t *l, double (*pget)(int),
         case LAP_OPT_ACTION:
             o->kind = LS_OPT_ACTION;
             o->act = tr_act;
+            o->mark = R.step == LAP_OPT_ERASES ? LS_OPT_ERASES : R.step == LAP_OPT_OPENS ? LS_OPT_OPENS :
+                      R.step == LAP_OPT_SETS ? LS_OPT_SETS : 0;
+            if (m->unit[0]) o->show = tr_show;
             break;
         case LAP_OPT_MENU: {
             const int sub = add_list(t, R.sub, get, set, depth + 1);
@@ -515,7 +519,7 @@ static int add_list(opt_tree_t *t, const lap_opt_list_t *l, double (*pget)(int),
         }
     }
     t->ctx[c] = (ls_opt_ctx_t){.name = t->title[c], .job = -1, .radio = LS_RSEL_NONE, .opt = &t->rows[first],
-                               .n = L.n, .covers_screen = true, .fixed_rows = true, .back_to_screen = true};
+                               .n = L.n, .covers_screen = true, .fixed_rows = true};
     return c;
 }
 static void options_free(void) {

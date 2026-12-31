@@ -136,6 +136,8 @@ set(LS_TUI_APP_SRCS
     ${FW}/components/apps/tui/ls_rid_wifi.c
     ${FW}/components/apps/tui/ls_rid_gear.c
     ${FW}/components/apps/tui/ls_drone_wide.c
+    ${FW}/components/apps/tui/ls_drone_video.c
+    ${FW}/app-sdk/lib/lap_ofdm.c
     ${FW}/app-sdk/lib/lap_wide.c ${FW}/app-sdk/lib/lap_wide_sweep.c
     ${FW}/app-sdk/lib/lap_rid.c
     ${FW}/app-sdk/lib/lap_sky.c
@@ -237,6 +239,7 @@ set(LS_EXP_SRCS
     ${APP}/adsb/uat_weather.c
     ${FW}/components/apps/tui/experiments/exp_uat.c
     ${APP}/adsb/uat_decode.c
+    ${FW}/components/lakeshark/dsp/fsk_bits.c
     ${FW}/components/apps/tui/experiments/exp_rs41.c
     ${FW}/components/apps/tui/experiments/rs41_decode.c
     ${FW}/components/apps/tui/experiments/rs41_stream.c
@@ -554,6 +557,8 @@ ls_add_test(test_tui_screens
     ${FW}/components/apps/tui/screens/ext/scr_labs.c
     ${FW}/components/apps/tui/screens/ext/labs_hunt.c
     ${FW}/components/apps/tui/screens/ext/labs_zigbee.c
+    ${FW}/components/apps/tui/screens/ext/scr_dect.c ${FW}/components/apps/tui/ls_dect_watch.c
+    ${FW}/components/lakeshark/radio/ls_dect.c ${FW}/bench/tools/lssim_dect.c
     tools/lssim_lr.c
     ${FW}/components/apps/tui/ls_zb_watch.c
     ${FW}/components/apps/tui/ls_lora_watch.c
@@ -565,6 +570,10 @@ ls_add_test(test_tui_screens
     ${FW}/app-sdk/lib/lap_press.c
     ${FW}/app-sdk/lib/lap_bits.c
     ${FW}/components/apps/tui/screens/ext/scr_mixrf.c
+    ${FW}/components/lakeshark/nfc/nfc_link.c
+    ${FW}/components/lakeshark/nfc/nfc_tags.c
+    ${FW}/components/lakeshark/nfc/nfc_save.c
+    ${FW}/components/lakeshark/nfc/t2t.c
     ${FW}/components/lakeshark/nfc/ndef.c
     ${FW}/components/apps/tui/screens/ext/scr_experiments.c
     ${LS_EXP_PAGE_SRCS}
@@ -620,6 +629,12 @@ ls_add_test(test_tui_screens
     ${FW}/components/lakeshark/board/ls_haptic.c
     ${FW}/components/apps/tui/screens/ext/scr_rec.c
     ${FW}/components/apps/tui/screens/ext/scr_falls.c
+    ${FW}/components/apps/tui/ls_c6_wf.c
+    ${FW}/components/apps/tui/ls_falls_range.c
+    ${FW}/components/apps/tui/ls_tune_to.c
+    ${FW}/components/apps/tui/ls_c6_source.c
+    ${FW}/components/apps/tui/ls_c6_run.c
+    ${FW}/components/apps/tui/ls_rtl_run.c
     ${FW}/components/apps/tui/screens/main/scr_home.c
     ${FW}/components/apps/tui/ls_home_layout.c
     ${APP}/fm/fm_tone.c
@@ -709,13 +724,15 @@ if(EXISTS ${FW}/components/apps/tui/experiments/exp_heard.c)
 endif()
 
 ls_add_test(test_exp_dfm17
+    ${FW}/components/lakeshark/dsp/fsk_bits.c
     ${FW}/components/apps/tui/experiments/dfm_decode.c
     ${FW}/components/apps/tui/experiments/exp_dfm17.c
     ${FW}/components/apps/tui/experiments/rs41_store.c
     ${FW}/components/apps/tui/ls_experiments.c
     ${FW}/components/apps/tui/ls_geo.c)
 target_include_directories(test_exp_dfm17 PRIVATE ${LS_TUI_APP_INCLUDES}
-    ${FW}/components/apps/tui/experiments)
+    ${FW}/components/apps/tui/experiments ${FW}/components/lakeshark/dsp)
+target_compile_definitions(test_exp_dfm17 PRIVATE LS_SX_IQ_HOST=1)
 
 ls_add_test(test_exp_pagers
     ${FW}/components/apps/tui/ls_experiments.c
@@ -837,6 +854,11 @@ target_include_directories(test_rec_ism PRIVATE ${LS_TUI_APP_INCLUDES})
 ls_add_test(test_meters ${FW}/components/apps/tui/ls_meters.c
     ${FW}/components/apps/tui/experiments/lr433_dec.c)
 target_include_directories(test_meters PRIVATE ${LS_TUI_APP_INCLUDES})
+
+# METERS in Europe: the Wireless M-Bus store and its receiver over a scripted LoRa chip.
+ls_add_test(test_wmbus ${FW}/components/apps/tui/ls_wmbus.c
+    ${FW}/components/apps/tui/experiments/exp_wmbus.c ${FW}/app-sdk/lib/lap_meter.c)
+target_include_directories(test_wmbus PRIVATE ${LS_TUI_APP_INCLUDES})
 
 ls_add_test(test_sensor_history
     ${FW}/components/apps/tui/experiments/sensor_history.c
@@ -978,6 +1000,18 @@ ls_add_test(test_lr_wf_session
     ${FW}/components/lakeshark/dsp/lr_ddc.c
     ${FW}/bench/shims/lr_wf_wide_stubs.c
     ${APP}/p25/lr2021_iq_queue.c)
+# The same session on the T-Display's SX1262, and that chip's 125k channel.
+ls_add_test(test_lr_wf_session_sx
+    ${FW}/components/lakeshark/dsp/lr_iq_spectrum.c
+    ${FW}/components/lakeshark/dsp/spectrum.c
+    ${FW}/components/lakeshark/dsp/lr_ddc.c
+    ${FW}/bench/shims/lr_wf_wide_stubs.c
+    ${APP}/p25/lr2021_iq_queue.c)
+ls_add_test(test_ls_freq_tx ${FW}/components/lakeshark/board/ls_freq_tx.c
+    ${FW}/components/lakeshark/radio/bits_mod.c)
+ls_add_test(test_ls_lora_hop ${FW}/components/lakeshark/board/ls_lora_hop.c)
+ls_add_test(test_sx_sign_wide ${FW}/components/lakeshark/radio/burst_trig.c
+    ${FW}/components/lakeshark/dsp/spectrum.c)
 # Wide mode of the same session: 576k IQ8 route, lr_ddc to 125k, switching.
 ls_add_test(test_lr_wf_wide
     ${FW}/components/lakeshark/dsp/lr_iq_spectrum.c
@@ -1046,6 +1080,12 @@ ls_add_test(test_mixrf_live ${FW}/components/lakeshark/nfc/ndef.c
     ${FW}/components/lakeshark/apps/subghz/subghz_file.c)
 target_include_directories(test_mixrf_live PRIVATE ${FW}/components/lakeshark/nfc)
 ls_add_test(test_mixrf_field)
+ls_add_test(test_nfc_tags ${FW}/components/lakeshark/nfc/nfc_link.c ${FW}/components/lakeshark/nfc/nfc_tags.c
+    ${FW}/components/lakeshark/nfc/nfc_save.c ${FW}/components/lakeshark/nfc/nfc_classic.c
+    ${FW}/components/lakeshark/nfc/ndef.c ${FW}/components/lakeshark/nfc/t2t.c)
+target_include_directories(test_nfc_tags PRIVATE
+    ${FW}/components/lakeshark/nfc ${FW}/components/lakeshark/board ${FW}/bench/shims)
+target_compile_definitions(test_nfc_tags PRIVATE LS_NFC_SUITE_HOST=1 NFC_DIR="nfc_test_out")
 ls_add_test(test_nfc_suite ${FW}/components/lakeshark/nfc/nfc_classic.c ${FW}/components/lakeshark/nfc/ndef.c ${FW}/components/lakeshark/nfc/t2t.c)
 target_include_directories(test_nfc_suite PRIVATE
     ${FW}/components/lakeshark/nfc ${FW}/components/lakeshark/board)
@@ -1202,6 +1242,8 @@ add_executable(lssim
     ${FW}/components/apps/tui/screens/ext/scr_labs.c
     ${FW}/components/apps/tui/screens/ext/labs_hunt.c
     ${FW}/components/apps/tui/screens/ext/labs_zigbee.c
+    ${FW}/components/apps/tui/screens/ext/scr_dect.c ${FW}/components/apps/tui/ls_dect_watch.c
+    ${FW}/components/lakeshark/radio/ls_dect.c ${FW}/bench/tools/lssim_dect.c
     tools/lssim_lr.c
     ${FW}/components/apps/tui/ls_zb_watch.c
     ${FW}/components/apps/tui/ls_lora_watch.c
@@ -1212,6 +1254,10 @@ add_executable(lssim
     ${FW}/app-sdk/lib/lap_press.c
     ${FW}/app-sdk/lib/lap_bits.c
     ${FW}/components/apps/tui/screens/ext/scr_mixrf.c
+    ${FW}/components/lakeshark/nfc/nfc_link.c
+    ${FW}/components/lakeshark/nfc/nfc_tags.c
+    ${FW}/components/lakeshark/nfc/nfc_save.c
+    ${FW}/components/lakeshark/nfc/t2t.c
     ${FW}/components/apps/tui/screens/ext/scr_experiments.c
     ${LS_EXP_PAGE_SRCS}
     ${LS_EXP_SRCS}
@@ -1329,6 +1375,8 @@ add_executable(lssim
     ${FW}/components/apps/tui/party/party_link_loop.c
     tools/lssim_party.c tools/lssim_party_audio.c
     ${FW}/components/apps/tui/screens/ext/scr_rtltcp.c ${FW}/components/apps/tui/rtltcp/rtltcp_watch.c tools/lssim_rtltcp.c
+    ${FW}/components/apps/tui/screens/ext/scr_learn.c ${FW}/components/apps/tui/learn/ln_core.c ${FW}/components/apps/tui/learn/ln_net.c
+    ${FW}/components/apps/tui/learn/ln_run.c tools/lssim_learn.c
     ${FW}/components/apps/tui/screens/ext/scr_routines.c ${LS_RT_SRCS} tools/lssim_routines.c
     ${FW}/components/apps/tui/screens/ext/scr_tv.c tools/lssim_tv.c tools/lssim_w16.c
     ${FW}/components/apps/tui/ls_map.c ${FW}/components/apps/tui/ls_maptiles.c
@@ -1337,6 +1385,12 @@ add_executable(lssim
     ${FW}/components/apps/tui/ls_map_share.c
     ${FW}/components/apps/tui/ls_stroke.c
     ${FW}/components/apps/tui/screens/ext/scr_falls.c
+    ${FW}/components/apps/tui/ls_c6_wf.c
+    ${FW}/components/apps/tui/ls_falls_range.c
+    ${FW}/components/apps/tui/ls_tune_to.c
+    ${FW}/components/apps/tui/ls_c6_source.c
+    ${FW}/components/apps/tui/ls_c6_run.c
+    ${FW}/components/apps/tui/ls_rtl_run.c
     ${FW}/components/apps/tui/ls_wf_source.c
     ${FW}/components/apps/tui/screens/ext/scr_mesh.c
     ${FW}/components/apps/tui/ls_mesh_tell.c
@@ -1368,7 +1422,8 @@ add_executable(lssim
     ${FW}/components/lakeshark/radio/radio_endpoint.c
     ${FW}/components/lakeshark/radio/radio_health.c
     tools/lssim_unload.c ${FW}/components/apps/tui/ls_mod_refs.c
-    tools/lssim_state.c tools/lssim_talk.c fixtures/nxdn_gen.c)
+    tools/lssim_state.c tools/lssim_talk.c tools/lssim_wf_tone.c fixtures/nxdn_gen.c)
+target_compile_definitions(lssim PRIVATE LN_DIR="learn_sim")
 target_compile_definitions(lssim PRIVATE RT_DIR_CARD="rt_sim/routines" RT_DIR_BOARD="rt_sim/board" RT_FLAG="rt_sim/routines.on")
 target_compile_definitions(lssim PRIVATE CONFIG_AUDIO_PLAYER_ENABLE_MP3=1 CONFIG_AUDIO_PLAYER_ENABLE_WAV=1 LSSIM_AIR=1
     LS_EXP_DIR="exports" PROFILE_PATH="exports/p25_profile.txt")
@@ -1511,6 +1566,11 @@ if(Python3_Interpreter_FOUND)
     endif()
     add_test(NAME test_picker_back COMMAND "${Python3_EXECUTABLE}" -B
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_picker_back.py" "$<TARGET_FILE:lssim>" --build "${slide_posture}")
+    if(LSSIM_SWIPE)
+        set(options_square -)
+    endif()
+    add_test(NAME test_options_rules COMMAND "${Python3_EXECUTABLE}" -B
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_options_rules.py" ${options_square} "$<TARGET_FILE:lssim>")
     add_test(NAME test_rf_return COMMAND "${Python3_EXECUTABLE}" -B
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rf_return.py" "$<TARGET_FILE:lssim>" --build "${slide_posture}")
     add_test(NAME test_slide_edges COMMAND "${Python3_EXECUTABLE}" -I
@@ -2168,6 +2228,10 @@ target_include_directories(test_lora_watch PRIVATE ${FW}/components/apps/tui)
 ls_add_test(test_zb_watch
     ${FW}/components/apps/tui/ls_zb_watch.c)
 target_include_directories(test_zb_watch PRIVATE ${FW}/components/apps/tui ${FW}/components/lakeshark/board)
+# DECT: the decoder `lrb dect` and the DECT app share, and what the app learns.
+ls_add_test(test_dect ${FW}/components/lakeshark/radio/ls_dect.c ${FW}/components/apps/tui/ls_dect_watch.c)
+set_source_files_properties(tools/lssim_dect.c PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+target_include_directories(test_dect PRIVATE ${FW}/components/apps/tui ${FW}/components/lakeshark/radio fixtures)
 ls_add_test(test_rfs_look ${FW}/components/apps/tui/ls_rfs_look.c ${FW}/components/apps/tui/ls_rfs.c)
 target_include_directories(test_rfs_look PRIVATE ${LS_TUI_APP_INCLUDES})
 target_include_directories(test_rfsurvey PRIVATE ${LS_TUI_APP_INCLUDES})
@@ -2248,7 +2312,8 @@ ls_add_test(test_rec_lr_iq ${APP}/rec/rec_lr_iq.c ${APP}/rec/rec_lr_ook.c ${APP}
     ${FW}/components/lakeshark/board/ls_lora_sx126x.c
     ${FW}/components/lakeshark/board/ls_lora_lr20xx.c
     ${FW}/components/lakeshark/board/ls_spi.c)
-target_compile_definitions(test_rec_lr_iq PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
+target_compile_definitions(test_rec_lr_iq PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1
+    SX_OOK_PULSES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sx1262_ook_pulses_433331.iq16")
 ls_add_test(test_rec_lr_ook ${APP}/rec/rec_lr_ook.c)
 target_include_directories(test_rec_lr_ook PRIVATE ${APP}/rec)
 ls_add_test(test_rec_fsk ${APP}/rec/rec_fsk.c
@@ -2464,6 +2529,21 @@ target_include_directories(test_pixel_wf PRIVATE
     ${FW}/components/apps/tui/tuilib
     ${FW}/components/lakeshark/board
     ${FW}/bench/shims)
+ls_add_test(test_wf_trace
+    ${FW}/components/apps/tui/ls_waterfall.c
+    ${FW}/components/apps/tui/ls_pixel_wf.c
+    ${FW}/components/apps/tui/ls_motion.c
+    ${FW}/components/apps/tui/ls_tui_ui.c
+    ${FW}/components/apps/tui/ls_icons.c
+    ${FW}/components/apps/tui/ls_tui.c ${FW}/components/apps/tui/ls_font_cyr.c
+    ${FW}/components/apps/tui/ls_tui_inset.c ${FW}/components/apps/tui/ls_font_list.c
+    ${FW}/components/apps/tui/ls_theme.c
+    ${FW}/components/apps/tui/ls_font_mono_24.c
+    ${FW}/components/apps/tui/ls_font_mono_16.c
+    ${FW}/components/apps/tui/ls_font_mono_14.c
+    ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c)
+target_include_directories(test_wf_trace PRIVATE ${LS_TUI_APP_INCLUDES})
+
 ls_add_test(test_tray_present
     ${FW}/components/apps/tui/ls_tui.c ${FW}/components/apps/tui/ls_font_cyr.c
     ${FW}/components/apps/tui/ls_tui_inset.c
@@ -2672,6 +2752,8 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_drones_sky_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_drones_wifi_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_drones_wifi_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_drones_video_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_drones_video_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_tv_aim_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tv_aim_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_wardrive_place_ui COMMAND "${Python3_EXECUTABLE}"
@@ -2682,6 +2764,10 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_experiments_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_falls_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_falls_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_falls_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_falls_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_wf_apps_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wf_apps_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_receiver_keys COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_receiver_keys.py" "$<TARGET_FILE:lssim>" "${LSSIM_SWIPE}")
     foreach(app IN ITEMS adsb map fm)
@@ -2708,6 +2794,8 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_labs_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_zigbee_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_zigbee_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_dect_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dect_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_link_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_link_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_map_qol_ui COMMAND "${Python3_EXECUTABLE}"
@@ -2770,6 +2858,12 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_board_bench.py")
     add_test(NAME test_first_start COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_first_start.py" "$<TARGET_FILE:lssim>")
+    # Every switch of view in FALLS, with a quick screen and with a slow one that sees rows half done.
+    foreach(look 2 77)
+        add_test(NAME test_falls_hops_${look} COMMAND lssim falls -o falls_hops.bmp)
+        set_tests_properties(test_falls_hops_${look} PROPERTIES PASS_REGULAR_EXPRESSION "hops: ([0-9]+) of 56 good"
+            FAIL_REGULAR_EXPRESSION "BAD" ENVIRONMENT "LSSIM_FALLS_HOPS=1;LSSIM_LR_FALLS=1;LSSIM_LORA=lr2021;LSSIM_HOP_MS=${look}")
+    endforeach()
     add_test(NAME test_store_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_store_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_packs_qol_ui COMMAND "${Python3_EXECUTABLE}"
@@ -2905,6 +2999,17 @@ ls_add_test(test_media_playlist
     ${FW}/components/apps/tui/media_playlist.c)
 ls_add_test(test_radio_endpoint
     ${FW}/components/lakeshark/radio/radio_endpoint.c)
+ls_add_test(test_c6_wf ${FW}/components/apps/tui/ls_c6_wf.c)
+target_include_directories(test_c6_wf PRIVATE ${FW}/components/apps/tui)
+# The worker with real threads: the test plays the C6 and the tasks.
+ls_add_test(test_c6_run ${FW}/components/apps/tui/ls_c6_wf.c)
+target_include_directories(test_c6_run PRIVATE ${FW}/components/apps/tui)
+ls_add_test(test_rtl_wf ${FW}/components/apps/tui/ls_rtl_wf.c)
+target_include_directories(test_rtl_wf PRIVATE ${FW}/components/apps/tui)
+ls_add_test(test_rtl_run ${FW}/components/apps/tui/ls_rtl_wf.c)
+target_include_directories(test_rtl_run PRIVATE ${FW}/components/apps/tui)
+ls_add_test(test_falls_range ${FW}/components/apps/tui/ls_falls_range.c)
+target_include_directories(test_falls_range PRIVATE ${FW}/components/apps/tui)
 # The Wi-Fi coprocessor's looks: the real driver and the coprocessor's own
 # session code around a made-up radio, link and clock (c6_sdr_sim.h).
 ls_add_test(test_c6_sdr
@@ -3376,6 +3481,19 @@ target_compile_definitions(test_touch_idle PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=
 target_sources(lssim PRIVATE ${APP}/subghz/subghz_pwm.c ${APP}/subghz/subghz_nrz.c)
 target_sources(test_tui_screens PRIVATE ${APP}/subghz/subghz_pwm.c ${APP}/subghz/subghz_nrz.c)
 target_sources(test_tui_render_dump PRIVATE ${APP}/subghz/subghz_pwm.c ${APP}/subghz/subghz_nrz.c)
+foreach(exp_host test_experiments test_exp_air test_exp_heard test_exp_lr433 test_tui_screens test_tui_render_dump)
+    if(TARGET ${exp_host})
+        target_sources(${exp_host} PRIVATE shims/exp_no_iq.c)
+    endif()
+endforeach()
+foreach(exp_host test_experiments test_exp_air test_exp_heard test_exp_lr433)
+    if(TARGET ${exp_host})
+        target_sources(${exp_host} PRIVATE shims/exp_fitted.c)
+    endif()
+endforeach()
+foreach(player_host test_tui_screens test_tui_render_dump lssim)
+    target_sources(${player_host} PRIVATE ${APP}/rec/rec_lr_iq.c ${APP}/rec/rec_lr_ook.c ${APP}/rec/rec_sidecar.c)
+endforeach()
 
 add_executable(subdecode tools/subdecode.c ${APP}/subghz/subghz_pwm.c ${APP}/subghz/subghz_nrz.c)
 target_include_directories(subdecode PRIVATE ${APP}/subghz)
@@ -3534,6 +3652,10 @@ foreach(exp_id loramon zwave wisun)
     target_include_directories(test_exp_${exp_id} PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/apps/tui/experiments)
 endforeach()
 
+target_sources(test_exp_zwave PRIVATE ${FW}/components/lakeshark/dsp/fsk_bits.c)
+target_include_directories(test_exp_zwave PRIVATE ${FW}/components/lakeshark/dsp ${FW}/components/lakeshark/radio)
+target_compile_definitions(test_exp_zwave PRIVATE LS_SX_IQ_HOST=1 LF_OWN_FITTED=1)
+
 ls_add_test(test_same ${APP}/fm/same.c ${APP}/fm/same_store.c)
 
 ls_add_test(test_same_notice ${APP}/fm/same.c ${APP}/fm/same_store.c)
@@ -3653,13 +3775,16 @@ target_include_directories(test_rs41 PRIVATE ${FW}/components/apps/tui/experimen
 
 target_sources(lssim PRIVATE tools/lssim_rs41.c tools/lssim_gps.c ${FW}/components/lakeshark/core/ls_track.c)
 
+ls_add_test(test_fsk_bits ${FW}/components/lakeshark/dsp/fsk_bits.c)
+target_include_directories(test_fsk_bits PRIVATE ${FW}/components/lakeshark/dsp)
 ls_add_test(test_exp_rs41
+    ${FW}/components/lakeshark/dsp/fsk_bits.c
     ${FW}/components/apps/tui/experiments/exp_rs41.c
     ${FW}/components/apps/tui/experiments/rs41_decode.c
     ${FW}/components/apps/tui/experiments/rs41_stream.c
     ${FW}/components/apps/tui/experiments/rs41_store.c
     ${FW}/components/apps/tui/ls_experiments.c)
-target_include_directories(test_exp_rs41 PRIVATE ${LS_TUI_APP_INCLUDES})
+target_include_directories(test_exp_rs41 PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark/dsp)
 
 ls_add_test(test_lssim_rs41)
 add_dependencies(test_lssim_rs41 lssim)
@@ -3905,6 +4030,10 @@ ls_add_test(test_rid ${FW}/components/apps/tui/ls_rid.c)
 target_include_directories(test_rid PRIVATE ${FW}/components/apps/tui)
 ls_add_test(test_lap_wide ${FW}/app-sdk/lib/lap_wide.c ${FW}/app-sdk/lib/lap_wide_sweep.c)
 target_include_directories(test_lap_wide PRIVATE ${FW}/app-sdk/lib)
+# Digital video links by their symbols: the search over made-up air. `test_drone_video table 60` prints the rates.
+ls_add_test(test_drone_video ${FW}/app-sdk/lib/lap_ofdm.c)
+target_include_directories(test_drone_video PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/app-sdk/include ${FW}/app-sdk/lib)
+target_compile_options(test_drone_video PRIVATE -O2)
 # Check Wi-Fi frames through the firmware Remote ID reader.
 ls_add_test(test_lap_air_rx ${FW}/app-sdk/lib/lap_air_rx.c)
 target_include_directories(test_lap_air_rx PRIVATE ${FW}/app-sdk/lib ${FW}/app-sdk/include)
@@ -3918,7 +4047,9 @@ target_include_directories(test_sweep PRIVATE ${LS_TUI_APP_INCLUDES})
 
 target_sources(lssim PRIVATE tools/lssim_sweep.c)
 target_sources(lssim PRIVATE tools/lssim_meters.c ${FW}/components/apps/tui/ls_meters.c
-    ${FW}/components/apps/tui/ls_meters_rt.c ${FW}/components/apps/tui/screens/ext/scr_meters.c)
+    ${FW}/components/apps/tui/ls_meters_rt.c ${FW}/components/apps/tui/screens/ext/scr_meters.c
+    ${FW}/components/apps/tui/screens/ext/meters_eu.c ${FW}/components/apps/tui/ls_wmbus.c
+    ${FW}/components/apps/tui/experiments/exp_wmbus.c ${FW}/app-sdk/lib/lap_meter.c)
 ls_add_test(test_sweep_runtime ${FW}/main/ls_sweep_runtime.c ${FW}/components/apps/tui/ls_sweep.c ${FW}/components/apps/tui/ls_rid.c ${FW}/components/apps/tui/ls_sigs.c ${FW}/components/apps/tui/ls_tail.c
     ${FW}/components/apps/tui/ls_seen.c)
 ls_add_test(test_sdio_rx_watchdog)
@@ -4222,6 +4353,7 @@ ls_add_test(test_rec_catch_runtime ${APP}/rec/rec_catch_core.c ${APP}/rec/rec_ca
     ${APP}/subghz/subghz_file.c ${FW}/components/lakeshark/radio/ls_sub_fsk.c
     ${FW}/components/apps/tui/experiments/lr433_dec.c)
 target_include_directories(test_rec_catch_runtime PRIVATE ${FW}/components/lakeshark)
+target_compile_definitions(test_rec_catch_runtime PRIVATE LS_SX_IQ_HOST=1)
 target_compile_options(test_rec_catch_runtime PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(test_rec_catch_runtime PRIVATE -Wl,--gc-sections)
 get_property(_catch_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
@@ -5006,6 +5138,12 @@ target_include_directories(test_pinball PRIVATE ${FW}/app-sdk/include)
 target_compile_options(test_pinball PRIVATE -O2 -Wall -Wextra -Werror)
 target_link_libraries(test_pinball lap3d_host m)
 add_test(NAME test_pinball COMMAND test_pinball)
+
+add_executable(test_dice tests/test_dice.c ${FW}/app-sdk/lib/lap_fair.c)
+target_include_directories(test_dice PRIVATE ${FW}/app-sdk/include ${FW}/app-sdk/lib)
+target_compile_options(test_dice PRIVATE -UNDEBUG)
+target_link_libraries(test_dice m)
+add_test(NAME test_dice COMMAND test_dice)
 add_executable(pinball_perf tools/pinball_perf.c)
 target_include_directories(pinball_perf PRIVATE ${FW}/app-sdk/include)
 target_compile_options(pinball_perf PRIVATE -O2)
@@ -5105,6 +5243,20 @@ target_include_directories(test_lap_lr210 PRIVATE ${LAP_TUI} ${FW}/components/la
 target_link_libraries(test_lap_lr210 lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
 target_compile_definitions(test_lap_lr210 PRIVATE LS_LAP_SD_ROOT="lap-sd-io")
 add_test(NAME test_lap_lr210 COMMAND test_lap_lr210)
+add_executable(test_lap_iq_tx tests/test_lap_iq_tx.c tests/lap_iq_tx_none.c)
+target_include_directories(test_lap_iq_tx PRIVATE ${LAP_TUI} ${FW}/components/lakeshark ${FW}/components/lakeshark/board
+    ${FW}/components/lakeshark/core ${FW}/components/lakeshark/radio ${FW}/components/lakeshark/dsp ${FW}/components/lakeshark/nfc
+    ${FW}/components/meshcore ${FW}/app-sdk/include)
+target_link_libraries(test_lap_iq_tx ls_harness m)
+target_compile_definitions(test_lap_iq_tx PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
+add_test(NAME test_lap_iq_tx COMMAND test_lap_iq_tx)
+add_executable(test_lap_band_sx tests/test_lap_band_sx.c tests/lap_band_sx_none.c)
+target_include_directories(test_lap_band_sx PRIVATE ${LAP_TUI} ${FW}/components/lakeshark ${FW}/components/lakeshark/board
+    ${FW}/components/lakeshark/core ${FW}/components/lakeshark/radio ${FW}/components/lakeshark/dsp
+    ${FW}/components/meshcore ${FW}/app-sdk/include)
+target_link_libraries(test_lap_band_sx ls_harness m)
+target_compile_definitions(test_lap_band_sx PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
+add_test(NAME test_lap_band_sx COMMAND test_lap_band_sx)
 add_executable(test_lap_mixrf tests/test_lap_mixrf.c ${LAP_API_TEST_SOURCES})
 target_include_directories(test_lap_mixrf PRIVATE ${LAP_TUI} ${FW}/components/lakeshark)
 target_link_libraries(test_lap_mixrf lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
@@ -5208,11 +5360,28 @@ if(LSSIM_RASTER_BASELINE)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tui_key_raster.py"
         "${LSSIM_RASTER_BASELINE}" $<TARGET_FILE:lssim> "${CMAKE_CURRENT_BINARY_DIR}/key-raster")
 endif()
+if(EXISTS "${FW}/app-sdk/lib/lap_gliders.c")
+    add_executable(test_gliders tests/test_gliders.c ${FW}/app-sdk/lib/lap_gliders.c)
+    target_include_directories(test_gliders PRIVATE ${FW}/app-sdk/include ${FW}/app-sdk/lib)
+    target_compile_options(test_gliders PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+    if(NOT MSVC)
+        target_link_libraries(test_gliders PRIVATE m)
+    endif()
+    add_test(NAME test_gliders COMMAND test_gliders)
+    if(EXISTS "${FW}/app-sdk/apps/gliders/main.c")
+        add_test(NAME test_gliders_sim COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gliders_sim.py"
+            $<TARGET_FILE:lssim> "${CMAKE_CURRENT_BINARY_DIR}/gliders")
+    endif()
+endif()
 if(EXISTS "${FW}/app-sdk/lib/lap_meter.c")
     add_executable(test_meter_rx tests/test_meter_rx.c ${FW}/app-sdk/lib/lap_meter.c)
     target_include_directories(test_meter_rx PRIVATE ${FW}/app-sdk/include ${FW}/app-sdk/lib)
     target_compile_options(test_meter_rx PRIVATE -Wall -Wextra -Werror -UNDEBUG)
     add_test(NAME test_meter_rx COMMAND test_meter_rx)
+    add_test(NAME test_meters_eu_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_meters_eu_ui.py"
+        $<TARGET_FILE:lssim> "${CMAKE_CURRENT_BINARY_DIR}/meters-eu")
 endif()
 add_test(NAME test_pullup_numpad_paint COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pullup_numpad_paint.py" $<TARGET_FILE:lssim>)
 add_test(NAME test_signal_capture_path COMMAND "${Python3_EXECUTABLE}" "${FW}/app-sdk/tests/test_signal_capture_path.py")
@@ -5273,7 +5442,7 @@ foreach(t IN LISTS lap2_targets)
     list(APPEND lap2_add ${LAP_TUI}/ls_desk_host.c ${LAP_TUI}/ls_lap_system.c ${LAP_TUI}/ls_lap_radio.c ${LAP_TUI}/ls_lap_radio_sim.c ${LAP_TUI}/ls_lap_audio.c
          ${LAP_TUI}/ls_lap_events.c ${LAP_TUI}/ls_lap_grants.c
          ${LAP_TUI}/ls_lap_net_audio.c ${LAP_TUI}/ls_lap_wifi_http.c ${LAP_TUI}/ls_lap_udp.c
-         ${LAP_TUI}/ls_lap_mdns.c ${LAP_TUI}/ls_lap_netdiag.c ${LAP_TUI}/ls_lap_ble_client.c ${LAP_TUI}/ls_lap_sound.c)
+         ${LAP_TUI}/ls_lap_mdns.c ${LAP_TUI}/ls_lap_netdiag.c ${LAP_TUI}/ls_lap_ble_client.c ${LAP_TUI}/ls_node_lines.c ${LAP_TUI}/ls_lap_sound.c)
     target_compile_definitions(${t} PRIVATE LS_TIME_HOST=1)
     if(t STREQUAL "test_lap_host" OR t STREQUAL "test_lap_service")
       list(APPEND lap2_add ${FW}/bench/shims/lap_rx_log.c)
@@ -5484,6 +5653,23 @@ target_sources(lssim PRIVATE ${FM_BCAST_UI_SRCS} tools/lssim_bcast.c
 ls_add_test(test_air_scan ${APP}/fm/air_scan.c)
 ls_add_test(test_sstv ${APP}/sstv/sstv.c)
 target_include_directories(test_sstv PRIVATE ${APP}/sstv)
+ls_add_test(test_learn ${FW}/components/apps/tui/learn/ln_core.c ${FW}/components/apps/tui/ls_node_lines.c)
+target_include_directories(test_learn PRIVATE ${FW}/components/apps/tui ${FW}/components/apps/tui/learn)
+if(WIN32)
+  set(LEARN ${FW}/components/apps/tui/learn/ln_core.c ${FW}/components/apps/tui/learn/ln_net.c ${FW}/components/apps/tui/party/party_proto.c)
+  ls_add_test(test_learn_net ${LEARN})
+  # Its own clock and main (it starts itself again), so without the harness library.
+  add_executable(test_learn_run tests/test_learn_run.c ${LEARN} ${FW}/components/apps/tui/learn/ln_run.c ${FW}/components/apps/tui/ls_node_lines.c)
+  target_include_directories(test_learn_run PRIVATE $<TARGET_PROPERTY:ls_harness,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(test_learn_run PRIVATE $<TARGET_PROPERTY:ls_harness,INTERFACE_COMPILE_DEFINITIONS>)
+  add_test(NAME test_learn_run COMMAND test_learn_run)
+  target_compile_definitions(test_learn_run PRIVATE LN_DIR="learn_card")
+  foreach(t test_learn_net test_learn_run)
+    target_include_directories(${t} PRIVATE ${FW}/components/apps/tui ${FW}/components/apps/tui/learn ${FW}/components/apps/tui/party
+      ${FW}/components/lakeshark ${FW}/components/lakeshark/board ${FW}/components/lakeshark/core)
+    target_link_libraries(${t} ws2_32)
+  endforeach()
+endif()
 ls_add_test(test_rtltcp ${FW}/components/apps/tui/rtltcp/rtltcp_core.c)
 ls_add_test(test_files_look ${FW}/components/apps/tui/screens/ext/files_look.c)
 target_include_directories(test_files_look PRIVATE ${FW}/components/apps/tui/screens/ext)
@@ -5703,7 +5889,7 @@ target_sources(lssim PRIVATE shims/lap_rx_log.c)
 add_executable(test_lap_net_audio tests/test_lap_net_audio.c
   ${LAP_TUI}/ls_lap_net_audio.c ${LAP_TUI}/ls_lap_wifi_http.c
   ${LAP_TUI}/ls_lap_udp.c ${LAP_TUI}/ls_lap_mdns.c ${LAP_TUI}/ls_lap_netdiag.c
-  ${LAP_TUI}/ls_lap_ble_client.c ${LAP_TUI}/ls_lap_sound.c)
+  ${LAP_TUI}/ls_lap_ble_client.c ${LAP_TUI}/ls_node_lines.c ${LAP_TUI}/ls_lap_sound.c)
 target_include_directories(test_lap_net_audio PRIVATE ${LAP_TUI})
 target_link_libraries(test_lap_net_audio $<$<BOOL:${WIN32}>:ws2_32>)
 add_test(NAME test_lap_net_audio COMMAND test_lap_net_audio)
@@ -5712,12 +5898,12 @@ add_test(NAME test_lap_net_audio COMMAND test_lap_net_audio)
 add_executable(test_lap_ble_gatt29 tests/test_lap_ble_gatt29.c
   ${LAP_TUI}/ls_lap_net_audio.c ${LAP_TUI}/ls_lap_wifi_http.c
   ${LAP_TUI}/ls_lap_udp.c ${LAP_TUI}/ls_lap_mdns.c ${LAP_TUI}/ls_lap_netdiag.c
-  ${LAP_TUI}/ls_lap_ble_client.c ${LAP_TUI}/ls_lap_sound.c)
+  ${LAP_TUI}/ls_lap_ble_client.c ${LAP_TUI}/ls_node_lines.c ${LAP_TUI}/ls_lap_sound.c)
 target_include_directories(test_lap_ble_gatt29 PRIVATE ${LAP_TUI})
 target_link_libraries(test_lap_ble_gatt29 $<$<BOOL:${WIN32}>:ws2_32>)
 add_test(NAME test_lap_ble_gatt29 COMMAND test_lap_ble_gatt29)
 add_executable(test_lap_ble_client_host tests/test_lap_ble_client_host.c
-  ${LAP_TUI}/ls_lap_ble_client.c ${FW}/main/ble_lap_client.c)
+  ${LAP_TUI}/ls_lap_ble_client.c ${LAP_TUI}/ls_node_lines.c ${FW}/main/ble_lap_client.c)
 target_include_directories(test_lap_ble_client_host PRIVATE ${LAP_TUI} ${FW}/bench/shims)
 target_compile_definitions(test_lap_ble_client_host PRIVATE LS_LAP_CLIENT_HOST_TEST=1 LS_LAP_BLE_NO_SIM=1)
 add_test(NAME test_lap_ble_client_host COMMAND test_lap_ble_client_host)
@@ -5726,7 +5912,7 @@ add_test(NAME test_lap_ble_client_host COMMAND test_lap_ble_client_host)
 add_executable(test_lap_netdiag tests/test_lap_netdiag.c
   ${LAP_TUI}/ls_lap_net_audio.c ${LAP_TUI}/ls_lap_wifi_http.c
   ${LAP_TUI}/ls_lap_udp.c ${LAP_TUI}/ls_lap_mdns.c ${LAP_TUI}/ls_lap_netdiag.c
-  ${LAP_TUI}/ls_lap_ble_client.c ${LAP_TUI}/ls_lap_sound.c)
+  ${LAP_TUI}/ls_lap_ble_client.c ${LAP_TUI}/ls_node_lines.c ${LAP_TUI}/ls_lap_sound.c)
 target_include_directories(test_lap_netdiag PRIVATE ${LAP_TUI})
 target_link_libraries(test_lap_netdiag $<$<BOOL:${WIN32}>:ws2_32>)
 add_test(NAME test_lap_netdiag COMMAND test_lap_netdiag)
@@ -5902,6 +6088,7 @@ add_executable(test_lap_sig tests/test_lap_sig.c
   ${FW}/app-sdk/lib/lap_sig_code.c ${FW}/app-sdk/lib/lap_sig_fields.c
   ${FW}/app-sdk/lib/lap_sig_crc.c ${FW}/app-sdk/lib/lap_sig_mod.c)
 target_include_directories(test_lap_sig PRIVATE ${FW}/app-sdk/lib)
+target_compile_definitions(test_lap_sig PRIVATE LAP_SIG_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 set_target_properties(test_lap_sig PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
 target_compile_options(test_lap_sig PRIVATE -Wall -Wextra -Werror -Wdouble-promotion)
 target_link_libraries(test_lap_sig PRIVATE $<$<NOT:$<BOOL:${WIN32}>>:m>)
@@ -6056,7 +6243,7 @@ if(Python3_Interpreter_FOUND)
     endforeach()
     # The libraries apps link, each with its C test, and the calls of API 2.18 to 2.21.
     foreach(t  ab alive api220 board_helpers bthome c_calls carrier_sky cloud condload cross cw day drops
-        due fair held hidkeys lap_edit lap_rules lap_same lay low_api mix_new ndef pager paint press quiet roll
+        due echo fair held hidkeys lap_edit lap_rules lap_same lay low_api mix_new ndef pager paint press quiet roll
         stackuse stars system25 tap_talk tape visits voices lan_scan last letters lte_recording meet rate settle)
         if(NOT EXISTS "${FW}/app-sdk/tests/test_${t}.py")
             continue()

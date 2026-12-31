@@ -15,7 +15,7 @@ Use CAPTURE with your own test signal or a public broadcast. The row can be on t
 | METERS | Use RADIO and OPTIONS for the existing ERT receiver controls. | ERT measurements carry utility telemetry. Scan also rotates across centers. |
 | DIGI | Use the existing band and mode controls or open the receiver separately. | The band control selects a USB dial reference. FT8 and FT4 carry directed exchanges, and WSPR slots exceed the burst wait. |
 
-Use **OPTIONS > KEEP CAPTURE (STAR)** or `*` after measurement. Wait for `capture kept on the card` before leaving. Desktop’s **SD Card** folder opens the numbered `.lsc` in `apps_data/dissect/files/caps/` directly in DISSECT. Keep the file in that folder for Desktop reopening. Copies can be read by tools using the format below. Existing pairs of `.txt` and `.iq` still appear in DISSECT’s capture list.
+Use **OPTIONS > KEEP CAPTURE** or `*` after measurement. Wait for `capture kept on the card` before leaving. Desktop’s **SD Card** folder opens the numbered `.lsc` in `apps_data/dissect/files/caps/` directly in DISSECT. Keep the file in that folder for Desktop reopening. Copies can be read by tools using the format below. Existing pairs of `.txt` and `.iq` still appear in DISSECT’s capture list.
 
 ## SDK and file format
 

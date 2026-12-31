@@ -87,7 +87,7 @@ void ls_rsel_hw(ls_rsel_hw_t *out)
     /* LSSIM_RTL=pull: a dongle that is pulled out a second in. */
     if (getenv("LSSIM_RTL") && !strcmp(getenv("LSSIM_RTL"), "pull") && esp_timer_get_time() > 1000000) { s_board.present[LS_RSEL_SDR_RTL] = false; s_board.sdr_seen[0] = true; }
     *out = s_board;
-    out->sx_p25 = !lssim_rsel_m5 && !out->lora_lr20xx;
+    out->sx_iq = !lssim_rsel_m5 && !out->lora_lr20xx;
     if (s_board_fixed) return;
     ls_mixrf_status_t m;
     ls_mixrf_snapshot(&m);

@@ -48,6 +48,8 @@ bool ls_rsel_heard(ls_rsel_radio_t r);
 /* NULL when the radio can do the job in this firmware, else why not. Says
    nothing about whether it is fitted: that is ls_rsel_absent. */
 void ls_rsel_fm_context(uint32_t hz, bool nfm);
+/* The LoRa chip here is an SX1262 whose sign I/Q FM can use. */
+bool ls_rsel_sx_iq(void);
 const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r);
 
 /* The saved choice, or the job's default when nothing is saved. */
@@ -156,7 +158,7 @@ typedef struct {
     bool present[LS_RSEL_RADIOS];
     uint32_t lora_caps;          /* ls_lora_caps()                  */
     bool lora_lr20xx;            /* the socket holds an LR20xx part */
-    bool sx_p25;                 /* the build has the SX1262's own P25 receiver */
+    bool sx_iq;                 /* the build takes sign I/Q from the SX1262 */
     const char *lora_name;       /* ls_lora_chip_name()             */
     char sdr_owner[2][16];       /* who holds the RTL-SDR, the HackRF; "" for nobody */
     bool sdr_seen[2];            /* the RTL-SDR, the HackRF was plugged in at some point this boot */

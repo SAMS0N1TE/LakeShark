@@ -527,10 +527,10 @@ static void options(void)
 {
     static const char *const LAST[2] = { "1 TO 11", "1 TO 13" };
     static const lap_opt_t row[] = {
-        { .label = "COUNTS WHEN ABOVE QUIET BY", .kind = LAP_OPT_LEVEL, .id = OPT_OVER, .lo = 6, .hi = 24, .step = 1, .unit = "dB" },
+        { .label = "THRESHOLD", .kind = LAP_OPT_LEVEL, .id = OPT_OVER, .lo = 6, .hi = 24, .step = 1, .unit = "dB" },
         { .label = "CHANNELS ALLOWED HERE", .kind = LAP_OPT_CYCLE, .id = OPT_LAST, .names = LAST, .n = 2 },
         { .label = "LOOK FOR NETWORKS AGAIN", .kind = LAP_OPT_ACTION, .id = OPT_NETS },
-        { .label = "FORGET THE HOURS", .kind = LAP_OPT_ACTION, .id = OPT_FORGET } };
+        { .label = "FORGET THE HOURS", .kind = LAP_OPT_ACTION, .id = OPT_FORGET, .step = LAP_OPT_ERASES } };
     static const lap_opt_list_t all = { "WIFI ENERGY", row, 4, opt_get, opt_set };
     lap_options_open(&all);
 }

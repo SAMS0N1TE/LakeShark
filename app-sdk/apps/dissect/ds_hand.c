@@ -15,7 +15,9 @@
  * panes themselves are shared with the desk window (ds_pane.c).
  */
 #include "ds_pane.h"
+#include "lap_tabs.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int W, H, kr, y0, y1;            /* content rows y0 .. y1-1 */
@@ -35,9 +37,14 @@ static card_t cards[DS_FIELD_MAX];
 static int ncards;
 
 /* a finger on the trace or the table pans it instead of turning the page */
-static bool finger_was_down;
-static int finger_zone;                 /* 0 page, 1 trace, 2 table */
+static bool finger_was_down, finger_moved;
+static int finger_zone;                 /* 0 page, 1 trace or its map, 2 table */
 static int16_t finger_last_x;
+static uint32_t finger_up_ms;
+/* the zoom keys under the trace, and the last tap on it */
+static ds_box_t zoom_box, act_box, row_box;     /* row_box: BITS, the picked row off the air */
+static uint32_t tap_ms;
+static int tap_col, tap_row;
 
 static int page(void) { return ui_prefs()->page % PG_COUNT; }
 static void go(int p)
@@ -55,14 +62,11 @@ static const char *const tab_name[PG_COUNT] = { "LISTEN", "SIGNAL", "BITS", "SEN
 static const char *const tab_icon[PG_COUNT] = { "((o))", "/\\/\\", "01", ">>" };
 static const uint8_t tab_hue[PG_COUNT] = { LAP_GREEN, LAP_CYAN, LAP_MAGENTA, LAP_YELLOW };
 static int tab_x0, tab_w0;
+static bool shared_tabs;
 
 uint8_t hand_hue(void) { return tab_hue[page()]; }
 
-/* The page tabs are keys the size and shape of the key bar at the bottom
-   (the two share one height, key_h): a frame, the name on a dark chip, the
-   page's picture under it in its colour, the number that picks it on the
-   top rule. The page you are on is filled in its colour. Drawn here, not
-   with lap_ui_keys: the board keeps one key bar per frame. */
+/* Landscape and desktop windows keep their compact framed tabs. */
 static int key_h;
 
 static void draw_tab(int x, int w, int h, int i, bool on)
@@ -99,6 +103,18 @@ static void draw_tabs(void)
 {
     const int pg = page();
     tab_x0 = 0;
+    shared_tabs = !land && lap_ui_keys_rows(PG_COUNT) > 0;
+    if (shared_tabs) {
+        char names[PG_COUNT][16];
+        lap_btn_t tabs[PG_COUNT] = {0};
+        tab_h = 4;
+        for (int i = 0; i < PG_COUNT; ++i) {
+            snprintf(names[i], sizeof(names[i]), "%s [%d]", tab_name[i], i + 1);
+            tabs[i] = (lap_btn_t){ names[i], key_h >= 4 ? tab_icon[i] : NULL, '1' + i, false, false, false };
+        }
+        lap_ui_tabs(0, tab_h, tabs, PG_COUNT, pg, hand_hue());
+        return;
+    }
     if (land) {
         ds_mark(0, 1, 24);
         tab_x0 = 25;
@@ -130,7 +146,9 @@ static void size_keys(void)
 
 static int tab_hit(int col, int row)
 {
-    if (row >= tab_h || col < tab_x0 || tab_w0 <= 0) return -1;
+    if (row < 0 || row >= tab_h) return -1;
+    if (shared_tabs) return lap_ui_tab_hit(col, W, PG_COUNT);
+    if (col < tab_x0 || tab_w0 <= 0) return -1;
     const int i = (col - tab_x0) / tab_w0;
     return i < PG_COUNT ? i : PG_COUNT - 1;
 }
@@ -168,7 +186,8 @@ static void build_keys(void)
         set_key(0, "OLDER", NULL, ',', false, ds_sel() <= 0);
         set_key(1, "NEWER", NULL, '.', false, ds_sel() < 0 || ds_sel() >= ds_caps() - 1);
         set_key(2, "TRACE", kv[2], 'v', false, !c);
-        set_key(3, "ZOOM", ui_at.zoom_last ? "in" : "all", 'z', ui_at.zoom_last != 0, !c);
+        sig_zoom_text(kv[3], sizeof(kv[3]));
+        set_key(3, "ZOOM", kv[3], 'z', ui_at.zoom_last != 0, !c);
         set_key(4, "MOD", kv[4], 'm', c && c->over.mod, !c);
         break;
     }
@@ -223,28 +242,106 @@ static void page_listen(void)
     }
 }
 
+/* Out, in, two cells a bit, all of it: under the trace, as wide as it. */
+static const char zoom_key[4] = { '-', '+', 'B', '0' };
+
+/* A key on the page itself, with the face of the bar's. */
+static void draw_page_key(int x, int y, int w, int h, const char *name, const char *value, bool off, bool on)
+{
+    lap_box(x, y, w, h, NULL, off ? DS_FAINT : on ? DS_VALUE : DS_FRAME);
+    const int ty = y + (h - (value ? 2 : 1)) / 2;
+    ds_put(x + (w - (int)strlen(name)) / 2, ty, w - 2, off ? DS_FAINT : DS_TEXT, "%s", name);
+    if (value) ds_put(x + (w - (int)strlen(value)) / 2, ty + 1, w - 2, off ? DS_FAINT : DS_VALUE, "%s", value);
+}
+
+/* - and + are the ones a finger goes back to: they get most of the row. */
+static int zoom_edge(int i, int w)
+{
+    static const uint8_t at[5] = { 0, 32, 64, 82, 100 };
+    return at[i] * w / 100;
+}
+
+static void draw_zoom_keys(int x, int y, int w, int h)
+{
+    static const char *const face[4] = { "ZOOM -", "ZOOM +", "BITS", "ALL" };
+    zoom_box = (ds_box_t){ x, y, w, h };
+    for (int i = 0; i < 4; i++) {
+        const bool off = i == 0 || i == 3 ? !ui_at.zoom_last : i == 1 && sig_zoom_deepest();
+        const int bx = zoom_edge(i, w), bw = zoom_edge(i + 1, w) - bx - (i < 3 ? 1 : 0);
+        draw_page_key(x + bx, y, bw, h, face[i], NULL, off, false);
+    }
+}
+
+/* What is done most to a capture, on the page itself: three keys the size of
+   the bar's. The rest is in OPTIONS. */
+static const char act_key[3] = { 'x', 'b', '*' };
+
+static void draw_act_keys(const ds_cap_t *c, int x, int y, int w, int h)
+{
+    const bool star = (c->mark & DS_MARK_STAR) != 0, busy = c->stage < DS_ST_DONE;
+    char rate[16];
+    if (c->sig.baud > 0.0f) snprintf(rate, sizeof(rate), "%d Bd%s", (int)(c->sig.baud + 0.5f), c->over.baud > 0.0f ? "*" : "");
+    else snprintf(rate, sizeof(rate), "?");
+    const struct { const char *name, *value; bool off, on; } k[3] = {
+        { "MEASURE", "again", busy, false }, { "RATE", rate, false, c->over.baud > 0.0f }, { "KEEP", star ? "on" : "off", false, star },
+    };
+    act_box = (ds_box_t){ x, y, w, h };
+    for (int i = 0; i < 3; i++) {
+        const int bx = i * w / 3, bw = (i + 1) * w / 3 - bx - (i < 2 ? 1 : 0);
+        draw_page_key(x + bx, y, bw, h, k[i].name, k[i].value, k[i].off, k[i].on);
+    }
+}
+
+static bool zoom_do(char k)
+{
+    switch (k) {
+    case '+': case '=': sig_zoom_mid(2.0f); return true;
+    case '-': sig_zoom_mid(0.5f); return true;
+    case 'B': sig_zoom_bits(trace.trace.w); return true;
+    case '0': sig_zoom_all(); return true;
+    default: return false;
+    }
+}
+
 static void page_signal(void)
 {
     const ds_cap_t *c = ds_cap(ds_sel());
-    trace.trace.w = 0;
+    trace.trace.w = trace.bar.w = 0;
+    zoom_box.w = act_box.w = 0;
     msgs.n = 0;
     msgs.rows.w = 0;
     if (!c) { pane_empty_art(0, y0, W, y1 - y0, 0, "nothing selected", "pick a capture on LISTEN"); return; }
     pane_signal_title(0, y0, W);
     const int rows = y1 - y0 - 1;
     const int est_rows = land ? 3 : 5;
-    int trace_rows = land ? rows - est_rows - 4 : rows * 2 / 5;
+    /* tall enough: the time ruler, the capture as a map, the zoom keys, and
+       the pulses at the bottom; the trace takes the rest */
+    const bool tall = !land && rows >= 30;
+    const int map_rows = !tall ? 1 : rows >= 40 ? 4 : 3, zoom_h = !tall ? 0 : rows >= 45 ? 5 : 3;
+    const int act_h = tall && rows >= 45 ? 5 : 0;
+    const int nm = c->nmsg < 1 ? 1 : c->nmsg > 4 ? 4 : c->nmsg;
+    int trace_rows, pulse_h = 0;
+    if (tall) {
+        const int left = rows - 2 - 2 - map_rows - zoom_h - act_h - est_rows - 1 - nm;
+        pulse_h = left * 2 / 5 > 13 ? 13 : left * 2 / 5;
+        if (pulse_h < 7) pulse_h = 0;
+        trace_rows = left - pulse_h;
+    } else trace_rows = land ? rows - est_rows - 4 : rows * 2 / 5;
     if (trace_rows < 3) trace_rows = 3;
-    lap_box(0, y0 + 1, W, trace_rows + 3, pane_trace_title(), DS_FRAME);
-    pane_trace(&trace, 1, y0 + 2, W - 2, trace_rows);
-    int r = y0 + 1 + trace_rows + 3;
+    const int box_h = tall ? trace_rows + 4 + map_rows : trace_rows + 3;
+    lap_box(0, y0 + 1, W, box_h, pane_trace_title(), DS_FRAME);
+    pane_trace(&trace, 1, y0 + 2, W - 2, trace_rows, map_rows);
+    int r = y0 + 1 + box_h;
+    if (zoom_h) { draw_zoom_keys(0, r, W, zoom_h); r += zoom_h; }
+    if (act_h) { draw_act_keys(c, 0, r, W, act_h); r += act_h; }
     if (c->stage < DS_ST_DECODE) {
-        ds_put(1, r, W - 2, DS_DIM, "%s", c->stage == DS_ST_FAILED ? "could not measure it: try MOD or OPTIONS > ANALYSE" : "measuring ...");
+        ds_put(1, r, W - 2, DS_DIM, "%s", c->stage == DS_ST_FAILED ? "could not measure it: try MOD or RATE" : "measuring ...");
         return;
     }
     const int left = y1 - r;
     r += pane_estimate(c, 1, r, W - 2, left < est_rows ? left : est_rows, true);
-    if (y1 - r >= 2) {
+    if (y1 - r - pulse_h >= 2) {
+        if (pulse_h && pane_pulses(c, 0, y1 - pulse_h, W, pulse_h)) y1 -= pulse_h;
         lap_hline(0, r, W, '-', DS_FAINT);
         ds_put(1, r, W - 2, DS_FRAME, " MESSAGES ");
         pane_messages(&msgs, c, 1, r + 1, W - 2, y1 - r - 1, false);
@@ -256,6 +353,7 @@ static void page_bits(void)
     const int p = ui_cap_proto();
     table.rows.w = table.bits.w = 0;
     table.band_y = -1;
+    row_box.w = 0;
     if (!ds_proto(p)) {
         const ds_cap_t *c = ds_cap(ds_sel());
         pane_empty_art(0, y0, W, y1 - y0, 1, !c ? "nothing selected" : c->stage < DS_ST_DONE ? "still measuring" : "no bits in this capture",
@@ -276,7 +374,15 @@ static void page_bits(void)
         pane_row_fields(0, fy, W, fh);
         /* under the fields, the row as bytes and the text they spell */
         const int used = 1 + (nf ? (nf < fh - 1 ? nf : fh - 1) : 1);
-        if (fh - used >= 4) pane_row_bytes(0, fy + used + 1, W, fh - used - 1);
+        int at = fy + used + 1;
+        if (fh - used >= 4) at += pane_row_bytes(0, at, W, fh - used - 1) + 1;
+        /* and under those, the bits that change from row to row */
+        const int room = fy + fh - at;
+        const int mh = room >= 20 ? room / 2 : room > 14 ? 14 : room;
+        if (room >= 6 && pane_moves(0, at, W, mh)) at += mh + 1;
+        /* then the picked row as it came off the air */
+        const int air = fy + fh - at;
+        if (air >= 7) { row_box = (ds_box_t){ 0, at, W, air }; pane_row_signal(0, at, W, air); }
     } else pane_row_fields(0, 0, 0, 0);     /* forget the last lines */
     pane_field_line(0, y1 - 1, W);
 }
@@ -347,7 +453,7 @@ static void page_send(void)
     /* what goes on the air fills the room left, right over the radio line */
     const int room = bits_end - r - 1;
     if (room >= 6) {
-        const int ah = room > 15 ? 15 : room;
+        const int ah = room > 28 ? 28 : room;
         pane_air(0, bits_end - ah, W, ah);
     }
     pane_tx_line(0, y1 - ver_h - 1, W);
@@ -368,22 +474,29 @@ static void follow_finger(void)
     const bool down = lap_touch(&t) && t.down;
     if (down && !finger_was_down) {
         const int col = t.x0 / cw, row = t.y0 / ch;
-        finger_zone = page() == PG_SIGNAL && ds_in(&trace.trace, col, row) ? 1
+        finger_zone = page() == PG_SIGNAL && sig_grab(&trace, t.x0, t.y0, cw, ch) ? 1
                     : page() == PG_BITS && ds_in(&table.bits, col, row) ? 2 : 0;
         finger_last_x = t.x;
+        finger_moved = false;
     }
-    if (down && finger_zone) {
+    if (down && finger_zone == 1) {
+        if (!sig_drag(t.x, t.y)) finger_zone = 0;
+        else finger_moved = sig_moved();
+    }
+    if (down && finger_zone == 2) {
         const int dcol = (finger_last_x - t.x) / cw;
         if (dcol) {
-            if (finger_zone == 1) sig_pan(dcol, trace.trace.w);
-            else {
-                const int bpc = ds_bits_per_cell(ui_prefs()->view);
-                const int64_t c0 = (int64_t)ui_at.col0 + (int64_t)dcol * bpc;
-                ui_at.col0 = c0 < 0 ? 0 : (uint32_t)c0;
-                if (ui_at.cursor >= 0 && (uint32_t)ui_at.cursor < ui_at.col0) ui_at.cursor = (int32_t)ui_at.col0;
-            }
+            const int bpc = ds_bits_per_cell(ui_prefs()->view);
+            const int64_t c0 = (int64_t)ui_at.col0 + (int64_t)dcol * bpc;
+            ui_at.col0 = c0 < 0 ? 0 : (uint32_t)c0;
+            if (ui_at.cursor >= 0 && (uint32_t)ui_at.cursor < ui_at.col0) ui_at.cursor = (int32_t)ui_at.col0;
             finger_last_x = (int16_t)(finger_last_x - dcol * cw);
+            finger_moved = true;
         }
+    }
+    if (!down && finger_was_down) {
+        if (finger_zone == 1) finger_moved = sig_drop();
+        finger_up_ms = lap_millis();
     }
     finger_was_down = down;
     const int sw = lap_swipe();
@@ -448,9 +561,11 @@ static bool page_key(char k)
         case 'V': { ui_prefs_t *u = ui_prefs(); u->trace = (uint8_t)ds_trace_step(u->trace, -1); return true; }
         case 'q': ui_prefs()->wf = ui_prefs()->wf == DS_WF_HQ ? DS_WF_DOTS : DS_WF_HQ; return true;
         case 'z': sig_zoom_step(); return true;
+        case '+': case '=': case '-': case '0': return zoom_do(k);
         case 'm': ui_pick_modulation(sel); return true;
         case 'b': ui_type_baud(sel); return true;
         case 'x': if (sel >= 0) ds_cap_reanalyse(sel); return true;
+        case 'n': if (sel >= 0) ui_rename_capture(sel); return true;
         default: return false;
         }
     }
@@ -487,12 +602,6 @@ bool hand_key(lap_key_t key, char ch)
     const int pg = page();
     if (key == LAP_KEY_CHAR) return page_key(ch >= 'A' && ch <= 'Z' ? (char)(ch - 'A' + 'a') : ch);
     if (key == LAP_KEY_TAB) { go(pg + 1); return true; }
-    if (key == LAP_KEY_BACK) {
-        if (pg == PG_BITS && ui_at.anchor >= 0) { ui_at.anchor = -1; return true; }
-        if (pg == PG_LISTEN) return false;   /* home */
-        go(pg - 1);
-        return true;
-    }
     if (key == LAP_KEY_F1 || key == LAP_KEY_MENU) { ui_options(); return true; }
     const int bpc = ds_bits_per_cell(ui_prefs()->view);
     switch (pg) {
@@ -550,9 +659,10 @@ bool hand_touch(int col, int row)
     if (t >= 0) { go(t); return true; }
     const int k = lap_ui_key_hit(col, row);
     if (k >= 0 && k < nkeys) { page_key(keys[k].key); return true; }
-    if (finger_zone) return true;           /* that was a pan */
+    if (finger_moved && (finger_was_down || lap_millis() - finger_up_ms < 150u)) return true;   /* the end of a drag */
     switch (page()) {
     case PG_LISTEN: {
+        if (list.shape.w > 0 && ds_in(&list.shape, col, row)) { go(PG_SIGNAL); return true; }
         const int i = pane_captures_hit(&list, col, row);
         if (i >= 0) {
             if (i == ds_sel()) go(PG_SIGNAL);
@@ -569,16 +679,28 @@ bool hand_touch(int col, int row)
     }
     case PG_SIGNAL: {
         if (ds_in(&trace.trace, col, row) || (trace.trace.w > 0 && row == trace.trace.y + trace.trace.h)) {
+            const uint32_t now = lap_millis();
+            const bool twice = now - tap_ms < 450u && abs(col - tap_col) <= 4 && abs(row - tap_row) <= 3;
+            tap_ms = twice ? 0u : now;
+            tap_col = col; tap_row = row;
             const int m = pane_trace_msg(&trace, col);
             if (m >= 0) ui_at.msg = m;
-            else sig_zoom_step();
+            if (twice) {                    /* in, four times, right there; at the end of it, all again */
+                if (sig_zoom_deepest()) sig_zoom_all();
+                else sig_zoom_at(pane_trace_pair(&trace, col), 4.0f);
+            }
             return true;
         }
-        if (ds_in(&trace.bar, col, row) && ui_at.zoom_last) {
-            const uint32_t span = ui_at.zoom_last - ui_at.zoom_first, mid = pane_bar_pair(&trace, col);
-            sig_zoom_to(mid > span / 2 ? mid - span / 2 : 0, (mid > span / 2 ? mid - span / 2 : 0) + span);
-            return true;
+        if (zoom_box.w > 0 && ds_in(&zoom_box, col, row)) {
+            int i = 0;
+            while (i < 3 && col - zoom_box.x >= zoom_edge(i + 1, zoom_box.w)) i++;
+            return zoom_do(zoom_key[i]);
         }
+        if (act_box.w > 0 && ds_in(&act_box, col, row)) {
+            const int i = (col - act_box.x) * 3 / act_box.w;
+            return page_key(act_key[i > 2 ? 2 : i]);
+        }
+        if (ds_in(&trace.bar, col, row)) return true;   /* sig_grab already brought the window there */
         const int m = pane_messages_hit(&msgs, col, row);
         if (m >= 0) {
             if (m == ui_at.msg) {
@@ -608,6 +730,7 @@ bool hand_touch(int col, int row)
             if (same) tbl_field_key();
             return true;
         }
+        if (row_box.w > 0 && ds_in(&row_box, col, row)) { ui_show_row(); go(PG_SIGNAL); return true; }
         const int rf = pane_row_fields_hit(col, row);
         if (rf >= 0) {
             /* a second tap on the picked field names it */

@@ -1,7 +1,7 @@
 # LakeShark apps
 
 <!-- generated-api:start -->
-Current default target: **API 2.24**. Exported SDK calls: **550**.
+Current default target: **API 2.25**. Exported SDK calls: **554**.
 See the [generated API registry](docs/api.json) and [simulator coverage](docs/SIMULATOR.md).
 <!-- generated-api:end -->
 
@@ -482,7 +482,7 @@ look changes.
 | Control | Calls | What it is on the board |
 |---|---|---|
 | Tap keys | `lap_ui_keys`, `lap_ui_keys_rows`, `lap_ui_key_hit`, `lap_ui_key_find` | the filled keys along the bottom of every screen, label, value and letter |
-| OPTIONS | `lap_options_open` with a `lap_opt_list_t`, `lap_options_close`, `lap_options_showing` | the one layered settings list: choices step in place, numbers open the keypad, MENU rows open a level below with BACK, `LAP_OPT_DISPLAY` opens the waterfall's own settings |
+| OPTIONS | `lap_options_open` with a `lap_opt_list_t`, `lap_options_close`, `lap_options_showing` | the one layered settings list: keys keep one order and one colour per kind (cyan sets, magenta opens, yellow acts, red erases), two choices flip in place and three or more open as a list, numbers open the keypad, MENU rows open a level below with BACK, an action with `LAP_OPT_ERASES`, `LAP_OPT_OPENS` or `LAP_OPT_SETS` in `step` is drawn as that kind, `LAP_OPT_DISPLAY` opens the waterfall's own settings |
 | Lists, keypads | `lap_picker_open` / `_add` / `_select`, `lap_numpad_open`, `lap_ui_freq_pad`, `lap_ui_freq_hit` | the RADIO-style list, the number keypad, FM's inline frequency keypad |
 | Radio glass | `lap_ui_bezel`, `lap_ui_chip`, `lap_ui_rail`, `lap_ui_frequency`, `lap_ui_bargraph`, `lap_ui_vfo`, `lap_ui_vfo_hit` | FM and P25's receiver face: ruled bezel, annunciator chips, big rolling figures, VFD bargraph, VFO card with its slider and +/- keys |
 | Levels | `lap_ui_levels`, `lap_ui_levels_rows`, `lap_ui_levels_hit`, `lap_ui_levels_drag`, `lap_ui_real_keys` | Volume, gain and squelch as one control: a card each upright, one long slider sideways, two rows without - and + when the keyboard is fitted (API 2.20) |

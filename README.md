@@ -283,7 +283,7 @@ idf.py -B build_nano -D SDKCONFIG=build_nano/sdkconfig -D SDKCONFIG_DEFAULTS="sd
 
 The target defaults and partition layouts are in `boards/`, and `main/idf_component.yml` pins the dependencies. To run the host checks, use `pwsh -File bench/verify.ps1 -Level host`.
 
-The T-Beam node is a separate ESP-IDF project in [`node/tbeam1w2`](node/tbeam1w2), and its [device page](docs/devices/t-beam-1w2-node.md#build-and-write-apps) covers building it.
+The T-Beam node has its own [ESP-IDF project](node/tbeam1w2/CMakeLists.txt). See the [device page](docs/devices/t-beam-1w2-node.md#build-and-write-apps) for build instructions.
 
 <p align="center">
   <img src="assets/lakeshark-divider.png" alt="" width="900">

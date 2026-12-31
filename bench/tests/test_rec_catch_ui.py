@@ -42,8 +42,8 @@ for wide in (False, True):
     assert "OPTIONS" not in text
     opts = render("options" + suffix, *mode, "-k", "4xo")
     assert "CATCH OPTIONS / RTL-SDR" in opts and "BAND" in opts, opts
-    band = render("band" + suffix, *mode, "-k", "4xo", "-x", "@right")
-    assert "CATCH > BAND / RTL-SDR" in band and "PRESET" in band and "CUSTOM" in band, band
+    band = render("band" + suffix, *mode, "-k", "4xo", "-x", "%d:%d,~4" % cell_of(opts, "BAND"))
+    assert "CATCH > BAND / RTL-SDR" in band and "PRESET" in band and "CENTRE" in band, band
     assert "433.92" in band.split("CATCH > BAND", 1)[1], band
     back = render("back" + suffix, *mode, "-k", "4x", "-x", "@esc")
     # BACK leaves CATCH for the analyzer's sweep view, and takes no radio.
@@ -58,13 +58,12 @@ def catch_taps(home):
     """CATCH is an expert's tool: the menu's SETTINGS, then CATCH bursts."""
     assert "FREQUENCY ANALYZER" in home and "CATCH" not in home
     taps = "%d:%d" % cell_of(home, "SETTINGS")
-    for page_number in range(1, 5):
+    for page_number in range(1, 3):
         page = render(f"settings-page-{page_number}", "-x", taps)
-        assert re.search(rf"SUB-GHZ OPTIONS / RTL-SDR +{page_number}/4", page), page
-        if page_number < 4:
-            assert "CATCH OPTS" not in page, page
+        assert re.search(rf"SUB-GHZ OPTIONS / RTL-SDR +{page_number}/2", page), page
+        if page_number == 1:
+            assert "BURSTS" not in page.split("SUB-GHZ OPTIONS", 1)[1], page
             taps += ",S45:66>8:66"
-    assert "CATCH OPTS" in page and "rtl / lora" in page, page
     return taps + ",%d:%d" % cell_of(page, "  CATCH  ", last=False)
 
 home = render("home")
@@ -78,7 +77,7 @@ radio = render("radio", "-k", "4xr")
 assert "RTL-SDR" in radio
 
 # Channel selection: WATCH key, slice strip, CHANNELS list, presets, touch.
-ADD_ONLY = "@down,@down,@right,@enter,@enter"          # OPTIONS > Channels > Add preset > 433.92
+ADD_ONLY = "@down,@down,@right,@down,@enter,@enter"          # OPTIONS > Channels > Add preset > 433.92
 ADD_433 = ADD_ONLY + ",@esc,@esc"
 for wide in (False, True):
     mode = ["-l"] if wide else []
@@ -90,12 +89,11 @@ for wide in (False, True):
     assert all(label in options for label in ("WATCH", "CHANNELS", "ONLY 433.92", "0 of 8")), opts
     chan = render("watch-channels" + sfx, *mode, "-k", "4xo", "-x", "@down,@down,@right")
     assert "CATCH > CHANNELS / RTL-SDR" in chan and "ADD PRESET" in chan, chan
-    edit = "EDIT CHANNEL" if wide else "EDIT"
-    assert re.search(rf"\| *ADD *\|\| *{edit} *\|.*\n *\d+ .*\| *mhz *\|\| *no channels *\|", chan), chan
-    picker = render("watch-preset" + sfx, *mode, "-k", "4xo", "-x", "@down,@down,@right,@enter")
+    assert re.search(r"\| *ADD FREQ *\|.*\n *\d+ .*\| *mhz *\|", chan), chan
+    picker = render("watch-preset" + sfx, *mode, "-k", "4xo", "-x", "@down,@down,@right,@down,@enter")
     # Only presets inside the 433.92 slice are offered.
     assert "ADD PRESET" in picker and "433.92 MHz" in picker and "315.00" not in picker and "915.00" not in picker
-    added = render("watch-added" + sfx, *mode, "-k", "4xo", "-x", "@down,@down,@right,@enter,@enter")
+    added = render("watch-added" + sfx, *mode, "-k", "4xo", "-x", "@down,@down,@right,@down,@enter,@enter")
     assert ("EDIT CHANNEL" in added if wide else
             re.search(r"\| *EDIT *\|.*\n *\d+ .*\| *CHANNEL *\|", added)), added
     assert "no channels" not in added, added
@@ -108,14 +106,14 @@ for wide in (False, True):
     assert "CHOSEN is empty: watching ALL" in key        # no channel yet: visible note, falls back to ALL
     key2 = render("watch-key2" + sfx, *mode, "-k", "4xhh")
     assert "WATCH ALL" in key2
-    pick = render("watch-edit-pick" + sfx, *mode, "-k", "4xo", "-x", ADD_ONLY + ",@down,@down,@enter")
+    pick = render("watch-edit-pick" + sfx, *mode, "-k", "4xo", "-x", ADD_ONLY + ",@down,@enter")
     assert "EDIT CHANNEL" in pick and "433.920 MHz" in pick and "+/-100 kHz" in pick
-    keypad = render("watch-width-pad" + sfx, *mode, "-k", "4xo", "-x", ADD_ONLY + ",@down,@down,@enter,@enter")
+    keypad = render("watch-width-pad" + sfx, *mode, "-k", "4xo", "-x", ADD_ONLY + ",@down,@enter,@enter")
     assert "Width, 0 removes" in keypad and "200" in keypad
-    narrow = render("watch-narrow" + sfx, *mode, "-k", "4xo", "-x", ADD_ONLY + ",@down,@down,@enter,@enter,+50,@enter,@enter")
+    narrow = render("watch-narrow" + sfx, *mode, "-k", "4xo", "-x", ADD_ONLY + ",@down,@enter,@enter,+50,@enter,@enter")
     assert "EDIT CHANNEL" in narrow and "+/-25 kHz" in narrow
-    gone = render("watch-remove" + sfx, *mode, "-k", "4xo", "-x", ADD_ONLY + ",@down,@down,@enter,@enter,+0,@enter")
-    assert "CATCH > CHANNELS" in gone and "no channels" in gone, gone
+    gone = render("watch-remove" + sfx, *mode, "-k", "4xo", "-x", ADD_ONLY + ",@down,@enter,@enter,+0,@enter,@esc")
+    assert "CATCH OPTIONS" in gone and "0 of 8" in gone, gone
 
 home = render("watch-home")
 to_catch = catch_taps(home)

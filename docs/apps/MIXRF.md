@@ -61,11 +61,11 @@ holds one, its page says which.
 | Option | Choices |
 |---|---|
 | BAND | The sweep's band |
-| HOLD AS | OOK or 2-FSK |
-| HOLD WIDTH | 102, 203, 406 or 650 kHz |
+| MODULATION | OOK or 2-FSK |
+| RX WIDTH | 102, 203, 406 or 650 kHz |
 | DATA RATE | 1200, 3800, 9600 or 38400 bit/s |
 | SEND POWER | -10, 0, +5 or +10 dBm |
-| PACKET ADDRESS | Six hex digits |
+| ADDRESS | Six hex digits |
 | CARD BLOCKS | The card workbench: MIFARE Classic memory, keys and saving |
 | MARK IN NOTES | Keeps the reading |
 | LOOK FOR RADIOS | Checks the keyboard board again |

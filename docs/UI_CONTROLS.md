@@ -58,7 +58,7 @@ it; CHANGE opens numeric entry where available. Load profiles here or with L.
 FM > MORE > MODE selects the newer data receivers. APRS has STATIONS, AIS has
 VESSELS, and SAME/EAS has ALERTS. OPTIONS holds settings for the chosen mode.
 NFM > OPTIONS > TONE > TONE SQUELCH selects OFF, CTCSS or normal/inverted DCS.
-SHOW DETECTED shows the heard tone. A tone gate set for a matching saved NFM
+DETECTED shows the heard tone. A tone gate set for a matching saved NFM
 channel is kept with that channel; an unsaved VFO tone is temporary.
 
 CALLS/5 in P25 or FM opens the SD archive. [Updates and calls](TDP4_UPDATES_AND_CALLS.md)

@@ -32,6 +32,7 @@ cfb08140a4b2  components/apps/tui/experiments/page_air.c
 64fb2d41bd11  components/apps/tui/screens/ext/scr_falls.c
 396785ff7226  components/apps/tui/screens/ext/scr_journal.c
 d5563691ce45  components/apps/tui/screens/ext/scr_labs.c
+5e4b76ce5e88  components/apps/tui/screens/ext/scr_learn.c  # the 1W antenna stands on the edge of its case
 3d3f33d70527  components/apps/tui/screens/ext/scr_mixrf.c
 f896e4a3924a  components/apps/tui/screens/ext/scr_routines.c
 fa731ab3a761  components/apps/tui/screens/ext/scr_routines.c
@@ -45,3 +46,6 @@ c4db400511b6  components/apps/tui/wardrive/wd_page_hunt.c
 44c1985aeb87  components/apps/tui/wardrive/wd_page_hunt.c
 636b7a8f4f20  main/ls_module_ui.inc
 35502b5ec61d  main/ls_module_ui.inc
+2066e88ed9ae  app-sdk/apps/gamepad_tester/main.c  # reviewed by the lead
+8bea421e9fec  app-sdk/apps/detector/main.c  # reviewed by the lead
+cdd2c623d922  app-sdk/apps/board_gamepad/main.c  # reviewed by the lead

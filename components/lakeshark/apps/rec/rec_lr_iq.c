@@ -8,6 +8,7 @@
 #include <math.h>
 #include "rec_lr_ook.h"
 #include "ls_textpack.h"
+#include "ls_freq_tx.h"
 
 bool rec_lr_iq_rate_supported(uint32_t rate)
 { return rate==4800 || rate==9600 || rate==19200 || rate==38400 || rate==76800 || rate==125000; }
@@ -419,6 +420,195 @@ size_t rec_lr_iq_convert_path(const uint8_t *iq,size_t bytes,uint8_t *out,size_t
     size_t used=rec_lr_iq_convert_report(iq,bytes,out,cap,rate,&report);
     if(clean_ook)*clean_ook=report.ook;
     return used;
+}
+
+/* Turns over every run of `v` shorter than `least` between two others. */
+static void drop_short_runs(float *mask,size_t n,float v,size_t least)
+{
+    for(size_t i=0;i<n;) {
+        const size_t start=i;const float now=mask[i];
+        while(i<n && mask[i]==now)i++;
+        if(now==v && i-start<least && start && i<n)
+            for(size_t k=start;k<i;k++)mask[k]=1-v;
+    }
+}
+/* The pulses of a strong on/off signal, from its level alone. The SX1262's I/Q
+   is made from signs: with little noise on it the level inside one pulse swings
+   12 dB, so a threshold near the top cuts the pulse up. This one sits 12 dB over
+   the noise. 0 when it is weak, or not a run of like pulses. */
+static int envelope_pulses(const uint8_t *iq,size_t bytes,int32_t *edges,int cap)
+{
+    enum { US=1000000/REC_LR_IQ_RATE,SHORTEST=100,LONGEST=3000 };
+    const size_t n=bytes/4;
+    float *power=n?malloc(n*sizeof(*power)):NULL;
+    if(!power)return 0;
+    for(size_t i=0;i<n;i++) {
+        const float x=sample(iq+4*i),y=sample(iq+4*i+2);power[i]=x*x+y*y;
+    }
+    qsort(power,n,sizeof(*power),float_compare);
+    const float floor=fmaxf(1.0f,power[n/5]),top=power[n-1-n/32];
+    if(top<floor*64){free(power);return 0;}
+    /* From here `power` holds 1 where the signal is on. */
+    bool on=false;
+    for(size_t i=0;i<n;i++) {
+        const float x=sample(iq+4*i),y=sample(iq+4*i+2);
+        on=x*x+y*y>floor*(on?10:16);
+        power[i]=on;
+    }
+    /* Noise spikes go first, so one beside a pulse is not joined to it. */
+    drop_short_runs(power,n,1,SHORTEST/US);
+    drop_short_runs(power,n,0,SHORTEST/US);
+    int count=0;bool full=false;
+    for(size_t i=0;i<n;) {
+        const size_t start=i;const float v=power[i];
+        while(i<n && power[i]==v)i++;
+        if(!count && v==0)continue;
+        if(count==cap){full=true;break;}
+        edges[count++]=(int)(i-start)*(v!=0?US:-US);
+    }
+    if(!full && count && edges[count-1]<0)count--;
+    unsigned pulses=0;
+    for(int i=0;i<count;i+=2)power[pulses++]=edges[i];
+    qsort(power,pulses,sizeof(*power),float_compare);
+    /* The three most common widths, each within a quarter. */
+    unsigned best[3]={0};
+    for(unsigned i=0;i<pulses;) {
+        const unsigned begin=i;const float limit=power[i]*1.25f;
+        while(i<pulses && power[i]<=limit)i++;
+        unsigned c=i-begin;
+        for(int k=0;k<3;k++)if(c>best[k]){const unsigned t=best[k];best[k]=c;c=t;}
+    }
+    const unsigned like=best[0]+best[1]+best[2];
+    const bool good=!full && pulses>=8 && like*5>=pulses*4 && power[pulses/2]<=LONGEST;
+    free(power);
+    return good?count:0;
+}
+
+int rec_lr_iq_pulses(uint8_t *iq,size_t bytes,int32_t *edges,int cap)
+{
+    const int strong=envelope_pulses(iq,bytes,edges,cap);
+    if(strong)return strong;
+    rec_lr_iq_classifier_t report;
+    const size_t used=rec_lr_iq_convert_report(iq,bytes,iq,bytes,REC_LR_IQ_RATE,&report);
+    if(!used || !report.ook)return 0;
+    const int us=1000000/REC_LR_IQ_RATE;
+    int n=0;
+    for(size_t i=0;i+1<used;i+=2) {
+        const bool on=iq[i]!=0;
+        if(n && (edges[n-1]>0)==on)edges[n-1]+=on?us:-us;
+        else if(n || on) {if(n==cap)return 0;edges[n++]=on?us:-us;}
+    }
+    return n && edges[n-1]<0?n-1:n;
+}
+
+size_t rec_lr_iq_steps(const uint8_t *iq,size_t bytes,bool sx,int16_t *out,size_t cap,rec_lr_iq_steps_t *report,const char **why)
+{
+    enum { SMOOTH=16,LEAST=125,GUARD=24,BLOCK=125 };
+    static const char *const REFUSED[]={"empty recording","no memory",
+        "its level changes (AM, SSB or on/off keying); this radio can only send a steady level",
+        "a plain carrier, nothing in its frequency to send",
+        "wider than this radio can send",
+        "too weak, or more than one signal at once"};
+    const double tau=6.283185307179586;
+    rec_lr_iq_steps_t ignored;const char *unused;
+    if(!report)report=&ignored;
+    if(!why)why=&unused;
+    memset(report,0,sizeof(*report));
+    *why=REFUSED[0];
+    const size_t n=bytes/4;
+    if(!iq || !out || bytes%4 || bytes>REC_LR_IQ_BYTES || n<4*LEAST)return 0;
+    *why=REFUSED[1];
+    float *work=malloc(3*n*sizeof(*work));
+    if(!work)return 0;
+    float *level=work,*sorted=work+n,*phase=work+2*n;
+    /* Where the signal is on: its power over 128 us against the quietest of it. */
+    float sum=0;
+    for(size_t i=0;i<n+SMOOTH/2;i++) {
+        if(i<n){const float x=sample(iq+4*i),y=sample(iq+4*i+2);phase[i]=x*x+y*y;sum+=phase[i];}
+        if(i>=SMOOTH)sum-=phase[i-SMOOTH];
+        if(i>=SMOOTH/2)level[i-SMOOTH/2]=sum/SMOOTH;
+    }
+    memcpy(sorted,level,n*sizeof(*sorted));
+    qsort(sorted,n,sizeof(*sorted),float_compare);
+    const float floor=fmaxf(1.0f,sorted[n/50]),top=sorted[n-1-n/20];
+    const float gate=top>4*floor?sqrtf(floor*top):0;
+    for(size_t i=0;i<n;i++)sorted[i]=level[i]>gate;
+    drop_short_runs(sorted,n,0,LEAST);
+    drop_short_runs(sorted,n,1,LEAST);
+    size_t first=0,last=n;
+    while(first<n && sorted[first]<=0)first++;
+    while(last>first && sorted[last-1]<=0)last--;
+    if(last-first<2*LEAST){free(work);*why=REFUSED[5];return 0;}
+    /* The phase, and how steady the level is away from the edges. */
+    double at=0,turned=0,level1=0,level2=0;size_t on=0,steady=0,since=0;
+    for(size_t i=first;i<last;i++) {
+        const float x=sample(iq+4*i),y=sample(iq+4*i+2);
+        if(sorted[i]>0 && i>first && sorted[i-1]>0) {
+            const float px=sample(iq+4*i-4),py=sample(iq+4*i-2);
+            const double d=atan2f(px*y-py*x,px*x+py*y);
+            at+=d;turned+=d;on++;
+            if(++since>GUARD && i+GUARD<last && sorted[i+GUARD]>0) {
+                /* Two samples together, so that fast on/off keying still shows. */
+                const double m=sqrtf((x*x+y*y+px*px+py*py)/2);
+                level1+=m;level2+=m*m;steady++;
+            }
+        } else {
+            if(sorted[i]>0)report->bursts++;
+            since=0;
+        }
+        phase[i]=(float)at;
+    }
+    const double middle=on?turned/on:0;
+    if(steady)report->level_ripple=sqrt(fmax(0,level2/steady-(level1/steady)*(level1/steady)))/(level1/steady);
+    /* Between bursts the carrier stays in the middle. */
+    double moved=0;
+    for(size_t i=first+1;i<last;i++) {
+        if(!(sorted[i]>0 && sorted[i-1]>0))moved+=middle;
+        phase[i]+=(float)moved;
+    }
+    /* One value for each 20 us: the phase it has to turn meanwhile. */
+    const double each=(double)REC_LR_IQ_RATE/LS_FREQ_TX_RATE;
+    size_t m=(size_t)((last-first-1)/each);
+    if(m>cap)m=cap;
+    double before=phase[first],s1=0,s2=0,last_hz=0;size_t counted=0;
+    float *size=level;                           /* the level is done with */
+    for(size_t k=0;k<m;k++) {
+        const double p=first+(k+1)*each;const size_t i=(size_t)p;
+        const double now=i+1<last?phase[i]+(p-i)*(phase[i+1]-phase[i]):phase[last-1];
+        const double hz=(now-before)*LS_FREQ_TX_RATE/tau;before=now;
+        const double v=hz/LS_FREQ_TX_HZ;
+        out[k]=(int16_t)lrint(v>LS_FREQ_TX_MAX?LS_FREQ_TX_MAX:v<-LS_FREQ_TX_MAX?-LS_FREQ_TX_MAX:v);
+        const double pair=(hz+(k?last_hz:hz))/2;last_hz=hz;
+        if(sorted[i]>0){size[counted++]=(float)fabs(pair);s1+=pair;s2+=pair*pair;}
+    }
+    if(counted) {
+        report->spread_hz=sqrt(fmax(0,s2/counted-(s1/counted)*(s1/counted)));
+        qsort(size,counted,sizeof(*size),float_compare);
+        report->peak_hz=size[counted*99/100];
+    }
+    /* What those steps would sound like, against the recording, 1 ms at a time. */
+    double match=0;unsigned blocks=0;
+    double turn=0;size_t k=0;
+    double re=0,im=0,power=0;unsigned in=0;
+    for(size_t i=first;i<last;i++) {
+        /* `turn` is the phase at the start of step k. */
+        while(k<m && (k+1)*each<=(double)(i-first))turn+=tau*out[k++]*LS_FREQ_TX_HZ/LS_FREQ_TX_RATE;
+        if(k>=m)break;
+        const double a=turn+tau*out[k]*LS_FREQ_TX_HZ*((double)(i-first)-k*each)/REC_LR_IQ_RATE;
+        if(sorted[i]<=0){re=im=power=0;in=0;continue;}
+        const double x=sample(iq+4*i),y=sample(iq+4*i+2),c=cos(a),s=sin(a);
+        re+=x*c+y*s;im+=y*c-x*s;power+=x*x+y*y;
+        if(++in==BLOCK) {
+            if(power>0){match+=sqrt((re*re+im*im)/(power*BLOCK));blocks++;}
+            re=im=power=0;in=0;
+        }
+    }
+    free(work);
+    if(blocks)report->match=match/blocks;
+    const int no=!sx && report->level_ripple>0.25?2:report->peak_hz>LS_FREQ_TX_MAX*0.97*LS_FREQ_TX_HZ?4:
+        report->match<0.85?5:report->spread_hz<(sx?1000:600)?3:-1;
+    *why=no<0?NULL:REFUSED[no];
+    return no<0?m:0;
 }
 
 bool rec_lr_iq_dump(const uint8_t *iq,size_t bytes,uint32_t hz,rec_lr_iq_dump_emit_t emit,void *ctx)

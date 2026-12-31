@@ -1,5 +1,4 @@
 #include "morse_core.h"
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -38,7 +37,7 @@ int morse_tape(const char *text, int len, char *out, size_t cap)
     size_t n = 0;
     if (!cap) return 0;
     for (int i = 0; i < len; i++) {
-        const char *code = text[i] == ' ' ? "/" : morse_code_of(text[i]);
+        const char *code = text[i] == ' ' ? "/" : morse_code_of(morse_plain(text[i]));
         if (!code) code = "*";
         const size_t k = strlen(code);
         if (n + k + (n ? 1 : 0) + 1 > cap) break;
@@ -50,88 +49,54 @@ int morse_tape(const char *text, int len, char *out, size_t cap)
     return (int)n;
 }
 
-/* ---- one millisecond of envelope ----------------------------------------- */
+/* ---- a doubtful letter, and who is calling ----------------------------- */
 
-void morse_dec_init(morse_dec_t *d)
+char morse_plain(char c) { return (char)(c & 0x7F); }
+bool morse_doubtful(char c) { return (c & MORSE_DOUBT) != 0; }
+
+static bool letter(char c) { return c >= 'A' && c <= 'Z'; }
+static bool digit(char c) { return c >= '0' && c <= '9'; }
+
+/* One or two characters with a letter among them, a figure, one to four letters:
+   one like Q1ABC, 2Q1XY or QA5Z. What stands before or behind a stroke does not count. */
+static bool is_call(const char *t, int n)
 {
-    memset(d, 0, sizeof(*d));
-    d->dot_ms = 60;
-    morse_dec_tune(d, 55, 10, 0);
+    if (n < 3 || n > 7) return false;
+    for (int i = 0; i < n; i++) if (!letter(t[i]) && !digit(t[i])) return false;
+    int tail = 0;
+    while (tail < n && letter(t[n - 1 - tail])) tail++;
+    const int fig = n - 1 - tail;
+    if (tail < 1 || tail > 4 || fig < 1 || fig > 2) return false;
+    return fig == 1 ? letter(t[0]) : letter(t[0]) || letter(t[1]);
 }
 
-void morse_dec_tune(morse_dec_t *d, int thr_pct, int snr_db, int fixed_wpm)
+int morse_call(const char *text, int len, char *out, size_t cap)
 {
-    if (thr_pct < 20) thr_pct = 20;
-    if (thr_pct > 90) thr_pct = 90;
-    d->thr_on = (float)thr_pct / 100.0f;
-    d->thr_off = d->thr_on - 0.15f;
-    if (d->thr_off < 0.05f) d->thr_off = 0.05f;
-    d->snr_min = expf((float)snr_db * 0.11512925f);
-    d->fixed_dot_ms = fixed_wpm > 0 ? 1200.0f / (float)fixed_wpm : 0;
-    if (d->fixed_dot_ms > 0) d->dot_ms = d->fixed_dot_ms;
-}
-
-void morse_dec_rest(morse_dec_t *d)
-{
-    d->floor_e = d->peak_e = 0;
-}
-
-static char end_letter(morse_dec_t *d)
-{
-    if (!d->nsym) return 0;
-    d->sym[d->nsym] = 0;
-    char c = morse_lookup(d->sym);
-    if (!c) c = '*';                 /* heard, but not a letter */
-    d->nsym = 0;
-    d->sym[0] = 0;
-    return c;
-}
-
-char morse_dec_ms(morse_dec_t *d, float e)
-{
-    char out = 0;
-    /* Floor: follows quiet quickly, rises slowly. Peak: jumps up, sinks slowly. */
-    if (e < d->floor_e || d->floor_e <= 0) d->floor_e = e; else d->floor_e += (e - d->floor_e) * 0.0005f;
-    if (e > d->peak_e) d->peak_e = e; else d->peak_e -= (d->peak_e - d->floor_e) * 0.0005f;
-    const float thr = d->floor_e + (d->peak_e - d->floor_e) * (d->key ? d->thr_off : d->thr_on);
-    const bool snr_ok = d->peak_e > d->floor_e * d->snr_min;
-    const bool key = snr_ok && e > thr;
-    if (key != d->key) {
-        if (d->key) {                /* a mark ended */
-            if (d->run_ms >= 12) {
-                const bool dash = d->run_ms > 2.0f * d->dot_ms;
-                if (d->nsym < 7) {
-                    d->sym[d->nsym++] = dash ? '-' : '.';
-                    d->sym[d->nsym] = 0;
-                }
-                if (d->fixed_dot_ms <= 0) {
-                    const float unit = dash ? d->run_ms / 3.0f : (float)d->run_ms;
-                    d->dot_ms = d->dot_ms * 0.8f + unit * 0.2f;
-                    if (d->dot_ms < 20) d->dot_ms = 20;
-                    if (d->dot_ms > 300) d->dot_ms = 300;
-                }
-            }
-            d->letter_done = d->word_done = false;
+    /* after DE it is the one who sends; else a call that came twice */
+    int at = 0, best = -1, best_n = 0;
+    bool de = false, sure_one = false;
+    while (at < len) {
+        while (at < len && text[at] == ' ') at++;
+        int n = 0;
+        while (at + n < len && text[at + n] != ' ') n++;
+        int k0 = 0, k = 0;                              /* the longest piece between strokes */
+        for (int i = 0, from = 0; i <= n; i++)
+            if (i == n || text[at + i] == '/') { if (i - from > k) { k0 = from; k = i - from; } from = i + 1; }
+        /* one that ends with the text may still be going on */
+        const bool whole = at + n < len;
+        if (whole && is_call(text + at + k0, k)) {
+            bool twice = de;
+            for (int p = 0; !twice && p + n < at; p++)
+                twice = !memcmp(text + p, text + at, (size_t)n) && (!p || text[p - 1] == ' ') && text[p + n] == ' ';
+            if (de || (twice && !sure_one)) { best = at; best_n = n; sure_one |= de; }
         }
-        d->key = key;
-        d->run_ms = 0;
+        de = n == 2 && text[at] == 'D' && text[at + 1] == 'E';
+        at += n;
     }
-    d->run_ms++;
-    if (!d->key) {
-        if (!d->letter_done && d->run_ms > 2.5f * d->dot_ms) { out = end_letter(d); d->letter_done = true; }
-        if (!d->word_done && d->run_ms > 6.0f * d->dot_ms) { if (!out) out = ' '; d->word_done = true; }
-    }
-    return out;
-}
-
-int morse_dec_wpm(const morse_dec_t *d)
-{
-    return d->dot_ms > 0 ? (int)(1200.0f / d->dot_ms + 0.5f) : 0;
-}
-
-float morse_dec_snr_db(const morse_dec_t *d)
-{
-    return d->floor_e > 0 && d->peak_e > d->floor_e ? 8.6858896f * logf(d->peak_e / d->floor_e) : 0;   /* 20 log10 */
+    if (best < 0 || (size_t)best_n >= cap) { if (cap) out[0] = 0; return 0; }
+    memcpy(out, text + best, (size_t)best_n);
+    out[best_n] = 0;
+    return best_n;
 }
 
 void morse_seg_reset(morse_seg_t *g)
@@ -159,6 +124,7 @@ bool morse_seg_add(morse_seg_t *g, char c, uint32_t now_ms, int wpm, int snr_db)
         g->wpm_sum += wpm > 0 ? (uint32_t)wpm : 0;
         g->snr_sum += snr_db;
         g->letters++;
+        g->sure += !morse_doubtful(c);
     }
     g->m.text[g->m.len++] = c;
     g->m.text[g->m.len] = 0;
@@ -175,10 +141,14 @@ int morse_seg_take(morse_seg_t *g, morse_msg_t *out)
     while (g->m.len && g->m.text[g->m.len - 1] == ' ') g->m.text[--g->m.len] = 0;
     const int n = g->letters ? g->m.len : 0;
     if (n) {
+        g->m.text[n] = ' ';               /* the message is over: its last word is whole */
+        morse_call(g->m.text, n + 1, g->m.call, sizeof(g->m.call));
+        g->m.text[n] = 0;
         *out = g->m;
         out->wpm = (uint8_t)((g->wpm_sum + g->letters / 2u) / g->letters);
         int snr = g->snr_sum / (int32_t)g->letters;
-        out->snr_db = (int8_t)(snr < 0 ? 0 : snr > 127 ? 127 : snr);
+        out->sure = (uint8_t)(100u * g->sure / g->letters);
+        out->snr_db = (int8_t)(snr < -99 ? -99 : snr > 127 ? 127 : snr);
     }
     morse_seg_reset(g);
     return n;
@@ -223,7 +193,7 @@ static int u64_text(char *out, size_t cap, uint64_t v)
 
 int morse_csv_header(char *out, size_t cap)
 {
-    const int n = snprintf(out, cap, "time,freq_hz,tone_hz,wpm,snr_db,text\n");
+    const int n = snprintf(out, cap, "time,freq_hz,tone_hz,wpm,snr_db,text,sure,call\n");
     return n < 0 || (size_t)n >= cap ? -1 : n;
 }
 
@@ -235,7 +205,8 @@ int morse_csv_line(char *out, size_t cap, const morse_msg_t *m)
                      m->hour, m->minute, m->second, hz, (long)m->tone_hz, m->wpm, m->snr_db);
     if (n < 0 || (size_t)n >= cap) return -1;
     for (int i = 0; i < m->len; i++) {
-        char c = m->text[i];
+        char c = morse_plain(m->text[i]);
+        if (morse_doubtful(m->text[i]) && letter(c)) c = (char)(c - 'A' + 'a');      /* a small letter is a doubtful one */
         if ((unsigned char)c < 32) c = ' ';
         if (c == '"') {
             if ((size_t)n + 2 >= cap) return -1;
@@ -244,11 +215,8 @@ int morse_csv_line(char *out, size_t cap, const morse_msg_t *m)
         if ((size_t)n + 1 >= cap) return -1;
         out[n++] = c;
     }
-    if ((size_t)n + 3 > cap) return -1;
-    out[n++] = '"';
-    out[n++] = '\n';
-    out[n] = 0;
-    return n;
+    const int k = snprintf(out + n, cap - (size_t)n, "\",%u,%s\n", (unsigned)m->sure, m->call);
+    return k < 0 || (size_t)(n + k) >= cap ? -1 : n + k;
 }
 
 int morse_csv_path(char *out, size_t cap, const char *dir, const char *stem, int year, int month, int day,

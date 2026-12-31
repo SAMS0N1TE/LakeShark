@@ -4,6 +4,7 @@
 #include "../../ls_field.h"
 #include "../../ls_motion.h"
 #include "ls_nfc_suite.h"
+#include "nfc_tags.h"
 #include "ls_mixrf.h"
 #include "../../ls_app.h"
 #include "nfc_classic.h"
@@ -42,7 +43,7 @@ static void action(int i){
  if(i==2)ls_nfc_suite_stop();
  if(i==3)detail=!detail;
  if(i==4||i==5){key_b=i==5;char title[40];if(card.identified)LS_SNPRINTF(t_scr_nfc_sector_u_key_c, title,sizeof(title),"SECTOR %u KEY %c / 12 HEX",ls_classic_sector(selected_block),key_b?'B':'A');else LS_SNPRINTF(t_scr_nfc_default_key_c_12, title,sizeof(title),"DEFAULT KEY %c / 12 HEX",key_b?'B':'A');ls_keyboard_open(title,"",12,key_done);}
- if(i==6)ok=ls_nfc_suite_save();
+ if(i==6){char t[64];if(nfct_save_classic(t,sizeof(t)))snprintf(feedback,sizeof(feedback),"%s",t);ok=ls_nfc_suite_save();}
  if(i==7){char note[240],uid[32]={0};for(unsigned n=0;n<card.uid_len;n++)snprintf(uid+n*2,sizeof(uid)-n*2,"%02X",card.uid[n]);LS_SNPRINTF(fmt_scr_nfc_nfc_uid_atqa_sak, note,sizeof(note),"NFC UID %s ATQA %04X SAK %02X. Verified blocks %u/%u; authentication attempts %lu, successful %lu. Unread bytes remain unknown.",uid,card.atqa,card.sak,card.read_blocks,card.blocks,(unsigned long)card.attempts,(unsigned long)card.auth_ok);ok=ls_field_mark_radio("NFC card survey",note,LS_FIELD_NFC,13560000,card.read_blocks);}
  if(!ok){
   if(i==0 || i==1 || i==6){ls_nfc_suite_snapshot(&card);snprintf(feedback,sizeof(feedback),"%s",card.status);}

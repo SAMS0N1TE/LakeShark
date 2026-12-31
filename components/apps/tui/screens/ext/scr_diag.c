@@ -2559,28 +2559,35 @@ static tui_rect dk_draw(tui_surface *sf, tui_rect area)
 static void dk_enter(void) {}
 #endif
 
-static void diag_options_open(void);
+
+/* The list is what the page has no key for: on the overview every one of
+   these is a key, but for two of them on the square glass. */
+static const struct { char key; uint8_t kind; const char *name; } DIAG_OPT[] = {
+    { 't', LS_PICK_DO, "TEST ALERT" }, { 's', LS_PICK_DO, "CHECK SD" },
+    { 'l', LS_PICK_OPEN, "ERROR LOG" }, { 'p', LS_PICK_OPEN, "SEND REPORT" },
+};
+static bool diag_opt(int k)
+{
+    return !ls_btn_key_visible(DIAG_OPT[k].key) && !(ls_tui_is_square() && s_detail == D_NONE && k > 1);
+}
+static int diag_opts(void) { int n = 0; for (int k = 0; k < 4; k++) n += diag_opt(k); return n; }
+static uint8_t s_opt_at[4];
+static bool s_opts_left;                 /* by the keys the last frame drew */
 
 static void diag_options_done(int i)
 {
-    if (i < 4) {
-        boot_log_set(false);
-        page_key(LS_TK_CHAR, "tslp"[i]);
-        return;
-    }
-    if (!s_boot_log) { boot_log_set(true); return; }
-    if (ls_scr_bootlog.key(LS_TK_CHAR, 'o')) ls_picker_back(diag_options_open);
+    if (i >= 0 && i < 4) page_key(LS_TK_CHAR, DIAG_OPT[s_opt_at[i]].key);
 }
 
 static void diag_options_open(void)
 {
+    if (s_boot_log) { ls_scr_bootlog.key(LS_TK_CHAR, 'o'); return; }
+    if (!diag_opts()) return;
     ls_picker_open("OPTIONS", diag_options_done);
-    ls_picker_add("TEST ALERT", NULL);
-    ls_picker_add("CHECK SD", NULL);
-    ls_picker_add("ERROR LOG", NULL);
-    ls_picker_add("SEND REPORT", NULL);
-    ls_picker_add("BOOT LOG", s_boot_log ? "Choose boot or save" : "Open page");
-    if (s_boot_log) ls_picker_select(4);
+    for (int k = 0, n = 0; k < 4; k++) if (diag_opt(k)) {
+        s_opt_at[n++] = (uint8_t)k;
+        ls_picker_add(DIAG_OPT[k].name, NULL); ls_picker_as(DIAG_OPT[k].kind);
+    }
 }
 
 static bool diag_nav(char ch)
@@ -2598,12 +2605,13 @@ static void draw(tui_surface *sf, tui_rect area)
     if (ls_report_sheet_active()) { ls_report_sheet_draw(sf, area); return; }
     const ls_btn_t pages[] = {
         {s_boot_log ? "DIAG" : "BOOT LOG", NULL, 'j', false, false},
-        {.label = "OPTIONS", .key = 'k'},
+        {.label = s_boot_log || s_opts_left ? "OPTIONS" : NULL, .key = 'k'},
     };
     s_page_nav = s_boot_log || s_detail == D_NONE;
     if (ls_tui_is_square() && !s_boot_log) {
         if (s_page_nav) ls_btn_page_bar(sf, area, pages);
         if (s_detail == D_NONE) sq_overview(sf, area); else draw_detail(sf, area, esp_timer_get_time());
+        s_opts_left = diag_opts() > 0;
         return;
     }
     s_page_nav |= !ls_tui_compact();
@@ -2628,6 +2636,7 @@ static void draw(tui_surface *sf, tui_rect area)
 #endif
     if (ls_tui_compact()) draw_page(sf, area);
     else draw_board(sf, area);
+    s_opts_left = diag_opts() > 0;
 }
 
 static bool on_key(ls_tk_t key, char ch)

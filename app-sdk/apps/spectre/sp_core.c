@@ -158,6 +158,37 @@ static int new_slot(sp_track_t *t, const bool *taken, const bool *busy)
     return at;
 }
 
+static void hump(const float *db, int n, int at, float floor_db, int *a, int *z)
+{
+    float edge = db[at] - 10.0f;
+    if (edge < floor_db + 3.0f) edge = floor_db + 3.0f;
+    *a = *z = at;
+    while (*a > 0 && db[*a - 1] >= edge) --*a;
+    while (*z < n - 1 && db[*z + 1] >= edge) ++*z;
+}
+
+/* Speech and data are ragged on top: two tops are one signal while the line between them stays up. */
+static bool same_hump(const float *db, int a, int b, float thr, int wide)
+{
+    const float weak = db[a] < db[b] ? db[a] : db[b];
+    if (a > b) { const int t = a; a = b; b = t; }
+    float low = weak;
+    for (int k = a + 1; k < b; k++) if (db[k] < low) low = db[k];
+    return low >= weak - 6.0f || (b - a <= wide && low >= thr);
+}
+
+/* What it looks like now, and how wide it is 10 dB down (or where it meets the noise). */
+static void look(sp_peak_t *p, const float *db, int n, int at, float floor_db, uint64_t bin_hz)
+{
+    for (int k = 0; k < SP_SHAPE; k++) {
+        const int b = at - SP_SHAPE / 2 + k;
+        p->shape[k] = b >= 0 && b < n ? db[b] : SP_NO_DB;
+    }
+    int a, z;
+    hump(db, n, at, floor_db, &a, &z);
+    p->width_hz = (uint32_t)((uint64_t)(z - a + 1) * bin_hz);
+}
+
 void sp_track_feed(sp_track_t *t, const float *db, int n, uint64_t center, uint32_t span,
                    const sp_track_cfg_t *cfg, uint32_t now_ms)
 {
@@ -170,6 +201,12 @@ void sp_track_feed(sp_track_t *t, const float *db, int n, uint64_t center, uint3
     const int mb = sp_merge_bins(span, n, cfg->merge_hz);
     const uint64_t bw = (uint64_t)span / (uint64_t)n;
     const uint64_t merge = (uint64_t)cfg->merge_hz > bw ? (uint64_t)cfg->merge_hz : bw;
+    /* A pause longer than two seconds is a radio that was away, not listening. */
+    uint32_t dt = t->last_feed_ms ? now_ms - t->last_feed_ms : 0;
+    if (dt > 2000u) dt = 0;
+    t->last_feed_ms = now_ms ? now_ms : 1u;
+    if (center != t->center) { t->center = center; t->here_ms = 0; }
+    t->here_ms += dt;
     bool taken[SP_TRACK_MAX], busy[SP_TRACK_MAX];
     memset(taken, 0, sizeof(taken));
     memset(busy, 0, sizeof(busy));
@@ -178,6 +215,7 @@ void sp_track_feed(sp_track_t *t, const float *db, int n, uint64_t center, uint3
         p->up = false;
         p->in_span = sp_in_span(center, span, p->hz);
         if (!p->in_span) continue;
+        p->span_ms += dt;
         const int b = sp_hz_bin(center, span, n, p->hz);
         p->now_db = db[b];
         p->over_db = p->now_db - t->floor_db;
@@ -186,15 +224,21 @@ void sp_track_feed(sp_track_t *t, const float *db, int n, uint64_t center, uint3
     }
     int pk[SP_FIND_MAX];
     const int np = sp_find_peaks(db, n, thr, mb, pk, SP_FIND_MAX);
+    const int wide = sp_merge_bins(span, n, 30000u);
     for (int k = 0; k < np; k++) {
-        const uint64_t hz = sp_bin_hz(center, span, n, pk[k]);
+        bool part = false;
+        for (int j = 0; j < k && !part; j++) part = same_hump(db, pk[j], pk[k], thr, wide);
+        if (part) continue;
+        int a, z;
+        hump(db, n, pk[k], t->floor_db, &a, &z);
+        const uint64_t hz = sp_bin_hz(center, span, n, z - a >= 4 ? (a + z) / 2 : pk[k]);
         const float lv = db[pk[k]];
         int best = -1;
         uint64_t bd = 0;
         for (int i = 0; i < t->n; i++) {
             if (taken[i]) continue;
             const uint64_t d = t->p[i].hz > hz ? t->p[i].hz - hz : hz - t->p[i].hz;
-            if (d <= merge && (best < 0 || d < bd)) {
+            if ((d <= merge || d <= t->p[i].width_hz) && (best < 0 || d < bd)) {
                 best = i;
                 bd = d;
             }
@@ -210,12 +254,17 @@ void sp_track_feed(sp_track_t *t, const float *db, int n, uint64_t center, uint3
             p->hold_db = lv;
             p->hist_acc = SP_NO_DB;
             p->hist_ms = now_ms;
+            p->span_ms = t->here_ms;
+            look(p, db, n, pk[k], t->floor_db, bw);
         }
         sp_peak_t *p = &t->p[best];
         taken[best] = true;
         p->hz = hz;
         p->now_db = lv;
-        if (lv > p->hold_db) p->hold_db = lv;
+        if (lv > p->hold_db) {
+            p->hold_db = lv;
+            look(p, db, n, pk[k], t->floor_db, bw);
+        }
         p->over_db = lv - t->floor_db;
         p->last_ms = now_ms;
         p->sweeps_up++;
@@ -224,6 +273,14 @@ void sp_track_feed(sp_track_t *t, const float *db, int n, uint64_t center, uint3
     }
     for (int i = 0; i < t->n; i++) {
         sp_peak_t *p = &t->p[i];
+        if (p->up) {
+            if (!p->on) { p->times++; p->run_ms = 0; p->on = true; }
+            p->run_ms += dt;                            /* one look counts for the time since the last one */
+            p->on_ms += dt;
+            p->away_ms = 0;
+            if (p->run_ms > p->longest_ms) p->longest_ms = p->run_ms;
+        } else if (p->in_span && p->on && (p->away_ms += dt) >= SP_AWAY_MS) p->on = false;
+        else if (!p->in_span) p->on = false;
         if (p->in_span && p->now_db > p->hist_acc) p->hist_acc = p->now_db;
         if (now_ms - p->hist_ms >= 1000u) {
             p->hist[p->hist_at] = p->hist_acc;
@@ -249,6 +306,11 @@ static bool ranks_before(const sp_peak_t *a, const sp_peak_t *b, int sort)
     case SP_SORT_UP:
         if (a->sweeps_up != b->sweeps_up) return a->sweeps_up > b->sweeps_up;
         break;
+    case SP_SORT_RARE: {
+        const float x = sp_track_share(a), y = sp_track_share(b);
+        if (x != y) return x < y;
+        break;
+    }
     default:
         break;
     }
@@ -295,6 +357,13 @@ int sp_track_history(const sp_peak_t *p, float *out, int max)
     return n;
 }
 
+float sp_track_share(const sp_peak_t *p)
+{
+    if (!p || !p->span_ms) return -1.0f;
+    const float f = (float)p->on_ms / (float)p->span_ms;
+    return f > 1.0f ? 1.0f : f;
+}
+
 int sp_track_up_pct(const sp_track_t *t, const sp_peak_t *p)
 {
     if (!t || !p || t->sweeps < p->first_sweep) return 0;
@@ -330,6 +399,25 @@ void sp_fmt_dhz(char *out, size_t cap, int64_t d)
 void sp_fmt_db1(char *out, size_t cap, float db)
 {
     db1_str(out, cap, db);
+}
+
+void sp_fmt_span(char *out, size_t cap, uint32_t ms)
+{
+    const unsigned long s = ms / 1000u;
+    if (ms < 1000u) snprintf(out, cap, "%lu ms", (unsigned long)ms);
+    else if (ms < 10000u) snprintf(out, cap, "%lu.%lu s", s, (unsigned long)(ms / 100u % 10u));
+    else if (s < 60u) snprintf(out, cap, "%lu s", s);
+    else if (s < 3600u) snprintf(out, cap, "%lu:%02lu", s / 60u, s % 60u);
+    else snprintf(out, cap, "%lu h %02lu", s / 3600u, s / 60u % 60u);
+}
+
+void sp_fmt_share(char *out, size_t cap, float f)
+{
+    if (!(f >= 0)) { snprintf(out, cap, "--"); return; }
+    const int t = (int)(f * 1000.0f + 0.5f);
+    if (!t && f > 0) snprintf(out, cap, "<.1%%");
+    else if (t < 100) snprintf(out, cap, "%d.%d%%", t / 10, t % 10);
+    else snprintf(out, cap, "%d%%", (t + 5) / 10);
 }
 
 void sp_fmt_age(char *out, size_t cap, uint32_t ms)
@@ -424,25 +512,30 @@ int sp_csv_trace_head(char *out, size_t cap, const sp_trace_info_t *info)
     db1_str(fl, sizeof(fl), info->floor_db);
     add(&o, "# SPECTRE trace\n# time,%s\n# radio,%s\n# center_hz,%s\n# span_hz,%lu\n", t,
         info->radio ? info->radio : "", c, (unsigned long)info->span);
-    add(&o, "# bins,%d\n# window,%s\n# averages,%d\n# gain,%s\n# floor_db,%s\nfreq_hz,db,hold_db\n", info->bins,
+    add(&o, "# bins,%d\n# window,%s\n# averages,%d\n# gain,%s\n# floor_db,%s\nfreq_hz,db,hold_db,usual_db,there_pct\n", info->bins,
         info->window ? info->window : "", info->averages, info->gain ? info->gain : "", fl);
     return o.len;
 }
 
-int sp_csv_trace_row(char *out, size_t cap, uint64_t hz, float db, float hold_db)
+int sp_csv_trace_row(char *out, size_t cap, uint64_t hz, float db, float hold_db, float usual_db, float share)
 {
     if (!out || !cap) return 0;
-    char f[24], a[16], h[16];
+    char f[24], a[16], h[16], u[16] = "", p[16] = "";
+    if (usual_db == usual_db) db1_str(u, sizeof(u), usual_db);
+    if (share >= 0) {
+        const int m = (int)(share * 10000.0f + 0.5f);
+        snprintf(p, sizeof(p), "%d.%02d", m / 100, m % 100);
+    }
     u64_str(f, sizeof(f), hz);
     db1_str(a, sizeof(a), db);
     db1_str(h, sizeof(h), hold_db);
-    return fit(snprintf(out, cap, "%s,%s,%s\n", f, a, h), cap);
+    return fit(snprintf(out, cap, "%s,%s,%s,%s,%s\n", f, a, h, u, p), cap);
 }
 
 int sp_csv_peaks_head(char *out, size_t cap)
 {
     if (!out || !cap) return 0;
-    return fit(snprintf(out, cap, "time,rank,freq_hz,now_db,hold_db,over_floor_db,floor_db,first_seen,last_seen,sweeps_up,up_now\n"),
+    return fit(snprintf(out, cap, "time,rank,freq_hz,now_db,hold_db,over_floor_db,floor_db,first_seen,last_seen,sweeps_up,up_now,times,on_ms,listened_ms,width_hz\n"),
                cap);
 }
 
@@ -463,7 +556,8 @@ int sp_csv_peak_row(char *out, size_t cap, int64_t now_secs, uint32_t now_ms, in
     db1_str(fl, sizeof(fl), floor_db);
     sp_fmt_stamp(fs, sizeof(fs), now_secs - (int64_t)((now_ms - p->first_ms) / 1000u));
     sp_fmt_stamp(ls, sizeof(ls), now_secs - (int64_t)((now_ms - p->last_ms) / 1000u));
-    return fit(snprintf(out, cap, "%s,%d,%s,%s,%s,%s,%s,%s,%s,%lu,%d\n", t, rank, f, nw, hd, ov, fl, fs, ls,
-                        (unsigned long)p->sweeps_up, p->up ? 1 : 0),
+    return fit(snprintf(out, cap, "%s,%d,%s,%s,%s,%s,%s,%s,%s,%lu,%d,%lu,%lu,%lu,%lu\n", t, rank, f, nw, hd, ov, fl, fs, ls,
+                        (unsigned long)p->sweeps_up, p->up ? 1 : 0, (unsigned long)p->times,
+                        (unsigned long)p->on_ms, (unsigned long)p->span_ms, (unsigned long)p->width_hz),
                cap);
 }

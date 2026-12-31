@@ -20,7 +20,7 @@ guidance. Invalid or oversized routes are refused.
 
 The guidance strip shows bearing, remaining distance and cross-track distance.
 Walked sections and the remaining path have different colours. OPTIONS/O sets
-Off-route distance, Arrival radius and Haptics under Guidance. Reverse route
+Off-route distance, Arrival radius and Haptics under Guidance. Reverse
 changes direction; Clear route removes guidance. The Route layer controls
 whether the planned and walked path is visible.
 
@@ -30,7 +30,7 @@ selected aircraft. Aircraft markers move between the latest received fixes;
 missing positions are not predicted beyond the last fix.
 
 NOTES can insert a saved map picture. A new note keeps the picture too.
-EXPERIMENTS > RS41 SONDES > OPTIONS > TRACKS > SHOW ON MAP adds heard sonde
+EXPERIMENTS > RS41 SONDES > OPTIONS > TRACKS > ON MAP adds heard sonde
 tracks. APRS and AIS overlays require their FM receivers to be running.
 A plotted receiver position or heard device does not prove a transmitter's
 location beyond the decoded position data.

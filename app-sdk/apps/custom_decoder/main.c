@@ -4,7 +4,8 @@
 #include "lakeshark_app.h"
 #include <stdio.h>
 #include <string.h>
-static struct { uint32_t epoch,clock,ones,bits,word; } decoder;
+static struct { uint32_t epoch,clock,samples,ones,bits,word; } decoder;
+static uint32_t input_rate,decim;
 static int session,channel,worker;
 static unsigned messages;
 static unsigned last_state;
@@ -16,9 +17,10 @@ static int process(const int16_t *iq,uint32_t pairs,const lap_iq_meta2_t *meta,v
     for(uint32_t i=0;i<pairs;i++) {
         int32_t re=iq[i*2],im=iq[i*2+1];
         if((int64_t)re*re+(int64_t)im*im>4000000) decoder.ones++;
-        if(++decoder.clock==16) {
-            decoder.word=(decoder.word<<1)|(decoder.ones>=8); decoder.bits++;
-            decoder.clock=decoder.ones=0;
+        decoder.samples++; decoder.clock+=1000;
+        if(decoder.clock>=meta->rate_hz) {
+            decoder.word=(decoder.word<<1)|(decoder.ones*2>=decoder.samples); decoder.bits++;
+            decoder.clock-=meta->rate_hz; decoder.samples=decoder.ones=0;
             if(decoder.bits>=16 && ((decoder.word>>8)&255)==0xa5 && cap) { ((uint8_t *)output)[0]=decoder.word&255; result=1; }
         }
     }
@@ -30,9 +32,12 @@ static void enter(void) {
     for(unsigned i=0;i<caps.radio_count;i++) if(caps.radio_present&(1u<<i)) {
         lap_radio_info2_t info;
         if(lap_radio_info2((int)i,&info,sizeof(info)) || !info.present || info.busy) continue;
-        uint32_t rate=256000; bool supported=false;
-        for(unsigned j=0;j<info.rate_count;j++) if(rate>=info.rates[j].min_hz&&rate<=info.rates[j].max_hz) supported=true;
-        if(!supported) continue;
+        static const uint32_t want[]={256000,125000};
+        uint32_t rate=0;
+        for(unsigned k=0;k<2&&!rate;k++)
+            for(unsigned j=0;j<info.rate_count;j++) if(want[k]>=info.rates[j].min_hz&&want[k]<=info.rates[j].max_hz) rate=want[k];
+        if(!rate) continue;
+        input_rate=rate; decim=rate==256000?16:8;
         lap_rx_config_t cfg={433920000,rate,LAP_GAIN_AUTO,LAP_RX_SPECTRUM_ONLY};
         session=lap_rx_open((int)i,&cfg); if(session>0) break;
     }
@@ -40,7 +45,7 @@ static void enter(void) {
 }
 static void draw(void) {
     if(session>0&&lap_rx_state(session)==LAP_RX_RUNNING&&!channel) {
-        lap_channel_config_t c={sizeof(c),1,0,16000,4000}; channel=lap_rx_channel_open(session,&c);
+        lap_channel_config_t c={sizeof(c),1,0,input_rate/decim,4000}; channel=lap_rx_channel_open(session,&c);
         if(channel>0) {
             lap_dsp_config_t cfg={sizeof(cfg),1,4000,process,&decoder,sizeof(decoder)};
             worker=lap_rx_dsp_start(channel,&cfg);

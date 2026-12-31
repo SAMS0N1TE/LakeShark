@@ -15,7 +15,7 @@ typedef struct {
 } ls_rf_key_t;
 typedef struct {
     int job, radio, count, index, setting, applied;
-    int steps[64];
+    int steps[80];
     int peak, noise, clips, lna, vga, amp, read_step, levelpm, noisepm;
     bool automatic, live;
     uint32_t refresh;
@@ -56,7 +56,7 @@ bool ls_rf_key(ls_rf_panel_t *p, ls_tk_t key, char ch, ls_rf_action_t fire);
 
 /* Private adapters for services with a dedicated capture task. */
 enum { LS_GAIN_FIND = 32, LS_GAIN_FOX, LS_GAIN_SURVEY, LS_GAIN_DRONE, LS_GAIN_CATCH,
-       LS_GAIN_SURVEY_LR, LS_GAIN_LAP };
+       LS_GAIN_SURVEY_LR, LS_GAIN_LAP, LS_GAIN_C6 };
 /* One small overlay for receiver views without a tray of their own. */
 tui_rect ls_rf_aux_begin(tui_rect area,int job,const void *owner);
 void ls_rf_aux_draw(tui_surface *sf,tui_rect area);

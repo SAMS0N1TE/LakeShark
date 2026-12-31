@@ -1185,6 +1185,48 @@ LS_CASE(all_braille_patterns_render_eight_unicode_dots_in_both_postures)
     }
 }
 
+LS_CASE(mosaic_blocks_keep_every_pixel_in_native_scan_order)
+{
+    const int saved_font = ls_tui_font_index();
+    ls_tui_set_font_index(0);
+    ls_tui_set_theme(&ls_theme_terminal_bay);
+    ls_tui_set_daylight(false);
+    const uint8_t attr = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
+    const uint16_t fg = ls_theme_terminal_bay.palette[TUI_WHITE | TUI_BRIGHT];
+    const uint16_t bg = ls_theme_terminal_bay.palette[TUI_BLACK];
+    for (int posture = 0; posture < 3; posture++) {
+        const int w = posture ? NATIVE_H : NATIVE_W;
+        const int h = posture ? NATIVE_W : NATIVE_H;
+        ls_tui_set_rotation_cw(posture != 2);
+        LS_CHECK(ls_tui_begin(w, h));
+        tui_surface *sf = ls_tui_surface();
+        tui_frame_begin(sf);
+        int cw, ch;
+        ls_tui_geometry(NULL, NULL, &cw, &ch);
+        const int ox = (w - sf->w * cw) / 2, oy = (h - sf->h * ch) / 2;
+        for (int i = 0; i < 80; i++) {
+            const char glyph = i < 16 ? (char)(0x80 | i) : LS_TUI_SEXT(i - 16);
+            sf->back[(10 + i / 16) * sf->w + 3 + i % 16] = (tui_cell){.ch = glyph, .attr = attr};
+        }
+        ls_tui_present();
+        for (int i = 0; i < 80; i++) {
+            const int mask = i < 16 ? i : i - 16;
+            for (int y = 0; y < ch; y++) for (int x = 0; x < cw; x++) {
+                const int band = i < 16 ? y >= ch / 2 : (y >= ch / 3) + (y >= 2 * ch / 3);
+                const int bit = 2 * band + (x >= cw / 2);
+                const int px = ox + (3 + i % 16) * cw + x, py = oy + (10 + i / 16) * ch + y;
+                size_t index = (size_t)py * NATIVE_W + px;
+                if (posture == 1) index = (size_t)(w - 1 - px) * NATIVE_W + py;
+                if (posture == 2) index = (size_t)px * NATIVE_W + h - 1 - py;
+                LS_EQ_UINT(mask & (1 << bit) ? fg : bg, g_fb[index]);
+            }
+        }
+        ls_tui_end();
+    }
+    ls_tui_set_rotation_cw(true);
+    ls_tui_set_font_index(saved_font);
+}
+
 LS_CASE(basemap_palette_switches_preserve_overlays_and_release_cleanly)
 {
     LS_CHECK(ls_tui_begin(568,1232));
@@ -1413,10 +1455,17 @@ static int sweep_column(tui_rect a)
     return found;
 }
 
+static bool draw_opening(tui_rect area)
+{
+    tui_surface *sf = ls_tui_surface();
+    tui_frame_begin(sf);
+    return ls_anim_draw(sf, area);
+}
+
 /* One drawn frame that reaches the panel. */
 static int present_frame(tui_rect area)
 {
-    if (!ls_anim_draw(ls_tui_surface(), area)) return -2;
+    if (!draw_opening(area)) return -2;
     ls_anim_presented();
     return sweep_column(area);
 }
@@ -1476,12 +1525,12 @@ LS_CASE(opening_budget_expires_even_without_a_presented_frame)
     ls_shim_time_live(0);
     ls_shim_time_set(1000000);
     ls_anim_start(LS_ICON_PLANE, "FM", TUI_CYAN);
-    LS_CHECK(ls_anim_draw(ls_tui_surface(), area));
+    LS_CHECK(draw_opening(area));
     ls_shim_time_advance(249999);
     LS_CHECK(ls_anim_active());
     ls_shim_time_advance(1);
     LS_CHECK(!ls_anim_active());
-    LS_CHECK(!ls_anim_draw(ls_tui_surface(), area));
+    LS_CHECK(!draw_opening(area));
     /* A late acknowledgement cannot revive decoration past its budget. */
     ls_anim_presented();
     LS_CHECK(!ls_anim_active());
@@ -1531,15 +1580,15 @@ LS_CASE(a_drawn_frame_that_is_never_presented_changes_nothing)
     /* Four discarded frames across more than a phase's hold. */
     for (int i = 0; i < 4; i++) {
         ls_shim_time_advance(30000);
-        LS_CHECK(ls_anim_draw(ls_tui_surface(), area));
+        LS_CHECK(draw_opening(area));
         LS_EQ_INT(sweep_column(area), col_for(area, 1));
     }
     /* None of them counted: the next presented frame is still phase 1. */
     LS_EQ_INT(present_frame(area), col_for(area, 1));
     /* Two draws before one presentation commit one phase, not two. */
     ls_shim_time_advance(30000);
-    LS_CHECK(ls_anim_draw(ls_tui_surface(), area));
-    LS_CHECK(ls_anim_draw(ls_tui_surface(), area));
+    LS_CHECK(draw_opening(area));
+    LS_CHECK(draw_opening(area));
     ls_anim_presented();
     const int at2 = sweep_column(area);
     LS_EQ_INT(at2, col_for(area, 2));
@@ -1597,7 +1646,7 @@ LS_CASE(the_opening_is_bounded_and_always_interruptible)
     ls_anim_start(LS_ICON_WAVE, "P25", TUI_CYAN);
     ls_shim_time_advance(500000);
     LS_CHECK(!ls_anim_active());
-    LS_CHECK(!ls_anim_draw(ls_tui_surface(), area));
+    LS_CHECK(!draw_opening(area));
 
     /* A UI that goes away mid-opening drops the rest rather than catching up. */
     ls_shim_time_set(3000000);
@@ -1605,7 +1654,7 @@ LS_CASE(the_opening_is_bounded_and_always_interruptible)
     LS_CHECK(present_frame(area) >= -1);
     ls_shim_time_advance(400000);
     LS_CHECK(!ls_anim_active());
-    LS_CHECK(!ls_anim_draw(ls_tui_surface(), area));
+    LS_CHECK(!draw_opening(area));
 
     /* Slow frames do not extend the deadline to finish decoration. */
     const int slow[] = {250000, 67000};
@@ -1635,6 +1684,6 @@ LS_CASE(the_opening_is_bounded_and_always_interruptible)
     LS_CHECK(ls_anim_active());
     ls_anim_cancel();
     LS_CHECK(!ls_anim_active());
-    LS_CHECK(!ls_anim_draw(ls_tui_surface(), area));
+    LS_CHECK(!draw_opening(area));
     ls_tui_end();
 }

@@ -82,15 +82,15 @@ static bool trylock(void) {return __atomic_load_n(&once,__ATOMIC_ACQUIRE)==2 && 
 static bool valid_level(float v) {return isfinite(v) && v>=-160 && v<=0;}
 const char *ls_drone_watch_source(ls_dw_source_t s) {
     static const char *const names[]={"elrs900","elrs24","hopper900","wide24","analog58","rid"};
-    return (unsigned)s<LS_DW_SOURCES?names[s]:"unknown";
+    return (unsigned)s<LS_DW_SOURCES?names[s]:s==LS_DW_VIDEO24?"video24":"unknown";
 }
 const char *ls_drone_watch_label(ls_dw_source_t s) {
     static const char *const names[]={"ELRS 868/915 LoRa activity","ELRS 2.4 LoRa activity",
         "900 MHz hopper","2.4 GHz wide signal","5.8 GHz analog FPV (likely)","BLE Remote ID"};
-    return (unsigned)s<LS_DW_SOURCES?names[s]:"unknown";
+    return (unsigned)s<LS_DW_SOURCES?names[s]:s==LS_DW_VIDEO24?"Digital video (likely)":"unknown";
 }
 static uint32_t prefs(void) {return settings_get_drone_watch();}
-static bool enabled(ls_dw_source_t s) {uint32_t p=prefs();return (p&1) && (p&(4u<<s));}
+static bool enabled(ls_dw_source_t s) {uint32_t p=prefs();return (p&1) && (s==LS_DW_VIDEO24 || (p&(4u<<s)));}
 bool ls_drone_watch_enable(bool on) {return settings_set_drone_watch((prefs()&~1u)|(on?1:0));}
 bool ls_drone_watch_alerts(bool on) {return settings_set_drone_watch((prefs()&~2u)|(on?2:0));}
 bool ls_drone_watch_source_enable(ls_dw_source_t s,bool on) {
@@ -232,7 +232,7 @@ static void update_strength(track_t *t,float level,int64_t now) {
 }
 static void observe(ls_dw_source_t source,uint64_t key,uint64_t hz,float level,
                     bool calibrated,const char *channel,const char *identity,int64_t now,const lr_link_window_t *link) {
-    if(!cfg.version || (unsigned)source>=LS_DW_SOURCES || (!link && !valid_level(level)) || now<0 || !enabled(source))return;
+    if(!cfg.version || (!link && !valid_level(level)) || now<0 || !enabled(source))return;
     /* Source namespace plus canonical frequency or RID's stable serial. */
     uint64_t id=((uint64_t)(source+1)<<56)|(key&UINT64_C(0x00ffffffffffffff));
     lock();track_t *t=NULL,*oldest=&tracks[0];
@@ -252,7 +252,7 @@ static void observe(ls_dw_source_t source,uint64_t key,uint64_t hz,float level,
     e->calibrated=calibrated;e->last_us=now;
     /* A location can arrive before the Basic ID on either transport. */
     e->confidence=source==LS_DW_RID?(identity && identity[0]?LS_DW_CONFIRMED:LS_DW_SEEN):
-        source==LS_DW_ANALOG58 || (source<=LS_DW_ELRS24 && hop_distinct>=6)?LS_DW_LIKELY:LS_DW_POSSIBLE;
+        source==LS_DW_ANALOG58 || source==LS_DW_VIDEO24 || (source<=LS_DW_ELRS24 && hop_distinct>=6)?LS_DW_LIKELY:LS_DW_POSSIBLE;
     if(channel)snprintf(e->channel,sizeof(e->channel),"%s",channel);
     if(identity)snprintf(e->identity,sizeof(e->identity),"%.40s",identity);
     if(link) {
@@ -276,6 +276,9 @@ static void observe(ls_dw_source_t source,uint64_t key,uint64_t hz,float level,
         t->notice_us=now;t->announced=true;t->approach_announced=approaching;
     } else {if(alert)view.dropped++;alert=false;}
     unlock();if(alert && fn)fn(id,approaching,ctx);
+}
+void ls_drone_watch_video24(unsigned key,uint64_t hz,float db,const char *channel,int64_t us) {
+    observe(LS_DW_VIDEO24,key,hz,db,false,channel,NULL,us,NULL);
 }
 void ls_drone_watch_lora900(unsigned band,unsigned channel,unsigned sf,float dbm,int64_t us) {
     uint64_t hz=band==915?903500000u+channel*600000u:865275000u+(uint64_t)channel*4300000u/12;

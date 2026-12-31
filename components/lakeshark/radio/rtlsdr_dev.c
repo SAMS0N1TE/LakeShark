@@ -454,6 +454,9 @@ static ls_radio_err_t rtl_iq_read(void *ctx, void *dst, size_t bytes,
     }
 }
 
+static volatile bool s_hop;
+void rtl_adapter_hop_mode(bool on) { s_hop = on; }
+
 LS_COLD static ls_radio_err_t rtl_iq_retune(void *ctx, uint64_t center_hz, bool fast,
                                     uint64_t *actual_hz)
 {
@@ -461,6 +464,13 @@ LS_COLD static ls_radio_err_t rtl_iq_retune(void *ctx, uint64_t center_hz, bool 
     rtl_bind_fifo_epoch(false);
     bool was_streaming = __atomic_load_n(&s_adapter_streaming,
                                          __ATOMIC_ACQUIRE);
+    if (s_hop && was_streaming && center_hz >= LS_RTL_TUNER_MIN_HZ &&
+        center_hz <= RTL_MAX_HZ && rtlsdr_get_direct_sampling(dev) <= 0) {
+        const int e = rtlsdr_set_center_freq(dev, (uint32_t)center_hz);
+        rtlsdr_stream_reset();
+        *actual_hz = rtlsdr_get_center_freq(dev);
+        return e ? rtl_error(e) : LS_RADIO_OK;
+    }
     if (was_streaming) {
         __atomic_store_n(&s_read_cancelled, true, __ATOMIC_RELEASE);
         rtlsdr_stream_stop_for(dev);
@@ -590,6 +600,7 @@ int rtl_adapter_bias_regs(uint8_t *gpo, uint8_t *gpoe, uint8_t *gpd)
 static ls_radio_err_t rtl_iq_stop(void *ctx)
 {
     (void)ctx;
+    s_hop = false;
     __atomic_store_n(&s_read_cancelled, true, __ATOMIC_RELEASE);
     rtlsdr_stream_stop_for((rtlsdr_dev_t *)ctx);
     __atomic_store_n(&s_adapter_streaming, false, __ATOMIC_RELEASE);

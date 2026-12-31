@@ -61,7 +61,7 @@ static void opt_set(int id, double v)
 }
 static const lap_opt_t OPT_ROWS[] = {
     { .label = "CHIRP", .kind = LAP_OPT_TOGGLE, .id = OPT_CHIRP },
-    { .label = "RESET COUNT", .kind = LAP_OPT_ACTION, .id = OPT_RESET },
+    { .label = "RESET COUNT", .kind = LAP_OPT_ACTION, .id = OPT_RESET, .step = LAP_OPT_ERASES },
 };
 static const lap_opt_list_t OPTIONS = { "@NAME@", OPT_ROWS, 2, opt_get, opt_set };
 

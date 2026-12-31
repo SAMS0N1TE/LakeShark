@@ -45,8 +45,8 @@ scanning and joining networks while SWEEP runs. It has no RADIO picker.
 OPTIONS holds:
 
 - **CATEGORIES / MUTE**: CAMERA, BODYCAM, DRONE and TRACKER can each be OFF,
-  SOUND or MUTED. ATTACK (OPT IN) is off until you turn it on.
-- **PRIVACY / LOGGING**: LOG ALERTS TO SD is off by default. When on, it writes
+  SOUND or MUTED. ATTACK is off until you turn it on.
+- **PRIVACY / LOGGING**: SD LOG is off by default. When on, it writes
   uptime, address, category and signal to `/sdcard/sweep/alerts.csv`, with no
   location and no broadcast payload. RECEIVE ONLY is always on.
 - **DISPLAY / FILTER**: show ALL or one category.

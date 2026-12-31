@@ -96,6 +96,19 @@ static void with_crc(uint8_t *body, int n, uint16_t poly, uint16_t init, uint16_
     body[n + 1] = (uint8_t)c;
 }
 
+/* `sent` is what followed the sync word, upright; `inv` flips it all. */
+static void on_air(const fsk_pkt_t *p, uint16_t sync, int repeats, const uint8_t *sent, size_t n, bool inv)
+{
+    uint8_t air[80], want[80];
+    size_t k = 0;
+    for (int r = 0; r < repeats; r++) { want[k++] = (uint8_t)(sync >> 8); want[k++] = (uint8_t)sync; }
+    memcpy(want + k, sent, n); k += n;
+    if (inv) for (size_t i = 0; i < k; i++) want[i] ^= 0xFF;
+    LS_EQ_UINT(fsk_pkt_on_air(p, air, sizeof air), k);
+    LS_CHECK(!memcmp(air, want, k));
+    LS_EQ_UINT(fsk_pkt_on_air(p, air, k - 1), 0);
+}
+
 LS_CASE(cc1101_fixed_length_2400)
 {
     uint8_t body[8] = { 0x5A, 0x13, 0xC7, 0x81 };
@@ -116,6 +129,7 @@ LS_CASE(cc1101_fixed_length_2400)
     LS_EQ_INT(p[0].len, 4);
     LS_CHECK(!memcmp(p[0].data, body, 4));
     LS_CHECK(!p[0].whitened && !p[0].inverted);
+    on_air(&p[0], 0xD391, 2, body, 6, false);
     LS_NEAR(m.offset_hz, 8700, 600);
     LS_NEAR(m.deviation_hz, 4750, 900);
     char line[128], want[128];
@@ -144,6 +158,7 @@ LS_CASE(length_byte_pn9_inverted_4800)
     LS_CHECK(p[0].length_byte);
     LS_EQ_INT(p[0].len, 6);
     LS_CHECK(!memcmp(p[0].data, clear, 6));
+    on_air(&p[0], 0xD391, 2, sent, 8, true);
 }
 
 LS_CASE(sx1231_sync_ccitt_9600)
@@ -162,6 +177,7 @@ LS_CASE(sx1231_sync_ccitt_9600)
     LS_EQ_INT(p[0].crc_kind, FSK_CRC_CCITT);
     LS_EQ_INT(p[0].len, 7);
     LS_CHECK(!memcmp(p[0].data, body, 7));
+    on_air(&p[0], 0x2DD4, 1, body, 9, false);
 }
 
 LS_CASE(unknown_sync_still_found_by_crc)

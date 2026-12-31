@@ -233,6 +233,33 @@ static void dot_geometry(int w,int h)
     }
 }
 
+static inline void paint_logical(uint16_t *fb, int native_w, int x, int y,
+                                 int w, int h, uint16_t c, bool dirty);
+
+/* Each band has two flat halves. Use native scanline fills for the opening
+   sweep, map half-blocks and the other procedural mosaics. */
+static void blit_mosaic(uint16_t *fb, int native_w, int x, int y, unsigned mask,
+                        int bands, uint16_t fg, uint16_t bg)
+{
+    if (mask == 0 || mask == (1u << (2 * bands)) - 1) {
+        paint_logical(fb, native_w, x, y, s_cw, s_ch, mask ? fg : bg, false);
+        return;
+    }
+    const int left = s_cw / 2;
+    for (int band = 0; band < bands; band++, mask >>= 2) {
+        const int top = s_ch * band / bands;
+        const int height = s_ch * (band + 1) / bands - top;
+        const uint16_t a = mask & 1 ? fg : bg;
+        const uint16_t b = mask & 2 ? fg : bg;
+        if (a == b) {
+            paint_logical(fb, native_w, x, y + top, s_cw, height, a, false);
+        } else {
+            paint_logical(fb, native_w, x, y + top, left, height, a, false);
+            paint_logical(fb, native_w, x + left, y + top, s_cw - left, height, b, false);
+        }
+    }
+}
+
 static bool blit_block(uint16_t *fb, int native_w, int x0, int y0,
                        uint16_t ch, uint16_t fg, uint16_t bg)
 {
@@ -264,22 +291,7 @@ static bool blit_block(uint16_t *fb, int native_w, int x0, int y0,
     if (ch < 0x80 || (ch > 0xA7 && ch < 0xC0)) return false;
 
     if (ch >= 0xC0) {
-        /* Sextant: two columns, three rows, each ink or paper. */
-        const int hw = s_cw / 2;
-        for (int sy = 0; sy < 3; sy++) {
-            const int ya = y0 + s_ch * sy / 3, yb = y0 + s_ch * (sy + 1) / 3;
-            for (int sx = 0; sx < 2; sx++) {
-                const uint16_t c = (ch & (1u << (sy * 2 + sx))) ? fg : bg;
-                const int xa = x0 + (sx ? hw : 0), xb = x0 + (sx ? s_cw : hw);
-                for (int x = xa; x < xb && x < s_screen_w; x++)
-                    for (int y = ya; y < yb && y < s_screen_h; y++) {
-                        const uint32_t idx = s_landscape
-                            ? landscape_index(x,y,native_w)
-                            : (uint32_t)y * native_w + x;
-                        fb[idx] = c;
-                    }
-            }
-        }
+        blit_mosaic(fb, native_w, x0, y0, ch & 0x3f, 3, fg, bg);
         return true;
     }
 
@@ -345,22 +357,7 @@ static bool blit_block(uint16_t *fb, int native_w, int x0, int y0,
         return true;
     }
 
-    const int hw = s_cw / 2, hh = s_ch / 2;
-    for (int qy = 0; qy < 2; qy++) {
-        for (int qx = 0; qx < 2; qx++) {
-            uint16_t c = (ch & (1u << (qy * 2 + qx))) ? fg : bg;
-            int sx = x0 + qx * hw, ex = qx ? s_cw : hw;
-            int sy = y0 + qy * hh, ey = qy ? s_ch : hh;
-            for (int x = sx; x < x0 + ex && x < s_screen_w; x++) {
-                for (int y = sy; y < y0 + ey && y < s_screen_h; y++) {
-                    uint32_t idx = s_landscape
-                        ? landscape_index(x,y,native_w)
-                        : (uint32_t)y * native_w + x;
-                    fb[idx] = c;
-                }
-            }
-        }
-    }
+    blit_mosaic(fb, native_w, x0, y0, ch & 0x0f, 2, fg, bg);
     return true;
 }
 
@@ -555,6 +552,127 @@ void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t se
     s_image_x0 = s_image_y0 = s_image_dx = s_image_dy = 0;
 }
 
+/* The spectrum plot (ls_tui_plot): what to show, what the glass shows, and
+   which cells differ, a bit for each row of a text column. */
+enum { PLOT_PX = 1600, PLOT_COLS = 160 };
+static ls_tui_plot_t s_plot, s_plot_shown;
+static tui_rect s_plot_rect, s_plot_shown_rect;
+static int s_plot_w, s_plot_h;
+static bool s_plot_all;         /* the whole of it is new to the glass */
+static EXT_RAM_BSS_ATTR ls_tui_plot_col_t s_plot_col[PLOT_PX], s_plot_was[PLOT_PX];
+static EXT_RAM_BSS_ATTR uint16_t s_plot_line[PLOT_PX], s_plot_fill[PLOT_PX];
+static EXT_RAM_BSS_ATTR uint64_t s_plot_moved[PLOT_COLS];
+
+ls_tui_plot_t *ls_tui_plot(tui_rect cells, int w, int h)
+{
+    cells = org_rect(cells);
+    if (!s_back || w < 1 || h < 1 || w > PLOT_PX || h > PLOT_PX || cells.w > PLOT_COLS ||
+        w != cells.w * s_cw || h != cells.h * s_ch) return NULL;
+    s_plot_rect = cells;
+    s_plot_w = w; s_plot_h = h;
+    s_plot.col = s_plot_col; s_plot.line = s_plot_line; s_plot.fill = s_plot_fill;
+    return &s_plot;
+}
+
+static inline bool plot_cell(int col, int row)
+{
+    return tui_rect_contains(s_plot_rect, col, row);
+}
+
+/* The rows from..to-1, as bits; everything past the last bit shares it. */
+static uint64_t plot_rows(int from, int to)
+{
+    if (to <= from) return 0;
+    int a = from / s_ch, b = (to - 1) / s_ch;
+    if (a < 0) a = 0;
+    if (a > 63) a = 63;
+    if (b > 63) b = 63;
+    return (~UINT64_C(0) >> (63 - b)) & (~UINT64_C(0) << a);
+}
+
+static bool plot_changed(void)
+{
+    if (!s_plot_rect.w) return false;
+    const bool all = s_plot.repaint || memcmp(&s_plot, &s_plot_shown, sizeof(s_plot)) ||
+                     memcmp(&s_plot_rect, &s_plot_shown_rect, sizeof(s_plot_rect));
+    s_plot_all = all;
+    if (!all && !memcmp(s_plot_col, s_plot_was, (size_t)s_plot_w * sizeof(*s_plot_col))) return false;
+    for (int c = 0, x = 0; c < s_plot_rect.w; c++) {
+        uint64_t m = all ? ~UINT64_C(0) : 0;
+        for (int end = x + s_cw; x < end; x++) {
+            const ls_tui_plot_col_t a = s_plot_col[x], b = s_plot_was[x];
+            if (all || !memcmp(&a, &b, sizeof(a))) continue;
+            m |= plot_rows(a.top < b.top ? a.top : b.top, a.end > b.end ? a.end : b.end);
+            if (a.peak != b.peak || a.under != b.under) m |= plot_rows(a.peak, a.under) | plot_rows(b.peak, b.under);
+        }
+        s_plot_moved[c] = m;
+    }
+    return true;
+}
+
+static bool plot_moved(int col, int row)
+{
+    const int y = row - s_plot_rect.y;
+    return s_plot_moved[col - s_plot_rect.x] >> (y > 63 ? 63 : y) & 1;
+}
+
+static void plot_done(void)
+{
+    s_plot.repaint = false;
+    s_plot_shown = s_plot;
+    s_plot_shown_rect = s_plot_rect;
+    memcpy(s_plot_was, s_plot_col, (size_t)s_plot_w * sizeof(*s_plot_col));
+}
+
+/* Set while a cell is drawn whose glass still has the last picture: then only
+   what moved in it is written. */
+static bool s_plot_part;
+
+/* The dial and the mark as draw_line has them in the picture below. */
+static __attribute__((noinline)) void blit_plot_cell(uint16_t *fb, int native_w, int col, int row, int x0, int y0)
+{
+    const ls_tui_plot_t *p = &s_plot;
+    const int left = (col - s_plot_rect.x) * s_cw, cell = (row - s_plot_rect.y) * s_ch;
+    const int step = !s_landscape ? native_w : s_cw_rotation ? 1 : -1;
+    const int foot = y0 + s_ch <= s_screen_h ? cell + s_ch : cell + s_screen_h - y0;
+    int dots[4], ndots = 0;
+    for (int g = 0; g < 4; g++) if (p->grid_y[g] >= cell && p->grid_y[g] < foot) dots[ndots++] = p->grid_y[g];
+    for (int i = 0; i < s_cw && x0 + i < s_screen_w; i++) {
+        const int x = left + i, d = x - p->dial, m = x - p->mark;
+        const ls_tui_plot_col_t c = p->col[x];
+        int y1 = cell, y2 = foot;
+        if (s_plot_part) {
+            const ls_tui_plot_col_t was = s_plot_was[x];
+            if (!memcmp(&c, &was, sizeof(c))) continue;
+            int from = c.top < was.top ? c.top : was.top, to = c.end > was.end ? c.end : was.end;
+            if (c.peak != was.peak || c.under != was.under) {
+                if (c.peak < c.under) { if (c.peak < from) from = c.peak; if (c.under > to) to = c.under; }
+                if (was.peak < was.under) { if (was.peak < from) from = was.peak; if (was.under > to) to = was.under; }
+            }
+            if (from > y1) y1 = from;
+            if (to < y2) y2 = to;
+            if (y1 >= y2) continue;
+        }
+        const bool dial = p->dial >= 0 && d >= -2 && d <= 2;
+        const bool mark = p->mark >= 0 && (p->slim ? m >= 0 && m < 2 : m >= -2 && m <= 2);
+        uint16_t *px = fb + (s_landscape ? landscape_index(x0 + i, y0, native_w) : (uint32_t)y0 * native_w + x0 + i) + (y1 - cell) * step;
+        const int line = c.top < y1 ? y1 : c.top > y2 ? y2 : c.top, fill = c.end < y1 ? y1 : c.end > y2 ? y2 : c.end;
+        uint16_t *q = px;
+        int y = y1;
+        for (; y < line; y++, q += step) *q = p->ground;
+        for (; y < fill; y++, q += step) *q = p->line[y];
+        for (; y < y2; y++, q += step) *q = p->fill[y];
+        if (!(x & 7)) for (int g = 0; g < ndots; g++) if (dots[g] >= y1 && dots[g] < line) px[(dots[g] - y1) * step] = p->grid;
+        for (y = c.peak > y1 ? c.peak : y1; y < c.under && y < line; y++) px[(y - y1) * step] = p->peak;
+        if (!mark && !dial) continue;
+        for (y = y1, q = px; y < y2; y++, q += step) {
+            if (mark && (!p->slim || !((y >> 1) & 1)))
+                *q = !p->slim && (m == -2 || m == 2) ? 0x4000 : p->mark_colour;
+            if (dial && y % 11 < 8) *q = d == -2 || d == 2 || y % 11 == 0 || y % 11 == 7 ? 0 : 0xffff;
+        }
+    }
+}
+
 void ls_tui_image_fit(void) { s_image_fit = s_image != NULL; }
 void ls_tui_release_layers(void)
 {
@@ -562,6 +680,7 @@ void ls_tui_release_layers(void)
        not the producer's storage. Keep front bits for the next diff. */
     ls_tui_image((tui_rect){0}, NULL, 0, 0, 0);
     ls_tui_basemap(NULL, (tui_rect){0}, NULL);
+    s_plot_rect = (tui_rect){0};
     tray_ground_release();
     ls_tui_reserve((tui_rect){0});
     s_base_fresh = s_glass_fresh = false;
@@ -625,7 +744,7 @@ bool ls_tui_image_ring_state(uint32_t *epoch,uint32_t *columns,uint32_t *rows)
 #else
 #define LS_TUI_TV_VIDEO 0
 #endif
-static bool s_tv_video, s_tv_prefilled;
+static bool s_tv_video, s_image_prefilled;
 #if LS_TUI_TV_VIDEO
 void ls_tui_tv_video(bool on) { s_tv_video = on; }
 #endif
@@ -813,7 +932,7 @@ static void blit_image_cell(uint16_t *fb, int native_w, int col, int row,
                             int x0, int y0)
 {
     s_image_copy_bytes += (uint32_t)s_cw * s_ch * sizeof(uint16_t);
-    if (s_tv_prefilled) return;
+    if (s_image_prefilled) return;
 #if LS_TUI_TV_VIDEO
     if (s_tv_video && s_landscape && !s_image_ring && !s_image_x0 && !s_image_y0 &&
         x0 + s_cw <= s_screen_w && y0 + s_ch <= s_screen_h) {
@@ -1177,6 +1296,19 @@ static inline bool image_byte(int16_t ch)
 static inline void paint_logical(uint16_t *fb, int native_w, int x, int y,
                                  int w, int h, uint16_t c, bool dirty);
 
+/* A cell of the full block behind the - or + of a level (ls_tray_end). The
+   sign has the block on both sides. A name can touch the block on one. */
+static inline bool block_ground(const tui_cell *cell)
+{
+    return (cell->face&(TUI_FACE|TUI_LIT|TUI_KEY_VALUE|TUI_LEFT|TUI_RIGHT|TUI_TEXT))==(TUI_FACE|TUI_LIT);
+}
+static inline bool face_block(const tui_cell *cell, int col)
+{
+    if ((cell->face&TUI_TEXT)!=TUI_TEXT) return block_ground(cell);
+    return (cell->face&(TUI_FACE|TUI_LIT|TUI_KEY_VALUE))==(TUI_FACE|TUI_LIT) &&
+           col>0 && col+1<s_cols && block_ground(cell-1) && block_ground(cell+1);
+}
+
 /* A half-cell label can reach the cell to its right and the one below.
    Clip the four possible source glyphs to this tile, including in a
    partially repainted sheet. The cell feed retains ordinary text. */
@@ -1194,7 +1326,7 @@ static void blit_face(uint16_t *fb, int stride, int x0, int y0, int col, int row
         right-=TUI_ATTR_BG(cell[1].attr);
     const uint16_t hue=attr_fg(cell->attr), black=wb565(PALETTE[TUI_BLACK]);
     const ls_key_ink_t inkset=ls_key_ink(hue,black,wb565(PALETTE[TUI_WHITE|TUI_BRIGHT]),flags&TUI_LIT);
-    const uint16_t paper=inkset.paper;
+    const uint16_t paper=face_block(cell,col) ? hue : inkset.paper;
     const bool edge=left>-s_cw || right<2*s_cw;
     const bool text=(flags&TUI_TEXT)==TUI_TEXT;
     const bool square_panel=ls_tui_is_square();
@@ -1273,8 +1405,9 @@ static void blit_face(uint16_t *fb, int stride, int x0, int y0, int col, int row
             (j && !(g->face&TUI_HALF_Y))) continue;
         const int shift=TUI_ATTR_BG((g->face&TUI_LEFT) && col-i+1<s_cols ? g[1].attr : g->attr);
         if (i && !shift) continue;
-        const uint16_t ink=g->face&TUI_KEY_VALUE ? inkset.value : inkset.name;
-        const uint16_t base=inkset.strip;
+        const bool block=face_block(g,col-i);
+        const uint16_t ink=block ? black : g->face&TUI_KEY_VALUE ? inkset.value : inkset.name;
+        const uint16_t base=block ? hue : inkset.strip;
         const int dx=shift-i*s_cw;
         const int dy=((g->face&TUI_HALF_Y) ? s_ch/2 : 0)-j*s_ch;
         const int x_start = dx < 0 ? -dx : 0;
@@ -1344,6 +1477,11 @@ static void blit_cell(uint16_t *fb, int native_w, int native_h,
     (void)native_h;
     const int x0 = s_ox + col * s_cw;
     const int y0 = s_oy + row * s_ch + bar_row_offset(row) + dy;
+    if ((cell->face & ~1) == TUI_PLOT && plot_cell(col, row)) {
+        blit_plot_cell(fb, native_w, col, row, x0, y0);
+        if (cell->face == TUI_PLOT_TEXT) blit_glass(fb, native_w, x0, y0, cell);
+        return;
+    }
     if ((cell->ch >= LS_FACE_TEXT && cell->ch < LS_FACE_BOTTOM + 256) ||
         ls_tui_caption_pair(cell->ch) ||
         cell->face == TUI_PAPER_LIGHT || cell->face == TUI_PAPER_MEDIUM) {
@@ -1790,6 +1928,7 @@ LS_COLD void ls_tui_end(void)
     free(s_glass_rec);   s_glass_rec = NULL;
     free(s_base_rec); s_base_rec=NULL;
     free(s_base_front); s_base_front=s_base_changed=NULL;
+    s_plot_rect=s_plot_shown_rect=(tui_rect){0};
     s_base_rect=tui_rect_make(0,0,0,0);s_cell_palette=NULL;
     ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
     free(s_back);  s_back = NULL;
@@ -2266,6 +2405,48 @@ static void image_shift(uint16_t *fb, int native_w)
     dirty_logical(X0, Y0, W, H);
 }
 
+/* A new or resized waterfall has no retained pixels to shift. Copy complete
+   scanlines in portrait. For rotated panels transpose short strips so both
+   source and destination stay local while crossing the ring seam. */
+static bool ring_raster(ls_panel_fb_t fb)
+{
+    const tui_rect r = s_image_rect;
+    const int w = s_image_w, h = s_image_h;
+    const int x = s_ox + r.x * s_cw, y = s_oy + r.y * s_ch;
+    if (!s_image || w <= 0 || h <= 0 || w != r.w * s_cw || h != r.h * s_ch ||
+        r.x < 0 || r.y < 1 || r.x + r.w > s_cols || r.y + r.h > s_rows ||
+        x < 0 || y < 0 || x + w > s_screen_w || y + h > s_screen_h) return false;
+    for (int j = r.y; j < r.y + r.h; j++)
+        for (int i = r.x; i < r.x + r.w; i++) {
+            const size_t k = (size_t)j * s_cols + i;
+            if (reserved_cell(i, j) || (!image_byte(s_back[k].ch) && !glass_live(i, j, k)))
+                return false;
+        }
+    for (int row = 0; row < h;) {
+        int sy = row + s_image_y0;
+        if (sy >= h) sy -= h;
+        const uint16_t *src = s_image + (size_t)sy * w;
+        if (!s_landscape) {
+            uint16_t *dst = fb.pixels + (size_t)(y + row) * fb.width + x;
+            const int span = w - s_image_x0;
+            memcpy(dst, src + s_image_x0, span * sizeof(*dst));
+            if (span < w) memcpy(dst + span, src, (w - span) * sizeof(*dst));
+            row++;
+            continue;
+        }
+        int n = h - sy;
+        if (n > h - row) n = h - row;
+        if (n > 16) n = 16;
+        for (int i = 0, sx = s_image_x0; i < w; i++) {
+            uint16_t *dst = fb.pixels + landscape_index(x + i, y + row, fb.width);
+            for (int j = 0; j < n; j++) dst[s_cw_rotation ? j : -j] = src[j * w + sx];
+            if (++sx == w) sx = 0;
+        }
+        row += n;
+    }
+    return true;
+}
+
 /* No bit set in [start, start + n). */
 static bool bits_clear(const uint8_t *bits, size_t start, size_t n)
 {
@@ -2532,7 +2713,7 @@ extern const uint16_t *tv_turned_picture(const uint16_t *src, int turn);
 extern void tv_bulk_hit(int w, int h);
 static void tv_raster(ls_panel_fb_t fb, const uint16_t *src, bool edge)
 {
-    s_tv_prefilled = false;
+    s_image_prefilled = false;
     if (!s_tv_video || !s_landscape || !s_image || s_image_ring ||
         edge || s_pixels_off || s_image_x0 || s_image_y0) return;
     const tui_rect r = s_image_rect;
@@ -2559,7 +2740,7 @@ static void tv_raster(ls_panel_fb_t fb, const uint16_t *src, bool edge)
         }
     }
     tv_bulk_hit(w, h);
-    s_tv_prefilled = true;
+    s_image_prefilled = true;
 }
 
 /* Between full UI draws, refresh only a complete TV picture, with the same
@@ -2582,10 +2763,10 @@ bool ls_tui_video_step(const uint16_t *src)
         return true;
     }
     tv_raster(fb, src, false);
-    if (!s_tv_prefilled) return false;
+    if (!s_image_prefilled) return false;
     const tui_rect r = s_image_rect;
     fit_glass(fb);
-    s_tv_prefilled = false;
+    s_image_prefilled = false;
     const int x0 = s_ox + r.x * s_cw, w = r.w * s_cw;
     const int start = s_cw_rotation ? s_screen_w - x0 - w : x0;
     out_rows(start, start + w);
@@ -3070,8 +3251,9 @@ int ls_tui_present(void)
     const int shift=!whole && !s_pixels_off && pull_pane_valid(pane) &&
                     pull.shift>0 && pull.shift<s_ch?pull.shift:0;
     const bool body_moved=shift!=was_shift || memcmp(&pane,&was.pane,sizeof(pane)) || new_frame;
+    const bool plot_dirty = plot_changed();
     const bool frozen = s_tray_cost.frozen && !new_frame && !whole && !s_pixels_off &&
-                        !s_look_dirty && !s_image_dirty && !s_base_dirty &&
+                        !s_look_dirty && !s_image_dirty && !s_base_dirty && !plot_dirty &&
                         !s_pointer_front.w && !s_pointer_next.w &&
                         pull_pane_valid(pane) && pull_pane_valid(was.pane);
     const int first_row = !frozen ? 0 : pane.y < was.pane.y ? pane.y : was.pane.y;
@@ -3144,7 +3326,7 @@ int ls_tui_present(void)
                      s_screen_h-s_oy-s_rows*s_ch,PALETTE[0]);
         if (s_rows <= (int)(sizeof(s_edge_was)/sizeof(*s_edge_was))) s_edge_was[s_rows-1]=UINT32_MAX;
     }
-    s_tv_prefilled = false;
+    s_image_prefilled = false;
 #if LS_TUI_TV_VIDEO
     if (s_image_dirty) tv_raster(fb, s_image, whole);
 #endif
@@ -3154,6 +3336,8 @@ int ls_tui_present(void)
         image_shift(fb.pixels, fb.width);
         if (ts) s_tray_cost.copy_us += (uint32_t)(esp_timer_get_time() - ts);
         s_total_shifts++;
+    } else if (!whole && !s_pixels_off && !shift && !frozen && s_image_dirty && s_image_ring) {
+        s_image_prefilled = ring_raster(fb);
     }
     const bool repaint_tail = body_moved || margin ||
         (s_image_dirty && tui_rect_intersect(pane, s_image_rect).w > 0);
@@ -3177,17 +3361,36 @@ int ls_tui_present(void)
         const bool erase_old = frozen && body_moved && was_shift &&
                                row >= was.pane.y && row < was.pane.y + was.pane.h;
         const bool move_keys = frozen && body_moved && tray_dy;
-        if (!erase_old && !move_keys && !pointer_moved && !s_image_dirty && !s_base_dirty && !margin &&
+        const bool plot_row = plot_dirty && row >= s_plot_rect.y && row < s_plot_rect.y + s_plot_rect.h;
+        /* A picture that moved is on the glass already, its new line too:
+           only cells that changed are left to find, in it or beside it. */
+        const bool image_row = s_image_dirty && !s_image_shifted;
+        if (!erase_old && !move_keys && !pointer_moved && !image_row && !s_base_dirty && !margin && !plot_row &&
             !memcmp(&s_back[r0], &s_front[r0], (size_t)s_cols * sizeof(tui_cell)) &&
             (frozen || (!base_row &&
              glass_row_same(row,r0) && bits_clear(s_base_front, r0, s_cols))))
             continue;
+        const bool plot_quick = !erase_old && !move_keys && !pointer_moved && !s_base_dirty && !margin && !base_row;
         const int row_y = s_oy + row * s_ch + bar_row_offset(row);
         int space_start = 0, space_end = 0;
         uint8_t space_attr = 0;
         for (int col = 0; col < s_cols; col++) {
             if (reserved_cell(col, row)) continue;
             size_t i = (size_t)row * s_cols + col;
+            /* A cell of the plot shows no character: the bars kept in it for
+               a reader without pixels may move and nothing is to be drawn.
+               -1 is a neighbour's letter that reached into it. */
+            const bool plot = s_back[i].face == TUI_PLOT && s_front[i].face == TUI_PLOT &&
+                              s_front[i].ch != -1 && plot_cell(col, row);
+            if (plot && plot_quick && !glass_bit(s_glass_front, i) && !glass_bit(s_glass_back, i) &&
+                !glass_bit(s_base_front, i) && !(plot_row && plot_moved(col, row))) {
+                if (memcmp(&s_back[i], &s_front[i], sizeof(tui_cell))) {
+                    s_front[i] = s_back[i];
+                    front_row_changed(row);
+                    chg_cell(row, col);
+                }
+                continue;
+            }
             const bool marked = glass_matches(i);
             const bool glass = marked && image_cell(col, row);
             const bool base=base_row && basemap_live(col,row,i);
@@ -3198,17 +3401,26 @@ int ls_tui_present(void)
             const bool tinted = base || on_base;
             const bool pointer_here = pointer_row && col >= s_pointer_next.x && col < s_pointer_next.x + s_pointer_next.w;
             const bool old_pointer_here = old_pointer_row && col >= s_pointer_front.x && col < s_pointer_front.x + s_pointer_front.w;
-            const bool clean = s_back[i].ch == s_front[i].ch &&
-                s_back[i].attr == s_front[i].attr && s_back[i].face == s_front[i].face &&
+            const bool same = (plot ||
+                 (s_back[i].ch == s_front[i].ch && s_back[i].attr == s_front[i].attr)) && s_back[i].face == s_front[i].face &&
                 !face_neighbor_changed(&s_front[i],&s_back[i],col) &&
                 glass == glass_bit(s_glass_front, i) &&
                 tinted == glass_bit(s_base_front,i) && !(tinted && (s_base_dirty || glass_bit(s_base_changed,i))) &&
                 !(s_image_dirty && (glass || image_byte(s_back[i].ch)) &&
                   image_changed(col, row));
+            const bool clean = same &&
+                !(plot_row && (s_back[i].face & ~1) == TUI_PLOT && plot_cell(col, row) && plot_moved(col, row));
             const bool repaint = (erase_old && col >= was.pane.x && col < was.pane.x + was.pane.w) ||
                                  (move_keys && col >= pane.x && col < pane.x + pane.w);
             const bool reused = tui_rect_contains(copied, col, row);
-            if (clean && (reused || !repaint) && !(pointer_moved && (pointer_here || old_pointer_here))) continue;
+            if (clean && (reused || !repaint) && !(pointer_moved && (pointer_here || old_pointer_here))) {
+                if (s_back[i].face == TUI_PLOT && memcmp(&s_back[i], &s_front[i], sizeof(tui_cell))) {
+                    s_front[i] = s_back[i];
+                    front_row_changed(row);
+                    chg_cell(row, col);
+                }
+                continue;
+            }
             const int dy=tray_dy && col>=pane.x && col<pane.x+pane.w?tray_dy:0;
             if (!whole && !s_pixels_off && !reused) {
                 const uint8_t attr = s_back[i].attr;
@@ -3232,8 +3444,11 @@ int ls_tui_present(void)
 #if defined(LS_SWIPE_TRIAL)
                     if (!tinted && BAR_CELL(row, attr)) s_cell_palette = s_bar_fg;
 #endif
+                    s_plot_part = same && !clean && !s_plot_all && !repaint && !dy && !glass && !on_base &&
+                                  !pointer_moved && s_back[i].face == TUI_PLOT;
                     blit_cell(fb.pixels, fb.width, fb.height, col, row,
                               on_base ? &s_base_rec[i] : &s_back[i], glass, dy);
+                    s_plot_part = false;
                     s_cell_palette = NULL;
                     if (glass || on_base)
                         blit_glass(fb.pixels, fb.width, s_ox + col*s_cw, row_y + dy, &s_back[i]);
@@ -3318,11 +3533,12 @@ int ls_tui_present(void)
     } else if (!s_image_ring) s_image_shown = false;
     s_image_dx = s_image_dy = 0;
     s_image_shifted = false;
-    s_tv_prefilled = false;
+    s_image_prefilled = false;
     s_image_dirty = false;
     if (s_base_rect.w || s_base_dirty)
         memset(s_base_changed, 0, ((size_t)s_cols*s_rows+7)/8);
     s_base_dirty = false;
+    if (plot_dirty && !s_pixels_off) plot_done();
     if ((drawn || margin) && !s_pixels_off && !frozen) {
         if (margin) s_bar_sig = UINT32_MAX;
         const bool painted = paint_bar_ends(fb.pixels,fb.width);

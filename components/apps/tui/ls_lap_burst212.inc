@@ -1,6 +1,7 @@
 /* Burst mailboxes, file jobs and trigger ownership. Included by radio I/O. */
 #include "ls_lap_burst.h"
 #include "burst_trig.h"
+#include "sx_sign_wide.h"
 #include "ls_lap_burst_synth.h"
 #include "bits_mod.h"
 #include "dsp/spectrum.h"
@@ -48,12 +49,15 @@ struct ls_lap_burst {
     void *scratch;
     unsigned context, source_flags;
     int sim_tx;
-    int8_t spec_iq[2 * SPEC_FFT_N];
-    unsigned spec_at, spec_skip;
-    bool spec_ready;
+    int8_t spec_iq[2 * SPEC_FFT_N], spec_best[2 * SPEC_FFT_N];
+    unsigned spec_at, spec_seen;        /* pairs: in spec_iq, and looked at since the last line */
+    uint32_t spec_power, spec_best_power;
+    bool spec_have;
     spectrum_t fft;
-    float spectrum[SPEC_FFT_N];
-    unsigned spectrum_seq;
+    float spectrum[SPEC_FFT_N], spectrum_line[SPEC_FFT_N];
+    unsigned spectrum_seq, spectrum_held;       /* lines in spectrum[] nobody has read yet */
+    atomic_uint top;                            /* loudest 1 ms since the last snapshot */
+    bool level_read;
 };
 
 typedef struct {
@@ -248,26 +252,42 @@ static bool burst_emit(void *ctx, const burst_trig_event_t *ev, const int8_t *iq
     return keep && !atomic_load(&b->adjusting);
 }
 
+/* A line is one short look at the band, and there are ten a second: the
+   loudest look since the last line, or most short bursts would fall between
+   two of them and be captured without ever showing. */
 static void burst_spectrum_feed(ls_lap_burst_t *b, const int8_t *iq, size_t pairs)
 {
-    unsigned skip = pairs < b->spec_skip ? (unsigned)pairs : b->spec_skip;
-    b->spec_skip -= skip;
-    unsigned take = SPEC_FFT_N - b->spec_at;
-    if (take > pairs - skip)
-        take = (unsigned)pairs - skip;
-    if (take && try_lock()) {
-        if (!b->spec_ready) {
-            memcpy(b->spec_iq + 2 * b->spec_at, iq + 2 * skip, 2 * take);
-            b->spec_at += take;
-            if (b->spec_at == SPEC_FFT_N) {
-                b->spec_ready = true;
-                b->spec_at = 0;
-                b->spec_skip = b->trig.cfg.rate / 10 > SPEC_FFT_N ?
-                               b->trig.cfg.rate / 10 - SPEC_FFT_N : 0;
+    while (pairs) {
+        unsigned take = SPEC_FFT_N - b->spec_at;
+        if (take > pairs)
+            take = (unsigned)pairs;
+        for (unsigned i = 0; i < 2 * take; ++i)
+            b->spec_power += (uint32_t)(iq[i] * iq[i]);
+        memcpy(b->spec_iq + 2 * b->spec_at, iq, 2 * take);
+        iq += 2 * take;
+        pairs -= take;
+        b->spec_at += take;
+        if (b->spec_at < SPEC_FFT_N)
+            return;
+        if (try_lock()) {
+            if (!b->spec_have || b->spec_power > b->spec_best_power) {
+                memcpy(b->spec_best, b->spec_iq, sizeof(b->spec_best));
+                b->spec_best_power = b->spec_power;
+                b->spec_have = true;
             }
+            b->spec_seen += SPEC_FFT_N;
+            ul();
         }
-        ul();
+        b->spec_at = b->spec_power = 0;
     }
+}
+
+/* With the lock held, or before the session runs. */
+static void burst_spectrum_clear(ls_lap_burst_t *b)
+{
+    b->spec_at = b->spec_power = b->spec_seen = 0;
+    b->spec_have = false;
+    b->spectrum_seq = b->spectrum_held = 0;
 }
 
 uint8_t ls_lap_burst_kind(const ls_lap_burst_t *b)
@@ -334,7 +354,13 @@ bool ls_lap_burst_edges(ls_lap_burst_t *b, const int32_t *runs, size_t count,
         .flags = LAP_BURST_SYNTHETIC | (r.truncated || truncated ? LAP_BURST_TRUNCATED : 0),
     };
     atomic_store(&b->level, (r.has_carrier ? 10000u : 2u) * 256);
+    atomic_store(&b->top, atomic_load(&b->level));
     burst_spectrum_feed(b, t->iq + 2 * r.trigger_pair, r.pairs - r.trigger_pair);
+    /* Nothing more may come for a while: draw what there is. */
+    if (try_lock()) {
+        b->spec_seen = t->cfg.rate;
+        ul();
+    }
     return burst_emit(b, &ev, t->iq);
 }
 
@@ -348,6 +374,9 @@ bool ls_lap_burst_push(ls_lap_burst_t *b, const int8_t *iq, size_t pairs, uint64
     burst_trig_feed(&b->trig, iq, pairs, us);
     atomic_store(&b->floor, b->trig.floor_q8);
     atomic_store(&b->level, b->trig.level_q8);
+    if (b->trig.top_q8 > atomic_load(&b->top))
+        atomic_store(&b->top, b->trig.top_q8);
+    b->trig.top_q8 = 0;
     atomic_store(&b->ignored, b->trig.ignored);
     return !atomic_load(&b->done) && !atomic_load(&b->adjusting);
 }
@@ -428,9 +457,14 @@ int lap_burst_start(int radio, const lap_burst_config_t *cfg)
         if (!ls_lap_burst_range(radio, c.center_hz))
             return LAP_RX_ERANGE;
         if (sx) {
-            if ((c.rate_hz && c.rate_hz != LS_BURST_SYNTH_RATE_HZ) || c.bandwidth_hz > 467000u)
+            /* Real I/Q where the board has it: asked for by its rate, or by
+               asking for nothing. The rebuilt captures keep theirs. */
+            if (lr_wf_sx() && (c.rate_hz ? c.rate_hz == LS_SX_WIDE_RATE : !c.bandwidth_hz)) {
+                if (c.bandwidth_hz > LS_SX_WIDE_RATE) return LAP_RX_ERANGE;
+                c.rate_hz = c.bandwidth_hz = LS_SX_WIDE_RATE;
+            } else if ((c.rate_hz && c.rate_hz != LS_BURST_SYNTH_RATE_HZ) || c.bandwidth_hz > 467000u)
                 return LAP_RX_ERANGE;
-            c.rate_hz = LS_BURST_SYNTH_RATE_HZ;
+            else c.rate_hz = LS_BURST_SYNTH_RATE_HZ;
             /* Preserve zero bandwidth: it selects the RSSI envelope receiver. */
         } else if (ls_lap_usb_sdr(info.kind)) {
             const uint32_t rate = 250000u;
@@ -491,8 +525,10 @@ int lap_burst_status(int h, lap_burst_status_t *out)
         return LAP_RX_EINVAL;
     lk();
     ls_lap_burst_t *b = burst_find(h);
-    if (b)
+    if (b) {
         *out = b->status;
+        b->level_read = true;
+    }
     ul();
     return b ? 0 : LAP_RX_EINVAL;
 }
@@ -606,6 +642,7 @@ int lap_burst_spectrum(int h, float *db, int bins, uint32_t *seq)
             db[i] = peak;
         }
         if (seq) *seq = b->spectrum_seq;
+        b->spectrum_held = 0;
     }
     ul();
     return e;
@@ -781,9 +818,7 @@ static int burst_file_tune(ls_lap_burst_t *b, uint64_t hz, uint32_t rate)
     lk();
     b->status.center_hz = hz;
     b->status.rate_hz = b->status.bandwidth_hz = rate;
-    b->spec_at = b->spec_skip = 0;
-    b->spec_ready = false;
-    b->spectrum_seq = 0;
+    burst_spectrum_clear(b);
     ul();
     return 0;
 }
@@ -833,21 +868,29 @@ static int burst_file_read(ls_lap_burst_t *b)
 static void burst_spectrum_work(ls_lap_burst_t *b)
 {
     lk();
-    if (!b->spec_ready) {
+    if (!b->spec_have || b->spec_seen < b->trig.cfg.rate / 10) {
         ul();
         return;
     }
-    int8_t iq[sizeof(b->spec_iq)];
-    memcpy(iq, b->spec_iq, sizeof(iq));
-    b->spec_ready = false;
+    int8_t iq[sizeof(b->spec_best)];
+    memcpy(iq, b->spec_best, sizeof(iq));
+    b->spec_have = false;
+    b->spec_seen = 0;
     ul();
     for (unsigned n = 0; n < SPEC_FFT_N; ++n) {
         b->fft.re[n] = iq[2 * n] * (1.0f / 128) * b->fft.win[n];
         b->fft.im[n] = iq[2 * n + 1] * (1.0f / 128) * b->fft.win[n];
     }
     spectrum_context_accum(&b->fft);
+    float *line = b->spectrum_line;
+    spectrum_context_read_db(&b->fft, line, SPEC_FFT_N);
     lk();
-    spectrum_context_read_db(&b->fft, b->spectrum, SPEC_FFT_N);
+    /* An app too busy to look (up to a second) gets what it missed in the next line. */
+    const bool hold = b->spectrum_held && b->spectrum_held < 10;
+    for (unsigned n = 0; n < SPEC_FFT_N; ++n)
+        if (!hold || line[n] > b->spectrum[n])
+            b->spectrum[n] = line[n];
+    b->spectrum_held = hold ? b->spectrum_held + 1 : 1;
     ++b->spectrum_seq;
     ul();
     spectrum_context_reset(&b->fft);
@@ -943,6 +986,7 @@ static int burst_init(ls_lap_burst_t *b, const lap_burst_config_t *cfg, const ch
         .min_us = cfg->min_us, .trigger_tenths_db = trig,
         .only_tx = (cfg->flags & LAP_BURST_ONLY_TX) != 0, .spectral = spectral,
         .reseed_on_limit = b->live && ls_lap_usb_sdr(b->kind),
+        .floor_min_q8 = b->live && b->sx && rate == LS_SX_WIDE_RATE ? SX_WIDE_BURST_NOISE_Q8 : 0,
     };
     size_t bytes = burst_trig_bytes(&c);
     if (!bytes)
@@ -972,7 +1016,11 @@ static void burst_snapshot(ls_lap_burst_t *b, int state)
     b->status.ignored = atomic_load(&b->ignored);
     b->status.overflows = atomic_load(&b->overflows);
     b->status.floor_tenths_dbfs = burst_trig_dbfs(atomic_load(&b->floor));
-    b->status.level_tenths_dbfs = burst_trig_dbfs(atomic_load(&b->level));
+    const unsigned top = atomic_exchange(&b->top, 0);
+    const int16_t level = burst_trig_dbfs(top ? top : atomic_load(&b->level));
+    if (b->level_read || level > b->status.level_tenths_dbfs)
+        b->status.level_tenths_dbfs = level;
+    b->level_read = false;
     if (state < 0)
         snprintf(b->status.why, sizeof(b->status.why), "%s",
                  state == LAP_IO_EFORMAT ? "invalid I/Q recording" :
@@ -987,9 +1035,10 @@ static void burst_apply(ls_lap_burst_t *b, const lap_burst_config_t *cfg, int ad
     burst_trig_reset(&b->trig, false);
     atomic_store(&b->floor, 0);
     atomic_store(&b->level, 0);
+    atomic_store(&b->top, 0);
     lk();
-    b->spec_at = b->spec_skip = b->spectrum_seq = 0;
-    b->spec_ready = false;
+    burst_spectrum_clear(b);
+    b->level_read = true;
     b->status.center_hz = cfg->center_hz;
     burst_set_gain(b, cfg->gain_tenths_db, adjust);
     ul();

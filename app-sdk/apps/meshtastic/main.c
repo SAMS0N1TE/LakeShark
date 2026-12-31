@@ -2451,7 +2451,7 @@ static void follow_primary(uint32_t now)
    at most six lists and 48 rows, so every list is a level under the root.
    Rows that show words the board copies when the list opens (a name, a
    role) are brought back fresh after they change: the list reopens with
-   that level as its root and a "< ALL SETTINGS" row on top. Row ids are
+   that level as its root and an "ALL SETTINGS" row on top. Row ids are
    grouped by list (100s NODE ... 500s MODULES) so a dialog knows where it
    came from. */
 enum {
@@ -2758,7 +2758,7 @@ static void opt_set_row(int id, double v)
 }
 
 /* The rows, built when the list opens (labels carry the values the board
-   copies). sub_rows[k][0] is the "< ALL SETTINGS" row of a level opened as
+   copies). sub_rows[k][0] is the "ALL SETTINGS" row of a level opened as
    the root; the root's MENU rows point past it. */
 static lap_opt_t sub_rows[SUBS][12];
 static int sub_n[SUBS];
@@ -2783,12 +2783,12 @@ static void row(lap_opt_t r)
 static void opt_build(void)
 {
     for (int i = 0; i < MT_PRESET_COUNT && i < 8; i++) preset_names[i] = MT_PRESETS[i].name;
-    snprintf(lbl[0], sizeof(lbl[0]), "NAME %.18s", cfg.long_name);
-    snprintf(lbl[1], sizeof(lbl[1]), "SHORT NAME %s", cfg.short_name);
-    snprintf(lbl[2], sizeof(lbl[2]), "ROLE %.18s", mt_role_name(ext.role));
-    snprintf(lbl[3], sizeof(lbl[3]), "REGION %s", MT_REGIONS[cfg.region].name);
-    if (cfg.fixed) snprintf(lbl[4], sizeof(lbl[4]), "FIXED %.3f,%.3f", cfg.fixed_lat * 1e-7, cfg.fixed_lon * 1e-7);
-    else snprintf(lbl[4], sizeof(lbl[4]), "FIXED POSITION off");
+    snprintf(lbl[0], sizeof(lbl[0]), "%.18s", cfg.long_name);
+    snprintf(lbl[1], sizeof(lbl[1]), "%s", cfg.short_name);
+    snprintf(lbl[2], sizeof(lbl[2]), "%.18s", mt_role_name(ext.role));
+    snprintf(lbl[3], sizeof(lbl[3]), "%s", MT_REGIONS[cfg.region].name);
+    if (cfg.fixed) snprintf(lbl[4], sizeof(lbl[4]), "%.3f,%.3f", cfg.fixed_lat * 1e-7, cfg.fixed_lon * 1e-7);
+    else snprintf(lbl[4], sizeof(lbl[4]), "off");
     snprintf(slot_unit, sizeof(slot_unit), "of %d, 0 by name", slots);
     for (int c = 0; c < NCH; c++) {
         if (c && chans[c].role != CH_SECONDARY && !chans[c].name[0]) snprintf(ch_names[c], sizeof(ch_names[c]), "%d unused", c + 1);
@@ -2797,20 +2797,20 @@ static void opt_build(void)
         ch_name_ptr[c] = ch_names[c];
     }
     rows_at(-1);
-    row(R("< ALL SETTINGS", LAP_OPT_ACTION, OPT_BACK, NULL, 0, 0, 0, 0, NULL));
+    row(R("ALL SETTINGS", LAP_OPT_ACTION, OPT_BACK, NULL, 0, 0, 0, LAP_OPT_OPENS, NULL));
     rows_at(SUB_NODE);
-    row(R(lbl[0], LAP_OPT_ACTION, OPT_LONG, NULL, 0, 0, 0, 0, NULL));
-    row(R(lbl[1], LAP_OPT_ACTION, OPT_SHORT, NULL, 0, 0, 0, 0, NULL));
-    row(R("LICENSED (HAM)", LAP_OPT_TOGGLE, OPT_HAM, NULL, 0, 0, 0, 0, NULL));
-    row(R("PRIVATE DMS (PKI)", LAP_OPT_TOGGLE, OPT_PKI, NULL, 0, 0, 0, 0, NULL));
-    row(R(lbl[2], LAP_OPT_ACTION, OPT_ROLE, NULL, 0, 0, 0, 0, NULL));
+    row(R("NAME", LAP_OPT_ACTION, OPT_LONG, NULL, 0, 0, 0, LAP_OPT_SETS, lbl[0]));
+    row(R("SHORT NAME", LAP_OPT_ACTION, OPT_SHORT, NULL, 0, 0, 0, LAP_OPT_SETS, lbl[1]));
+    row(R("HAM MODE", LAP_OPT_TOGGLE, OPT_HAM, NULL, 0, 0, 0, 0, NULL));
+    row(R("PRIVATE DM", LAP_OPT_TOGGLE, OPT_PKI, NULL, 0, 0, 0, 0, NULL));
+    row(R("ROLE", LAP_OPT_ACTION, OPT_ROLE, NULL, 0, 0, 0, LAP_OPT_SETS, lbl[2]));
     row(R("REBROADCAST", LAP_OPT_CYCLE, OPT_REBC, REBC_NAMES, 6, 0, 0, 0, NULL));
-    row(R("NODE INFO EVERY", LAP_OPT_CYCLE, OPT_NIEVERY, NI_NAMES, 5, 0, 0, 0, NULL));
-    row(R("KEEP RUNNING", LAP_OPT_CYCLE, OPT_KEEP, KEEP_NAMES, 3, 0, 0, 0, NULL));
+    row(R("INFO EVERY", LAP_OPT_CYCLE, OPT_NIEVERY, NI_NAMES, 5, 0, 0, 0, NULL));
+    row(R("KEEP ON", LAP_OPT_CYCLE, OPT_KEEP, KEEP_NAMES, 3, 0, 0, 0, NULL));
     rows_at(SUB_LORA);
-    row(R(lbl[3], LAP_OPT_ACTION, OPT_REGION, NULL, 0, 0, 0, 0, NULL));
+    row(R("REGION", LAP_OPT_ACTION, OPT_REGION, NULL, 0, 0, 0, LAP_OPT_SETS, lbl[3]));
     row(R("PRESET", LAP_OPT_CYCLE, OPT_PRESET, preset_names, MT_PRESET_COUNT < 8 ? MT_PRESET_COUNT : 8, 0, 0, 0, NULL));
-    row(R("CUSTOM (NO PRESET)", LAP_OPT_TOGGLE, OPT_CUSTOM, NULL, 0, 0, 0, 0, NULL));
+    row(R("CUSTOM", LAP_OPT_TOGGLE, OPT_CUSTOM, NULL, 0, 0, 0, 0, NULL));
     row(R("BANDWIDTH", LAP_OPT_CYCLE, OPT_BW, BW_NAMES, MT_BW_COUNT, 0, 0, 0, NULL));
     row(R("SPREAD FACTOR", LAP_OPT_LEVEL, OPT_SF, NULL, 0, 5, 12, 1, "SF"));
     row(R("CODING RATE", LAP_OPT_LEVEL, OPT_CR, NULL, 0, 5, 8, 1, "4/n"));
@@ -2818,32 +2818,32 @@ static void opt_build(void)
     row(R("TX POWER", LAP_OPT_LEVEL, OPT_POWER, NULL, 0, 1, max_power(), 1, "dBm"));
     row(R("FREQUENCY SLOT", LAP_OPT_LEVEL, OPT_SLOT, NULL, 0, 0, slots, 1, slot_unit));
     row(R("FREQUENCY OFFSET", LAP_OPT_NUMBER, OPT_OFFSET, NULL, 0, -500, 500, 0, "kHz"));
-    row(R("OVERRIDE DUTY CYCLE", LAP_OPT_TOGGLE, OPT_DUTY, NULL, 0, 0, 0, 0, NULL));
+    row(R("FULL DUTY", LAP_OPT_TOGGLE, OPT_DUTY, NULL, 0, 0, 0, 0, NULL));
     rows_at(SUB_POS);
-    row(R("SHARE POSITION", LAP_OPT_TOGGLE, OPT_POS, NULL, 0, 0, 0, 0, NULL));
-    row(R("POSITION EVERY", LAP_OPT_CYCLE, OPT_POSEVERY, EVERY_NAMES, 4, 0, 0, 0, NULL));
-    row(R("SMART POSITION", LAP_OPT_TOGGLE, OPT_SMART, NULL, 0, 0, 0, 0, NULL));
-    row(R("SMART: MOVED", LAP_OPT_LEVEL, OPT_SMART_M, NULL, 0, 10, 5000, 10, "m"));
-    row(R("SMART: AT MOST EVERY", LAP_OPT_LEVEL, OPT_SMART_S, NULL, 0, 5, 3600, 5, "s"));
-    row(R(lbl[4], LAP_OPT_ACTION, OPT_FIXED, NULL, 0, 0, 0, 0, NULL));
+    row(R("SHARE GPS", LAP_OPT_TOGGLE, OPT_POS, NULL, 0, 0, 0, 0, NULL));
+    row(R("GPS EVERY", LAP_OPT_CYCLE, OPT_POSEVERY, EVERY_NAMES, 4, 0, 0, 0, NULL));
+    row(R("SMART GPS", LAP_OPT_TOGGLE, OPT_SMART, NULL, 0, 0, 0, 0, NULL));
+    row(R("SMART MOVE", LAP_OPT_LEVEL, OPT_SMART_M, NULL, 0, 10, 5000, 10, "m"));
+    row(R("SMART TIME", LAP_OPT_LEVEL, OPT_SMART_S, NULL, 0, 5, 3600, 5, "s"));
+    row(R("FIXED SPOT", LAP_OPT_ACTION, OPT_FIXED, NULL, 0, 0, 0, LAP_OPT_SETS, lbl[4]));
     rows_at(SUB_CH);
     row(R("CHANNEL", LAP_OPT_LEVEL, OPT_CH, NULL, 0, 1, NCH, 1, "of 8"));
     row(R("NAME", LAP_OPT_CYCLE, OPT_CH_NAME, ch_name_ptr, NCH, 0, 0, 0, NULL));
     row(R("ROLE", LAP_OPT_CYCLE, OPT_CH_ROLE, CHROLE_NAMES, 3, 0, 0, 0, NULL));
     row(R("KEY", LAP_OPT_CYCLE, OPT_CH_KEY, KEY_NAMES, 5, 0, 0, 0, NULL));
     row(R("MUTE", LAP_OPT_TOGGLE, OPT_CH_MUTE, NULL, 0, 0, 0, 0, NULL));
-    row(R("POSITION ON IT", LAP_OPT_CYCLE, OPT_CH_PREC, PREC_NAMES, 8, 0, 0, 0, NULL));
+    row(R("GPS DETAIL", LAP_OPT_CYCLE, OPT_CH_PREC, PREC_NAMES, 8, 0, 0, 0, NULL));
     row(R("SHARE: LINK + QR", LAP_OPT_ACTION, OPT_SHARE, NULL, 0, 0, 0, 0, NULL));
     row(R("ADD FROM A LINK", LAP_OPT_ACTION, OPT_IMPORT, NULL, 0, 0, 0, 0, NULL));
     rows_at(SUB_MOD);
     row(R("ALERTS", LAP_OPT_CYCLE, OPT_NOTIFY, NOTIFY_NAMES, 3, 0, 0, 0, NULL));
-    row(R("SEND TELEMETRY", LAP_OPT_CYCLE, OPT_TELE, TELE_NAMES, 4, 0, 0, 0, NULL));
+    row(R("TELEMETRY", LAP_OPT_CYCLE, OPT_TELE, TELE_NAMES, 4, 0, 0, 0, NULL));
     row(R("RANGE TEST", LAP_OPT_CYCLE, OPT_RANGE, RANGE_NAMES, 6, 0, 0, 0, NULL));
-    row(R("NEIGHBOR INFO", LAP_OPT_CYCLE, OPT_NBR, NBR_NAMES, 5, 0, 0, 0, NULL));
-    row(R("AUTO TRANSLATE", LAP_OPT_TOGGLE, OPT_XL_AUTO, NULL, 0, 0, 0, 0, NULL));
-    snprintf(lbl[5], sizeof(lbl[5]), "QUICK IN %s", quick_lang() == MT_LANG_EN ? "ENGLISH" : mt_lang_name(quick_lang()));
-    row(R(lbl[5], LAP_OPT_ACTION, OPT_QUICK, NULL, 0, 0, 0, 0, NULL));
-    row(R("SPEAK MESSAGES", LAP_OPT_CYCLE, OPT_SPEAK, SPEAK_NAMES, 3, 0, 0, 0, NULL));
+    row(R("NEIGHBORS", LAP_OPT_CYCLE, OPT_NBR, NBR_NAMES, 5, 0, 0, 0, NULL));
+    row(R("TRANSLATE", LAP_OPT_TOGGLE, OPT_XL_AUTO, NULL, 0, 0, 0, 0, NULL));
+    snprintf(lbl[5], sizeof(lbl[5]), "%s", quick_lang() == MT_LANG_EN ? "ENGLISH" : mt_lang_name(quick_lang()));
+    row(R("QUICK TEXT", LAP_OPT_ACTION, OPT_QUICK, NULL, 0, 0, 0, LAP_OPT_SETS, lbl[5]));
+    row(R("SPEAK", LAP_OPT_CYCLE, OPT_SPEAK, SPEAK_NAMES, 3, 0, 0, 0, NULL));
     rows_at(-1);
     for (int k = 0; k < SUBS; k++) {
         sub_rows[k][0] = back_row;
@@ -2855,7 +2855,7 @@ static void opt_build(void)
         main_rows[1 + k].sub = &sub_list[k];
     }
     main_rows[6] = R("BACKUP TO CARD", LAP_OPT_ACTION, OPT_BACKUP, NULL, 0, 0, 0, 0, NULL);
-    main_rows[7] = R("RESTORE FROM CARD", LAP_OPT_ACTION, OPT_RESTORE, NULL, 0, 0, 0, 0, NULL);
+    main_rows[7] = R("RESTORE FROM CARD", LAP_OPT_ACTION, OPT_RESTORE, NULL, 0, 0, 0, LAP_OPT_ERASES, NULL);
 }
 
 /* at -1: the whole tree; else that level as the root, fresh. */
@@ -2867,7 +2867,7 @@ static void open_options_at(int at)
     if (!lap_options_open(&root_list)) say("OPTIONS could not open");
 }
 /* On the SCAN tab OPTIONS opens SCAN's own level (the whole tree is full),
-   with "< ALL SETTINGS" on top: SCAN, DWELL, PIN, PRESETS (each in the cycle
+   with "ALL SETTINGS" on top: SCAN, DWELL, PIN, PRESETS (each in the cycle
    or out), CLEAR TABLE. */
 static lap_opt_t scan_rows[6], scan_preset_rows[MT_SCAN_MAX];
 static lap_opt_list_t scan_list, scan_preset_list;
@@ -2875,7 +2875,7 @@ static char scan_pin_unit[24];
 static void open_scan_options(void)
 {
     scan_plan();
-    opt_build();                                         /* back_row: "< ALL SETTINGS" */
+    opt_build();                                         /* back_row: "ALL SETTINGS" */
     snprintf(scan_pin_unit, sizeof(scan_pin_unit), "of %d, 0 cycles", scan.n);   /* the board shows 8 names at most */
     for (int i = 0; i < scan.n; i++) {
         scan_preset_rows[i] = R(MT_SCAN_PRESETS[scan.e[i].preset].name, LAP_OPT_TOGGLE, OPT_SCAN_P0 + i, NULL, 0, 0, 0, 0, NULL);
@@ -2885,10 +2885,10 @@ static void open_scan_options(void)
     scan_rows[k++] = back_row;
     scan_rows[k++] = R("SCAN", LAP_OPT_TOGGLE, OPT_SCAN_ON, NULL, 0, 0, 0, 0, NULL);
     scan_rows[k++] = R("DWELL", LAP_OPT_CYCLE, OPT_SCAN_DWELL, SCAN_DWELL_NAMES, 5, 0, 0, 0, NULL);
-    scan_rows[k++] = R("PIN (ROW)", LAP_OPT_LEVEL, OPT_SCAN_PIN, NULL, 0, 0, scan.n, 1, scan_pin_unit);
+    scan_rows[k++] = R("PIN ROW", LAP_OPT_LEVEL, OPT_SCAN_PIN, NULL, 0, 0, scan.n, 1, scan_pin_unit);
     scan_rows[k] = R("PRESETS", LAP_OPT_MENU, OPT_SCAN_PRESETS, NULL, 0, 0, 0, 0, NULL);
     scan_rows[k++].sub = &scan_preset_list;
-    scan_rows[k++] = R("CLEAR TABLE", LAP_OPT_ACTION, OPT_SCAN_CLEAR, NULL, 0, 0, 0, 0, NULL);
+    scan_rows[k++] = R("CLEAR TABLE", LAP_OPT_ACTION, OPT_SCAN_CLEAR, NULL, 0, 0, 0, LAP_OPT_ERASES, NULL);
     root_list = (lap_opt_list_t){ "SCAN", scan_rows, k, opt_get, opt_set };
     if (!lap_options_open(&root_list)) say("OPTIONS could not open");
 }
@@ -5867,7 +5867,7 @@ static void draw(void)
         from_again = false;
         open_from();
     }
-    /* OPTIONS back with fresh words, after a dialog or "< ALL SETTINGS" */
+    /* OPTIONS back with fresh words, after a dialog or "ALL SETTINGS" */
     if (opt_want != -2 && dialog < 0 && menu_h <= 0) {
         const int at = opt_want;
         opt_want = -2;

@@ -12,23 +12,13 @@ char morse_lookup(const char *code);
 const char *morse_code_of(char c);
 int morse_tape(const char *text, int len, char *out, size_t cap);
 
-typedef struct {
-    float thr_on, thr_off, snr_min, fixed_dot_ms;
-    float floor_e, peak_e;
-    bool key;
-    uint32_t run_ms;
-    float dot_ms;
-    char sym[8];
-    int nsym;
-    bool letter_done, word_done;
-} morse_dec_t;
-
-void morse_dec_init(morse_dec_t *d);
-void morse_dec_tune(morse_dec_t *d, int thr_pct, int snr_db, int fixed_wpm);
-void morse_dec_rest(morse_dec_t *d);
-char morse_dec_ms(morse_dec_t *d, float e);
-int morse_dec_wpm(const morse_dec_t *d);
-float morse_dec_snr_db(const morse_dec_t *d);
+/* A letter that may be another one carries this bit in the texts below. */
+#define MORSE_DOUBT 0x80
+char morse_plain(char c);
+bool morse_doubtful(char c);
+/* The call sign of who sends: what stands behind DE, or one that came twice. Doubtful
+   letters never make one. Returns its length, 0 for none. */
+int morse_call(const char *text, int len, char *out, size_t cap);
 
 typedef struct {
     uint32_t seq;
@@ -40,14 +30,16 @@ typedef struct {
     uint8_t wpm;
     int8_t snr_db;
     uint16_t len;
-    char text[MORSE_MSG_MAX + 1];
+    char text[MORSE_MSG_MAX + 2];
+    uint8_t sure;               /* percent of the letters */
+    char call[12];
 } morse_msg_t;
 
 typedef struct {
     morse_msg_t m;
     uint32_t last_ms, wpm_sum;
     int32_t snr_sum;
-    uint16_t letters;
+    uint16_t letters, sure;
 } morse_seg_t;
 
 void morse_seg_reset(morse_seg_t *g);

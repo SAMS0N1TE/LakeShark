@@ -7,6 +7,8 @@
 #include "ls_lap_sys.h"
 #include "ls_keyboard.h"
 #include "ls_picker.h"
+#include "ls_numpad.h"
+#include "../../app-sdk/include/lakeshark_ui.h"
 #include "../shims/lap_kit_widgets.h"
 #include <assert.h>
 #include <stdio.h>
@@ -70,7 +72,7 @@ static void discovery(void) {
     lap_caps_t stack_caps, *c = &stack_caps;
     assert(lap_caps((lap_caps_t *)1, sizeof(*c)) == LAP_RX_EINVAL);
     assert(lap_api_version() == ((LAP_API_MAJOR << 16) | LAP_API_MINOR));
-    assert(lap_api_version() == 0x20018);
+    assert(lap_api_version() == 0x20019);
     ls_lap_sys_host()->hardware = LAP_HW_WIFI | LAP_HW_SD | LAP_HW_DESKTOP;
     assert(lap_caps(c, sizeof(*c) - 1) == LAP_RX_EINVAL);
     assert(lap_caps(c, sizeof(*c)) == 0 && c->size == sizeof(*c) && c->version == 1);
@@ -132,6 +134,7 @@ static void inputs(void) {
     locked = false; ls_lap_input_board(&in); assert(lap_key_down(LAP_KEY_LEFT));
     end();
 }
+static void number_done(double value) { (void)value; }
 static void dialogs(void) {
     begin("dialog", 3);
     char out[769]; int stack_value, *value = &stack_value;
@@ -149,6 +152,12 @@ static void dialogs(void) {
     const char *items[] = {"Alpha", "Beta"}; h = lap_choose(items, 2); assert(h > 0);
     lap_kit_pick(0); assert(lap_dialog_poll(h, NULL, 0, value) == 1 && *value == 0);
     h = lap_text_input("Cancel", "", 20, 0); ls_keyboard_close();
+    assert(lap_dialog_poll(h, NULL, 0, NULL) == 2);
+    /* A number pad closed without a number leaves the screen free for text. */
+    assert(lap_numpad_open("Rate", "Bd", 0.0, number_done) && ls_numpad_active());
+    assert(lap_text_input("Busy?", "", 20, 0) == LAP_RX_EBUSY);
+    ls_numpad_close();
+    h = lap_text_input("Name", "", 20, 0); assert(h > 0); ls_keyboard_close();
     assert(lap_dialog_poll(h, NULL, 0, NULL) == 2);
     h = lap_confirm("Cancel?"); lap_dialog_cancel(h); assert(lap_dialog_poll(h, NULL, 0, NULL) == 2);
     h = lap_text_input("Hidden", "", 20, 0); assert(h > 0);

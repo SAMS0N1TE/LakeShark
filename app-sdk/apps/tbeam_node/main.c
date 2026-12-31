@@ -1232,20 +1232,20 @@ static void opt_set(int id, double v)
 }
 
 static const lap_opt_t LINK_ROWS[] = {
-    { .label = "AUTO RECONNECT", .kind = LAP_OPT_TOGGLE, .id = O_AUTO_RC },
-    { .label = "KEEP LINK CLOSED", .kind = LAP_OPT_TOGGLE, .id = O_KEEP_BG },
+    { .label = "AUTO LINK", .kind = LAP_OPT_TOGGLE, .id = O_AUTO_RC },
+    { .label = "KEEP LINK", .kind = LAP_OPT_TOGGLE, .id = O_KEEP_BG },
     { .label = "PING", .kind = LAP_OPT_ACTION, .id = O_PING },
     { .label = "ASK STATUS", .kind = LAP_OPT_ACTION, .id = O_STAT },
-    { .label = "OLED SCREEN", .kind = LAP_OPT_CYCLE, .id = O_OLED, .names = OLED_UP, .n = 6 },
+    { .label = "OLED PAGE", .kind = LAP_OPT_CYCLE, .id = O_OLED, .names = OLED_UP, .n = 6 },
     { .label = "OLED NEXT", .kind = LAP_OPT_ACTION, .id = O_OLED_NEXT },
     { .label = "RECONNECT", .kind = LAP_OPT_ACTION, .id = O_RECONNECT },
-    { .label = "UNLINK", .kind = LAP_OPT_ACTION, .id = O_UNLINK },
+    { .label = "UNLINK", .kind = LAP_OPT_ACTION, .id = O_UNLINK, .step = LAP_OPT_ERASES },
 };
 static const lap_opt_list_t LINK_L = { "LINK", LINK_ROWS, 8, NULL, NULL };
 static const lap_opt_t WATCH_ROWS[] = {
-    { .label = "CHANNELS", .kind = LAP_OPT_ACTION, .id = O_W_CHANS },
+    { .label = "CHANNELS", .kind = LAP_OPT_ACTION, .id = O_W_CHANS, .step = LAP_OPT_OPENS },
     { .label = "THRESHOLD", .kind = LAP_OPT_LEVEL, .id = O_W_THR, .lo = 3, .hi = 30, .step = 1, .unit = "dB" },
-    { .label = "BANDWIDTH kHz", .kind = LAP_OPT_CYCLE, .id = O_W_BW, .names = BWS, .n = 3 },
+    { .label = "WIDTH kHz", .kind = LAP_OPT_CYCLE, .id = O_W_BW, .names = BWS, .n = 3 },
     { .label = "START WATCH", .kind = LAP_OPT_ACTION, .id = O_W_START },
     { .label = "STOP JOB", .kind = LAP_OPT_ACTION, .id = O_STOP },
 };
@@ -1255,14 +1255,14 @@ static const lap_opt_t SURVEY_ROWS[] = {
     { .label = "TO", .kind = LAP_OPT_NUMBER, .id = O_S_HI, .lo = 30, .hi = 2500, .unit = "MHz" },
     { .label = "RATE kS/s", .kind = LAP_OPT_CYCLE, .id = O_S_K, .names = RATES, .n = 3 },
     { .label = "START SURVEY", .kind = LAP_OPT_ACTION, .id = O_S_START },
-    { .label = "CLEAR PEAKS", .kind = LAP_OPT_ACTION, .id = O_S_CLEAR },
+    { .label = "CLEAR PEAKS", .kind = LAP_OPT_ACTION, .id = O_S_CLEAR, .step = LAP_OPT_ERASES },
 };
 static const lap_opt_list_t SURVEY_L = { "SURVEY", SURVEY_ROWS, 5, NULL, NULL };
 static const lap_opt_t WARD_ROWS[] = {
     { .label = "WARDRIVE", .kind = LAP_OPT_TOGGLE, .id = O_D_WD },
-    { .label = "TRACKER ALERT", .kind = LAP_OPT_TOGGLE, .id = O_D_ALERT },
-    { .label = "TRACKER CHIRP", .kind = LAP_OPT_TOGGLE, .id = O_D_CHIRP },
-    { .label = "CLEAR LISTS", .kind = LAP_OPT_ACTION, .id = O_D_CLEAR },
+    { .label = "TAG ALERT", .kind = LAP_OPT_TOGGLE, .id = O_D_ALERT },
+    { .label = "TAG CHIRP", .kind = LAP_OPT_TOGGLE, .id = O_D_CHIRP },
+    { .label = "CLEAR LISTS", .kind = LAP_OPT_ACTION, .id = O_D_CLEAR, .step = LAP_OPT_ERASES },
 };
 static const lap_opt_list_t WARD_L = { "WARDRIVE", WARD_ROWS, 4, NULL, NULL };
 static const lap_opt_t CENSUS_ROWS[] = {
@@ -1270,7 +1270,7 @@ static const lap_opt_t CENSUS_ROWS[] = {
     { .label = "RATE kS/s", .kind = LAP_OPT_CYCLE, .id = O_C_K, .names = RATES, .n = 3 },
     { .label = "THRESHOLD", .kind = LAP_OPT_LEVEL, .id = O_C_THR, .lo = 3, .hi = 30, .step = 1, .unit = "dB" },
     { .label = "START CENSUS", .kind = LAP_OPT_ACTION, .id = O_C_START },
-    { .label = "CLEAR BURSTS", .kind = LAP_OPT_ACTION, .id = O_C_CLEAR },
+    { .label = "CLEAR BURSTS", .kind = LAP_OPT_ACTION, .id = O_C_CLEAR, .step = LAP_OPT_ERASES },
 };
 static const lap_opt_list_t CENSUS_L = { "CENSUS", CENSUS_ROWS, 5, NULL, NULL };
 static const lap_opt_t MESH_ROWS[] = {
@@ -1280,7 +1280,7 @@ static const lap_opt_t MESH_ROWS[] = {
     { .label = "TX ARMED", .kind = LAP_OPT_TOGGLE, .id = O_M_ARM },
     { .label = "TX STATUS", .kind = LAP_OPT_ACTION, .id = O_M_STAT },
     { .label = "RX STATS", .kind = LAP_OPT_ACTION, .id = O_M_DIAG },
-    { .label = "CLEAR HEARD", .kind = LAP_OPT_ACTION, .id = O_M_CLEAR },
+    { .label = "CLEAR HEARD", .kind = LAP_OPT_ACTION, .id = O_M_CLEAR, .step = LAP_OPT_ERASES },
     { .label = "STOP JOB", .kind = LAP_OPT_ACTION, .id = O_STOP },
 };
 static const lap_opt_list_t MESH_L = { "MESH", MESH_ROWS, 8, NULL, NULL };
@@ -1288,7 +1288,7 @@ static const lap_opt_t SUB_ROWS[] = {
     { .label = "CAPTURE FREQ", .kind = LAP_OPT_LEVEL, .id = O_C_FREQ, .lo = 150, .hi = 1100, .step = 0.001, .unit = "MHz" },
     { .label = "SAVE CAPTURE", .kind = LAP_OPT_ACTION, .id = O_SUB_SAVE },
     { .label = "LIST SAVED", .kind = LAP_OPT_ACTION, .id = O_SUB_LIST },
-    { .label = "ARM REPLAY TX", .kind = LAP_OPT_TOGGLE, .id = O_SUB_ARM },
+    { .label = "ARM REPLAY", .kind = LAP_OPT_TOGGLE, .id = O_SUB_ARM },
     { .label = "PLAY CAPTURE", .kind = LAP_OPT_ACTION, .id = O_SUB_PLAY },
     { .label = "REPLAY FILE", .kind = LAP_OPT_ACTION, .id = O_SUB_REPLAY },
     { .label = "REPLAY STATUS", .kind = LAP_OPT_ACTION, .id = O_SUB_STAT },

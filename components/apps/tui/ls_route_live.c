@@ -99,8 +99,8 @@ static const ls_opt_ctx_t GUIDE={ .name="GUIDANCE", .job=-1, .radio=LS_RSEL_NONE
 static const char *const DIRECTIONS[]={ "forward", "reverse" };
 static const ls_opt_t ROUTE_ROWS[]={
     { .label="Guidance", .kind=LS_OPT_MENU, .sub=&GUIDE },
-    { .label="Reverse route", .kind=LS_OPT_TOGGLE, .names=DIRECTIONS, .get=reverse_get, .set=reverse_set, .why_not=route_required },
-    { .label="Clear route", .kind=LS_OPT_ACTION, .act=route_clear, .why_not=route_required },
+    { .label="Reverse", .kind=LS_OPT_CYCLE, .names=DIRECTIONS, .n = 2, .get=reverse_get, .set=reverse_set, .why_not=route_required },
+    { .label="Clear route", .kind=LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act=route_clear, .why_not=route_required },
 };
 const ls_opt_ctx_t LS_ROUTE_OPTIONS={ .name="ROUTE", .job=-1, .radio=LS_RSEL_NONE, LS_OPT_ROWS(ROUTE_ROWS) };
 const ls_opt_ctx_t *ls_route_options(void) { ls_route_live(); return &LS_ROUTE_OPTIONS; }

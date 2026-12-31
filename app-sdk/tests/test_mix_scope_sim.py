@@ -25,13 +25,17 @@ def run(script='', *args, frames=120, state=''):
 
 
 class MixScope(unittest.TestCase):
+    @staticmethod
+    def live_panels(text):
+        return re.findall(r'\+- (SUB-GHZ|2\.4 GHZ|NFC) -+ LIVE  -\+', text)
+
     def test_three_radios_at_once_in_both_shapes(self):
         for shape in ((), ('-l',)):
             text = run('', *shape)
-            self.assertEqual(text.count(' LIVE  '), 3, text)
-            self.assertRegex(text, r'43[1-5]\.\d{3} MHz')
-            self.assertRegex(text, r'24\d\d MHz +.*% busy')
-            self.assertIn('NO CARD', text)
+            self.assertEqual(self.live_panels(text), ['SUB-GHZ', '2.4 GHZ', 'NFC'], text)
+            self.assertRegex(text, r'loudest 433\.9 MHz +\-51 dBm')
+            self.assertRegex(text, r'busiest 2431 MHz +87%')
+            self.assertRegex(text, r'NO CARD +0 answers')
         self.assertEqual(text, run('', '-l'))           # the same clock, the same air
 
     def test_one_radio_full_screen_and_its_other_job(self):
@@ -43,7 +47,7 @@ class MixScope(unittest.TestCase):
         self.assertNotIn('NFC', packets)
         band = run('10:key=1;12:key=n;14:key=n')
         self.assertRegex(band, r'86[6-9]\.\d{3} MHz')
-        self.assertEqual(run('10:key=1;30:key=b').count(' LIVE  '), 3)
+        self.assertEqual(self.live_panels(run('10:key=1;30:key=b')), ['SUB-GHZ', '2.4 GHZ', 'NFC'])
 
     def test_card_and_reader(self):
         self.assertIn('CARD  ATQA', run('10:mixrf=card'))
@@ -51,11 +55,14 @@ class MixScope(unittest.TestCase):
 
     def test_says_why_a_radio_is_not_there(self):
         gone = run('30:mixrf=none')
-        self.assertEqual(gone.count('NO KEYBOARD FOUND'), 3, gone)
-        self.assertEqual(run('30:mixrf=none;60:mixrf=', frames=200).count(' LIVE  '), 3)    # put back on
+        self.assertEqual(gone.count('NO KEYBOARD FOUND'), 1, gone)
+        self.assertIn('NO FINDS KEPT YET', gone)
+        self.assertEqual(self.live_panels(gone), [])
+        self.assertEqual(self.live_panels(run('30:mixrf=none;60:mixrf=', frames=200)),
+                         ['SUB-GHZ', '2.4 GHZ', 'NFC'])
         held = run(state='busy')
         self.assertIn('REC HAS IT', held)
-        self.assertEqual(held.count(' LIVE  '), 2, held)
+        self.assertEqual(self.live_panels(held), ['2.4 GHZ', 'NFC'], held)
         self.assertIn('LOOKING FOR THE KEYBOARD', run(state='wait'))
         off = run('10:key=3;12:key=r')
         self.assertRegex(off, r'SWITCHED OFF')

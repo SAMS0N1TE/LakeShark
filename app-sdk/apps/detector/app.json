@@ -1,8 +1,11 @@
 {
+  "schema": 2,
+  "id": "detector",
   "category": "radio",
   "group": "field",
-  "version": "3.3.1",
-  "description": "Rules over what the board's watchers see: SWEEP's Bluetooth and Wi-Fi categories, Remote ID, drone links, aircraft, the pager decoder, P25, REC and the mesh. Raises a banner, chirp, vibration, speech, an SD log or a mesh share, keeps watching in the background, and reads the same /sdcard/detector/rules.json the built-in DETECTOR did. Needs firmware with SDK 2.2.",
+  "version": "4.0.2",
+  "description": "Lists every camera, tracker, drone, aircraft, page and call the board's own watchers see. Beside each one stands the rule that came nearest and the condition it failed on, so you can see why it did or did not raise an alert. SOURCES shows the last ten minutes. Change a threshold, see at once what it would have caught among the things already seen, then keep it. A match can show a banner, chirp, vibrate, speak or write a log to the card, also while the app is closed. It can share the match on the mesh when you turn that on and MESH may transmit. The rules are in /sdcard/detector/rules.json.",
+  "license": "GPL-3.0-or-later",
   "thumb": "apps/media/detector/thumb-20261029.png",
   "screens": [
     "apps/media/detector/1-20261029.png"

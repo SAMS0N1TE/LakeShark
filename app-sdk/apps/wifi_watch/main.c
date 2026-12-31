@@ -14,6 +14,10 @@
 #include "lakeshark_ui.h"
 #include "lap_scroll.h"
 #include "lap_art.h"
+#include "lap_ids.h"
+#include "lap_plot.h"
+#include <math.h>
+#include <stdlib.h>
 
 LAP_ICON_PX("....................", "....................", ".......aaaaaa.......", ".....aa......aa.....",
             "....a..bbbbbb..a....", "......b......b......", ".....b..cccc..b.....", ".......c....c.......",
@@ -39,7 +43,17 @@ static char status[96];
 static bool status_bad;
 
 /* ---- capture ---------------------------------------------------------------- */
-enum { PLAN_STAY, PLAN_HOP3, PLAN_HOP13 };
+enum { PLAN_STAY, PLAN_HOP3, PLAN_HOP13, PLAN_MINE };
+/* your own network (guard.c), kept in the save slot "mine" */
+static guard_t *guard;
+static uint32_t own_until;              /* nothing chosen yet: ask for the board's own network until then */
+static uint32_t mine_mask;                  /* the channels PLAN_MINE was started with */
+static uint32_t my_channels(void)
+{
+    uint32_t m = 0;
+    for (int i = 0; guard && i < guard->naps; i++) if (guard->ap[i].here && guard->ap[i].channel > 0 && guard->ap[i].channel < 15) m |= 1u << guard->ap[i].channel;
+    return m;
+}
 static int h, reason, plan, chan;
 static bool drop_link, fell_back;
 static char why[72];
@@ -69,12 +83,30 @@ static void start(void)
         const int p = attempt ? PLAN_STAY : plan;
         if (p == PLAN_HOP3) { c.channel_count = 3; c.channels[0] = 1; c.channels[1] = 6; c.channels[2] = 11; }
         if (p == PLAN_HOP13) { c.dwell_ms = 250; for (; c.channel_count < 13; c.channel_count++) c.channels[c.channel_count] = (uint8_t)(c.channel_count + 1); }
+        if (p == PLAN_MINE) {                   /* every second stop is a channel of yours; anywhere until it is found */
+            static const uint8_t base[3] = {1, 6, 11};
+            mine_mask = my_channels();
+            uint8_t own[4];
+            int nown = 0;
+            for (int k = 1; k < 15 && nown < 4; k++) if (mine_mask >> k & 1u) own[nown++] = (uint8_t)k;
+            for (int k = 0; nown && k < 3; k++) {
+                c.channels[c.channel_count++] = own[k % nown];
+                if (!(mine_mask >> base[k] & 1u)) c.channels[c.channel_count++] = base[k];
+            }
+            if (nown > 3) c.channels[c.channel_count++] = own[3];
+            if (!nown) { c.dwell_ms = 250; for (; c.channel_count < 13; c.channel_count++) c.channels[c.channel_count] = (uint8_t)(c.channel_count + 1); }
+        }
         const int r = lap_wifi_capture_start(&c);
         lap_capture_status_t st;
         if (!lap_capture_status(LAP_CAPTURE_WIFI, &st)) { reason = st.reason; snprintf(why, sizeof(why), "%s", st.why); }
         if (r > 0) { h = r; fell_back = attempt == 1; return; }
         if (!(r == LAP_IO_EBUSY && reason == LAP_CAPTURE_LINK_IN_USE)) return;   /* only the link guard has a fallback */
     }
+}
+static const char *plan_text(void)
+{
+    return fell_back || plan == PLAN_STAY ? "on the link channel" : plan == PLAN_HOP13 ? "hopping 1-13" : plan == PLAN_HOP3 ? "hopping 1 / 6 / 11" :
+           mine_mask ? "mostly on your channel" : "looking on 1-13";
 }
 /* Why there is no capture, short enough for the one-row note of a 52-column hand. */
 static const char *short_why(void)
@@ -158,15 +190,17 @@ static void log_alerts(void)
         snprintf(logpath, sizeof(logpath), "/sdcard/wifi_watch/alerts-%04d%02d%02d-%02d%02d%02d.csv", t_open.year, t_open.month, t_open.day,
                  t_open.hour, t_open.minute, t_open.second);
         logjob = lap_sd_mkdir("/sdcard/wifi_watch");
-        logstage = 1;
+        if (logjob >= 0) logstage = 1;          /* the card is busy with a name: next frame */
+        else if (logjob != LAP_SD_EBUSY) { say(true, "log folder refused (%d)", logjob); logging = false; }
         return;
     }
     if (logstage == 1) {
         static const char head[] = "time,severity,kind,channel,source,target,detail\r\n";
-        if (logn + sizeof(head) - 1 < sizeof(logq)) { memmove(logq + sizeof(head) - 1, logq, logn); memcpy(logq, head, sizeof(head) - 1); logn += sizeof(head) - 1; }
+        if (memcmp(logq, head, 5) && logn + sizeof(head) - 1 < sizeof(logq)) { memmove(logq + sizeof(head) - 1, logq, logn); memcpy(logq, head, sizeof(head) - 1); logn += sizeof(head) - 1; }
         logjob = lap_sd_write(logpath, 0, logq, (uint32_t)logn);
-        logstage = 2;
+        if (logjob >= 0) logstage = 2;
     } else logjob = lap_sd_write(logpath, LAP_SD_APPEND, logq, (uint32_t)logn);
+    if (logjob == LAP_SD_EBUSY) return;         /* it stays queued */
     if (logjob < 0) { say(true, "log write refused (%d)", logjob); logging = false; return; }
     logsent += (uint32_t)logn;
     logn = 0;
@@ -292,7 +326,8 @@ static void mesh_pump(void)
 static void speech(const watch_alert_t *a, char *o, size_t cap)
 {
     static const char *const words[K_COUNT] = {"deauthentication burst", "disassociation burst", "beacon flood", "evil twin",
-                                               "hidden network named", "handshake seen", "PMKID seen"};
+                                               "hidden network named", "handshake seen", "PMKID seen",
+                                               "new access point on your network", "new device on your network", "access point silent or back"};
     if (a->kind >= K_COUNT) snprintf(o, cap, "Wi-Fi watch test alert");
     else if (a->channel) snprintf(o, cap, "Wi-Fi watch: %s, channel %u", words[a->kind], a->channel);
     else snprintf(o, cap, "Wi-Fi watch: %s", words[a->kind]);
@@ -371,7 +406,7 @@ static void test_alert(void)
         char text[160], hm[8];
         hhmm_of(&a, hm);
         watch_mesh_text(text, sizeof(text), &a, "TEST", 1, hm);
-        if (mesh_out(text)) { snprintf(msh, sizeof(msh), "LoRa: sent to %s", mesh_dest); test_mesh_ms = lap_millis() | 1u; }
+        if (mesh_out(text)) { snprintf(msh, sizeof(msh), "LoRa: sent to %s", mesh_dest); test_mesh_ms = lap_millis() ? lap_millis() : 1; }
         else snprintf(msh, sizeof(msh), "LoRa: the mesh did not take it");
     }
     snprintf(test_line, sizeof(test_line), "%s%s%s%s, %s", snd, vib, did & D_SPEECH ? ", spoken" : "", did & D_BANNER && !(did & D_BOARD) ? ", banner" : "", msh);
@@ -428,12 +463,12 @@ static const char *ago(char *b, size_t n, uint32_t ms)
 }
 
 /* ---- screens ---------------------------------------------------------------------- */
-enum { T_ALERTS, T_COUNT_, T_KICK, T_NETS, T_PROBES, T_SHAKES, TABS };
-static const char *const tabs[TABS] = {"ALERTS", "COUNTERS", "DEAUTH", "NETWORKS", "PROBES", "HANDSHAKES"};
+enum { T_GUARD, T_ALERTS, T_COUNT_, T_KICK, T_NETS, T_PROBES, T_SHAKES, TABS };
+static const char *const tabs[TABS] = {"MY NET", "ALERTS", "COUNTERS", "DEAUTH", "NETWORKS", "PROBES", "HANDSHAKES"};
 static const uint8_t sev_attr[3] = {LAP_ATTR(LAP_CYAN, LAP_BLACK), LAP_ATTR(LAP_YELLOW | LAP_BRIGHT, LAP_BLACK), LAP_ATTR(LAP_RED | LAP_BRIGHT, LAP_BLACK)};
 /* Each kind of alert has its own small mark: a kick, a cut, a flood of
    beacons, a pair of twins, a mask coming off, a handshake, a key. */
-static const char *const kind_glyph[K_COUNT] = {"-x>", "-/>", ")))", "<=>", "(?)", "o~o", "[k]"};
+static const char *const kind_glyph[K_COUNT] = {"-x>", "-/>", ")))", "<=>", "(?)", "o~o", "[k]", "+))", "+->", "(-)"};
 /* A new alert flashes in the alarm colour for its first six seconds. */
 static uint8_t alert_attr(const watch_alert_t *a)
 {
@@ -463,6 +498,7 @@ static void not_listening(int *y)
     const uint8_t warn = LAP_ATTR(LAP_YELLOW | LAP_BRIGHT, LAP_BLACK), tip = LAP_ATTR(LAP_CYAN, LAP_BLACK);
     if (h > 0 && !fell_back) return;
     if (h > 0) {
+        if (guard->ssid[0] && my_channels() >> chan & 1u) return;       /* the link is on the guarded network's own channel */
         wrap(1, y, W - 2, warn, "The board is on a Wi-Fi network: watching its channel only. MORE > ALLOW LINK DROP to hop.");
         (*y)++;
         return;
@@ -487,11 +523,27 @@ static void alerts_tab(int y)
     not_listening(&y);
     const uint32_t kept = watch_alerts_kept(w);
     if (!kept) {
-        y++;
-        shield(&y, h > 0 ? (paused ? "paused" : "all quiet") : "no alerts");
-        wrap(1, &y, W - 2, LAP_ATTR(LAP_BLACK | LAP_BRIGHT, LAP_BLACK), h > 0 ? "No alerts. Watching for deauthentication and disassociation bursts, beacon floods, evil twins, hidden networks being named and handshakes." : "No alerts.");
-        y++;
-        for (int k = 0; k < K_COUNT; k++) row(&y, 3, LAP_ATTR(LAP_CYAN, LAP_BLACK), "%s  %s", kind_glyph[k], watch_kind_name[k]);
+        if (clip1 - clip0 > 16) y++;
+        if (clip1 - clip0 > 16) shield(&y, h > 0 ? (paused ? "paused" : "all quiet") : "no alerts");
+        /* what has gone by of each kind, below what makes an alert */
+        int hid = 0, named = 0;
+        for (int i = 0; i < w->naps; i++) { hid += w->ap[i].hidden; named += w->ap[i].ssid[0] != 0; }
+        char v[K_COUNT][32];
+        snprintf(v[K_DEAUTH], 32, "%u frames", (unsigned)w->deauth);
+        snprintf(v[K_DISASSOC], 32, "%u frames", (unsigned)w->disassoc);
+        snprintf(v[K_FLOOD], 32, "%d networks", w->naps);
+        snprintf(v[K_TWIN], 32, "%d names compared", named);
+        snprintf(v[K_HIDDEN], 32, "%d hidden", hid);
+        snprintf(v[K_HANDSHAKE], 32, "%u join frames", (unsigned)w->eapol);
+        snprintf(v[K_PMKID], 32, "%d devices joining", w->nshakes);
+        snprintf(v[K_NEWAP], 32, guard->ssid[0] ? "%d of yours" : "no network picked", guard->naps);
+        snprintf(v[K_NEWDEV], 32, guard->ssid[0] ? "%d devices" : "no network picked", guard->ndevs);
+        snprintf(v[K_GONE], 32, guard->ssid[0] ? "%d watched" : "no network picked", guard->naps);
+        for (int k = 0; k < K_COUNT; k++, y++) if (y >= clip0 && y < clip1) {
+            put(3, y, 3, LAP_ATTR(LAP_CYAN | LAP_BRIGHT, LAP_BLACK), "%s", kind_glyph[k]);
+            put(8, y, 10, LAP_UI_TEXT, "%s", watch_kind_name[k]);
+            put(19, y, W - 20, LAP_UI_DIM, "%s", v[k]);
+        }
         smax = y + scroll - (clip1);
         if (smax < 0) smax = 0;
         return;
@@ -710,6 +762,283 @@ static void shakes_tab(int y)
     smax = y + scroll - first - (clip1 - first);
 }
 
+/* ---- MY NETWORK --------------------------------------------------------------------- */
+static int sel, span, nlist;            /* the row picked, the lanes' stretch, rows that can be picked */
+static guard_row_t *list[G_APS + G_DEVS];
+static int list_y[G_APS + G_DEVS + 32];
+static char near[24][33];               /* no network chosen: the names heard, strongest first */
+static bool sel_moved, mine_dirty;
+static uint32_t mine_ms;
+static int name_h;
+static uint8_t name_mac[6];
+
+static void mine_save(void)
+{
+    guard_save_t v;
+    guard_pack(guard, &v);
+    if (lap_save_write("mine", &v, sizeof(v), 1) < 0) say(true, "your network was not saved");
+    mine_dirty = false;
+    mine_ms = lap_millis();
+}
+static void mine_set(const char *ssid)
+{
+    own_until = 0;                  /* an explicit choice also includes clearing the network */
+    guard_set(guard, ssid);
+    sel = scroll = 0;
+    mine_save();
+    if (ssid[0]) plan = PLAN_MINE; else if (plan == PLAN_MINE) plan = PLAN_HOP3;
+    start();
+    if (ssid[0]) say(false, "guarding %s", ssid); else say(false, "no network guarded");
+}
+/* A device's name: the owner's, else its maker and the end of its address. */
+static const char *owner_name(const uint8_t *m)
+{
+    const uint8_t le[6] = {m[5], m[4], m[3], m[2], m[1], m[0]};
+    return lap_ids_device(le, 0);
+}
+static void call_it(char *o, size_t cap, const guard_row_t *g, int room)
+{
+    const char *n = owner_name(g->mac), *mk = lap_dot11_is_random(g->mac) ? NULL : lap_ids_maker(g->mac);
+    if (n) snprintf(o, cap, "%s", n);
+    else if (mk) snprintf(o, cap, "%02x%02x %s", g->mac[4], g->mac[5], mk);
+    else snprintf(o, cap, "%02x:%02x:%02x%s", g->mac[3], g->mac[4], g->mac[5], !lap_dot11_is_random(g->mac) ? "" : room >= 16 ? " private" : " R");
+}
+static void rule(int *y, const char *name, const char *right)
+{
+    if (*y >= clip0 && *y < clip1) {
+        lap_hline(ox, *y, W, '=', LAP_ATTR(LAP_CYAN, LAP_BLACK));
+        put(2, *y, W - 4, LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_BLACK), " %s ", name);
+        const int n = right ? (int)strlen(right) : 0;
+        if (n && n + 8 + (int)strlen(name) < W) put(W - 3 - n, *y, n + 2, LAP_UI_DIM, " %s ", right);
+    }
+    (*y)++;
+}
+static int by_need(const guard_row_t *a, const guard_row_t *b)     /* not yours first, then heard, then lately */
+{
+    if (a->known != b->known) return a->known ? 1 : -1;
+    if (a->here != b->here) return a->here ? -1 : 1;
+    return (int32_t)(b->last_ms - a->last_ms) / 20000;             /* not hopping about with every frame */
+}
+static void collect(guard_row_t *t, int n)
+{
+    const int at = nlist;
+    for (int i = 0; i < n; i++) {
+        int k = nlist++;
+        while (k > at && by_need(&t[i], list[k - 1]) < 0) { list[k] = list[k - 1]; k--; }
+        list[k] = &t[i];
+    }
+}
+/* One access point or device: name, level, how long ago, and its lane. */
+static void guard_line(int y, int i, bool ap)
+{
+    if (y < clip0 || y >= clip1) return;
+    const guard_row_t *g = list[i];
+    const int nw = desk ? 26 : W > 46 ? 17 : 14;
+    const bool picked_ = i == sel;
+    char n[48], l[8];
+    call_it(n, sizeof(n), g, nw);
+    const uint8_t ink = !g->known ? LAP_ATTR(LAP_YELLOW | LAP_BRIGHT, LAP_BLACK) : g->gone_said ? LAP_ATTR(LAP_RED | LAP_BRIGHT, LAP_BLACK) :
+                        g->here ? LAP_UI_TEXT : LAP_UI_FAINT;
+    if (picked_) lap_fill(ox, y, nw + 1, 1, ' ', LAP_ATTR(LAP_BLACK, LAP_YELLOW));
+    put(0, y, 1, picked_ ? LAP_ATTR(LAP_BLACK, LAP_YELLOW) : ink, g->known ? " " : "!");
+    put(1, y, nw, picked_ ? LAP_ATTR(LAP_BLACK, LAP_YELLOW) : ink, "%s", n);
+    int x = nw + 2;
+    if (desk) {
+        char m[18];
+        mac(m, g->mac);
+        put(x, y, 17, LAP_UI_DIM, "%s", m); x += 18;
+        if (ap && g->channel) put(x, y, 12, LAP_UI_DIM, "ch%-2u %s", g->channel, lap_dot11_sec_name(g->sec));
+        x += 13;
+    }
+    if (g->rssi) put(x, y, 3, g->rssi > -60 ? LAP_ATTR(LAP_GREEN | LAP_BRIGHT, LAP_BLACK) : g->rssi > -75 ? LAP_ATTR(LAP_YELLOW, LAP_BLACK) : LAP_ATTR(LAP_RED, LAP_BLACK), "%3d", g->rssi);
+    put(x + 4, y, 4, LAP_UI_DIM, "%4s", g->here ? ago(l, sizeof(l), g->last_ms) : "--");
+    x += 9;
+    lap_lane_draw(&g->lane, ox + x, y, W - x - 1, lap_millis(), span, LAP_ATTR(g->known ? ap ? LAP_CYAN | LAP_BRIGHT : LAP_GREEN | LAP_BRIGHT : LAP_YELLOW | LAP_BRIGHT, LAP_BLACK));
+}
+static int lane_x(void) { return (desk ? 26 + 2 + 18 + 13 : (W > 46 ? 17 : 14) + 2) + 9; }
+
+/* No network chosen: the names on the air, one of them is yours. */
+static void choose_net(int y)
+{
+    int n = 0, best[24];
+    for (int i = 0; i < w->naps; i++) {
+        const watch_ap_t *a = &w->ap[i];
+        if (!a->ssid[0]) continue;
+        int k = 0;
+        while (k < n && strcmp(near[k], a->ssid)) k++;
+        if (k < n) { if (a->rssi > best[k]) best[k] = a->rssi; continue; }
+        if (n == 24) {                          /* full: the weakest makes room */
+            for (int j = k = 0; j < n; j++) if (best[j] < best[k]) k = j;
+            if (best[k] >= a->rssi) continue;
+        } else n++;
+        best[k] = a->rssi;
+        snprintf(near[k], sizeof(near[0]), "%s", a->ssid);
+    }
+    for (int i = 1; i < n; i++) for (int k = i; k > 0 && best[k] > best[k - 1] + 4; k--) {
+        char t[33];
+        const int b = best[k];
+        memcpy(t, near[k], 33); memcpy(near[k], near[k - 1], 33); memcpy(near[k - 1], t, 33);
+        best[k] = best[k - 1]; best[k - 1] = b;
+    }
+    nlist = n;
+    if (sel >= n) sel = n ? n - 1 : 0;
+    const int first = y;
+    y -= scroll;
+    rule(&y, "WHICH ONE IS YOURS", n ? "dBm" : NULL);
+    if (!n) row(&y, 1, LAP_UI_DIM, h > 0 ? "no name heard yet" : "not listening");
+    for (int i = 0; i < n; i++, y++) {
+        int aps = 0, ch = 0, sec = 0;
+        for (int k = 0; k < w->naps; k++) if (!strcmp(w->ap[k].ssid, near[i])) { aps++; if (w->ap[k].rssi == best[i]) { ch = w->ap[k].channel; sec = w->ap[k].sec; } }
+        list_y[i] = y;
+        if (y < clip0 || y >= clip1) continue;
+        const uint8_t a = i == sel ? LAP_ATTR(LAP_BLACK, LAP_YELLOW) : LAP_UI_TEXT;
+        lap_fill(ox, y, W, 1, ' ', i == sel ? a : LAP_ATTR(LAP_WHITE, LAP_BLACK));
+        put(1, y, W - 22 > 32 ? 32 : W - 22, a, "%s", near[i]);
+        put(W - 20, y, 20, i == sel ? a : LAP_UI_DIM, "%dx ch%-3d%-6.6s %4d", aps, ch, lap_dot11_sec_name(sec), best[i]);
+    }
+    smax = y + scroll - first - (clip1 - first);
+}
+static void guard_detail(int y, int hh);
+static void guard_tab(int y)
+{
+    if (h <= 0) not_listening(&y);
+    if (!guard->ssid[0]) { choose_net(y); return; }
+    const uint32_t now = lap_millis();
+    nlist = 0;
+    collect(guard->ap, guard->naps);
+    collect(guard->dev, guard->ndevs);
+    if (sel >= nlist) sel = nlist ? nlist - 1 : 0;
+    const int first = y;
+    y -= scroll;
+    /* the name, and how it stands */
+    const int odd = guard_strangers(guard);
+    const bool kicked = guard->kick_ms && now - guard->kick_ms < 60000u;
+    char t[48], l[8];
+    int here = 0;
+    for (int i = 0; i < guard->ndevs; i++) here += guard->dev[i].here;
+    if (y >= clip0 && y < clip1) {
+        if (kicked) snprintf(t, sizeof(t), "KICKED %s AGO", ago(l, sizeof(l), guard->kick_ms));
+        else if (odd) snprintf(t, sizeof(t), "%d NOT YOURS", odd);
+        else if (guard->learn_s > 0) snprintf(t, sizeof(t), "LEARNING %d:%02d", guard->learn_s / 60, guard->learn_s % 60);
+        else snprintf(t, sizeof(t), "ALL KNOWN");
+        static char chip[24];
+        snprintf(chip, sizeof(chip), "%.20s", t);
+        const int cw = (int)strlen(chip) + 2;
+        put(1, y, W - cw - 3, LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_BLACK), "%s", guard->ssid);
+        lap_ui_chip(ox + W - cw - 1, y, chip, true, kicked ? LAP_RED : odd ? LAP_YELLOW : guard->learn_s > 0 ? LAP_CYAN : LAP_GREEN);
+    }
+    y += 2;
+    char right[24];
+    rule(&y, "ACCESS POINTS", lap_lane_span_name(span));
+    if (!guard->naps) row(&y, 1, LAP_UI_DIM, h > 0 ? "looking for it on every channel" : "not listening");
+    int i = 0;
+    for (; i < guard->naps; i++, y++) { list_y[i] = y; guard_line(y, i, true); }
+    y++;
+    snprintf(right, sizeof(right), "%d heard", here);
+    rule(&y, "DEVICES ON IT", right);
+    if (!guard->ndevs) row(&y, 1, LAP_UI_DIM, "none heard yet");
+    for (; i < nlist; i++, y++) { list_y[i] = y; guard_line(y, i, false); }
+    if (guard->over) row(&y, 1, LAP_ATTR(LAP_UI_WARN, LAP_BLACK), "%u more found no room", (unsigned)guard->over);
+    y++;
+    if (guard->kicks) snprintf(right, sizeof(right), "%u, last %s ago", (unsigned)guard->kicks, ago(l, sizeof(l), guard->kick_ms));
+    else snprintf(right, sizeof(right), "none");
+    rule(&y, "KICKS AT IT", right);
+    if (y >= clip0 && y < clip1) lap_lane_draw(&guard->kick_lane, ox + lane_x(), y, W - lane_x() - 1, now, span, LAP_ATTR(LAP_RED | LAP_BRIGHT, LAP_BLACK));
+    y++;
+    if (y >= clip0 && y < clip1) lap_lane_axis(ox + lane_x(), y, W - lane_x() - 1, span, LAP_UI_DIM);
+    y++;
+    smax = y + scroll - first - (clip1 - first);
+    if (nlist && scroll == 0 && clip1 - y > 8) guard_detail(y + 1, clip1 - y - 1 > 16 ? 16 : clip1 - y - 1);
+    if (sel_moved && nlist) {
+        if (list_y[sel] < clip0 + 1) scroll -= clip0 + 1 - list_y[sel];
+        if (list_y[sel] >= clip1) scroll += list_y[sel] - clip1 + 1;
+        if (scroll > smax) scroll = smax;
+        if (scroll < 0) scroll = 0;
+    }
+    sel_moved = false;
+}
+/* The picked row on its own, where the page has room: who it is, and how
+   strong it was over the last quarter of an hour. One that walks about shows. */
+static void guard_detail(int y, int hh)
+{
+    static lap_plot_t p;
+    static float v[LAP_LANE_SLOTS];
+    const guard_row_t *g = list[sel];
+    const uint32_t now = lap_millis();
+    char n[48], m[18], l[8], r[40];
+    call_it(n, sizeof(n), g, 16);
+    mac(m, g->mac);
+    if (g->here) snprintf(r, sizeof(r), "%u frames", (unsigned)g->frames); else snprintf(r, sizeof(r), "not heard yet");
+    rule(&y, n, r);
+    const char *mk = lap_dot11_is_random(g->mac) ? "private" : lap_ids_maker(g->mac);
+    put(1, y, W - 2, LAP_UI_DIM, "%s  %s", m, mk ? mk : "");
+    if (g->here) put(W - 17, y, 17, LAP_UI_DIM, "%16s", (snprintf(r, sizeof(r), "first %s ago", ago(l, sizeof(l), g->first_ms)), r));
+    y++; hh -= 2;
+    int lo = 0, hi = -127;
+    for (int i = 0; i < LAP_LANE_SLOTS; i++) {
+        const int d = guard_level(g, now, LAP_LANE_SLOTS - 1 - i);
+        v[i] = d ? (float)d : NAN;
+        if (d) { if (d < lo) lo = d; if (d > hi) hi = d; }
+    }
+    if (hi == -127) { put(1, y, W - 2, LAP_UI_FAINT, "no frame of its own heard yet"); return; }
+    const float top = floorf((float)hi / 10) * 10 + 10, low = fminf(ceilf((float)lo / 10) * 10 - 10, top - 30);
+    if (!lap_plot_begin(&p, ox + 1, y, W - 6, hh - 1, 0, (float)LAP_LANE_SLOTS, low, top)) return;
+    lap_plot_grid(&p, 18, 10, LAP_UI_FAINT);
+    lap_plot_trace(&p, v, LAP_LANE_SLOTS, LAP_ATTR(LAP_GREEN | LAP_BRIGHT, LAP_BLACK));
+    for (int i = 0; i < LAP_LANE_SLOTS; i++) if (!isnan(v[i])) lap_plot_dot(&p, (float)i + 0.5f, v[i], LAP_ATTR(LAP_GREEN | LAP_BRIGHT, LAP_BLACK));
+    lap_plot_flush(&p);
+    put(W - 4, y, 4, LAP_UI_DIM, "%4.0f", (double)top);
+    put(W - 4, y + hh - 2, 4, LAP_UI_DIM, "%4.0f", (double)low);
+    lap_lane_axis(ox + 1, y + hh - 1, W - 6, LAP_LANE_15MIN, LAP_UI_DIM);
+}
+static void mine_key(void)              /* MINE: this name is my network; or this row is mine, or not */
+{
+    if (!nlist) return;
+    if (!guard->ssid[0]) { char s1[33]; snprintf(s1, sizeof(s1), "%s", near[sel]); mine_set(s1); return; }
+    guard_row_t *g = list[sel];
+    char n[48];
+    call_it(n, sizeof(n), g, 16);
+    g->known = !g->known;
+    say(false, g->known ? "%s is yours" : "%s is not yours", n);
+    mine_save();
+}
+static void name_key(void)
+{
+    if (!nlist || !guard->ssid[0] || name_h) return;
+    memcpy(name_mac, list[sel]->mac, 6);
+    char m[18], q[40];
+    const char *n = owner_name(name_mac);
+    mac(m, name_mac);
+    snprintf(q, sizeof(q), "NAME FOR %s", m);
+    name_h = lap_text_input(q, n ? n : "", LAP_IDS_NAME - 1, 0);
+}
+/* Once a second: the clocks of the guard, the channels, the file. */
+static void guard_pump(void)
+{
+    static uint32_t last;
+    const uint32_t now = lap_millis();
+    lap_ids_pump();
+    if (name_h > 0) {
+        char n[LAP_IDS_NAME] = "", m[18];
+        const int r = lap_dialog_poll(name_h, n, sizeof(n), NULL);
+        if (r) name_h = 0;
+        if (r == 1 && n[0]) {
+            mac(m, name_mac);
+            const int e = lap_ids_user_add("device", m, n);
+            say(e != 0, e == 0 ? "named %s" : e == -3 ? "%s: the card did not take it" : "%s: no room for more names", n);
+        }
+    }
+    if (now - last < 1000) return;
+    last = now;
+    if (h <= 0 || paused) return;
+    const int was = guard->learn_s, had = guard->naps + guard->ndevs;
+    watch_second(w, now);
+    static int kept;
+    if (had != kept || (was && !guard->learn_s)) { kept = had; mine_dirty = true; }
+    if (guard->ssid[0] && (mine_dirty || (was && now - mine_ms > 60000u)) && now - mine_ms > 5000u) mine_save();
+    if (plan == PLAN_MINE && !fell_back && my_channels() != mine_mask) start();
+}
+
 /* What an alert will do, as marks at the right of a header row: the
    speaker <)) (<x muted), the motor {v} ({x} no motor), the voice "A" and the
    LoRa mesh (Y), lit when on and faint when off. The mesh mark flashes )Y(
@@ -750,9 +1079,30 @@ static int marks(int y)
    a hot blip for a twin or a changed network) with its beam turning while
    listening, and beside it what matters: alerts, frames, the channel's
    activity as a VFD bar, a braille history of frames a second, the last alert. */
+/* An alert in one row: in full where it fits, else what it is and who. */
+static void alert_line(int x, int y, int wd, const watch_alert_t *a, const char *when)
+{
+    const char *g = a->kind < K_COUNT ? kind_glyph[a->kind] : "", *who = a->who;
+    if ((int)(strlen(g) + 10 + strlen(a->text)) <= wd) { put(x, y, wd, alert_attr(a), "%s %s %s", g, when, a->text); return; }
+    if (strlen(a->who) == 17) {
+        uint8_t b[6];
+        for (int i = 0; i < 6; i++) b[i] = (uint8_t)strtoul(a->who + i * 3, NULL, 16);
+        const char *n = owner_name(b);
+        if (n) who = n;
+    }
+    put(x, y, wd, alert_attr(a), "%s %.5s %s %s", g, when, a->kind < K_COUNT ? watch_kind_name[a->kind] : "TEST", who);
+}
 static void header(int hd)
 {
     const uint32_t now = lap_millis();
+    if (hd == 2) {                       /* a small square: how much there is, and the newest alert */
+        const watch_alert_t *a = watch_alerts_kept(w) ? watch_alert(w, 0) : NULL;
+        put(1, 1, marks(1) - 2, LAP_UI_DIM, "%d nets %d probing", w->naps, w->ncl);
+        char when[12];
+        if (a) { clock_of(a, when, sizeof(when), false); alert_line(1, 2, W - 2, a, when); }
+        else put(1, 2, W - 2, h > 0 ? LAP_ATTR(LAP_GREEN, LAP_BLACK) : LAP_ATTR(LAP_UI_WARN, LAP_BLACK), "%s", h <= 0 ? "not listening" : paused ? "paused" : "all quiet");
+        return;
+    }
     art_blip_t b[32];
     int n = 0;
     for (int i = 0; i < w->naps && n < 32; i++) {
@@ -797,9 +1147,9 @@ static void header(int hd)
     if (last) {
         char when[12];
         clock_of(last, when, sizeof(when), false);
-        put(fx, 6, fw, alert_attr(last), "%s %s %s", last->kind < K_COUNT ? kind_glyph[last->kind] : "", when, last->text);
+        alert_line(fx, 6, fw, last, when);
     } else if (h <= 0) put(fx, 6, fw, LAP_ATTR(LAP_UI_WARN, LAP_BLACK), "RETRY to listen");   /* not a plan that is not running */
-    else put(fx, 6, fw, LAP_UI_FAINT, "%s", plan == PLAN_HOP13 ? "hopping 1-13" : plan == PLAN_HOP3 ? "hopping 1 / 6 / 11" : "on the link channel");
+    else put(fx, 6, fw, LAP_UI_FAINT, "%s", plan_text());
 }
 
 /* ---- OPTIONS: where alerts go ------------------------------------------------------ */
@@ -813,23 +1163,23 @@ static const char *const SEV_NAMES[3] = {"INFO AND UP", "WARN AND UP", "ALERT ON
 static const char *const BANNER_NAMES[BANNER_COUNT] = {"OFF", "QUIET", "BOARD ALERT"};
 static const lap_opt_t MESH_ROWS[] = {
     {.label = "SEND TO", .kind = LAP_OPT_CYCLE, .id = O_SEND, .names = send_ptr, .n = MESH_COUNT},
-    {.label = pick_label, .kind = LAP_OPT_ACTION, .id = O_PICK},
-    {.label = "MIN SEVERITY", .kind = LAP_OPT_CYCLE, .id = O_MINSEV, .names = SEV_NAMES, .n = 3},
-    {.label = "EACH KIND EVERY", .kind = LAP_OPT_LEVEL, .id = O_GAP, .lo = 1, .hi = WATCH_GAP_MIN_MAX, .step = 1, .unit = "minutes"},
+    {.label = pick_label, .kind = LAP_OPT_ACTION, .id = O_PICK, .step = LAP_OPT_OPENS },
+    {.label = "SEVERITY", .kind = LAP_OPT_CYCLE, .id = O_MINSEV, .names = SEV_NAMES, .n = 3},
+    {.label = "REPEAT AFTER", .kind = LAP_OPT_LEVEL, .id = O_GAP, .lo = 1, .hi = WATCH_GAP_MIN_MAX, .step = 1, .unit = "minutes"},
     {.label = "MAX PER HOUR", .kind = LAP_OPT_LEVEL, .id = O_PERHOUR, .lo = 1, .hi = WATCH_PER_HOUR_MAX, .step = 1, .unit = "notices"},
 };
 static const lap_opt_t OUT_ROWS[] = {
-    {.label = "ALERT (KICK,FLOOD,TWIN)", .kind = LAP_OPT_CYCLE, .id = O_OUT2, .names = out_ptr, .n = OUT_COUNT},
-    {.label = "WARN (HANDSHAKE,PMKID)", .kind = LAP_OPT_CYCLE, .id = O_OUT1, .names = out_ptr, .n = OUT_COUNT},
-    {.label = "INFO (HIDDEN NAMED)", .kind = LAP_OPT_CYCLE, .id = O_OUT0, .names = out_ptr, .n = OUT_COUNT},
-    {.label = "SPEAK ALERTS", .kind = LAP_OPT_TOGGLE, .id = O_SPEAK},
+    {.label = "ALERTS", .kind = LAP_OPT_CYCLE, .id = O_OUT2, .names = out_ptr, .n = OUT_COUNT},
+    {.label = "WARNINGS", .kind = LAP_OPT_CYCLE, .id = O_OUT1, .names = out_ptr, .n = OUT_COUNT},
+    {.label = "INFO", .kind = LAP_OPT_CYCLE, .id = O_OUT0, .names = out_ptr, .n = OUT_COUNT},
+    {.label = "SPEAK", .kind = LAP_OPT_TOGGLE, .id = O_SPEAK},
     {.label = "BANNER", .kind = LAP_OPT_CYCLE, .id = O_BANNER, .names = BANNER_NAMES, .n = BANNER_COUNT},
 };
 static const lap_opt_t QUIET_ROWS[] = {
     {.label = "QUIET HOURS", .kind = LAP_OPT_TOGGLE, .id = O_QUIET},
     {.label = "QUIET FROM", .kind = LAP_OPT_LEVEL, .id = O_QFROM, .lo = 0, .hi = 23, .step = 1, .unit = "o'clock"},
     {.label = "QUIET UNTIL", .kind = LAP_OPT_LEVEL, .id = O_QUNTIL, .lo = 0, .hi = 23, .step = 1, .unit = "o'clock"},
-    {.label = "LORA IN QUIET HOURS", .kind = LAP_OPT_TOGGLE, .id = O_QMESH},
+    {.label = "NIGHT LORA", .kind = LAP_OPT_TOGGLE, .id = O_QMESH},
 };
 static const lap_opt_list_t MESH_LIST = {"LORA MESH", MESH_ROWS, 5, NULL, NULL};
 static const lap_opt_list_t OUT_LIST = {"SOUND+VIBRATE", OUT_ROWS, 5, NULL, NULL};
@@ -944,37 +1294,50 @@ static void pick_poll(void)
 }
 
 /* ---- MORE ---------------------------------------------------------------------------- */
-enum { M_PAUSE, M_ALERTS, M_HOP, M_DROP, M_LOG, M_TEST, M_CLEAR, M_RESTART, M_CLOSE, M_COUNT };
+enum { M_NET, M_ALL, M_PAUSE, M_ALERTS, M_HOP, M_DROP, M_LOG, M_TEST, M_CLEAR, M_RESTART, M_CLOSE, M_COUNT };
 /* PAUSE, CHANNELS and LOG TO CARD, from MORE, the keys or the key bar alike: each says what it did. */
 static void toggle_pause(void) { paused = !paused; say(false, "%s", paused ? "paused: frames are counted, not judged" : "watching"); }
 static void toggle_log(void) { logging = !logging; say(false, "%s", logging ? "logging alerts to the card" : "log to card off"); }
 static void next_plan(void)
 {
-    plan = (plan + 1) % 3; start();
+    plan = (plan + 1) % (guard->ssid[0] ? 4 : 3); start();
     if (h <= 0) say(true, "Not listening: %s", short_why());
     else if (fell_back) say(true, "on a network: watching its channel only");
-    else say(false, "%s", plan == PLAN_HOP3 ? "hopping 1 / 6 / 11" : plan == PLAN_HOP13 ? "hopping 1-13" : "staying on the link channel");
+    else say(false, "%s", plan_text());
 }
 static void more(void)
 {
     static const char *items[M_COUNT];
     static char hop[32], drop[32], log[32];
-    snprintf(hop, sizeof(hop), "CHANNELS: %s", plan == PLAN_STAY ? "STAY" : plan == PLAN_HOP3 ? "HOP 1/6/11" : "HOP 1-13");
+    snprintf(hop, sizeof(hop), "CHANNELS: %s", plan == PLAN_STAY ? "STAY" : plan == PLAN_HOP3 ? "HOP 1/6/11" : plan == PLAN_MINE ? "MINE FIRST" : "HOP 1-13");
     snprintf(drop, sizeof(drop), "ALLOW LINK DROP: %s", drop_link ? "YES" : "NO");
     snprintf(log, sizeof(log), "LOG TO CARD: %s", logging ? "ON" : "OFF");
+    static char net[32];
+    snprintf(net, sizeof(net), "MY NETWORK: %.18s", guard->ssid[0] ? guard->ssid : "NONE");
+    items[M_NET] = net; items[M_ALL] = "ALL OF IT IS MINE";
     items[M_PAUSE] = paused ? "RESUME" : "PAUSE"; items[M_ALERTS] = "ALERT OPTIONS"; items[M_HOP] = hop; items[M_DROP] = drop;
     items[M_LOG] = log; items[M_TEST] = "TEST ALERT"; items[M_CLEAR] = "CLEAR"; items[M_RESTART] = "RESTART CAPTURE"; items[M_CLOSE] = "CLOSE";
     if (!choose_h) choose_h = lap_choose(items, M_COUNT);
 }
+/* The network the board is on is most likely the one to guard. The first answer can still be empty. */
+static void own_network(void)
+{
+    if (!own_until) return;
+    lap_wifi_status_t st = {.size = sizeof(st), .version = 1};
+    if (guard->ssid[0] || (int32_t)(lap_millis() - own_until) > 0) own_until = 0;
+    else if (!lap_wifi_status(&st) && st.connected && st.ssid[0]) { guard_set(guard, st.ssid); own_until = 0; }
+}
 static void draw(void)
 {
     if (!w) return;
+    own_network();
     W = lap_cols(); H = lap_rows();
     desk = W >= 90 && H >= 24;
     lap_time_t now;
     lap_time(&now);
     w->unix_now = now.unix;
     poll();
+    guard_pump();
     beam_step();
     log_alerts();
     board_poll();
@@ -989,13 +1352,15 @@ static void draw(void)
         if (r) {
             choose_h = 0;
             if (r == 1) {
-                if (v == M_PAUSE) toggle_pause();
+                if (v == M_NET) { tab = T_GUARD; if (guard->ssid[0]) mine_set(""); }
+                else if (v == M_ALL) { guard_accept(guard, NULL); guard->learn_s = 0; mine_save(); say(false, "all of it is yours; new ones are reported"); }
+                else if (v == M_PAUSE) toggle_pause();
                 else if (v == M_ALERTS) options_open();
                 else if (v == M_HOP) next_plan();
                 else if (v == M_DROP) { if (drop_link) { drop_link = false; start(); } else if (!confirm_h) confirm_h = lap_confirm("Hopping channels drops the board's Wi-Fi link (LINK, remote screens, network apps). Allow it?"); }
                 else if (v == M_LOG) toggle_log();
                 else if (v == M_TEST) test_alert();
-                else if (v == M_CLEAR) { const bool keep = logging; const watch_cfg_t cfg = w->cfg; watch_init(w); w->cfg = cfg; logging = keep; logged = 0; delivered = 0; scroll = 0; say(false, "cleared"); }
+                else if (v == M_CLEAR) { const bool keep = logging; const watch_cfg_t cfg = w->cfg; watch_init(w); w->cfg = cfg; w->guard = guard; logging = keep; logged = 0; delivered = 0; scroll = 0; say(false, "cleared"); }
                 else if (v == M_RESTART) start();
                 else if (v == M_CLOSE) lap_exit();
             }
@@ -1012,9 +1377,9 @@ static void draw(void)
     else if (sw == LAP_SWIPE_RIGHT) { tab = (tab + TABS - 1) % TABS; scroll = 0; }
     if (sw == LAP_SWIPE_LEFT || sw == LAP_SWIPE_RIGHT) lap_scroll_stop(&drag);
     /* title, the header art (6 rows), tabs, the panel, the keys */
-    const int hd = 6;
+    const int hd = H < 32 && !desk ? 2 : 6;
     kr = lap_ui_keys_rows(4);
-    tr = desk ? 1 : lap_ui_keys_rows(3);
+    tr = desk ? (kr ? 4 : 1) : lap_ui_keys_rows(3);
     ty = 1 + hd;
     const int by = ty + tr, bh = H - kr - by;
     clip0 = by + 1; clip1 = by + bh - 1;
@@ -1050,7 +1415,24 @@ static void draw(void)
     put(W - (int)strlen(st), 0, (int)strlen(st), h <= 0 ? LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_RED) : paused ? LAP_ATTR(LAP_BLACK, LAP_YELLOW) : LAP_ATTR(LAP_BLACK, LAP_GREEN), "%s", st);
     header(hd);
     /* tabs */
-    if (desk) {
+    if (desk && kr) {
+        lap_btn_t keys[TABS] = {0};
+        char counts[TABS][24];
+        for (int i = 0; i < TABS; ++i) {
+            const uint32_t n = i == T_ALERTS ? w->nalerts : i == T_KICK ? (uint32_t)w->npairs : i == T_NETS ? (uint32_t)w->naps :
+                               i == T_PROBES ? (uint32_t)w->ncl : i == T_SHAKES ? (uint32_t)w->nshakes : 0;
+            keys[i].label = tabs[i];
+            if (n) {
+                int len = snprintf(counts[i], sizeof(counts[i]), "%s %u", tabs[i], (unsigned)n);
+                if (len <= (W+1)/TABS-3) keys[i].label = counts[i];
+                else {
+                    snprintf(counts[i], sizeof(counts[i]), "%u", (unsigned)n);
+                    keys[i].value = counts[i];
+                }
+            }
+        }
+        lap_ui_keys(0, ty, W, tr, keys, TABS, tab);
+    } else if (desk) {
         for (int i = 0, x = 1; i < TABS; i++) {
             const uint32_t n = i == T_ALERTS ? w->nalerts : i == T_KICK ? (uint32_t)w->npairs : i == T_NETS ? (uint32_t)w->naps :
                                i == T_PROBES ? (uint32_t)w->ncl : i == T_SHAKES ? (uint32_t)w->nshakes : 0;
@@ -1065,11 +1447,12 @@ static void draw(void)
         if (w->nalerts && tab != T_ALERTS) snprintf(n, sizeof(n), "%d/%d  !%u", tab + 1, TABS, (unsigned)w->nalerts);
         else snprintf(n, sizeof(n), "%d/%d", tab + 1, TABS);
         const lap_btn_t t[3] = {{"<", NULL, 0, false, false, false}, {tabs[tab], n, 0, false, false, w->nalerts && tab != T_ALERTS}, {">", NULL, 0, false, false, false}};
-        art_strip(ty, W, tr, t[1].label, t[1].value, t[1].badge);
+        /* The second line already carries the alert count with a bang. */
+        art_strip(ty, W, tr, t[1].label, t[1].value, false);
     }
     /* the panel: a frame with the tab and its count on the rule */
     {
-        const uint32_t n = tab == T_ALERTS ? w->nalerts : tab == T_KICK ? (uint32_t)w->npairs : tab == T_NETS ? (uint32_t)w->naps :
+        const uint32_t n = tab == T_GUARD ? (uint32_t)(guard->naps + guard->ndevs) : tab == T_ALERTS ? w->nalerts : tab == T_KICK ? (uint32_t)w->npairs : tab == T_NETS ? (uint32_t)w->naps :
                            tab == T_PROBES ? (uint32_t)w->ncl : tab == T_SHAKES ? (uint32_t)w->nshakes : seen_frames;
         char t[40];
         snprintf(t, sizeof(t), " %s %u ", tabs[tab], (unsigned)n);
@@ -1078,6 +1461,7 @@ static void draw(void)
     const int keepW = W;
     ox = 1; W -= 2;
     switch (tab) {
+    case T_GUARD: guard_tab(clip0); break;
     case T_ALERTS: alerts_tab(clip0); break;
     case T_COUNT_: counters_tab(clip0); break;
     case T_KICK: kick_tab(clip0); break;
@@ -1101,7 +1485,12 @@ static void draw(void)
     const lap_btn_t third = h <= 0 ? (lap_btn_t){"RETRY", NULL, 'r', false, false, false} : (lap_btn_t){paused ? "RESUME" : "PAUSE", NULL, 'p', paused, false, false};
     const lap_btn_t k[4] = {{"UP", NULL, 0, false, false, false}, {"DOWN", NULL, 0, false, false, false},
                             third, {"MORE", NULL, 'm', false, false, false}};
-    lap_ui_keys(0, H - kr, W, kr, k, 4, -1);
+    if (tab == T_GUARD && h > 0) {
+        const bool set = guard->ssid[0] != 0;
+        const lap_btn_t g[4] = {{"MINE", set ? nlist && list[sel]->known ? "YES" : "NO" : "PICK", 'k', false, !nlist, false},
+                                {"NAME", NULL, 'n', false, !set || !nlist, false}, {"SPAN", lap_lane_span_name(span), 's', false, !set, false}, {"MORE", NULL, 'm', false, false, false}};
+        lap_ui_keys(0, H - kr, W, kr, g, 4, -1);
+    } else lap_ui_keys(0, H - kr, W, kr, k, 4, -1);
 }
 
 /* A page: the rows the list shows, less one to keep your place. */
@@ -1113,17 +1502,27 @@ static void step(int by)
     if (scroll > smax) scroll = smax;
     if (scroll < 0) scroll = 0;
 }
+/* Up and down pick a row on MY NETWORK, elsewhere they move the list. */
+static void go(int by)
+{
+    if (tab != T_GUARD) { step(by); return; }
+    sel += by > 1 ? 5 : by < -1 ? -5 : by;
+    if (sel >= nlist) sel = nlist - 1;
+    if (sel < 0) sel = 0;
+    sel_moved = true;
+}
 static bool key(lap_key_t k, char ch)
 {
     status[0] = 0;
     switch (k) {
     case LAP_KEY_LEFT: to_tab((tab + TABS - 1) % TABS); return true;
     case LAP_KEY_RIGHT: case LAP_KEY_TAB: to_tab((tab + 1) % TABS); return true;
-    case LAP_KEY_UP: case LAP_KEY_WHEEL_UP: step(-1); return true;
-    case LAP_KEY_DOWN: case LAP_KEY_WHEEL_DOWN: step(1); return true;
-    case LAP_KEY_PGUP: step(-page()); return true;
-    case LAP_KEY_PGDN: step(page()); return true;
-    case LAP_KEY_ENTER: case LAP_KEY_MENU: more(); return true;
+    case LAP_KEY_UP: case LAP_KEY_WHEEL_UP: go(-1); return true;
+    case LAP_KEY_DOWN: case LAP_KEY_WHEEL_DOWN: go(1); return true;
+    case LAP_KEY_PGUP: go(-page()); return true;
+    case LAP_KEY_PGDN: go(page()); return true;
+    case LAP_KEY_ENTER: if (tab == T_GUARD && nlist) { if (guard->ssid[0]) name_key(); else mine_key(); return true; } more(); return true;
+    case LAP_KEY_MENU: more(); return true;
     case LAP_KEY_CHAR: break;
     default: return false;
     }
@@ -1135,6 +1534,9 @@ static bool key(lap_key_t k, char ch)
     case 'r': retry(); return true;
     case 'o': options_open(); return true;
     case 't': test_alert(); return true;
+    case 'k': if (tab == T_GUARD) mine_key(); return true;
+    case 'n': if (tab == T_GUARD) name_key(); return true;
+    case 's': if (tab == T_GUARD) span = (span + 1) % LAP_LANE_SPANS; return true;
     default:
         if (ch >= '1' && ch <= '0' + TABS) { to_tab(ch - '1'); return true; }
         return false;
@@ -1145,6 +1547,10 @@ static bool touch(int col, int r)
     if (r >= H - kr) {
         if (dragging) return true;
         const int b = lap_ui_key_hit(col, r);
+        if (tab == T_GUARD && h > 0) {
+            if (b == 0) mine_key(); else if (b == 1) name_key(); else if (b == 2) span = (span + 1) % LAP_LANE_SPANS; else if (b == 3) more();
+            return true;
+        }
         if (b == 0) step(-page());
         else if (b == 1) step(page());
         else if (b == 2 && h <= 0) retry();
@@ -1153,12 +1559,17 @@ static bool touch(int col, int r)
         return true;
     }
     if (!desk && r >= ty && r < ty + tr) {
-        const int t = col * 3 / (W > 0 ? W : 1) - 1;    /* the strip's three keys: < name > */
+        const int t = lap_ui_tab_hit(col, W, 3) - 1;    /* the strip's three keys: < name > */
         if (t == -1 || t == 1) to_tab((tab + (t < 0 ? TABS - 1 : 1)) % TABS);
         return true;
     }
-    if (r == 2 && col >= marks_x) { options_open(); return true; }  /* the output marks: where alerts go */
+    if (r <= 2 && r >= 1 && col >= marks_x) { options_open(); return true; }  /* the output marks: where alerts go */
     if (r >= 1 && r < ty) { to_tab(T_ALERTS); return true; }     /* the header: its alerts */
+    if (desk && kr && r >= ty && r < ty + tr) {
+        const int i = lap_ui_tab_hit(col, W, TABS);
+        if (i >= 0) to_tab(i);
+        return true;
+    }
     if (r == ty) {
         if (desk) {
             for (int i = 0, x = 1; i < TABS; i++) {
@@ -1176,6 +1587,13 @@ static bool touch(int col, int r)
         else more();
         return true;
     }
+    if (tab == T_GUARD && r >= clip0 && r < clip1 && !dragging) {
+        /* a finger is wider than a row: the nearest row that can be picked */
+        int best = -1, d = 2;
+        for (int i = 0; i < nlist; i++) { const int e = list_y[i] > r ? list_y[i] - r : r - list_y[i]; if (e < d) { d = e; best = i; } }
+        if (best >= 0) { if (best == sel && !guard->ssid[0]) mine_key(); else sel = best; }
+        return true;
+    }
     /* The panel. A tap here is used even when it does nothing: unused, the
        board would turn it into UP, ENTER or DOWN by where it landed, and
        ENTER opens MORE ("touching in probes opens the settings"). */
@@ -1185,8 +1603,17 @@ static bool touch(int col, int r)
 static void enter(void)
 {
     w = calloc(1, sizeof(*w));
-    if (!w) { lap_log("no memory"); lap_exit(); return; }
+    guard = calloc(1, sizeof(*guard));
+    if (!w || !guard) { lap_log("no memory"); free(w); free(guard); w = NULL; guard = NULL; lap_exit(); return; }
     watch_init(w);
+    w->guard = guard;
+    lap_ids_open();
+    sel = span = nlist = name_h = 0; sel_moved = mine_dirty = false; mine_ms = 0; mine_mask = 0;
+    guard_save_t kept;
+    if (!guard_unpack(guard, &kept, lap_save_read("mine", &kept, sizeof(kept), NULL) == (int)sizeof(kept) ? sizeof(kept) : 0)) {
+        guard_set(guard, "");
+        own_until = lap_millis() + 3000;
+    } else own_until = 0;
     tab = scroll = smax = 0;
     memset(&drag, 0, sizeof(drag));
     kr = 1; tr = 1; clip0 = 3; clip1 = 3; ox = 0; ty = 7;
@@ -1200,7 +1627,7 @@ static void enter(void)
     logpath[0] = 0; logn = 0; logjob = -1; logstage = 0; logged = logdrop = logsent = 0;
     choose_h = confirm_h = 0;
     chan = 0;
-    plan = PLAN_HOP3;
+    plan = guard->ssid[0] ? PLAN_MINE : PLAN_HOP3;
     prefs_read();
     relay_reset();
     delivered = 0; local_ms = say_ms = 0; motor = MOTOR_UNKNOWN; muted = quiet = tx_granted = me_ok = false;
@@ -1216,13 +1643,15 @@ static void leave(void)
 {
     if (h > 0) lap_capture_stop(LAP_CAPTURE_WIFI);
     h = 0;
-    free(w);
-    w = NULL;
+    if (w && guard->ssid[0]) mine_save();
+    lap_ids_close();
+    free(w); free(guard);
+    w = NULL; guard = NULL;
 }
 
 /* RADIO_TX is for the LoRa mesh notice only (lap_mesh_send / lap_mesh_dm need
    it); nothing is ever transmitted on Wi-Fi, and nothing on LoRa until the
    owner chooses SEND TO in OPTIONS. */
-LAP_APP(.id = "wifi_watch", .name = "WIFI WATCH", .sub = "Wi-Fi alarms", .version = "1.2.2", .author = "LakeShark",
-        .icon = LAP_ICON_WAVE, .color = LAP_RED, .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX,
+LAP_APP(.id = "wifi_watch", .name = "WIFI WATCH", .sub = "guards your Wi-Fi", .version = "2.0.2", .author = "LakeShark",
+        .icon = LAP_ICON_WAVE, .color = LAP_RED, .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX | LAP_CAP_NETWORK,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

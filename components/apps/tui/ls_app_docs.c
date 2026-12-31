@@ -63,12 +63,16 @@ const ls_app_doc_t ls_doc_adsb = {
 };
 
 const ls_app_doc_t ls_doc_falls = {
-    .purpose = LS_TXT(doc_falls_purpose, "A waterfall over whichever receiver is selected: what the "
-               "band looked like over the last minute, not just now."),
+    .purpose = LS_TXT(doc_falls_purpose, "A waterfall for every fitted radio. FREQ takes a typed frequency, "
+               "VIEW goes between LIVE on it and a SWEEP, and RANGE sets how much is shown: a span in LIVE, "
+               "a band or your own FROM and TO in SWEEP. A tapped signal opens in another app with TUNE."),
     .records = LS_APP_RECORDS_MANUAL,
-    .record_note = LS_TXT(doc_falls_record_note, "X or MARKER TO FREQS keeps the marker frequency in FREQS mine.csv"),
+    .record_note = LS_TXT(doc_falls_record_note, "SAVE FREQ (X) keeps the marked frequency in FREQS mine.csv; "
+                   "KEEP THIS in RANGE keeps a custom range under a name"),
     .gps     = LS_APP_GPS_STAMPS,
     .gps_note = LS_TXT(doc_falls_gps_note, "a kept frequency carries the fix, so FREQS can list it near here"),
+    .keys = LS_TXT(doc_falls_keys, "R radio  T freq  V view  N range  Y tune in  X save  I identify  E mode  "
+            "L 2.4 GHz channels  B picture alone  U ref level  ; sheet  O front end"),
 };
 
 const ls_app_doc_t ls_doc_cell = {
@@ -139,6 +143,15 @@ const ls_app_doc_t ls_doc_zigbee = {
     .gps      = LS_APP_GPS_STAMPS,
     .gps_note = LS_TXT(doc_zigbee_gps_note, "each network is saved with where its strongest frame was "
                 "heard"),
+};
+
+const ls_app_doc_t ls_doc_dect = {
+    .purpose = LS_TXT(doc_dect_purpose, "DECT cordless phones on the LR2021: the bases near you, "
+               "their levels, slots and calls. It reads the system "
+               "information every base broadcasts. Speech is never "
+               "decoded or stored."),
+    .records = LS_APP_RECORDS_NOTHING,
+    .gps     = LS_APP_GPS_UNUSED,
 };
 
 const ls_app_doc_t ls_doc_experiments = {
@@ -463,9 +476,12 @@ const ls_app_doc_t ls_doc_meters = {
     .purpose = "Receive-only list of Itron ERT utility meters (SCM, SCM+, IDM) on "
                "902-928 MHz: ID, reading, use per hour and per day, use as braille "
                "bars, last heard. An SDR listens through REC at one centre or a "
-               "scan; the LR2021 runs LR433's ERT session. Meters heard by "
+               "scan; the LoRa radio runs LR433's ERT session. Meters heard by "
                "SUB-GHZ WATCH or LR433 appear too. Readings stay in memory; "
-               "only pins and names are a setting on the card (meters.json).",
+               "only pins and names are a setting on the card (meters.json). "
+               "REGION EU WM-BUS lists Wireless M-Bus meters on 868 MHz instead, "
+               "through the LoRa chip: maker, type, security and signal, with "
+               "only the last three ID digits shown and nothing kept.",
     .records = LS_APP_RECORDS_NOTHING,
     .gps = LS_APP_GPS_UNUSED,
 };
@@ -479,8 +495,15 @@ const ls_app_doc_t ls_doc_chat = {
 };
 
 const ls_app_doc_t ls_doc_rtltcp = {
-    .purpose = "Network SDR: SDR++ or GQRX reads the RTL-SDR or the LR2021 over rtl_tcp. Off until started.",
+    .purpose = "Network SDR: SDR++ or GQRX reads the RTL-SDR or the LoRa radio over rtl_tcp. Off until started.",
     .records = LS_APP_RECORDS_NOTHING,
+    .gps     = LS_APP_GPS_UNUSED,
+};
+
+const ls_app_doc_t ls_doc_learn = {
+    .purpose = "What a T-Beam 1W with LEARN found on the air: one row for each signal, told once, tuned with a tap.",
+    .records = LS_APP_RECORDS_AUTOMATIC,
+    .record_note = "Up to 1000 signals in /sdcard/learn: frequency, type, level and times, no location. Never what was said or sent.",
     .gps     = LS_APP_GPS_UNUSED,
 };
 
@@ -529,6 +552,7 @@ const ls_app_doc_row_t ls_app_docs_all[] = {
     { "labs",    &ls_doc_labs    },
     { "lorasniff", &ls_doc_lorasniff },
     { "zigbee",  &ls_doc_zigbee  },
+    { "dect",    &ls_doc_dect    },
     { "experiments", &ls_doc_experiments },
     { "notes",   &ls_doc_notes   },
     { "freqs",   &ls_doc_freqs   },
@@ -548,6 +572,7 @@ const ls_app_doc_row_t ls_app_docs_all[] = {
     { "store",   &ls_doc_store   },
     { "chat",    &ls_doc_chat    },
     { "rtltcp",  &ls_doc_rtltcp  },
+    { "learn",   &ls_doc_learn   },
     { "routines", &ls_doc_routines },
     { "tv",      &ls_doc_tv      },
     { "bridge",  &ls_doc_bridge  },

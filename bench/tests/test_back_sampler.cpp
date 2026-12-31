@@ -4,7 +4,9 @@
 #include "ls_touch_mailbox.h"
 #undef NDEBUG
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
+#include <vector>
 
 struct Edge { bool pressed; };
 using Mailbox = ls_touch_mailbox_t<Edge, 16>;
@@ -156,6 +158,34 @@ static void swell(Glass glass)
     }
 }
 
+/* Back from an app to HOME with the cue still out: HOME's frame is mostly
+   black, as the cue's ground is, and none of the app may come back with it. */
+static void frame_under_cue(const Glass &glass)
+{
+    enum { APP = 0x5AEB, HOME = 0x07FF };
+    const int w = glass.turn ? glass.h : glass.w, h = glass.turn ? glass.w : glass.h;
+    static uint16_t kept[LS_BACK_SWELL_SAVE][LS_BACK_SWELL_DEPTH];
+    std::vector<uint16_t> px((size_t)w * h, APP), home(px.size(), 0);
+    for (size_t i = 0; i < home.size(); i += 7) home[i] = HOME;
+    const auto cue = [&](int travel) {
+        return ls_back_paint_t{ls_back_swell(ls_back_cue(glass.h / 2, glass.turn, travel, travel >= 32)), {0, 0x8400, 0xFFE0}};
+    };
+    const ls_back_paint_t none = {}, small = cue(60), big = cue(160);
+    int low = INT_MAX, high = 0;
+    ls_back_pixels(px.data(), w, h, &small, &none, kept, true, &low, &high);
+    ls_back_pixels(px.data(), w, h, &small, &big, kept, false, &low, &high);
+    ls_back_pixels(px.data(), w, h, &big, &small, kept, true, &low, &high);
+    assert(px != std::vector<uint16_t>(px.size(), APP) && low < high);
+    ls_back_pixels(px.data(), w, h, &big, &none, kept, false, &low, &high);      /* lifted for the frame */
+    assert(px == std::vector<uint16_t>(px.size(), APP));
+    px = home;
+    ls_back_pixels(px.data(), w, h, &big, &none, kept, true, &low, &high);
+    ls_back_pixels(px.data(), w, h, &big, &small, kept, false, &low, &high);     /* it shrinks */
+    ls_back_pixels(px.data(), w, h, &small, &big, kept, true, &low, &high);
+    ls_back_pixels(px.data(), w, h, &small, &none, kept, false, &low, &high);
+    assert(px == home);
+}
+
 int main()
 {
     legacy_slide();
@@ -169,6 +199,7 @@ int main()
     const int blocks[] = {100, 300, 1000};
     for (const auto glass : glasses) {
         swell(glass);
+        frame_under_cue(glass);
         for (const auto block : blocks)
             replay(glass, block);
     }

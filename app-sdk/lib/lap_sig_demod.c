@@ -3,21 +3,18 @@
 size_t lap_sig_ws_need(uint32_t pairs)
 {
 #if SIZE_MAX <= UINT32_MAX
-    if (pairs > (SIZE_MAX - LAP_SIG_FIXED - 32u) / 4u) return SIZE_MAX;
+    if (pairs > (SIZE_MAX - LAP_SIG_FIXED - LAP_SIG_JOB - 40u) / 4u) return SIZE_MAX;
 #endif
-    return (size_t)pairs * 4u + LAP_SIG_FIXED + 32u;
+    return (size_t)pairs * 4u + LAP_SIG_FIXED + LAP_SIG_JOB + 40u;
 }
 
 uint32_t lap_sig_isqrt(uint32_t x)
 {
-    uint32_t root = 0, place = UINT32_C(1) << 30;
-    while (place > x) place >>= 2;
-    for (; place; place >>= 2) {
-        if (x >= root + place) {
-            x -= root + place;
-            root = (root >> 1) + place;
-        } else root >>= 1;
-    }
+    /* The float root is at most a step off once x needs more than 24 bits. */
+    uint32_t root = (uint32_t)sqrtf((float)x);
+    if (root > 65535u) root = 65535u;
+    while (root * root > x) --root;
+    while (root < 65535u && (root + 1u) * (root + 1u) <= x) ++root;
     return root;
 }
 
@@ -193,6 +190,33 @@ void lap_sig_demod_values(const int8_t *iq, uint32_t pairs, const lap_sig_params
     lap_sig_demod_values_at_rate(iq, pairs, p, p ? p->sps * p->baud : 0.0f, out);
 }
 
+/* A one-bit receiver swings between two strengths inside a pulse near its
+   tuned frequency: average the strength before slicing it. */
+unsigned lap_sig_ask_radius(const lap_sig_params_t *p)
+{
+    unsigned radius = p->tolerance / 2u;
+    return p->tolerance < 4 ? 0 : radius > 8 ? 8 : radius;
+}
+
+void lap_sig_smooth_ask(const int8_t *iq, uint32_t n, uint32_t noise_sq, unsigned radius, int16_t *v)
+{
+    int16_t ring[17] = {0};
+    if (radius > 8) radius = 8;
+    const unsigned width = 2u * radius + 1u;
+    const int gate = noise_sq ? lap_sig_envelope(noise_sq) : -1;
+    int32_t sum = 0;
+    unsigned slot = 0;
+    for (uint64_t j = 0; j < (uint64_t)n + radius; ++j) {
+        int16_t x = j < n ? lap_sig_envelope(lap_sig_power(iq, (uint32_t)j)) : 0;
+        sum += x - ring[slot];
+        ring[slot] = x;
+        if (++slot == width) slot = 0;
+        if (j < radius) continue;
+        const int32_t mean = sum / (int32_t)width;
+        v[j - radius] = mean <= gate ? LAP_SIG_NOISE : (int16_t)mean;
+    }
+}
+
 /* At the first active pair, use the phase step inside the burst. */
 void lap_sig_prime_fsk(const int8_t *iq, uint32_t n, const lap_sig_params_t *p, int16_t *v)
 {
@@ -271,6 +295,13 @@ void lap_sig_prepare_fsk(const int8_t *iq, uint32_t n, uint32_t rate, const lap_
                          int16_t *v, unsigned radius, int32_t *ring)
 {
     lap_sig_prime_fsk(iq, n, p, v);
+    lap_sig_shape_fsk(v, n, rate, p, radius, ring);
+}
+
+/* The part of it that depends on the radius, on values already primed. */
+void lap_sig_shape_fsk(int16_t *v, uint32_t n, uint32_t rate, const lap_sig_params_t *p,
+                       unsigned radius, int32_t *ring)
+{
     lap_sig_filter_fsk(v, n, p->center, radius, ring);
     if (p->bits_per_symbol == 1 && p->deviation_hz > 0.0f && p->deviation_hz <= 0.5f * (float)rate)
         lap_sig_trim_fsk(v, n, p->center, (int)(p->deviation_hz / (float)rate * 65536.0f));
@@ -407,6 +438,8 @@ int lap_sig_demod(const int8_t *iq, uint32_t pairs, uint32_t rate_hz, const lap_
             unsigned radius = lap_sig_fsk_radius(p->sps, p->deviation_hz, rate_hz);
             lap_sig_prepare_fsk(iq, pairs, rate_hz, p, v, radius, ws->buf);
         }
+    } else if (lap_sig_amplitude(p->mod) && lap_sig_ask_radius(p)) {
+        lap_sig_smooth_ask(iq, pairs, p->noise_sq, lap_sig_ask_radius(p), v);
     } else lap_sig_demod_values_at_rate(iq, pairs, p, (float)rate_hz, v);
     if (lap_sig_amplitude(p->mod)) lap_sig_short_ask_gaps(v, pairs, p, ticks);
     lap_sig_runs_t r = {0, 0, 0, -1, -1};

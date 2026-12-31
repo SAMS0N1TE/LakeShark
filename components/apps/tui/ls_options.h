@@ -4,10 +4,15 @@
    An app that has settings carries one OPTIONS button on 'o', beside RADIO,
    and it opens one list titled for what is running - POCSAG OPTIONS / LR2021,
    NFM OPTIONS / RTL-SDR - with one row per setting and its value beside it.
-   A tap opens the choices, ENTER cycles in place, and a
-   number or text field opens the keypad or the keyboard; either way the list comes
-   back on the same row showing the new value, so several settings can be
-   changed in a row, and BACK or ESC leaves.
+   Two choices flip in place, three or more open as a list of their own, a
+   level has its - and +, and a number or text opens the keypad or the
+   keyboard; either way the list comes back on the same row showing the new
+   value, so several settings can be changed in a row. BACK is there when a
+   list was opened from another one, and ESC always leaves.
+
+   The colour of a key is what it does (ls_opt_face), and the sheet is always
+   in the same order: levels, values, switches, readings, lists, actions, and
+   the rows that erase something last. A table's own order holds within each.
 
    What is in the list is the screen's to say. It hands over the context it is
    in - the mode, the job and so the radio - with a const table of the
@@ -23,6 +28,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ls_picker.h"
 #include "radio_choice.h"
 #include "ls_tui_ui.h"
 
@@ -34,7 +40,7 @@ extern "C" {
 #define LS_OPT_KEY 'o'
 
 typedef enum {
-    LS_OPT_CYCLE,    /* steps through `names`, wrapping after the last      */
+    LS_OPT_CYCLE,    /* one of `names`. Without names it steps like a level */
     LS_OPT_TOGGLE,   /* off and on: `names` holds the two words, or NULL    */
     LS_OPT_NUMBER,   /* typed on the keypad, from lo to hi                  */
     LS_OPT_TEXT,     /* typed on the keyboard, up to `max` characters       */
@@ -43,6 +49,14 @@ typedef enum {
     LS_OPT_LEVEL,    /* a number stepped by `step` with < and >, lo to hi;
                         choosing the row types one on the keypad instead    */
 } ls_opt_kind_t;
+
+/* What a row does when its kind alone does not say it (`mark`). */
+enum {
+    LS_OPT_ERASES = 1,   /* erases or resets something: red, last           */
+    LS_OPT_OPENS,        /* an ACTION that opens a list of its own          */
+    LS_OPT_SETS,         /* an ACTION that steps a value                    */
+    LS_OPT_SWITCHES,     /* an ACTION that turns something on and off       */
+};
 
 /* Which radios a row belongs to, as bits of ls_rsel_radio_t. 0 is all. */
 #define LS_OPT_RADIO(r) ((uint16_t)(1u << (r)))
@@ -74,7 +88,7 @@ struct ls_opt_s {
     void (*set_num)(const ls_opt_t *o, double v);
     double lo, hi;
     const char *unit;
-    double step; /* CYCLE: positive enables < and > with wrapping. */
+    double step;
 
     /* MENU: the list it opens. A menu with nothing in it for the radio in
        use is left out, as a row for another radio is. */
@@ -89,6 +103,11 @@ struct ls_opt_s {
     void (*act)(const ls_opt_t *o);
     /* The row moves the screen somewhere else, so the list stays shut. */
     bool leaves;
+    uint8_t mark;                    /* LS_OPT_ERASES and so on, or 0         */
+    /* The page's own key for the same thing. The row is left out while that
+       key is drawn. page_has in the list's context does the same for a page
+       whose controls are not lettered keys. */
+    char page_key;
 
     /* The value as the row shows it, when the kind's own wording will not
        do; it is what an ACTION row shows. */
@@ -106,9 +125,10 @@ struct ls_opt_ctx_s {
     ls_rsel_radio_t radio;   /* with no job, the radio it drives, or NONE    */
     const ls_opt_t *opt;
     int n;
+    /* True for a row the page has a key or bar for now: it is left out. */
+    bool (*page_has)(const ls_opt_t *o);
     const char *tag;         /* under OPTIONS on the button; NULL: the name  */
     bool menu_arrows;       /* LEFT parent, RIGHT submenu on non-value rows */
-    bool back_to_screen;    /* root < BACK returns to the embedded screen */
     /* Opt in when values come from the backend, not the covered draw callback.
        Inherited by submenus. Zero preserves per-frame refresh for other apps. */
     unsigned refresh_ms;
@@ -146,12 +166,16 @@ void ls_opt_open(const ls_opt_ctx_t *ctx);
 void ls_opt_open_tray(const ls_opt_ctx_t *ctx, void (*tray)(void));
 void ls_opt_forget(void);   /* closed: lets go of the last owner's lists */
 /* Return from a root opened by another picker. */
-void ls_opt_back(void (*on_back)(void));
+void ls_opt_back(const char *from, void (*on_back)(void));
 
 /* 'o' or 'O' on a screen whose context has something to set: opens the list
    and answers true. Anything else, or nothing to set, answers false and the
    screen keeps the key. */
 bool ls_opt_key(const ls_opt_ctx_t *ctx, char ch);
+
+/* What row `o` does, which is its colour and its place on the sheet. An
+   ACTION without an `act` only shows something, and is grey. */
+ls_pick_kind_t ls_opt_face(const ls_opt_t *o);
 
 /* What row `o` shows beside its label. */
 void ls_opt_value(const ls_opt_t *o, char *out, size_t n);

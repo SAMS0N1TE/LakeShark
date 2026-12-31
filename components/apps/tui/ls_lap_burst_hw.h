@@ -8,7 +8,7 @@ typedef struct {
     ls_lap_burst_t *burst;
     uint32_t hz;
     int gain, radio;
-    bool secondary, sx, wdt_watched;
+    bool secondary, sx, sx_iq, wdt_watched;
     atomic_bool hold;
     atomic_uint bandwidth_hz;
     uint32_t hang_us, max_us;

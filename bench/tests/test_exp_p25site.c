@@ -283,6 +283,7 @@ static int s_begins;
 
 int64_t esp_timer_get_time(void);
 
+ls_lora_chip_t ls_lora_fitted(void) { return LS_LORA_CHIP_LR20XX; }
 uint32_t ls_lora_caps(void) { return LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_RSSI_INST; }
 static uint32_t s_bw_cap;           /* the widest rung, when a test wants one */
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz) { return s_bw_cap && hz > s_bw_cap ? s_bw_cap : hz; }

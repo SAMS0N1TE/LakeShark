@@ -8,8 +8,9 @@
                                              channels at a time
      LORA SWEEP                              the LoRa chip's RSSI sweep over
                                              the plan's span (SX1262 or LR2021)
-     LR2021 IQ                               lr_wf + lr_iq_spectrum, 125 kHz a
-                                             look, wide mode optional
+     LR2021 IQ or SX1262 IQ                  lr_wf + lr_iq_spectrum, 125 kHz a
+                                             look; wide mode optional on the
+                                             LR2021, SX1262 150-960 MHz
      SIM                                     the pretend world (ls_rfsim.h)
 
    One pass over every channel, at a place, is a row (ls_rfs.h): it goes to

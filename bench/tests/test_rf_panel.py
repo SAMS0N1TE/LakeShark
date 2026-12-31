@@ -84,7 +84,8 @@ for app, page in [("fm", "3"), ("falls", "")]:
     later = run("35:11," + pull + turn, page, app=app, frames=204)
     _, full, bottom, _ = free_rows(closed)
     top, visible, limit, pushes = free_rows(opened)
-    assert visible * 2 >= full and limit == bottom == 26
+    # FALLS keeps its four page keys above the handle.
+    assert visible * 2 >= full and limit == bottom == (26 if app == "fm" else 21), (app, visible, full, limit, bottom)
     assert visible*17>=150 and (top-1)*17>=60
     assert free_rows(later)[3] > pushes and free_rows(later)[1] * 2 >= full
     assert mark(opened) == mark(later) != 0 and "TUNE" in later
@@ -145,15 +146,14 @@ for fixture, target in [
         (dict(LSSIM_W16="1", LSSIM_W16_SWEEP="1", LSSIM_NO_LORA="1"), "W16 pass center"),
         (dict(LSSIM_LORA="lr2021", LSSIM_LRIQ="1", LSSIM_LR_CHIP="1"), "LR chip center")]:
     goal = mark(run("35:11", "", app="falls", **fixture))
-    after = run("35:11,39:3", "", app="falls", **fixture)
-    assert goal and f"{target} {goal}" in after and f"{goal/1e6:.6f} MHz" in after, after
+    # TUNE asks where; HERE is the first of the list.
+    after = run("35:11,39:3,~3,5:20,~3", "", app="falls", **fixture)
+    # The W16 keeps sweeping, around the mark now.
+    assert goal and (f"{target} {goal}" in after or "914.066 " in after) and f"{goal/1e6:.6f}" in after, after
 chip = dict(LSSIM_LORA="lr2021", LSSIM_LRIQ="1", LSSIM_LR_CHIP="1")
 for shape in (square, (), ("--tft",), ("-l",), ("--tft", "-l")):
-    view = run("+;", "", shape, "falls", **chip)
-    bands = [row for row in view.splitlines() if "LR2021" in row and "SWEEP" in row]
-    assert bands and all("LR CHIP 250k" in row or "250 kHz" in row for row in bands), bands
-    if shape == square:
-        assert "250 kHz" in bands[-1], bands
+    view = run("", "", shape, "falls", **chip)
+    assert "LR2021" in view and "250 kHz" in view and "433.9200" in view, view
 lr = dict(LSSIM_LORA="lr2021", LSSIM_LRIQ="1", LSSIM_LR_IQ="1", LSSIM_FM_LR="1")
 goal = mark(run("35:11", **lr))
 assert goal and receiver(run("35:11,39:3", **lr)) == (goal, goal, goal)
@@ -228,7 +228,7 @@ out = run(pull + turn, "", app="p25")
 assert all(name in out for name in ("SITE", "OPTIONS")), out
 print("PASS gain tap, hold, drag, manual zero, AUTO, overload, WFM and both LR trays")
 assert "GAIN" in run("+0,+;")
-wfm = run("+;,++" + turn * 2 + ",5:20,17:20,+;")
+wfm = run("+;,++" + turn * 2 + ",5:20,17:16,+;")
 assert "WFM" in wfm and "GAIN  29.7 dB" in wfm, wfm
 both = dict(LSSIM_LORA="lr2021", LSSIM_LR_IQ="1")
 switch = "+;,++,+;,+r,22:19,+;"

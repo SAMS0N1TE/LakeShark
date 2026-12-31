@@ -52,13 +52,18 @@ static void profiles_and_golden_frames(void)
         lap_meter_metadata_t out;
         assert(lap_meter_decode(p, data, length, &out));
         assert(!strcmp(out.maker, "XQZ") && out.type == 7 && out.security == LAP_METER_ENCRYPTED);
+        lap_meter_address_t address;
+        assert(lap_meter_decode_link(p, data, length, &out, &address));
+        assert(!memcmp(address.bytes, "\x3a\x62\0\0\0\0\x01\x07", sizeof(address.bytes)));
+        assert(lap_meter_address_suffix(&address) == 0);
         for (unsigned cut = 0; cut < length; ++cut) {
             assert(!lap_meter_decode(p, data, cut, &out));
             assert(!out.maker[0] && !out.type && out.security == LAP_METER_SECURITY_UNKNOWN);
         }
         assert(!lap_meter_decode(p, data, length + 1, &out));
         data[length - 2] ^= 0x80;
-        assert(!lap_meter_decode(p, data, length, &out));
+        assert(!lap_meter_decode_link(p, data, length, &out, &address));
+        assert(!memcmp(address.bytes, (uint8_t[8]){0}, sizeof(address.bytes)));
         if (p == LAP_METER_S || p == LAP_METER_T) {
             data[2] = 0; /* invalid Manchester pair or non-alphabet 3-of-6 symbol */
             assert(lap_meter_probe(p, data, probe[p]) == 0);
@@ -170,10 +175,29 @@ static void multiblock_and_limits(void)
     puts("PASS multiblock_and_limits");
 }
 
+static void address_suffix(void)
+{
+    uint8_t frame[32];
+    unsigned bytes = from_hex(frame, wire[LAP_METER_CA]);
+    const lap_meter_address_t expected = {{0x3a, 0x62, 0x07, 0x40, 0x11, 0x23, 1, 7}};
+    memcpy(frame + 2, expected.bytes, sizeof(expected.bytes));
+    add_crc(frame, 10);
+    lap_meter_metadata_t out;
+    lap_meter_address_t address;
+    assert(lap_meter_decode_link(LAP_METER_CA, frame, bytes, &out, &address));
+    assert(!memcmp(address.bytes, expected.bytes, sizeof(address.bytes)));
+    assert(lap_meter_address_suffix(&address) == 7);
+    address.bytes[5] = 0xef;
+    assert(lap_meter_address_suffix(&address) == -1);
+    assert(lap_meter_address_suffix(NULL) == -1);
+    puts("PASS address_suffix");
+}
+
 int main(void)
 {
     profiles_and_golden_frames();
     security_flags();
     multiblock_and_limits();
+    address_suffix();
     return 0;
 }

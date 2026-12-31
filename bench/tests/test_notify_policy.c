@@ -143,6 +143,23 @@ static uint32_t opened_item;
 int ls_tui_screen_count(void) { return 10; }
 void ls_tui_screen_show(int i) { opened_screen=i; }
 static void open_received(uint32_t item) { LS_EQ_INT(opened_screen,5);opened_item=item; }
+static int acted = -9;
+static void act(uint32_t item, int action) { (void)item; acted = action; }
+LS_CASE(the_banners_keys_are_a_finger_high) {
+    const ls_notice_t n = { .screen = -1, .activate = act, .actions = { "TUNE", "OPEN IN" }, .quiet = true };
+    static const struct { int col, row, action; } at[] = {
+        { 5, 2, -1 }, { 30, 2, -1 }, { 5, 3, 0 }, { 30, 3, 1 }, { 30, 4, 1 }, { 30, 5, 1 }, { 5, 5, 0 } };
+    for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+        s_rect = (tui_rect){ 0, 0, 52, 5 }; s_close = (tui_rect){ 45, 0, 7, 1 };
+        ls_notify_post(&n); acted = -9;
+        LS_CHECK(ls_notify_touch(at[i].col, at[i].row));
+        LS_EQ_INT(at[i].action, acted);
+    }
+    ls_notify_post(&n); acted = -9;
+    LS_CHECK(!ls_notify_touch(30, 6));
+    LS_EQ_INT(-9, acted);
+    ls_notify_key(LS_TK_ESC);
+}
 LS_CASE(map_notice_opens_exact_item_only_when_banner_is_accepted) {
     ls_notice_t n={.screen=5,.open=open_received,.item=123,.quiet=true};
     s_rect=(tui_rect){0,0,40,4};s_close=(tui_rect){38,0,2,4};

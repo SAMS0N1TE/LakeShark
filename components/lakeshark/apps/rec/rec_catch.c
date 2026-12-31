@@ -11,6 +11,7 @@ int *rec_catch_gain(void) { return &catch_gain; }
 #include "subghz_file.h"
 #include "ls_sub_fsk.h"
 #include "ls_lora.h"
+#include "lr_wf_session.h"
 #include "rtl-sdr.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -59,6 +60,15 @@ static bool s_lease;
 static uint64_t s_rtl_epoch, s_usb_drops;
 static unsigned s_full_allowance=1;
 static uint64_t s_status_due;
+/* The SX1262's repeats: its I/Q through REC's burst front end, on the shared
+   session's own task. One burst waits here until lr_worker has read it. */
+#define SX_SHIFT 7        /* noise near 5, a clean carrier near 80 of 127 */
+static bool s_sx;
+static EXT_RAM_BSS_ATTR rec_ism_front_t s_front;
+static EXT_RAM_BSS_ATTR int32_t s_front_edges[2][CAP_EDGES];
+static EXT_RAM_BSS_ATTR rec_ism_work_t s_ism;
+static EXT_RAM_BSS_ATTR int32_t s_heard[CAP_EDGES];
+static int s_heard_n;                    /* 0 empty; set last, cleared by lr_worker */
 static uint64_t s_trace_until, s_trace_second;
 static unsigned s_trace_lines, s_trace_suppressed;
 #define TRACE_QUEUE 8
@@ -146,7 +156,8 @@ static void detection(const catch_burst_t *b,bool start,void *ctx)
         return;
     }
     /* Chip inspection is independent of the result lock and repeat policy. */
-    bool has_stream=ls_lora_chip()==LS_LORA_CHIP_LR20XX;
+    const bool sx=lr_wf_sx();
+    bool has_stream=sx || ls_lora_chip()==LS_LORA_CHIP_LR20XX;
     lock();
     if(start) {
         /* Callback retries and overlapping detector lobes update one row. */
@@ -165,7 +176,7 @@ static void detection(const catch_burst_t *b,bool start,void *ctx)
         memset(&s_result[i],0,sizeof(s_result[i])); s_result[i].burst=*b;
         s_result[i].burst.detected_us=esp_timer_get_time();
         s_result[i].lr_rssi=NAN;
-        snprintf(s_result[i].decode_status,sizeof(s_result[i].decode_status),"waiting for LR2021");
+        snprintf(s_result[i].decode_status,sizeof(s_result[i].decode_status),"waiting for %s",ls_lora_chip_name());
         s_status.detections++;
         if(ls_seen_signal) {            /* a detector app: a new burst row, by frequency */
             ls_det_signal_t sig={.source=DET_CATCH,.a=b->frequency,.b=b->id,.flag=1};
@@ -174,9 +185,9 @@ static void detection(const catch_burst_t *b,bool start,void *ctx)
         }
         uint64_t elapsed=b->start_us>=s_rtl_epoch?b->start_us-s_rtl_epoch:0;
         bool eligible=catch_source_observe(&s_sources,&s_result[i].burst,s_status.center,elapsed);
-        const char *why=!has_stream?"LR2021 absent (SX1262 has no stream)":
-            b->frequency<400000000u || b->frequency>1100000000u?
-            "LR2021 sensitivity unavailable in this band":NULL;
+        const char *why=!has_stream?"No LoRa radio here gives samples":
+            ls_lora_rx_range_ok(ls_lora_caps(),b->frequency,b->frequency)?NULL:
+            sx?"SX1262 does not reach this frequency":"LR2021 does not reach this frequency";
         if(why) {
             snprintf(s_result[i].decode_status,sizeof(s_result[i].decode_status),"%s",why);
             snprintf(s_status.lr_status,sizeof(s_status.lr_status),"%s",why);
@@ -334,10 +345,34 @@ static void rtl_worker(void *arg)
     }
 }
 static uint64_t handoff_now(void *ctx) {(void)ctx;return esp_timer_get_time();}
+static void sx_burst(void *ctx,const int32_t *ook,int n_ook,const int32_t *fsk,int n_fsk,int peak)
+{
+    (void)ctx;(void)peak;
+    if(__atomic_load_n(&s_heard_n,__ATOMIC_ACQUIRE))return;
+    const int n=s_mod==CATCH_FSK?n_fsk:n_ook;
+    if(n<6 || n>CAP_EDGES)return;
+    memcpy(s_heard,s_mod==CATCH_FSK?fsk:ook,(size_t)n*sizeof(int32_t));
+    __atomic_store_n(&s_heard_n,n,__ATOMIC_RELEASE);
+}
+static void sx_heard(void *ctx,const uint8_t *data,size_t bytes,bool spare)
+{
+    (void)ctx;(void)spare;
+    if(!data) {rec_ism_front_reset(&s_front);return;}
+    uint8_t part[256];
+    for(size_t at=0;at+1<bytes;) {
+        size_t n=0;
+        for(;n<sizeof(part) && at+1<bytes;at+=2) {
+            int v=(int16_t)(data[at]|(unsigned)data[at+1]<<8)>>SX_SHIFT;
+            part[n++]=(uint8_t)(127+(v>127?127:v<-127?-127:v));
+        }
+        rec_ism_front_u8(&s_front,part,n);
+    }
+}
 static void handoff_end(void *ctx)
 {
     (void)ctx;
-    if(s_mod==CATCH_FSK) ls_lora_fsk_end(); else ls_lora_ook_end();
+    if(s_sx) lr_wf_stop_if(sx_heard,NULL);
+    else if(s_mod==CATCH_FSK) ls_lora_fsk_end(); else ls_lora_ook_end();
     if(s_lease) ls_mesh_radio_hold_bg(false);
     lock();
     if(s_slot>=0 && !s_result[s_slot].captures)
@@ -350,8 +385,9 @@ static bool handoff_begin(void *ctx,const catch_burst_t *b)
 {
     (void)ctx;
     const char *why=NULL;
-    if(ls_lora_chip()!=LS_LORA_CHIP_LR20XX) why="LR2021 absent (SX1262 has no stream)";
-    else if(b->frequency<400000000u || b->frequency>1100000000u) why="LR2021 sensitivity unavailable in this band";
+    s_sx=lr_wf_sx();
+    if(!s_sx && ls_lora_chip()!=LS_LORA_CHIP_LR20XX) why="No LoRa radio here gives samples";
+    else if(!s_sx && !ls_lora_rx_range_ok(ls_lora_caps(),b->frequency,b->frequency)) why="LR2021 does not reach this frequency";
     else {
         /* Mesh acknowledges a background lease on its own worker. A single
            request followed by release never gives it a chance to pause. */
@@ -371,7 +407,11 @@ static bool handoff_begin(void *ctx,const catch_burst_t *b)
     s_lead_bits=ert?14:s_mod==CATCH_FSK?16:4;
     s_dev=b->deviation?b->deviation:35000;
     esp_err_t err;
-    if(s_mod==CATCH_FSK) {
+    if(s_sx) {
+        rec_ism_front_init(&s_front,125000u,s_front_edges[0],s_front_edges[1],CAP_EDGES,sx_burst,NULL);
+        __atomic_store_n(&s_heard_n,0,__ATOMIC_RELEASE);
+        err=lr_wf_start_consumer(b->frequency,sx_heard,NULL);
+    } else if(s_mod==CATCH_FSK) {
         ls_fsk_cfg_t cfg={.freq_hz=b->frequency,.bitrate=s_rate,.deviation_hz=s_dev,
             .bandwidth_hz=ls_lora_fsk_bw_snap(s_rate+2*s_dev+50000),
             .sync_word=0x0F0F0000,.sync_bits=16,.payload_bytes=128};
@@ -383,7 +423,7 @@ static bool handoff_begin(void *ctx,const catch_burst_t *b)
         err=ls_lora_ook_begin(&cfg);
     }
     if(err!=ESP_OK) {ls_mesh_radio_hold_bg(false);s_lease=false;}
-    lock();snprintf(s_status.lr_status,sizeof(s_status.lr_status),err==ESP_OK?"LR2021 listening; rate is a guess":"LR2021 session refused: %s",esp_err_to_name(err));unlock();
+    lock();snprintf(s_status.lr_status,sizeof(s_status.lr_status),err!=ESP_OK?"%s session refused: %s":s_sx?"%s listening":"%s listening; rate is a guess",ls_lora_chip_name(),esp_err_to_name(err));unlock();
     return err==ESP_OK;
 }
 static const catch_handoff_ops_t HANDOFF={handoff_now,handoff_begin,handoff_end,NULL};
@@ -406,6 +446,7 @@ static int edges_from_bits(const lr433_capture_t *c)
     if(run && n<CAP_EDGES) s_pulses[n++]=(prev?1:-1)*(int32_t)((uint64_t)(c->lead_bits+c->bits)*1000000/c->rate-elapsed);
     return n;
 }
+static void capture_store(uint32_t id,uint32_t frequency,float rssi,int n,int decoded);
 static void capture(uint32_t id,uint32_t frequency,float rssi,int bytes)
 {
     lr433_capture_t cap={.kind=s_kind,.rate=s_rate,.lead=s_lead,
@@ -415,7 +456,10 @@ static void capture(uint32_t id,uint32_t frequency,float rssi,int bytes)
         const rec_ism_msg_t m={.m=s_messages[i],.hz=frequency,.rssi=rssi,.source=REC_SOURCE_SX1262};
         rec_ism_publish(&m,esp_timer_get_time());
     }
-    int n=edges_from_bits(&cap);
+    capture_store(id,frequency,rssi,edges_from_bits(&cap),decoded);
+}
+static void capture_store(uint32_t id,uint32_t frequency,float rssi,int n,int decoded)
+{
     lock();
     if(s_slot>=0 && s_result[s_slot].burst.id==id) {
         catch_result_t *r=&s_result[s_slot];r->lr_rssi=rssi;r->captures++;r->edges=n;
@@ -431,6 +475,24 @@ static void capture(uint32_t id,uint32_t frequency,float rssi,int bytes)
             rec_watch_submit_mod(REC_SOURCE_SX1262,frequency,s_pulses,n,isfinite(rssi)?(int)rssi:0,0,&mod);
         } else rec_watch_submit_from(REC_SOURCE_SX1262,frequency,s_pulses,n,isfinite(rssi)?(int)rssi:0,0);
     }
+}
+static void sx_capture(uint32_t id,uint32_t frequency)
+{
+    const int n=__atomic_load_n(&s_heard_n,__ATOMIC_ACQUIRE);
+    if(!n)return;
+    const int decoded=rec_ism_decode_edges(s_heard,n,s_mod==CATCH_FSK,&s_ism,s_messages,8);
+    for(int i=0;i<decoded;i++) {
+        const rec_ism_msg_t m={.m=s_messages[i],.hz=frequency,.rssi=NAN,.source=REC_SOURCE_SX1262};
+        rec_ism_publish(&m,esp_timer_get_time());
+    }
+    if(s_mod==CATCH_FSK) {        /* one bit is the shortest run it heard */
+        uint32_t bit=UINT32_MAX;
+        for(int i=0;i<n;i++) {const uint32_t us=(uint32_t)abs((int)s_heard[i]);if(us && us<bit)bit=us;}
+        if(bit<=1000)s_rate=1000000/bit;
+    }
+    memcpy(s_pulses,s_heard,(size_t)n*sizeof(int32_t));
+    __atomic_store_n(&s_heard_n,0,__ATOMIC_RELEASE);
+    capture_store(id,frequency,NAN,n,decoded);
 }
 static void save_capture(void)
 {
@@ -484,10 +546,17 @@ static void lr_worker(void *arg)
                     s_slot=found;listening_id=b.id;s_result[found].latency_us=latency;
                     LS_SNPUTS(t_rec_catch_listening_for_repeat, s_result[found].decode_status, sizeof(s_result[found].decode_status), "listening for repeat");
                     if(!same) {s_status.handoffs++;if(preempt)s_status.preemptions++;if(latency>s_status.max_latency_us)s_status.max_latency_us=latency;}
-                } else if(found>=0) snprintf(s_result[found].decode_status,sizeof(s_result[found].decode_status),"%s",hold.listening?"LR2021 holding another channel":s_status.lr_status);
+                } else if(found>=0) snprintf(s_result[found].decode_status,sizeof(s_result[found].decode_status),"%s",hold.listening?"radio holding another channel":s_status.lr_status);
                 unlock();
             }
-            if(hold.listening) {
+            if(hold.listening && s_sx) {
+                sx_capture(listening_id,hold.frequency);
+                lr_wf_stats st;lr_wf_get_stats(&st);
+                if(st.done) {
+                    catch_handoff_stop(&hold,&HANDOFF);
+                    lock();snprintf(s_status.lr_status,sizeof(s_status.lr_status),"SX1262 receive stopped");unlock();
+                }
+            } else if(hold.listening) {
                 float rssi=NAN;
                 int n=s_mod==CATCH_FSK?ls_lora_fsk_poll(s_bits,sizeof(s_bits),&rssi):ls_lora_ook_poll(s_bits,sizeof(s_bits),&rssi);
                 if(n>0) {
@@ -496,7 +565,7 @@ static void lr_worker(void *arg)
                        evidence controls preference and hold renewal. */
                     capture(listening_id,hold.frequency,rssi,n);
                 }
-                else if(n<0) {catch_handoff_stop(&hold,&HANDOFF);lock();LS_SNPUTS(t_rec_catch_lr2021_receive_fault, s_status.lr_status, sizeof(s_status.lr_status), "LR2021 receive fault");unlock();}
+                else if(n<0) {catch_handoff_stop(&hold,&HANDOFF);lock();LS_SNPUTS(t_rec_catch_lr2021_receive_fault, s_status.lr_status, sizeof(s_status.lr_status), "LoRa radio receive fault");unlock();}
             }
             save_capture();vTaskDelay(1);
         }

@@ -107,7 +107,7 @@ static void o_show_vga(const ls_opt_t *o, char *out, size_t n)
 #define BIAS_ROWS(a) \
     { .label = "BIAS-T", .kind = LS_OPT_TOGGLE, .arg = (a), .names = BIAS_NAMES, \
       .get = o_bias, .set = o_set_bias, .why_not = o_bias_why }, \
-    { .label = "ON AT PLUG-IN", .kind = LS_OPT_TOGGLE, .arg = (a), .names = PIN_NAMES, \
+    { .label = "AT PLUG-IN", .kind = LS_OPT_TOGGLE, .arg = (a), .names = PIN_NAMES, \
       .get = o_pin, .set = o_set_pin }, \
     { .label = "PPM", .kind = LS_OPT_LEVEL, .arg = (a), .num = o_ppm, .set_num = o_set_ppm, \
       .lo = -LS_RFFE_RTL_PPM_MAX, .hi = LS_RFFE_RTL_PPM_MAX, .step = 1, \
@@ -175,7 +175,7 @@ static const ls_opt_t LR_ROWS[] = {
       .get = o_lr_chip, .set = o_set_lr_chip },
     { .label = "WIDE I/Q", .kind = LS_OPT_TOGGLE, .names = LR_WIDE_NAMES,
       .get = o_lr_wide, .set = o_set_lr_wide, .why_not = o_lr_wide_why },
-    { .label = "WATERFALL", .kind = LS_OPT_TOGGLE, .names = LR_SPAN_NAMES,
+    { .label = "WATERFALL", .kind = LS_OPT_CYCLE, .names = LR_SPAN_NAMES, .n = 2,
       .get = o_lr_span, .set = o_set_lr_span, .why_not = o_lr_span_why },
 };
 const ls_opt_ctx_t ls_rffe_ctx_lr = {

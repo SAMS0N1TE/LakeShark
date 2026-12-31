@@ -1878,6 +1878,13 @@ static void o_act_show(const ls_opt_t *op, char *out, size_t n)
     default: out[0] = 0; break;
     }
 }
+static int o_on(const ls_opt_t *op)
+{
+#if TV_LAB_HAS_RECORD
+    if (op->arg == 2) return tv_lab_recording();
+#endif
+    return op->arg == 5 && surfing;
+}
 static const char *o_snap_why(const ls_opt_t *op)
 {
     (void)op;
@@ -1900,11 +1907,12 @@ static const ls_opt_t OPT_SHOWN[] = { SHOWN(2), SHOWN(3), SHOWN(4), SHOWN(5), SH
 static const ls_opt_ctx_t CTX_SHOWN = { .name = "CH -/+", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_SHOWN) };
 
 static const ls_opt_t OPT_CHANNELS[] = {
-    { .label = "Guide", .kind = LS_OPT_ACTION, .arg = 4, .act = o_act, .show = o_act_show, .leaves = true },
-    CYC("Mode", K_MODE, MODE_NAME),
-    { .label = "Surf the channels", .kind = LS_OPT_ACTION, .arg = 5, .act = o_act, .show = o_act_show, .leaves = true },
-    CYC("Surf to the next channel every", K_SURF, N_SURF),
-    CYC("Open LAKE TV on", K_START, N_START),
+    { .label = "Guide", .kind = LS_OPT_ACTION, .page_key = 'g', .arg = 4, .act = o_act, .show = o_act_show, .leaves = true },
+    { .label = "Mode", .kind = LS_OPT_CYCLE, .page_key = 'm', .arg = K_MODE, .names = MODE_NAME,
+      .n = (int)(sizeof(MODE_NAME) / sizeof(MODE_NAME[0])), .get = o_get, .set = o_set },
+    { .label = "Surf", .kind = LS_OPT_ACTION, .mark = LS_OPT_SWITCHES, .get = o_on, .arg = 5, .act = o_act, .show = o_act_show, .leaves = true },
+    CYC("Surf every", K_SURF, N_SURF),
+    CYC("Start on", K_START, N_START),
     { .label = "Channels in CH -/+", .kind = LS_OPT_MENU, .sub = &CTX_SHOWN },
 };
 static const ls_opt_ctx_t CTX_CHANNELS = { .name = "CHANNELS", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_CHANNELS) };
@@ -1913,20 +1921,20 @@ static const ls_opt_t OPT_TUNING[] = {
     { .label = "Scan for stations", .kind = LS_OPT_ACTION, .arg = 0, .act = o_act, .show = o_act_show, .leaves = true },
     { .label = "Aim the antenna", .kind = LS_OPT_ACTION, .arg = 6, .act = o_act, .show = o_act_show, .leaves = true },
     CYC("Band", K_BAND, N_BAND),
-    { .label = "Frequency (0 = band centre)", .kind = LS_OPT_NUMBER, .arg = N_FREQ, .num = o_num, .set_num = o_set_num,
+    { .label = "Frequency", .kind = LS_OPT_NUMBER, .arg = N_FREQ, .num = o_num, .set_num = o_set_num,
       .lo = 0, .hi = 0, .unit = "MHz: 904..926 or 2402..2481.5", .show = o_freq_show },
-    TOG("Look on the other band when lost", K_OTHER),
-    LVL("Signal lost after", L_LOCK, 400, 5000, 200, "ms"),
+    TOG("Other band", K_OTHER),
+    LVL("Lost after", L_LOCK, 400, 5000, 200, "ms"),
 };
 static const ls_opt_ctx_t CTX_TUNING = { .name = "TUNING", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TUNING) };
 
 static const ls_opt_t OPT_PICTURE[] = {
-    CYC("Channel number on screen", K_OSD, N_OSD),
-    CYC("Below the set", K_LOWER, N_LOWER),
-    CYC("Signal history", K_SPAN, N_SPAN),
-    TOG("Rebuild lost pieces (parity)", K_PARITY),
-    CYC("When a piece is lost", K_CONCEAL, N_CONCEAL),
-    LVL("Smooth motion (buffer)", L_JITTER, 0, 500, 50, "ms"),
+    CYC("CH number", K_OSD, N_OSD),
+    CYC("Lower half", K_LOWER, N_LOWER),
+    CYC("History", K_SPAN, N_SPAN),
+    TOG("Repair", K_PARITY),
+    CYC("Lost parts", K_CONCEAL, N_CONCEAL),
+    LVL("Buffer", L_JITTER, 0, 500, 50, "ms"),
     CYC("Decode", K_DECODE, N_DECODE),
 };
 static const ls_opt_ctx_t CTX_PICTURE = { .name = "PICTURE", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_PICTURE) };
@@ -1934,20 +1942,20 @@ static const ls_opt_ctx_t CTX_PICTURE = { .name = "PICTURE", .job = -1, .radio =
 static const ls_opt_t OPT_SOUND[] = {
     TOG("Mute", K_MUTE),
     LVL("Volume", L_VOLUME, 0, 100, 5, "%"),
-    CYC("When the signal drops", K_LOSS, N_LOSS),
+    CYC("On loss", K_LOSS, N_LOSS),
 };
 static const ls_opt_ctx_t CTX_SOUND = { .name = "SOUND", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_SOUND) };
 
 static const ls_opt_t OPT_TEXT[] = {
-    { .label = "Open TEXT on page", .kind = LS_OPT_NUMBER, .arg = N_PAGE, .num = o_num, .set_num = o_set_num,
+    { .label = "Text page", .kind = LS_OPT_NUMBER, .arg = N_PAGE, .num = o_num, .set_num = o_set_num,
       .lo = 100, .hi = 199, .unit = "page 100..199" },
-    CYC("Turn to the next page every", K_TIMER, N_TIMER),
+    CYC("Turn page", K_TIMER, N_TIMER),
 };
 static const ls_opt_ctx_t CTX_TEXT = { .name = "TEXT", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TEXT) };
 
 static const ls_opt_t OPT_SAVE[] = {
-    { .label = "Save this picture (SNAP)", .kind = LS_OPT_ACTION, .arg = 1, .act = o_act, .show = o_act_show, .why_not = o_snap_why },
-    { .label = "Record this channel", .kind = LS_OPT_ACTION, .arg = 2, .act = o_act, .show = o_act_show },
+    { .label = "Snapshot", .kind = LS_OPT_ACTION, .arg = 1, .act = o_act, .show = o_act_show, .why_not = o_snap_why },
+    { .label = "Record", .kind = LS_OPT_ACTION, .mark = LS_OPT_SWITCHES, .get = o_on, .arg = 2, .act = o_act, .show = o_act_show },
 };
 static const ls_opt_ctx_t CTX_SAVE = { .name = "SAVE", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_SAVE) };
 
@@ -1958,7 +1966,7 @@ static const ls_opt_t OPT_TV[] = {
     { .label = "Sound", .kind = LS_OPT_MENU, .sub = &CTX_SOUND },
     { .label = "Text pages", .kind = LS_OPT_MENU, .sub = &CTX_TEXT },
     { .label = "Snap and record", .kind = LS_OPT_MENU, .sub = &CTX_SAVE },
-    { .label = "Reset LAKE TV settings", .kind = LS_OPT_ACTION, .arg = 3, .act = o_act, .show = o_act_show },
+    { .label = "Reset LAKE TV settings", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = 3, .act = o_act, .show = o_act_show },
 };
 static const ls_opt_ctx_t CTX_TV = { .name = "LAKE TV", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TV),
                                      .refresh_ms = 500 };

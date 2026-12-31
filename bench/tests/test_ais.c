@@ -151,6 +151,50 @@ LS_CASE(synthesized_dual_channel_gmsk_iq)
     LS_EQ_INT(2, received_count); LS_NEAR(-33.5, received[0].lat, 1e-6);
     ais_destroy(ctx);
 }
+/* The same air at a LoRa chip's 125 kHz. `signs`: only the sign of each part of
+   a 1 MHz stream survives, filtered down by averaging, as the SX1262 gives it. */
+static void gmsk_chip(ais_ctx_t *ctx, bool dual, double offset, bool signs, unsigned block)
+{
+    enum { OVER = 8 };
+    uint8_t a[1024], b[1024]; int16_t iq[1024];
+    unsigned na = frame_bits(v1, a, false), nb = frame_bits(v5, b, false), used = 0;
+    nrzi(a, na); nrzi(b, nb);
+    double pa = 0, pb = 0; uint32_t seed = 1;
+    const double rate = (double)AIS_CHIP_RATE*OVER;
+    const unsigned samples = (unsigned)((nb+16)*AIS_CHIP_RATE/9600.0);
+    for (unsigned i = 0; i < samples; ++i) {
+        double si = 0, sq = 0;
+        for (unsigned k = 0; k < OVER; ++k) {
+            double t = (i*(double)OVER+k)*9600/rate-3.27;
+            pa += 2*M_PI*(-25000+offset+2400*shaped(a, na, t))/rate;
+            pb += 2*M_PI*(25000-offset+2400*shaped(b, nb, t))/rate;
+            double re = cos(pa)+(dual ? cos(pb) : 0), im = sin(pa)+(dual ? sin(pb) : 0);
+            if (signs) {
+                double n[2];
+                for (int j = 0; j < 2; ++j) { seed = seed*1664525u+1013904223u; n[j] = ((double)(seed>>8)/8388608.0-1)*0.8; }
+                re = re+n[0] >= 0 ? 1 : -1; im = im+n[1] >= 0 ? 1 : -1;
+            }
+            si += re; sq += im;
+        }
+        iq[used++] = (int16_t)lround(si/OVER*6000); iq[used++] = (int16_t)lround(sq/OVER*6000);
+        if (used >= block) { ais_process_s16(ctx, iq, used/2); used = 0; }
+    }
+    if (used) ais_process_s16(ctx, iq, used/2);
+}
+LS_CASE(chip_rate_iq_and_signs)
+{
+    ais_ctx_t *ctx = ais_create(receive, NULL); LS_CHECK(ctx);
+    received_count = 0; gmsk_chip(ctx, true, 0, false, 1024);
+    LS_EQ_INT(2, received_count);
+    LS_EQ_INT(0, received[0].channel); LS_EQ_INT(1, received[1].channel);
+    ais_reset(ctx); received_count = 0; gmsk_chip(ctx, true, 450, false, 74);
+    LS_EQ_INT(2, received_count);
+    ais_reset(ctx); received_count = 0; gmsk_chip(ctx, false, 300, true, 512);
+    LS_EQ_INT(1, received_count); LS_EQ_UINT(366123456, received[0].mmsi);
+    /* The same context goes back to an SDR's rate. */
+    received_count = 0; gmsk(ctx, true, 0, 0, 4096); LS_EQ_INT(2, received_count);
+    ais_destroy(ctx);
+}
 LS_CASE(vessel_merge_age_capacity_and_fresh_gps)
 {
     uint8_t p[64]; ais_vessel_t v, out[AIS_VESSELS];

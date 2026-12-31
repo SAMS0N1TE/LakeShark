@@ -5,6 +5,7 @@
 #define WATCH_H
 #include "lakeshark_app.h"
 #include "lap_dot11.h"
+#include "guard.h"
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -17,7 +18,8 @@
 #define W_ALERTS 128
 
 enum { SEV_INFO, SEV_WARN, SEV_ALERT };
-enum { K_DEAUTH, K_DISASSOC, K_FLOOD, K_TWIN, K_HIDDEN, K_HANDSHAKE, K_PMKID, K_COUNT };
+enum { K_DEAUTH, K_DISASSOC, K_FLOOD, K_TWIN, K_HIDDEN, K_HANDSHAKE, K_PMKID,
+       K_NEWAP, K_NEWDEV, K_GONE, K_COUNT };       /* the guard's: about your own network */
 extern const char *const watch_kind_name[K_COUNT];
 
 typedef struct {
@@ -89,11 +91,13 @@ typedef struct {
     uint16_t new_bss[8];
     uint32_t new_sec, flood_said_ms;
     int64_t unix_now;           /* stamped onto alerts */
+    guard_t *guard;             /* your own network, or NULL; watch_init leaves it out */
 } watch_t;
 
 void watch_init(watch_t *w);
 /* One frame as lap_capture_read gave it. Returns how many alerts it raised. */
 int watch_frame(watch_t *w, const uint8_t *frame, size_t len, int8_t rssi, uint8_t channel, uint32_t now_ms);
+int watch_second(watch_t *w, uint32_t now_ms);          /* once a second while listening: what the guard misses */
 const watch_alert_t *watch_alert(const watch_t *w, uint32_t index);   /* 0 is the newest; NULL past the end */
 uint32_t watch_alerts_kept(const watch_t *w);
 
@@ -157,7 +161,7 @@ void watch_relay_sent(watch_relay_t *r, int kind, uint32_t now);
 uint32_t watch_relay_waiting(const watch_relay_t *r);              /* alerts held back */
 /* Milliseconds until something held may go (0 now or nothing held). */
 uint32_t watch_relay_wait_ms(const watch_relay_t *r, uint32_t now);
-/* The notice: "WIFI WATCH DEAUTH x12 02:aa:00:00:00:01>bcast ch6 14:03".
+/* The notice: "WIFI WATCH DEAUTH x12 ch6 14:03".
    kind_name NULL uses the alert's kind; count 1 shows no "x". */
 int watch_mesh_text(char *out, size_t cap, const watch_alert_t *a, const char *kind_name, unsigned count, const char *hhmm);
 #endif

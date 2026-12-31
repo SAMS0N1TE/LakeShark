@@ -990,6 +990,7 @@ static void make_dirs(const char *path) {
             *c = '/';
         }
 }
+#include "lr_wf_session.h"
 #include "ls_lap_burst212.inc"
 
 /* Worker state never touched by app/capture tasks. */
@@ -1022,7 +1023,7 @@ static LS_LAP_POOL struct {
 } p4_w_slots[LS_LAP_CONTEXTS];
 #define p4_w (p4_w_slots[ls_lap_context_index()])
 
-static EXT_RAM_BSS_ATTR uint8_t tx_work[TX_BYTES];
+static EXT_RAM_BSS_ATTR uint8_t tx_work[TX_BYTES] __attribute__((aligned(4)));
 #include "ls_lap_bits212.inc"
 
 static int file_tx(const char *name, const char *id, lap_packet_config_t *cfg, int *format,

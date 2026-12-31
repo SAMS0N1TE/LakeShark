@@ -2296,7 +2296,7 @@ static void show_locker(const ls_opt_t *o, char *out, size_t n)
 {
     (void)o;
     bool busy = false;
-    if (!s_locker_used || !wd_feed_hub(out, n, &busy) || !out[0]) snprintf(out, n, "CSV + GPX");
+    if (!s_locker_used || !wd_feed_hub(out, n, &busy) || !out[0]) out[0] = 0;
 }
 
 static const ls_opt_t SOURCES[] = {
@@ -2375,9 +2375,9 @@ static void listen_reset_show(const ls_opt_t *o, char *out, size_t n)
     .set_num = listen_set, .lo = 0, .hi = 3000, .unit = "MHz, 0 empties", .show = listen_show}
 #define LISTEN_JOB(j, n) \
     static const ls_opt_t LISTEN_##n[] = { \
-        LISTEN_SLOT(j, 0, "FREQUENCY 1"), LISTEN_SLOT(j, 1, "FREQUENCY 2"), \
-        LISTEN_SLOT(j, 2, "FREQUENCY 3"), LISTEN_SLOT(j, 3, "FREQUENCY 4"), \
-        {.label = "DEFAULTS", .kind = LS_OPT_ACTION, .arg = (j), .act = listen_reset, .show = listen_reset_show}, \
+        LISTEN_SLOT(j, 0, "FREQ 1"), LISTEN_SLOT(j, 1, "FREQ 2"), \
+        LISTEN_SLOT(j, 2, "FREQ 3"), LISTEN_SLOT(j, 3, "FREQ 4"), \
+        {.label = "DEFAULTS", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = (j), .act = listen_reset, .show = listen_reset_show}, \
     }; \
     static const ls_opt_ctx_t LISTEN_##n##_CTX = {.name = #n, .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(LISTEN_##n)};
 LISTEN_JOB(WD_JOB_TPMS, TPMS)
@@ -2394,21 +2394,31 @@ static const ls_opt_t LISTEN[] = {
     {.label = "ISM",  .kind = LS_OPT_MENU, .arg = WD_JOB_ISM,  .sub = &LISTEN_ISM_CTX,  .show = listen_job_show},
     {.label = "MESH", .kind = LS_OPT_MENU, .arg = WD_JOB_MESH, .sub = &LISTEN_MESH_CTX, .show = listen_job_show},
 };
-static const ls_opt_ctx_t LISTEN_CTX = {.name = "LISTEN ON", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(LISTEN)};
+static const ls_opt_ctx_t LISTEN_CTX = {.name = "FREQUENCIES", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(LISTEN)};
 static const ls_opt_ctx_t SOURCES_CTX = {.name = "SOURCES", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(SOURCES)};
 /* The 3D page's keys that a held keyboard has no key drawn for. */
 static void act_3d(const ls_opt_t *o) { page(PG_3D); wd3d_act(o->arg); }
-static void show_3d(const ls_opt_t *o, char *out, size_t n) { snprintf(out, n, "%s%s", wd3d_lit(o->arg) ? "on  " : "", LS_KEYS(o->names[0], "")); }
-#define VIEW_ROW(name, what, letter) {.label = name, .kind = LS_OPT_ACTION, .arg = what, .names = (const char *const[]){ letter }, .act = act_3d, .show = show_3d}
-static const ls_opt_t VIEW[] = { VIEW_ROW("FIT ALL", WD3D_FIT, "A"), VIEW_ROW("CHASE", WD3D_CHASE, "C"), VIEW_ROW("FOLLOW", WD3D_FOLLOW, "F"),
-                                 VIEW_ROW("LIGHT MAP", WD3D_LIGHT, "L"), VIEW_ROW("SHOW", WD3D_SHOW, "V") };
+static int get_3d(const ls_opt_t *o) { return o->arg == WD3D_SHOW ? wd3d_show() : wd3d_lit(o->arg); }
+static void set_3d(const ls_opt_t *o, int v)
+{
+    page(PG_3D);
+    if (o->arg == WD3D_SHOW) wd3d_show_set(v);
+    else wd3d_act(o->arg);
+}
+static const ls_opt_t VIEW[] = {
+    {.label = "SHOW", .kind = LS_OPT_CYCLE, .arg = WD3D_SHOW, .names = wd3d_show_names, .n = WD3D_SHOWS, .get = get_3d, .set = set_3d},
+    {.label = "FOLLOW", .kind = LS_OPT_TOGGLE, .arg = WD3D_FOLLOW, .get = get_3d, .set = set_3d},
+    {.label = "LIGHT MAP", .kind = LS_OPT_TOGGLE, .arg = WD3D_LIGHT, .get = get_3d, .set = set_3d},
+    {.label = "FIT ALL", .kind = LS_OPT_ACTION, .arg = WD3D_FIT, .act = act_3d},
+    {.label = "CHASE", .kind = LS_OPT_ACTION, .arg = WD3D_CHASE, .act = act_3d},
+};
 static const ls_opt_ctx_t VIEW_CTX = {.name = "3D VIEW", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(VIEW)};
 static const ls_opt_t OPTIONS[] = {
-    {.label = "REPLAY A DRIVE",   .kind = LS_OPT_ACTION, .act = act_replay, .why_not = why_replay},
+    {.label = "REPLAY A DRIVE",   .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .act = act_replay, .why_not = why_replay},
     {.label = "3D VIEW",          .kind = LS_OPT_MENU, .sub = &VIEW_CTX},
     {.label = "SOURCES",          .kind = LS_OPT_MENU, .sub = &SOURCES_CTX},
     {.label = "RADIO JOBS",       .kind = LS_OPT_MENU, .sub = &RADIOS_CTX},
-    {.label = "LISTEN ON",        .kind = LS_OPT_MENU, .sub = &LISTEN_CTX},
+    {.label = "FREQUENCIES",        .kind = LS_OPT_MENU, .sub = &LISTEN_CTX},
     {.label = "SCAN PACE",        .kind = LS_OPT_CYCLE, .arg = 10, .names = PACE_N, .n = 3, .get = opt_get, .set = opt_set},
     {.label = "UNITS",            .kind = LS_OPT_CYCLE, .arg = 11, .names = UNIT_N, .n = 2, .get = opt_get, .set = opt_set},
     {.label = "ONLY WITH A FIX",  .kind = LS_OPT_TOGGLE, .arg = 12, .get = opt_get, .set = opt_set},
@@ -2417,7 +2427,7 @@ static const ls_opt_t OPTIONS[] = {
     {.label = "SAVE CSV + GPX",   .kind = LS_OPT_ACTION, .act = act_export, .show = show_files, .why_not = why_saved},
     {.label = "SEND TO LOCKER",   .kind = LS_OPT_ACTION, .act = act_locker, .show = show_locker, .why_not = why_saved},
 };
-static const ls_opt_ctx_t CTX = {.name = "WARDRIVE", .job = -1, .radio = LS_RSEL_NONE, .back_to_screen = true, LS_OPT_ROWS(OPTIONS)};
+static const ls_opt_ctx_t CTX = {.name = "WARDRIVE", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPTIONS)};
 
 /* ------------------------------------------------------------ screen */
 

@@ -1347,7 +1347,7 @@ static int cmd_spec(int argc, char **argv)
     }
 
     int bins = FM.scan_bins;
-    if (bins < 1 || bins > FM_SCAN_BINS_MAX) {
+    if (bins < 1 || bins > FM_SCAN_BINS_MAX || !FM.scan_db) {
         LS_FPUTS(msg_ls_ctl_spec_no_sweep_data, "spec: no sweep data - open FM and select SWEEP\n", stdout);
         return 0;
     }
@@ -1567,7 +1567,7 @@ void ls_ctl_register_commands(void)
         { .command = "p25gate", .help = LS_TXT(con_ls_ctl_p25gate_help, "P25 voice error gate (lower=mute weak frames)"),
           .hint = LS_TXT(con_ls_ctl_p25gate_hint, "<0-99>"), .func = &cmd_p25gate },
         /**/
-        { .command = "fmlr", .help = LS_TXT(con_ls_ctl_fmlr_help, "FM on the LR2021: active, frequency, squelch, losses"),
+        { .command = "fmlr", .help = LS_TXT(con_ls_ctl_fmlr_help, "FM on the LoRa chip: active, frequency, squelch, losses"),
           .func = &cmd_fmlr },
         { .command = "bcast", .help = LS_TXT(con_ls_ctl_bcast_help, "FM broadcast extras: stereo/RDS, air/CB scan, weather, SSTV"),
           .hint = LS_TXT(con_ls_ctl_bcast_hint, "[air off|25|833|cb|cbusb|cblsb | skip|lock|hold|free|clear | wx | sstv on|off | rds on|off | mono on|off]"),

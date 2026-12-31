@@ -1,6 +1,6 @@
 # WIFI WATCH
 
-An 802.11 intrusion watch. It listens to management and data frames through
+It guards your own Wi-Fi and warns about trouble on the air. It listens to management and data frames through
 `lap_wifi_capture_*` (API 2.7) and raises an alert when something looks like
 an attack. Receive only on Wi-Fi: it never transmits, joins, deauthenticates
 or decrypts there. An alert can sound, vibrate, speak, raise the board's
@@ -15,13 +15,43 @@ the mesh is off until the owner turns it on.
 | HIDDEN | a hidden network named by its own probe response or by a station's association request |
 | HANDSHAKE | messages of a 4-way handshake seen between an AP and a station |
 | PMKID | message 1 of a handshake carries a PMKID |
+| NEW AP | an access point with your network's name that is not one of yours |
+| NEW DEV | a device on your network that is not one of yours |
+| GONE | an access point of yours not heard for 2 minutes, and when it is back |
 
 Handshakes are a seen/not-seen mark. Nonces, MICs, key data and PMKIDs are
 not copied out of the frame, kept, shown or written.
 
+## MY NET
+
+The first tab. It lists the names heard, strongest first; pick yours (tap it
+twice, or `MINE`). When the board is on a network, that one is taken. For the
+next ten minutes of listening everything on it counts as yours, `ALL OF IT IS
+MINE` under MORE ends that early. After that anything new gets a `!` and an
+alert, until you mark it with `MINE`.
+
+- Each access point and device has its level, when it was last heard, and a
+  lane: `-` `=` `#` for a little, more and a lot heard, `.` for listened and
+  quiet, empty for not listened. `SPAN` switches between 15 minutes and 8 hours.
+- `NAME` gives a device your own name. The names are the ones BUGHUNT and the
+  other Bluetooth apps use (`/sdcard/lakeshark/ble-names.txt`).
+- The picked device is drawn below with its strength over the last 15 minutes
+  where the page has room, so you see whether it moves.
+- KICKS AT IT counts deauthentication and disassociation frames that name your
+  access points.
+
+A device counts as being on the network only once the access point has sent
+something to it. Anybody can throw a frame at an access point, that alone does
+not make a row. What a device sends or receives is encrypted and is not looked
+at. A phone that changes its private address shows up as a new device.
+
+With a network picked the radio spends every second stop on its channels and
+the rest on 1, 6 and 11 (`CHANNELS: MINE FIRST`). While the board itself is on
+Wi-Fi it stays on that channel.
+
 ## Screens
 
-Six tabs: ALERTS, COUNTERS, DEAUTH (source, target, frames, rate, reason),
+Seven tabs: MY NET, ALERTS, COUNTERS, DEAUTH (source, target, frames, rate, reason),
 NETWORKS (SSID, BSSID, channel, security, hidden/named/twin notes), PROBES
 (each client, the names it asks for, `R` for a randomised address) and
 HANDSHAKES (which of messages 1-4 went past, PMKID present).
@@ -42,7 +72,7 @@ HANDSHAKES (which of messages 1-4 went past, PMKID present).
   pauses, `MORE` opens the options. Notes show over the title for a few
   seconds; a tap there clears one.
 - Desk window (90 columns or more): all tab names across the top; click one.
-- Keys: LEFT/RIGHT tabs, 1-6 a tab, UP/DOWN/PGUP/PGDN scroll, ENTER or M
+- Keys: LEFT/RIGHT tabs, 1-7 a tab, on MY NET K mine, N name, S span, UP/DOWN/PGUP/PGDN scroll, ENTER or M
   MORE, O alert options, T test alert, SPACE pause, H channel plan, L log
   on/off.
 
@@ -65,30 +95,23 @@ board's OPTIONS list. The choices are kept in the app's own file
 |---|---|---|
 | LORA MESH | SEND TO | **OFF**, CH0 PUBLIC, CH1-CH3 (named from MESH), DM NODE |
 | | PICK NODE | the board's list of nodes heard (`lap_mesh_nodes`); picking one selects DM NODE |
-| | MIN SEVERITY | **ALERT ONLY**, WARN AND UP, INFO AND UP |
-| | EACH KIND EVERY | **10**, 1-120 minutes: one notice per kind of alert |
+| | SEVERITY | **ALERT ONLY**, WARN AND UP, INFO AND UP |
+| | REPEAT AFTER | **10**, 1-120 minutes: one notice per kind of alert |
 | | MAX PER HOUR | **6**, 1-30 notices an hour, all kinds together |
 | SOUND AND VIBRATE | ALERT (KICK,FLOOD,TWIN) | **BOTH**, NONE, SOUND, VIBRATE |
 | | WARN (HANDSHAKE,PMKID) | **NONE**, SOUND, VIBRATE, BOTH |
-| | INFO (HIDDEN NAMED) | **NONE**, SOUND, VIBRATE, BOTH |
-| | SPEAK ALERTS | **OFF**, ON |
+| | INFO | **NONE**, SOUND, VIBRATE, BOTH |
+| | SPEAK | **OFF**, ON |
 | | BANNER | **OFF**, QUIET (`lap_notify`), BOARD ALERT (`lap_alert`) |
 | QUIET HOURS | QUIET HOURS | **OFF**, ON |
 | | QUIET FROM / UNTIL | **22** / **7** (local hour; equal means all day) |
-| | LORA IN QUIET HOURS | **ON**, OFF (OFF holds notices until the hours end) |
+| | NIGHT LORA | **ON**, OFF (OFF holds notices until the hours end) |
 | (top) | TEST ALERT | runs the ALERT row's outputs, the voice, the banner and the mesh once |
 
-**LoRa mesh.** A notice is one plain line, at most about 100 bytes:
-
-```
-WIFI WATCH DEAUTH x12 02:aa:00:00:00:01>bcast ch6 14:03
-WIFI WATCH TWIN "TEST-LakeNet" 02:ee:00:00:00:66>..00:00:01 ch6 14:03
-```
-
-kind, how many alerts it stands for (`x12`, none for one), the SSID if the
-alert names one (cut at 20 characters), the source and short target, the
-channel and the local time of the newest. The first alert of a kind goes at
-once; more of that kind within EACH KIND EVERY are counted and go as one
+**LoRa mesh.** A notice like `WIFI WATCH DEAUTH x12 ch6 14:03` gives the
+kind, count, channel and local time of the latest alert. Names and device
+addresses stay on the board. The first alert of a kind goes at
+once; more of that kind within REPEAT AFTER are counted and go as one
 notice when the gap ends, and no more than MAX PER HOUR go in any hour, so a
 deauthentication flood cannot flood the mesh. Nothing is sent while the mesh
 is not running or TRANSMIT is off in MESH; the alerts wait and COUNTERS says
@@ -116,15 +139,12 @@ says whether the panel is dimmed.
 
 ## Firmware and permissions
 
-Built for API 2.8 (the SDK's default target: firmware with API 2.8). The
-calls it uses need: raw Wi-Fi capture 2.7, `lap_mesh_channel_private` 2.2,
-OPTIONS, the node list and the board's keys 2.1, `lap_alert` / `lap_notify`
-2.0, `lap_say` 1.2, `lap_mesh_*` and `lap_vibrate` 1.1, so no newer target
-was needed for 1.2.0.
+WIFI WATCH 2.0.2 requests NETWORK to read the connected network name
+with `lap_wifi_status` when MY NET has no saved choice. A manual choice
+takes priority, even if you clear the name while the app starts.
 
-1.2.0 declares RADIO_TX next to RADIO_RX: `lap_mesh_send` and `lap_mesh_dm`
-need it. The board asks once for the new version. RADIO_TX is used for the
-mesh notice only, and only after SEND TO is set; Wi-Fi stays receive only.
+RADIO_RX covers passive Wi-Fi capture. RADIO_TX covers mesh notices
+after you choose SEND TO. Wi-Fi stays receive only.
 
 ## Channels and the board's own link
 

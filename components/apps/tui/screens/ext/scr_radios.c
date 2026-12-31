@@ -94,8 +94,6 @@ static int mmcx_use_get(const ls_opt_t *o)
 static void mmcx_use_set(const ls_opt_t *o, int v)
 { (void)o; ls_board_hw_antenna_set_mmcx_tx(v != 0); settings_set_antenna_mmcx_tx(v != 0); }
 static const char *const MMCX_USE_NAMES[] = { "RX ONLY", "RX+TX" };
-static void options_back(const ls_opt_t *o)
-{ (void)o; ls_opt_close(); }
 static const char *lr_only(const ls_opt_t *o)
 {
     (void)o;
@@ -166,8 +164,8 @@ static const ls_opt_ctx_t ANT_CONTEXT = {
 
 static const ls_opt_t RADIO_OPTIONS[] = {
     { .label = "ANTENNAS", .kind = LS_OPT_MENU, .sub = &ANT_CONTEXT },
-    { .label = "MMCX1 USE", .kind = LS_OPT_TOGGLE,
-      .names = MMCX_USE_NAMES, .get = mmcx_use_get, .set = mmcx_use_set },
+    { .label = "MMCX1 USE", .kind = LS_OPT_CYCLE,
+      .names = MMCX_USE_NAMES, .n = 2, .get = mmcx_use_get, .set = mmcx_use_set },
 #if LS_HAS_C6
     { .label = "BLUETOOTH", .kind = LS_OPT_TOGGLE,
       .names = WARNING_NAMES, .get = ble_boot_get, .set = ble_boot_set },
@@ -178,7 +176,6 @@ static const ls_opt_t RADIO_OPTIONS[] = {
     { .label = "RTL-SDR FRONT END", .kind = LS_OPT_MENU, .sub = &ls_rffe_ctx_rtl },
     { .label = "HACKRF FRONT END", .kind = LS_OPT_MENU, .sub = &ls_rffe_ctx_hackrf },
     { .label = "LR2021 FRONT END", .kind = LS_OPT_MENU, .sub = &ls_rffe_ctx_lr, .why_not = lr_only },
-    { .label = "BACK", .kind = LS_OPT_ACTION, .act = options_back, .leaves = true },
 };
 static const ls_opt_ctx_t RADIO_CONTEXT = {
     .name = "RADIOS", .job = -1, .radio = LS_RSEL_NONE,

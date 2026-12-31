@@ -13,7 +13,7 @@
 #include "lr2021_pram_image.h"
 #include "lr2021_scan_image.h"
 #include "lr2021_ddc_image.h"
-#include "lr_wide.h"
+#include "lr_fine.h"
 
 #define COP_PRAM_HOST   0x801000u   /* write window */
 #define COP_PRAM_CPU    0x101000u   /* where the program runs and reads back */
@@ -462,51 +462,169 @@ esp_err_t lr20xx_chip_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20
  * n x looks points (ls_lora_scan_look_hz is linear in looks*i + k), each bin
  * keeping its strongest look. lr.scan_bin counts points here, not bins. */
 /* The same band from the chip's FFT instead (lr_wide.h), when the caller asked
- * for it (lr20xx_scan_wide): 8 MHz at a look, so 902 to 928 MHz is seen whole
- * several times in a row where the sweep reads each frequency once.
- * A row is the mean power over whole passes in WIDE_ROW_US. */
-#define WIDE_ROW_US 90000
-#define WIDE_DBM    (-178.5f)   /* about: a quiet bin (31 kHz, step 13) near -121 */
-static bool s_wide_asked, s_wide, s_wide_off;
-static uint32_t s_wide_passes, s_wide_gap_us;     /* the longest a frequency went unheard lately */
+ * for it (lr20xx_scan_wide): as many true points as the picture has columns,
+ * the rate and the filter chosen for them, looks side by side. A row is the
+ * mean power over whole passes in WIDE_ROW_US; a band of more points than are
+ * kept (a few hundred MHz) is one pass a row, straight into its columns. */
+#define WIDE_ROW_US    85000
+#define WIDE_BUDGET_US 4000        /* the radio lock is let go this often */
+/* What half-dB zero stands for at the widest rate, dBm. The chip brings every
+   capture to the same strength, so half the rate is 3 dB more gain: with a
+   steady line beside it the noise was 58 dB (1 Hz) under the line at 125 k,
+   1 M and 3.3 MS/s alike. About: from a noise of -166 dBm in 1 Hz. */
+#define WIDE_DBM(rate) (-184.0f + 10.0f * log10f((float)(rate) / 3330000.0f))
+static int s_wide_cols;                           /* asked for; 0 sweeps RSSI */
+static bool s_wide, s_wide_off;
+static uint8_t s_wide_fails;                      /* in a row: the third is the last this boot */
+static uint32_t s_wide_gap_us;                    /* the longest a frequency went unheard lately */
 static int64_t s_wide_last;
-EXT_RAM_BSS_ATTR static float s_wide_acc[256], s_wide_power[256];
+static int s_wide_stretch;                        /* the calibrated one, of a very wide band */
+EXT_RAM_BSS_ATTR static lr_wide_run_t s_wide_run;
+#define WIDE_PLAN (s_wide_run.p)
 
-void lr20xx_scan_wide(bool on) { s_wide_asked = on; }
-bool lr20xx_scan_is_wide(void) { return s_wide; }
-uint32_t lr20xx_scan_wide_passes(void) { return s_wide_passes; }
-uint32_t lr20xx_scan_wide_gap_ms(void) { return (s_wide_gap_us + 999u) / 1000u; }
-
-static esp_err_t cop_wide_setup_locked(void)
+void lr20xx_scan_wide(int cols)
 {
-    const uint32_t mid = lr.scan_min_hz + (lr.scan_max_hz - lr.scan_min_hz) / 2;
-    /* Raw capture at 8,000,000 samples a second, then a stop that keeps the
-       setting: the program's own capture command inherits it. */
-    static const uint8_t start[10] = {0xFE, 0x00, 0x7A, 0x12, 0x00, 0xD0, 0x00, 0x00, 0x08, 0x00}, keep[6] = {0xFF};
+    if (cols && !s_wide_cols && s_wide_fails < 3) s_wide_off = false;     /* a new visit */
+    s_wide_cols = cols;
+}
+bool lr20xx_scan_is_wide(void) { return s_wide; }
+uint32_t lr20xx_scan_wide_passes(void) { return (uint32_t)s_wide_run.passes; }
+uint32_t lr20xx_scan_wide_gap_ms(void) { return (s_wide_gap_us + 999u) / 1000u; }
+int lr20xx_scan_wide_cols(void) { return s_wide ? WIDE_PLAN.cols : 0; }
+int lr20xx_scan_wide_points(void) { return s_wide ? lr_wide_points(&WIDE_PLAN) : 0; }
+int lr20xx_scan_wide_at(void) { return s_wide ? lr_wide_ready(&s_wide_run) : 0; }
+bool lr20xx_scan_fft_ok(void)
+{ return s_info.lr2021 && s_info.fw_major == 1 && s_info.fw_minor == 24 && !s_cop_off && !s_wide_off; }
+
+/* The front end calibrated at `mid`, then the capture's filter and rate, and
+   a stop that keeps them: the program's own capture command inherits both. */
+static esp_err_t cop_wide_input_locked(uint32_t mid)
+{
+    const uint32_t r = WIDE_PLAN.rate;
+    const uint8_t start[10] = {WIDE_PLAN.code, (uint8_t)(r >> 24), (uint8_t)(r >> 16), (uint8_t)(r >> 8), (uint8_t)r,
+                               0xD0, 0x00, 0x00, 0x08, 0x00}, keep[6] = {0xFF};
     cop_evidence_t e = {0};
     esp_err_t err = lr20xx_set_standby(false);
     if (err == ESP_OK) err = cop_program_rx_locked(mid, 62500, 13, &e);
     if (err == ESP_OK) err = step_ok(lr20xx_write(0x0290, start, sizeof(start)), "wide capture");
     if (err == ESP_OK) err = step_ok(lr20xx_write(0x0290, keep, sizeof(keep)), "wide capture keep");
     if (err == ESP_OK) lr.cal_hz = mid;
-    s_wide_last = 0; s_wide_gap_us = 0;
-    for (int i = 0; i < 256; i++) s_wide_power[i] = powf(10.0f, (float)i / 20.0f);
     return err;
 }
+/* The stretch look k lies in, and where that one is calibrated. */
+static int cop_wide_stretch(int k, uint32_t *mid)
+{
+    const uint32_t lo = WIDE_PLAN.lo, span = WIDE_PLAN.hi - lo;
+    const int n = span <= LR_WIDE_ONE_CAL ? 1 : (int)((span + LR_WIDE_CAL_HZ - 1) / LR_WIDE_CAL_HZ);
+    const int at = (int)((uint64_t)(lr_wide_look_hz(&WIDE_PLAN, k) - lo) * (unsigned)n / span);
+    *mid = lo + (uint32_t)((uint64_t)span * (2u * (unsigned)at + 1u) / (2u * (unsigned)n));
+    return at;
+}
+static EXT_RAM_BSS_ATTR lr_fine_run_t s_fine_run;
+static bool s_fine;                    /* the band is heard whole in each capture */
+static unsigned s_fine_shot;
+static int64_t s_fine_armed;           /* when the capture running now began, 0 without */
+static bool cop_wide_fits(void)
+{
+    if (s_wide_cols <= 0 || s_wide_off) return false;
+    s_fine = lr_fine_plan(&s_fine_run, lr.scan_min_hz, lr.scan_max_hz, s_wide_cols);
+    if (s_fine) WIDE_PLAN = s_fine_run.p;
+    return s_fine || lr_wide_plan(&WIDE_PLAN, lr.scan_min_hz, lr.scan_max_hz, s_wide_cols);
+}
+static esp_err_t cop_wide_setup_locked(void)
+{
+    uint32_t mid;
+    s_wide_stretch = cop_wide_stretch(0, &mid);
+    s_wide_last = 0; s_wide_gap_us = 0;
+    lr_wide_start(&s_wide_run);
+    s_fine_armed = 0; s_fine_shot = 0;
+    if (s_fine) lr_fine_start(&s_fine_run);
+    return cop_wide_input_locked(mid);
+}
 
+static int cop_wide_failed(esp_err_t err)
+{
+    ESP_LOGW(TAG, "wide view: %s, swept from here", esp_err_to_name(err));
+    s_cop.last_error = err;
+    s_wide_off = true;
+    if (s_wide_fails < 3) s_wide_fails++;
+    s_wide = s_cop_scan = s_cop_scan_rx = false;
+    s_recovered = false;
+    (void)recover_locked("wide view failed");
+    lr.scan_plan_n = 0;
+    return 0;
+}
+/* A narrow view: one capture after another, read and started again before the
+   transform, so the chip listens while the P4 works. The lock is let go while
+   a capture runs. */
+static esp_err_t cop_fine_arm_locked(void)
+{
+    const uint32_t r = WIDE_PLAN.rate;
+    const uint8_t start[10] = {WIDE_PLAN.code, (uint8_t)(r >> 24), (uint8_t)(r >> 16), (uint8_t)(r >> 8), (uint8_t)r,
+                               0xD0, 0x00, 0x00, 0x08, 0x00}, go[3] = {0xFF, 0xFF, 0xFF};
+    esp_err_t err = lr20xx_set_rf_frequency(lr_fine_hz(&s_fine_run, s_fine_shot));
+    if (err == ESP_OK) err = step_ok(lr20xx_write(0x0290, start, sizeof(start)), "narrow capture");
+    if (err == ESP_OK) err = step_ok(lr20xx_write(LR20XX_OP_SET_RX, go, sizeof(go)), "narrow capture start");
+    s_fine_armed = err == ESP_OK ? esp_timer_get_time() : 0;
+    return err;
+}
+static int cop_fine_pass_locked(float *dbm, int n, bool *row_done)
+{
+    static EXT_RAM_BSS_ATTR int8_t iq[2 * LR_FINE_SAMPLES];
+    static int64_t row_t0;
+    const uint8_t stop[6] = {0xFF};
+    esp_err_t err = ESP_OK;
+    if (!s_fine_armed) {
+        row_t0 = esp_timer_get_time();
+        err = lr20xx_set_standby(true);
+        if (err == ESP_OK) err = cop_fine_arm_locked();
+        return err == ESP_OK ? n : cop_wide_failed(err);
+    }
+    const int64_t took = esp_timer_get_time() - s_fine_armed, need = LR_FINE_SAMPLES * 1000000LL / WIDE_PLAN.rate + 200;
+    if (took < need) return n;
+    uint8_t at[2] = {0};
+    err = lr20xx_read(0x0291, NULL, 0, at, 2);
+    if (err == ESP_OK && at[0] < 0x20) {
+        if (took < need + 20000) return n;
+        err = ESP_ERR_TIMEOUT;
+    }
+    const unsigned shot = s_fine_shot;
+    /* The bank is the capture's until it is stopped. */
+    if (err == ESP_OK) err = step_ok(lr20xx_write(0x0290, stop, sizeof(stop)), "narrow capture stop");
+    if (err == ESP_OK) err = lr20xx_set_standby(true);
+    for (unsigned i = 0; err == ESP_OK && i < sizeof(iq); i += 256) err = cop_mem_read_locked(0x804000u + i, (uint8_t *)iq + i, 64);
+    const uint32_t gap = (uint32_t)(esp_timer_get_time() - s_fine_armed - need);
+    s_wide_gap_us -= s_wide_gap_us / 64;
+    if (gap > s_wide_gap_us) s_wide_gap_us = gap;
+    s_fine_shot++;
+    if (err == ESP_OK) err = cop_fine_arm_locked();
+    if (err != ESP_OK) return cop_wide_failed(err);
+    lr_fine_add(&s_fine_run, shot, iq);
+    s_cop.frames++;
+    s_wide_run.passes = s_fine_run.shots;
+    const int64_t now = esp_timer_get_time();
+    if (s_fine_run.shots < 2 || now - row_t0 < WIDE_ROW_US) return n;
+    lr_fine_dbm(&s_fine_run, WIDE_DBM(WIDE_PLAN.rate) + 64.3f, dbm);
+    lr.prof.settle_us = (uint32_t)((now - row_t0) / s_fine_run.shots);
+    lr.prof.standby_us = lr.prof.tune_us = lr.prof.rx_us = lr.prof.rssi_us = 0;
+    lr_fine_row(&s_fine_run);
+    row_t0 = now;
+    s_wide_fails = 0;
+    if (row_done) *row_done = true;
+    return n;
+}
 static int cop_wide_pass_locked(float *dbm, int n, bool *row_done)
 {
     static int64_t row_t0;
-    const uint32_t lo = lr.scan_min_hz, hi = lr.scan_max_hz;
-    const int looks = lr_wide_looks(lo, hi);
     const int64_t t0 = esp_timer_get_time();
     esp_err_t err = ESP_OK;
     unsigned done = 0;
+    bool row = false;
     do {
-        const int k = lr.scan_bin % looks;
-        if (!lr.scan_bin) { memset(s_wide_acc, 0, sizeof(s_wide_acc)); s_wide_passes = 0; row_t0 = esp_timer_get_time(); }
+        const int k = lr_wide_look(&s_wide_run);
+        const int64_t now = esp_timer_get_time();
+        if (!s_wide_run.at) row_t0 = now;
         if (!k) {
-            const int64_t now = esp_timer_get_time();
             const uint32_t gap = s_wide_last ? (uint32_t)(now - s_wide_last) : 0;
             s_wide_gap_us -= s_wide_gap_us / 64;
             if (gap > s_wide_gap_us) s_wide_gap_us = gap;
@@ -515,37 +633,25 @@ static int cop_wide_pass_locked(float *dbm, int n, bool *row_done)
         EXT_RAM_BSS_ATTR static uint8_t db[256];
         const uint8_t p[3] = {9, 1, 0};
         uint8_t r[4] = {0};
-        err = lr20xx_set_standby(true);
-        if (err == ESP_OK) err = lr20xx_set_rf_frequency(lr_wide_look_hz(lo, hi, looks, k));
-        if (err == ESP_OK) err = cop_call_locked(p, 3, r, 4, 50);
+        uint32_t mid;
+        const int stretch = cop_wide_stretch(k, &mid);
+        if (stretch != s_wide_stretch) { err = cop_wide_input_locked(mid); s_wide_stretch = stretch; }
+        if (err == ESP_OK) err = lr20xx_set_standby(true);
+        if (err == ESP_OK) err = lr20xx_set_rf_frequency(lr_wide_look_hz(&WIDE_PLAN, k));
+        /* The chip answers when its 256 samples are in and transformed. */
+        if (err == ESP_OK) err = cop_call_locked(p, 3, r, 4, 50 + (int)(256000u / WIDE_PLAN.rate));
         if (err == ESP_OK && (r[0] || r[1] != 1 || (((unsigned)r[2] << 8) | r[3]) < 512u)) err = ESP_ERR_INVALID_RESPONSE;
         if (err == ESP_OK) err = cop_mem_read_locked(COP_FFT_DB, db, 32);
         if (err == ESP_OK) err = cop_mem_read_locked(COP_FFT_DB + 128u, db + 128, 32);
         if (err != ESP_OK) break;
-        lr_wide_add(s_wide_acc, n, lo, hi, looks, k, db, s_wide_power);
         done++;
-        lr.scan_bin++;
-        if (k == looks - 1) {
-            s_wide_passes++;
-            if (esp_timer_get_time() - row_t0 >= WIDE_ROW_US) {
-                for (int i = 0; i < n; i++)
-                    dbm[i] = 10.0f * log10f(s_wide_acc[i] / (float)s_wide_passes + 1e-3f) + WIDE_DBM;
-                lr.scan_bin = 0;
-                if (row_done) *row_done = true;
-                break;
-            }
-        }
-    } while (esp_timer_get_time() - t0 < SCAN_PASS_BUDGET_US);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "wide view: %s, swept from here", esp_err_to_name(err));
-        s_cop.last_error = err;
-        s_wide_off = true;
-        s_wide = s_cop_scan = s_cop_scan_rx = false;
-        s_recovered = false;
-        (void)recover_locked("wide view failed");
-        lr.scan_plan_n = 0;
-        return 0;
-    }
+        row = lr_wide_feed(&s_wide_run, db, esp_timer_get_time() - row_t0 >= WIDE_ROW_US);
+    } while (!row && esp_timer_get_time() - t0 < WIDE_BUDGET_US);
+    if (err != ESP_OK) return cop_wide_failed(err);
+    /* A row that takes a while is handed over as far as it is. */
+    if (row || !lr_wide_whole(&WIDE_PLAN)) lr_wide_dbm(&s_wide_run, WIDE_DBM(WIDE_PLAN.rate), dbm);
+    if (row) s_wide_fails = 0;
+    if (row && row_done) *row_done = true;
     s_cop.frames += done;
     lr.prof.settle_us = (uint32_t)((esp_timer_get_time() - t0) / (int64_t)done);
     lr.prof.standby_us = lr.prof.tune_us = lr.prof.rx_us = lr.prof.rssi_us = 0;
@@ -559,9 +665,10 @@ static void cop_scan_arm_locked(void)
     if (s_cop_off || !s_info.lr2021 || s_info.fw_major != 1 || s_info.fw_minor != 24) return;
     if (cop_upload_locked() == ESP_OK) s_cop_scan = true;
     else { s_cop_off = true; return; }   /* the host-driven sweep from here on this boot */
-    if (!s_wide_asked || s_wide_off || !lr_wide_looks(lr.scan_min_hz, lr.scan_max_hz)) return;
+    if (!cop_wide_fits()) return;
     if (cop_wide_setup_locked() == ESP_OK) { s_wide = true; return; }
     s_wide_off = true;
+    if (s_wide_fails < 3) s_wide_fails++;
     s_cop_scan = false;
     s_recovered = false;
     (void)recover_locked("wide view refused");
@@ -590,7 +697,7 @@ static uint32_t cop_point_hz(uint32_t j, int n, int looks)
 static int cop_scan_pass_locked(float *dbm, int n, bool *row_done)
 {
     if (n < 2) return 0;
-    if (s_wide && n <= 256) return cop_wide_pass_locked(dbm, n, row_done);
+    if (s_wide) return n != WIDE_PLAN.cols ? 0 : s_fine ? cop_fine_pass_locked(dbm, n, row_done) : cop_wide_pass_locked(dbm, n, row_done);
     const int looks = lr.scan_plan.looks > 0 ? lr.scan_plan.looks : 1;
     const uint32_t total = (uint32_t)n * (uint32_t)looks;
     const uint32_t step = (uint32_t)(((uint64_t)(lr.scan_max_hz - lr.scan_min_hz) * 2u) /

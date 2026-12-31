@@ -11,7 +11,7 @@ import os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 APPS = ('p25 fm adsb freqs diag terminal store files chat update packs set gps map tiles falls mesh radios labs '
-        'lorasniff zigbee experiments notes compass rfsurvey fox subghz music mixrf pins link drones wardrive party '
+        'lorasniff zigbee dect experiments notes compass rfsurvey fox subghz music mixrf pins link drones wardrive party '
         'rtltcp tv meters sweep digi tmach radio').split()
 
 

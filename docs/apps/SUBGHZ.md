@@ -101,7 +101,7 @@ Nothing is received until you press START.
 - **LISTEN HERE** stops the sweep, tunes READ to the frequency, starts it listening and goes to READ.
 - The gate is the solid red track down the right edge, a finger wide, with its number on it and a dashed line across the chart at the same height. Tap the track at the height you want, or drag on it. SETTINGS > Detect threshold types it, 3 to 45 dB over the floor.
 - The frame's title names the chart being drawn: ANALYZER / BARS, ASCII, WATERFALL or LIVE I/Q. SETTINGS > Analyzer chart picks it (U swaps bars and waterfall). LIVE I/Q is the LR2021's own 125 kHz around READ's frequency, on a board with an LR2021 and no SDR; START starts it and STOP stops it like the sweep. Where it is not available the chart is BARS, and says BARS.
-- The bottom edge of the chart says what a hit does. With On detection set to BUZZ + LISTEN it reads ARMED: 1ST HIT > READ while the sweep runs, and on the first hit SUB-GHZ goes to READ listening there.
+- The bottom edge of the chart says what a hit does. With When found set to BUZZ + LISTEN it reads ARMED: 1ST HIT > READ while the sweep runs, and on the first hit SUB-GHZ goes to READ listening there.
 
 **SETTINGS**
 
@@ -112,17 +112,17 @@ page. 5 on the menu lists them all.
 |---|---|
 | READ | Radio, Frequency, Modulation, Capture setup, the LEARN rows, Pulse inspector, List legend, Mesh alerts, Save to FREQS |
 | RECORD RAW | Radio, Frequency, TX power, TX limits, Modulation, Capture setup, Recorder view |
-| SEND (SAVED, a capture, a file) | Radio, TX power, TX limits, After a send, Pulse inspector |
+| SEND (SAVED, a capture, a file) | Radio, TX power, TX limits, After send, Pulse inspector |
 | ANALYZER | Radio, Frequency, the analyzer rows, Mesh alerts, Save to FREQS, and with an RTL-SDR the CATCH rows |
 
-- **Radio**, **Frequency**, **TX power** (kept across a reboot), **After a send** (keep listening, or stay stopped).
+- **Radio**, **Frequency**, **TX power** (kept across a reboot), **After send** (keep listening, or stay stopped).
 - **TX limits**: PROTECTED keeps the power at +10 dBm or less. UNLOCKED adds +14, +17 and +22 dBm on the LoRa chip; the CC1101 stays at +10 dBm. The choice is kept across a restart. It cannot change while a send is going out.
 - **Modulation**: how READ and RECORD RAW listen, as under Radio above.
 - **Capture setup**, RTL-SDR or HackRF: Threshold (0 is automatic), End gap, Minimum pulse, Maximum capture, Minimum edges, and Restore defaults.
 - **Capture setup**, LoRa chip: Bit rate, Deviation, Bandwidth, Preamble, Sync word, and Restore defaults (4800 / 25k / 2DD42DD4). The CC1101 profile is fixed.
-- **LEARN a remote**, **LEARN window** (30, 15 or 60 seconds), **Undo LEARN**, **Apply last LEARN**: below.
+- **LEARN a remote**, **Learn for** (30, 15 or 60 seconds), **Undo LEARN**, **Apply last LEARN**: below.
 - **Pulse inspector** on or off, **List legend**.
-- **Detect threshold**, **On detection** (NOTHING, BUZZ, or BUZZ + LISTEN), **Analyzer chart** (BARS, ASCII, WATERFALL, LIVE I/Q), **Chart colour** (dB BANDS, HEAT, ICE, PHOSPHOR or NEON).
+- **Detect threshold**, **When found** (NOTHING, BUZZ, or BUZZ + LISTEN), **Analyzer chart** (BARS, ASCII, WATERFALL, LIVE I/Q), **Chart colour** (dB BANDS, HEAT, ICE, PHOSPHOR or NEON).
 - **Mesh alerts**: pick a mesh contact to get a message about new patterns, at most one a minute. Mesh transmit must be armed.
 - **Recorder view**, **Save to FREQS**, and with an RTL-SDR **CATCH bursts** and **Catch** (its settings).
 

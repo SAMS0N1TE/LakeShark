@@ -20,6 +20,7 @@ bool ls_exp_hw_wake(void)
 {
     return false;
 }
+ls_lora_chip_t ls_lora_fitted(void) { return LS_LORA_CHIP_LR20XX; }
 uint32_t ls_lora_caps(void)
 {
     return LS_LORA_CAP_MODES_RX;

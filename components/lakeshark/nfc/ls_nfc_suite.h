@@ -29,10 +29,11 @@ bool ls_nfc_suite_key(bool key_b,const char *hex);
 bool ls_nfc_suite_save(void);
 bool ls_nfc_suite_sector_key(unsigned sector,bool key_b,const char *hex);
 /* Called only by the MIX-RF SPI owner. Exchange uses LSB-first packed bits. */
-typedef struct {
+typedef struct ls_nfc_suite_io {
  bool (*begin)(void);
  void (*end)(void);
  int (*exchange)(const uint8_t*,unsigned,uint8_t*,unsigned,unsigned*,bool);
+ bool (*bytes)(const uint8_t *tx,uint8_t *rx,unsigned n); /* the wires themselves, up to 68 bytes */
 } ls_nfc_suite_io_t;
 ls_nfc_tag_result_t ls_nfc_tag_once(const ls_nfc_suite_io_t *io, uint8_t *data, size_t cap,
                                    const uint8_t *write_data, size_t len,

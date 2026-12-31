@@ -836,22 +836,22 @@ static void act_open(int e)
     char where[24] = "";
     if (s_act_node >= 0) position_detail(s_act_node, where, sizeof(where));
     if (x->kind != E_GROUP) {
-        ls_picker_add(ls_tr("Move to..."), ls_tr("another group or folder"));
+        ls_picker_add(ls_tr("Move to..."), ls_tr("another group or folder")); ls_picker_as(LS_PICK_OPEN);
         s_act[s_nact++] = ACT_MOVE;
     }
-    ls_picker_add(ls_tr("Move earlier"), where[0] ? where : ls_tr("one place left"));
+    ls_picker_add(ls_tr("Move earlier"), where[0] ? where : ls_tr("one place left")); ls_picker_as(LS_PICK_DO);
     s_act[s_nact++] = ACT_EARLIER;
-    ls_picker_add(ls_tr("Move later"), where[0] ? where : ls_tr("one place right"));
+    ls_picker_add(ls_tr("Move later"), where[0] ? where : ls_tr("one place right")); ls_picker_as(LS_PICK_DO);
     s_act[s_nact++] = ACT_LATER;
     if (x->kind == E_GROUP || x->kind == E_FOLDER || x->kind == E_LINK) {
-        ls_picker_add(ls_tr("Rename"), s_hl.node[x->node].name);
+        ls_picker_add(ls_tr("Rename"), s_hl.node[x->node].name); ls_picker_as(LS_PICK_DO);
         s_act[s_nact++] = ACT_RENAME;
     }
     if (x->kind == E_FOLDER) {
-        ls_picker_add(ls_tr("Remove folder"), ls_tr("its apps move up here"));
+        ls_picker_add(ls_tr("Remove folder"), ls_tr("its apps move up here")); ls_picker_as(LS_PICK_ERASE);
         s_act[s_nact++] = ACT_REMOVE;
     } else if (x->kind == E_GROUP && !s_count[x->node]) {
-        ls_picker_add(ls_tr("Remove group"), ls_tr("it is empty"));
+        ls_picker_add(ls_tr("Remove group"), ls_tr("it is empty")); ls_picker_as(LS_PICK_ERASE);
         s_act[s_nact++] = ACT_REMOVE;
     }
 }
@@ -959,8 +959,8 @@ static void more_do(int what)
         return;
     case MORE_RESET:
         ls_picker_open(ls_tr("RESET HOME?"), reset_done);
-        ls_picker_add(ls_tr("Reset"), ls_tr("the shipped eight groups"));
-        ls_picker_add(ls_tr("Keep mine"), ls_tr("change nothing"));
+        ls_picker_add(ls_tr("Reset"), ls_tr("the shipped eight groups")); ls_picker_as(LS_PICK_ERASE);
+        ls_picker_add(ls_tr("Keep mine"), ls_tr("change nothing")); ls_picker_as(LS_PICK_DO);
         return;
     case MORE_EXPORT: export_layout(); return;
     case MORE_IMPORT: import_layout(); return;
@@ -978,17 +978,17 @@ static void more_open(void)
     ls_picker_open(ls_tr("HOME LAYOUT"), more_done);
     s_nmore = 0;
     const bool card = ls_sdcard_mounted && ls_sdcard_mounted();
-    ls_picker_add(ls_tr(s_at < 0 ? "New group" : "New folder here"), ls_tr(s_at < 0 ? "a tile beside the eight" : "then move apps into it"));
+    ls_picker_add(ls_tr(s_at < 0 ? "New group" : "New folder here"), ls_tr(s_at < 0 ? "a tile beside the eight" : "then move apps into it")); ls_picker_as(LS_PICK_DO);
     s_more[s_nmore++] = MORE_NEW;
-    ls_picker_add(ls_tr("Reset to the shipped layout"), ls_tr("undo every change"));
+    ls_picker_add(ls_tr("Reset to the shipped layout"), ls_tr("undo every change")); ls_picker_as(LS_PICK_ERASE);
     s_more[s_nmore++] = MORE_RESET;
     if (card) {
-        ls_picker_add(ls_tr("Save to the card"), "home_layout.txt");
+        ls_picker_add(ls_tr("Save to the card"), "home_layout.txt"); ls_picker_as(LS_PICK_DO);
         s_more[s_nmore++] = MORE_EXPORT;
-        ls_picker_add(ls_tr("Load from the card"), "home_layout.txt");
+        ls_picker_add(ls_tr("Load from the card"), "home_layout.txt"); ls_picker_as(LS_PICK_DO);
         s_more[s_nmore++] = MORE_IMPORT;
     }
-    ls_picker_add(ls_tr("Done"), ls_tr("keep this layout"));
+    ls_picker_add(ls_tr("Done"), ls_tr("keep this layout")); ls_picker_as(LS_PICK_DO);
     s_more[s_nmore++] = MORE_DONE;
 }
 
@@ -1198,7 +1198,8 @@ static void quick_list_open(void)
         ls_picker_add(l, d);
     }
     ls_picker_add(ls_tr("Recent apps fill the rest"), ls_tr(s_recent_off ? "OFF" : "ON"));
-    ls_picker_add(ls_tr("Forget recent apps"), ls_tr("back to P25 FM ADS-B MAP"));
+    ls_picker_kind(QUICK_SLOTS, LS_PICK_SWITCH, !s_recent_off);
+    ls_picker_add(ls_tr("Forget recent apps"), ls_tr("back to P25 FM ADS-B MAP")); ls_picker_as(LS_PICK_ERASE);
 }
 
 /* ------------------------------------------------- the right edge -- */
@@ -1308,18 +1309,18 @@ static void o_panel_set(const ls_opt_t *o, int v)
 }
 
 static const ls_opt_t OPT_HOME[] = {
-    {.label = "Find an app", .kind = LS_OPT_ACTION, .arg = OA_FIND, .act = o_act, .show = o_show, .leaves = true},
+    {.label = "Find an app", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .arg = OA_FIND, .act = o_act, .show = o_show, .leaves = true},
     {.label = "Receiver panel", .kind = LS_OPT_TOGGLE, .arg = SHOW_RX, .get = o_panel_get, .set = o_panel_set},
     {.label = "Quick strip", .kind = LS_OPT_TOGGLE, .arg = SHOW_QUICK, .get = o_panel_get, .set = o_panel_set},
-    {.label = "Quick strip slots", .kind = LS_OPT_ACTION, .arg = OA_QUICK, .act = o_act, .show = o_show, .leaves = true},
+    {.label = "Quick strip slots", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .arg = OA_QUICK, .act = o_act, .show = o_show},
 #if LS_HAS_SLIDES
-    {.label = "Right edge swipe", .kind = LS_OPT_ACTION, .arg = OA_SIDE, .act = o_act, .show = o_show, .leaves = true},
+    {.label = "Right edge swipe", .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .arg = OA_SIDE, .act = o_act, .show = o_show},
 #endif
     {.label = "Edit layout", .kind = LS_OPT_ACTION, .arg = OA_EDIT, .act = o_act, .show = o_show, .leaves = true},
     {.label = "New group or folder", .kind = LS_OPT_ACTION, .arg = MORE_NEW, .act = o_act, .show = o_show, .leaves = true},
     {.label = "Save layout to card", .kind = LS_OPT_ACTION, .arg = MORE_EXPORT, .act = o_act, .show = o_show, .why_not = o_card, .leaves = true},
     {.label = "Load layout from card", .kind = LS_OPT_ACTION, .arg = MORE_IMPORT, .act = o_act, .show = o_show, .why_not = o_card, .leaves = true},
-    {.label = "Reset layout", .kind = LS_OPT_ACTION, .arg = MORE_RESET, .act = o_act, .show = o_show, .leaves = true},
+    {.label = "Reset layout", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = MORE_RESET, .act = o_act, .show = o_show, .leaves = true},
 };
 static const ls_opt_ctx_t HOME_OPT = {
     .name = "HOME", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_HOME), .tag = "LAYOUT",

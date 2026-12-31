@@ -83,6 +83,29 @@ LS_CASE(nothing_is_drawn_or_hit_from_outlines_that_are_gone)
     }
 }
 
+LS_CASE(pack_fill_matches_individual_hits_across_the_meridian)
+{
+    static tui_cell back[60 * 30];
+    tui_surface sf = { .w = 60, .h = 30, .back = back };
+    fresh();
+    s_b.reg[0].level = 1;
+    for (int w = 59; w <= 60; w++) {
+        const tui_rect a = tui_rect_make(0, 0, w, 29);
+        ls_globe_target(4, w == 59 ? -7 : 7, 2);
+        for (int i = 0; i < 40; i++) ls_globe_draw(&sf, a, NULL, NULL, NULL, LS_GLOBE_PACKS);
+        LS_CHECK(s_fill_valid && s_cellreg);
+        if (!s_cellreg) break;
+        int hits[2] = {0};
+        for (int y = 0; y < a.h; y++) for (int x = 0; x < w; x++) {
+            const bool hit = ls_globe_hit(x, y, NULL, NULL, NULL) == 1;
+            LS_CHECK((s_cellreg[y * w + x] == 1) == hit);
+            if (hit) hits[x >= w / 2]++;
+        }
+        LS_CHECK(hits[0] && hits[1] && hits[0] != hits[1]);
+    }
+    s_b.reg[0].level = 0;
+}
+
 LS_CASE(a_minute_unused_is_over_but_not_under_an_open_map)
 {
     fresh();

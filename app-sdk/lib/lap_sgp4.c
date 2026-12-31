@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT. See lap_sgp4.LICENSE.
- * Original near-Earth implementation of the SGP4 equations.
+ * SGP4 and SDP4 propagation.
  * Model credit: Hoots and Roehrich, Spacetrack Report No. 3 (1980);
  * corrections, conventions and verification: Vallado, Crawford, Hujsak
  * and Kelso, Revisiting Spacetrack Report #3, AIAA 2006-6753.
@@ -18,6 +18,11 @@
 #define J3 (-0.00000253881)
 #define J4 (-0.00000165597)
 #define J3J2 (J3 / J2)
+#define EARTH_ROTATION 4.37526908801129966e-3 /* radians per minute */
+#define SOLAR_RATE 1.19459e-5
+#define LUNAR_RATE 1.5835218e-4
+#define SOLAR_E 0.01675
+#define LUNAR_E 0.05490
 
 static double sq(double x) { return x * x; }
 static double cube(double x) { return x * x * x; }
@@ -60,12 +65,16 @@ static double angle_of(double y, double x)
     return y < 0 ? -a : a;
 }
 
-/* Only used on XKE / mean motion, near unity in the supported domain. */
+/* Keep the initial cube-root estimate close for long orbital periods. */
 static double two_thirds(double x)
 {
-    double root = 1;
+    double root = 1, scale = 1;
+    while (x > 8) {
+        x *= 0.125;
+        scale *= 4;
+    }
     for (int k = 0; k < 9; ++k) root = (2 * root + x / sq(root)) / 3;
-    return sq(root);
+    return scale * sq(root);
 }
 
 static bool digit(char c) { return c >= '0' && c <= '9'; }
@@ -155,8 +164,6 @@ static lap_sgp4_result_t read_elements(lap_sgp4_t *m, const char *a, const char 
     year += year < 57 ? 2000 : 1900;
     if (day < 1 || day >= 366 + leap(year) || m->i > 180 || m->node > 360 ||
         m->arg > 360 || m->mean > 360 || revs <= 0 || revs > 20) return LAP_SGP4_RANGE;
-    if (revs < 6) return LAP_SGP4_DEEP_SPACE; /* below the boundary even after un-Kozai */
-
     int days = 0;
     for (int y = 1970; y < year; ++y) days += 365 + leap(y);
     for (int y = year; y < 1970; ++y) days -= 365 + leap(y);
@@ -169,6 +176,260 @@ static lap_sgp4_result_t read_elements(lap_sgp4_t *m, const char *a, const char 
     m->e = ecc * 1e-7;
     m->n = revs * TAU / 1440;
     return LAP_SGP4_OK;
+}
+
+enum { BODY_E, BODY_I, BODY_MEAN, BODY_ARG, BODY_NODE };
+
+/* Solar and lunar contributions share the same disturbing-function expansion.
+   Angles orient the third body's orbit relative to the satellite's node. */
+static void third_body(lap_sgp4_t *m, lap_sgp4_third_body_t *body,
+                       double sg, double cg, double si, double ci, double sh, double ch,
+                       double strength, double rate, double eccentricity)
+{
+    double sw, cw;
+    trig(m->arg, &sw, &cw);
+    const double a1 = cg * ch + sg * ci * sh, a3 = -sg * ch + cg * ci * sh;
+    const double a7 = -cg * sh + sg * ci * ch, a8 = sg * si;
+    const double a9 = sg * sh + cg * ci * ch, a10 = cg * si;
+    const double a2 = m->cos_i * a7 + m->sin_i * a8;
+    const double a4 = m->cos_i * a9 + m->sin_i * a10;
+    const double a5 = -m->sin_i * a7 + m->cos_i * a8;
+    const double a6 = -m->sin_i * a9 + m->cos_i * a10;
+    const double x1 = a1 * cw + a2 * sw, x2 = a3 * cw + a4 * sw;
+    const double x3 = a2 * cw - a1 * sw, x4 = a4 * cw - a3 * sw;
+    const double x5 = a5 * sw, x6 = a6 * sw, x7 = a5 * cw, x8 = a6 * cw;
+    const double e2 = sq(m->e), beta = sqrt(1 - e2);
+    const double z31 = 12 * sq(x1) - 3 * sq(x3);
+    const double z32 = 24 * x1 * x2 - 6 * x3 * x4;
+    const double z33 = 12 * sq(x2) - 3 * sq(x4);
+    const double z1 = 6 * (sq(a1) + sq(a2)) + (1 + e2) * z31;
+    const double z2 = 12 * (a1 * a3 + a2 * a4) + (1 + e2) * z32;
+    const double z3 = 6 * (sq(a3) + sq(a4)) + (1 + e2) * z33;
+    const double z11 = -6 * a1 * a5 - e2 * (24 * x1 * x7 + 6 * x3 * x5);
+    const double z12 = -6 * (a1 * a6 + a3 * a5) -
+        e2 * (24 * (x1 * x8 + x2 * x7) + 6 * (x3 * x6 + x4 * x5));
+    const double z13 = -6 * a3 * a6 - e2 * (24 * x2 * x8 + 6 * x4 * x6);
+    const double z21 = 6 * a2 * a5 + e2 * (24 * x1 * x5 - 6 * x3 * x7);
+    const double z22 = 6 * (a4 * a5 + a2 * a6) +
+        e2 * (24 * (x1 * x6 + x2 * x5) - 6 * (x3 * x8 + x4 * x7));
+    const double z23 = 6 * a4 * a6 + e2 * (24 * x2 * x6 - 6 * x4 * x8);
+    const double s3 = strength / m->n, s2 = -0.5 * s3 / beta;
+    const double s4 = s3 * beta, s1 = -15 * m->e * s4;
+    const double terms[5][3] = {
+        [BODY_E] = {2 * s1 * (x2 * x3 + x1 * x4), 2 * s1 * (x2 * x4 - x1 * x3), 0},
+        [BODY_I] = {2 * s2 * z12, 2 * s2 * (z13 - z11), 0},
+        [BODY_MEAN] = {-2 * s3 * z2, -2 * s3 * (z3 - z1), 2 * s3 * (21 + 9 * e2) * eccentricity},
+        [BODY_ARG] = {2 * s4 * z32, 2 * s4 * (z33 - z31), -18 * s4 * eccentricity},
+        [BODY_NODE] = {-2 * s2 * z22, -2 * s2 * (z23 - z21), 0},
+    };
+    memcpy(body->terms, terms, sizeof(terms));
+
+    const bool inclined = m->i >= 5.2359877e-2 && m->i <= PI - 5.2359877e-2;
+    const double node_rate = inclined ? -rate * s2 * (z21 + z23) / m->sin_i : 0;
+    m->deep_e_rate += rate * s1 * (x1 * x3 + x2 * x4);
+    m->deep_i_rate += rate * s2 * (z11 + z13);
+    m->deep_mean_rate -= rate * s3 * (z1 + z3 - 14 - 6 * e2);
+    m->deep_arg_rate += rate * s4 * (z31 + z33 - 6) - m->cos_i * node_rate;
+    m->deep_node_rate += node_rate;
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void half_day_coefficients(lap_sgp4_t *m)
+{
+    const double e = m->e, e2 = sq(e), e3 = e * e2;
+    const double g201 = -0.306 - 0.440 * (e - 0.64);
+    double g211, g310, g322, g410, g422, g520;
+    if (e <= 0.65) {
+        g211 = 3.616 - 13.2470 * e + 16.2900 * e2;
+        g310 = -19.302 + 117.3900 * e - 228.4190 * e2 + 156.5910 * e3;
+        g322 = -18.9068 + 109.7927 * e - 214.6334 * e2 + 146.5816 * e3;
+        g410 = -41.122 + 242.6940 * e - 471.0940 * e2 + 313.9530 * e3;
+        g422 = -146.407 + 841.8800 * e - 1629.014 * e2 + 1083.4350 * e3;
+        g520 = -532.114 + 3017.977 * e - 5740.032 * e2 + 3708.2760 * e3;
+    } else {
+        g211 = -72.099 + 331.819 * e - 508.738 * e2 + 266.724 * e3;
+        g310 = -346.844 + 1582.851 * e - 2415.925 * e2 + 1246.113 * e3;
+        g322 = -342.585 + 1554.908 * e - 2366.899 * e2 + 1215.972 * e3;
+        g410 = -1052.797 + 4758.686 * e - 7193.992 * e2 + 3651.957 * e3;
+        g422 = -3581.690 + 16178.110 * e - 24462.770 * e2 + 12422.520 * e3;
+        g520 = e > 0.715 ? -5149.66 + 29936.92 * e - 54087.36 * e2 + 31324.56 * e3
+                         : 1464.74 - 4664.75 * e + 3763.64 * e2;
+    }
+    const double g521 = e < 0.7 ? -822.71072 + 4568.6173 * e - 8491.4146 * e2 + 5337.524 * e3
+        : -51752.104 + 218913.95 * e - 309468.16 * e2 + 146349.42 * e3;
+    const double g532 = e < 0.7 ? -853.666 + 4690.25 * e - 8624.77 * e2 + 5341.4 * e3
+        : -40023.880 + 170470.89 * e - 242699.48 * e2 + 115605.82 * e3;
+    const double g533 = e < 0.7 ? -919.22770 + 4988.6100 * e - 9064.7700 * e2 + 5542.21 * e3
+        : -37995.780 + 161616.52 * e - 229838.20 * e2 + 109377.94 * e3;
+
+    const double c = m->cos_i, s = m->sin_i, c2 = sq(c), s2 = sq(s);
+    const double plus = 1 + 2 * c - 3 * c2, minus = 1 - 2 * c - 3 * c2;
+    const double f220 = 0.75 * sq(1 + c), f221 = 1.5 * s2;
+    const double f321 = 1.875 * s * minus, f322 = -1.875 * s * plus;
+    const double f441 = 35 * s2 * f220, f442 = 39.375 * sq(s2);
+    const double f522 = 9.84375 * s * (s2 * (1 - 2 * c - 5 * c2) - 0.66666666 * minus);
+    const double f523 = s * (4.92187512 * s2 * (-2 - 4 * c + 10 * c2) + 6.56250012 * plus);
+    const double f542 = 29.53125 * s * (2 - 8 * c + c2 * (-12 + 8 * c + 10 * c2));
+    const double f543 = 29.53125 * s * (-2 - 8 * c + c2 * (12 + 8 * c - 10 * c2));
+    const double scale22 = 3 * sq(m->n / m->a), scale32 = scale22 / m->a;
+    const double scale44 = scale32 / m->a, scale52 = scale44 / m->a;
+    /* d2201, d2211, d3210, d3222, d4410, d4422, d5220, d5232, d5421, d5433. */
+    const double terms[] = {
+        scale22 * 1.7891679e-6 * f220 * g201, scale22 * 1.7891679e-6 * f221 * g211,
+        scale32 * 3.7393792e-7 * f321 * g310, scale32 * 3.7393792e-7 * f322 * g322,
+        scale44 * 2 * 7.3636953e-9 * f441 * g410, scale44 * 2 * 7.3636953e-9 * f442 * g422,
+        scale52 * 1.1428639e-7 * f522 * g520, scale52 * 1.1428639e-7 * f523 * g532,
+        scale52 * 2 * 2.1765803e-9 * f542 * g521, scale52 * 2 * 2.1765803e-9 * f543 * g533,
+    };
+    memcpy(m->resonance, terms, sizeof(terms));
+    m->resonance_terms = sizeof(terms) / sizeof(terms[0]);
+    m->resonance_phase = wrap(m->mean + 2 * (m->node - m->sidereal_epoch));
+    m->resonance_drift = m->mean_rate + m->deep_mean_rate - m->n +
+        2 * (m->node_rate + m->deep_node_rate - EARTH_ROTATION);
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void deep_coefficients(lap_sgp4_t *m)
+{
+    /* Days since JD 2415020.0 (1900 Jan 0 at noon). */
+    const double day = m->epoch / 86400 + 25567.5;
+    double sn, cn, sm, cm, sg, cg;
+    trig(m->node, &sn, &cn);
+    const double lunar_node = 4.5236020 - 9.2422029e-4 * day;
+    trig(lunar_node, &sm, &cm);
+    const double ci = 0.91375164 - 0.03568096 * cm, si = sqrt(1 - sq(ci));
+    const double sh = 0.089683511 * sm / si, ch = sqrt(1 - sq(sh));
+    const double gam = 5.8351514 + 0.0019443680 * day;
+    const double lunar_arg = gam + angle_of(0.39785416 * sm / si, ch * cm + 0.91744867 * sh * sm) -
+        lunar_node;
+    trig(lunar_arg, &sg, &cg);
+    m->solar.phase = wrap(6.2565837 + 0.017201977 * day);
+    m->lunar.phase = wrap(4.7199672 + 0.22997150 * day - gam);
+    third_body(m, &m->solar, -0.98088458, 0.1945905, 0.39785416, 0.91744867, sn, cn,
+               2.9864797e-6, SOLAR_RATE, SOLAR_E);
+    third_body(m, &m->lunar, sg, cg, si, ci, sn * ch - cn * sh, cn * ch + sn * sh,
+               4.7968065e-7, LUNAR_RATE, LUNAR_E);
+
+    const double centuries = (m->epoch - 946728000) / (86400 * 36525.0);
+    m->sidereal_epoch = wrap((67310.54841 + centuries * (3164400184.812866 +
+        centuries * (0.093104 - 6.2e-6 * centuries))) * (TAU / 86400));
+    if (m->n >= 8.26e-3 && m->n <= 9.24e-3 && m->e >= 0.5) {
+        half_day_coefficients(m);
+    } else if (m->n > 0.0034906585 && m->n < 0.0052359877) {
+        const double e2 = sq(m->e), c = m->cos_i, s2 = sq(m->sin_i);
+        const double scale = 3 * sq(m->n / m->a);
+        const double f311 = 0.9375 * s2 * (1 + 3 * c) - 0.75 * (1 + c);
+        m->resonance[0] = scale * f311 * (1 + 2 * e2) * 2.1460748e-6 / m->a;
+        m->resonance[1] = 2 * scale * 0.75 * sq(1 + c) * (1 + e2 * (-2.5 + 0.8125 * e2)) * 1.7891679e-6;
+        m->resonance[2] = 3 * scale * 1.875 * cube(1 + c) * (1 + e2 * (-6 + 6.60937 * e2)) * 2.2123015e-7 / m->a;
+        m->resonance_terms = 3;
+        m->resonance_phase = wrap(m->mean + m->node + m->arg - m->sidereal_epoch);
+        m->resonance_drift = m->mean_rate + m->arg_rate + m->node_rate - EARTH_ROTATION - m->n +
+            m->deep_mean_rate + m->deep_arg_rate + m->deep_node_rate;
+    }
+}
+
+static void deep_secular(const lap_sgp4_t *m, double t, double *e, double *i,
+                         double *mean, double *arg, double *node, double *n,
+                         lap_sgp4_resonance_t *checkpoint)
+{
+    *e += m->deep_e_rate * t;
+    *i += m->deep_i_rate * t;
+    *mean += m->deep_mean_rate * t;
+    *arg += m->deep_arg_rate * t;
+    *node += m->deep_node_rate * t;
+    if (!m->resonance_terms) return;
+
+    /* Harmonic orders in resonant longitude and argument of perigee. */
+    struct harmonic { int longitude, perigee; double phase; };
+    static const struct harmonic synchronous[] = {
+        {1, 0, 0.13130908}, {2, 0, 2 * 2.8843198}, {3, 0, 3 * 0.37448087},
+    }, half_day[] = {
+        {1, 2, 5.7686396}, {1, 0, 5.7686396}, {1, 1, 0.95240898}, {1, -1, 0.95240898},
+        {2, 2, 1.8014998}, {2, 0, 1.8014998}, {1, 1, 1.0508330}, {1, -1, 1.0508330},
+        {2, 1, 4.4108898}, {2, -1, 4.4108898},
+    };
+    const bool is_half_day = m->resonance_terms == 10;
+    const struct harmonic *terms = is_half_day ? half_day : synchronous;
+    const double step = t < 0 ? -720 : 720;
+    lap_sgp4_resonance_t state = {0, m->resonance_phase, m->n};
+    if (checkpoint && checkpoint->minutes != 0 &&
+        (checkpoint->minutes > 0 ? t >= checkpoint->minutes : t <= checkpoint->minutes))
+        state = *checkpoint;
+    /* Euler-Maclaurin integration uses 720-minute steps and a final remainder.
+       A scan can reuse the last complete step. Point queries start at epoch. */
+    for (;; state.minutes += step) {
+        const double perigee = m->arg + m->arg_rate * state.minutes;
+        const double longitude_rate = state.motion + m->resonance_drift;
+        double motion_rate = 0, motion_accel = 0;
+        for (unsigned j = 0; j < m->resonance_terms; ++j) {
+            const int k = terms[j].longitude;
+            const double phase = terms[j].perigee * perigee - terms[j].phase;
+            double s, c;
+            trig(k * state.longitude + phase, &s, &c);
+            motion_rate += m->resonance[j] * s;
+            motion_accel += k * m->resonance[j] * c;
+        }
+        motion_accel *= longitude_rate;
+        const double remaining = t - state.minutes;
+        const bool final = fabs(remaining) < 720;
+        if (final && checkpoint) *checkpoint = state;
+        const double dt = final ? remaining : step;
+        state.longitude += dt * (longitude_rate + 0.5 * dt * motion_rate);
+        state.motion += dt * (motion_rate + 0.5 * dt * motion_accel);
+        if (final) break;
+    }
+    const double theta = wrap(m->sidereal_epoch + t * EARTH_ROTATION);
+    *mean = state.longitude + (is_half_day ? 2 * (theta - *node) : theta - *node - *arg);
+    *n = state.motion;
+}
+
+static void body_periodics(const lap_sgp4_third_body_t *body, double phase, double eccentricity,
+                           double correction[5])
+{
+    double s, c;
+    trig(phase, &s, &c);
+    trig(phase + 2 * eccentricity * s, &s, &c);
+    const double f2 = 0.5 * sq(s) - 0.25, f3 = -0.5 * s * c;
+    for (int j = 0; j < 5; ++j)
+        correction[j] += body->terms[j][0] * f2 + body->terms[j][1] * f3 + body->terms[j][2] * s;
+}
+
+static void deep_periodics(const lap_sgp4_t *m, double t, double *e, double *i,
+                           double *mean, double *arg, double *node)
+{
+    double correction[5] = {0};
+    body_periodics(&m->solar, m->solar.phase + SOLAR_RATE * t, SOLAR_E, correction);
+    body_periodics(&m->lunar, m->lunar.phase + LUNAR_RATE * t, LUNAR_E, correction);
+    *e += correction[BODY_E];
+    *i += correction[BODY_I];
+    double s, c;
+    trig(*i, &s, &c);
+    *mean += correction[BODY_MEAN];
+    if (*i >= 0.2) {
+        const double dn = correction[BODY_NODE] / s;
+        *node += dn;
+        *arg += correction[BODY_ARG] - c * dn;
+    } else {
+        /* Lyddane variables avoid division by sin(inclination) near the equator. */
+        double sn, cn;
+        trig(*node, &sn, &cn);
+        const double di = correction[BODY_I], ph = correction[BODY_NODE];
+        const double old_node = *node;
+        *node = angle_of((s + di * c) * sn + ph * cn, (s + di * c) * cn - ph * sn);
+        if (*node - old_node > PI) *node -= TAU;
+        if (old_node - *node > PI) *node += TAU;
+        *arg += correction[BODY_ARG] + c * (old_node - *node) - di * old_node * s;
+    }
+    if (*i < 0) {
+        *i = -*i;
+        *node += PI;
+        *arg -= PI;
+    }
 }
 
 /* Release the coefficient calculation's stack frame before the epoch
@@ -190,14 +451,14 @@ static lap_sgp4_result_t coefficients(lap_sgp4_t *m)
     m->n /= 1 + d;
     m->period_minutes = TAU / m->n;
     if (!isfinite(m->period_minutes) || m->period_minutes <= 0) return LAP_SGP4_NUMERIC;
-    if (m->period_minutes >= 225) return LAP_SGP4_DEEP_SPACE;
+    m->deep = m->period_minutes >= 225;
     m->a = two_thirds(XKE / m->n);
     const double rp = m->a * (1 - m->e);
     if (rp < 1) return LAP_SGP4_DECAYED;
 
     /* Atmospheric coefficients use the lower perigee adjustments of SGP4. */
     const double perigee = (rp - 1) * RE;
-    m->simple = perigee < 220;
+    m->simple = m->deep || perigee < 220;
     const double skm = perigee < 156 ? fmax(20, perigee - 78) : 78;
     const double sf = 1 + skm / RE;
     const double q = sq(sq((120 - skm) / RE));
@@ -259,6 +520,9 @@ lap_sgp4_result_t lap_sgp4_init(lap_sgp4_t *m, const char *a, const char *b)
     if (r != LAP_SGP4_OK) return r;
     r = coefficients(m);
     if (r != LAP_SGP4_OK) return r;
+    /* The P4 uses software doubles. Finish the near-Earth setup before
+       the lunar and solar terms need their own stack frame. */
+    if (m->deep) deep_coefficients(m);
     m->ready = true;
     lap_sgp4_teme_t check;
     const lap_sgp4_result_t propagated = lap_sgp4_teme(m, m->epoch, &check);
@@ -266,13 +530,14 @@ lap_sgp4_result_t lap_sgp4_init(lap_sgp4_t *m, const char *a, const char *b)
     return propagated;
 }
 
-lap_sgp4_result_t lap_sgp4_teme(const lap_sgp4_t *m, double utc, lap_sgp4_teme_t *out)
+static lap_sgp4_result_t propagate(const lap_sgp4_t *m, double utc, lap_sgp4_teme_t *out,
+                                   lap_sgp4_resonance_t *checkpoint)
 {
     if (!m || !m->ready || !out || !isfinite(utc)) return LAP_SGP4_RANGE;
     const double t = (utc - m->epoch) / 60;
     if (fabs(t) > 365 * 1440) return LAP_SGP4_RANGE;
     double mean = m->mean + m->mean_rate * t, arg = m->arg + m->arg_rate * t;
-    const double node = wrap(m->node + t * (m->node_rate + t * m->node_drag));
+    double node = m->node + t * (m->node_rate + t * m->node_drag);
     double drag_a = 1 - m->c1 * t, drag_e = m->bstar * m->c4 * t, drag_l = m->t2 * sq(t);
     double s, c;
     if (!m->simple) {
@@ -285,16 +550,41 @@ lap_sgp4_result_t lap_sgp4_teme(const lap_sgp4_t *m, double utc, lap_sgp4_teme_t
         drag_e += m->bstar * m->c5 * (s - m->epoch_sin);
         drag_l += cube(t) * (m->t3 + t * (m->t4 + t * m->t5));
     }
-    const double a = m->a * sq(drag_a);
-    const double raw_e = m->e - drag_e;
+    double motion = m->n, e = m->e, inclination = m->i;
+    double axis = m->a;
+    if (m->deep) {
+        deep_secular(m, t, &e, &inclination, &mean, &arg, &node, &motion, checkpoint);
+        const double ratio = XKE / motion;
+        if (!(motion > 0) || !isfinite(ratio)) return LAP_SGP4_NUMERIC;
+        axis = two_thirds(ratio);
+    }
+    const double a = axis * sq(drag_a);
+    const double raw_e = e - drag_e;
     if (!isfinite(a) || a <= 0 || drag_a <= 0 || !isfinite(raw_e) || raw_e >= 1 || raw_e < -0.001)
         return LAP_SGP4_NUMERIC;
-    const double n = XKE / (a * sqrt(a)), e = fmax(1e-6, raw_e);
+    const double n = XKE / (a * sqrt(a));
+    double sin_i = m->sin_i, cos_i = m->cos_i, long_ay = m->ay, long_xl = m->xl;
+    e = fmax(1e-6, raw_e);
     arg = wrap(arg);
+    double mean_longitude;
+    if (m->deep) {
+        /* Lyddane uses the signed modulo of the secular node. */
+        node = node < 0 ? -wrap(-node) : wrap(node);
+        mean += m->n * drag_l;
+        deep_periodics(m, t, &e, &inclination, &mean, &arg, &node);
+        if (!(e >= 0 && e < 1) || !isfinite(node) || !isfinite(arg)) return LAP_SGP4_NUMERIC;
+        mean_longitude = mean + arg;
+        trig(inclination, &sin_i, &cos_i);
+        long_ay = -0.5 * J3J2 * sin_i;
+        long_xl = -0.25 * J3J2 * sin_i * (3 + 5 * cos_i) / fmax(1.5e-12, 1 + cos_i);
+    } else {
+        node = wrap(node);
+        mean_longitude = mean + arg + m->n * drag_l;
+    }
     trig(arg, &s, &c);
     const double tmp = 1 / (a * (1 - sq(e)));
-    const double ax = e * c, ay = e * s + tmp * m->ay;
-    const double u = wrap(mean + arg + m->n * drag_l + tmp * m->xl * ax);
+    const double ax = e * c, ay = e * s + tmp * long_ay;
+    const double u = wrap(mean_longitude + tmp * long_xl * ax);
 
     /* Solve the nonsingular form of Kepler's equation. */
     double epw = u;
@@ -317,12 +607,12 @@ lap_sgp4_result_t lap_sgp4_teme(const lap_sgp4_t *m, double utc, lap_sgp4_teme_t
     const double cos_u = (a / r) * (c - ax + ay * f);
     const double sin2u = 2 * cos_u * sin_u, cos2u = 1 - 2 * sq(sin_u);
     const double h1 = 0.5 * J2 / p, h2 = h1 / p;
-    const double cos2 = sq(m->cos_i), con41 = 3 * cos2 - 1, sin2 = 1 - cos2;
+    const double cos2 = sq(cos_i), con41 = 3 * cos2 - 1, sin2 = 1 - cos2;
     const double radius = r * (1 - 1.5 * h2 * beta * con41) + 0.5 * h1 * sin2 * cos2u;
     if (!isfinite(radius)) return LAP_SGP4_NUMERIC;
     if (radius < 1) return LAP_SGP4_DECAYED;
-    const double node1 = node + 1.5 * h2 * m->cos_i * sin2u;
-    const double i1 = m->i + 1.5 * h2 * m->cos_i * m->sin_i * cos2u;
+    const double node1 = node + 1.5 * h2 * cos_i * sin2u;
+    const double i1 = inclination + 1.5 * h2 * cos_i * sin_i * cos2u;
     const double radial = sqrt(a) * esin / r - n * h1 * sin2 * sin2u / XKE;
     const double transverse = sqrt(p) / r + n * h1 * (sin2 * cos2u + 1.5 * con41) / XKE;
 
@@ -339,6 +629,11 @@ lap_sgp4_result_t lap_sgp4_teme(const lap_sgp4_t *m, double utc, lap_sgp4_teme_t
         out->velocity_km_s[j] = (RE * XKE / 60) * (radial * x[j] + transverse * v[j]);
     }
     return LAP_SGP4_OK;
+}
+
+lap_sgp4_result_t lap_sgp4_teme(const lap_sgp4_t *m, double utc, lap_sgp4_teme_t *out)
+{
+    return propagate(m, utc, out, NULL);
 }
 
 const char *lap_sgp4_message(lap_sgp4_result_t r)
@@ -383,10 +678,11 @@ static double dot(const double a[3], const double b[3])
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-static lap_sgp4_result_t look(const lap_sgp4_scan_t *scan, double utc, lap_sgp4_look_t *out)
+static lap_sgp4_result_t look(const lap_sgp4_scan_t *scan, double utc, lap_sgp4_look_t *out,
+                              lap_sgp4_resonance_t *checkpoint)
 {
     lap_sgp4_teme_t teme;
-    const lap_sgp4_result_t r = lap_sgp4_teme(scan->model, utc, &teme);
+    const lap_sgp4_result_t r = propagate(scan->model, utc, &teme, checkpoint);
     if (r != LAP_SGP4_OK) return r;
 
     /* TEME to PEF with GMST (UT1 approximated by UTC), zero polar motion. */
@@ -413,7 +709,7 @@ lap_sgp4_result_t lap_sgp4_look(const lap_sgp4_t *m, const lap_sgp4_site_t *site
     if (!out || !lap_sgp4_site_valid(site)) return LAP_SGP4_RANGE;
     lap_sgp4_scan_t scan = {.model = m};
     prepare_site(&scan, site);
-    return look(&scan, utc, out);
+    return look(&scan, utc, out, NULL);
 }
 
 lap_sgp4_result_t lap_sgp4_scan_start(lap_sgp4_scan_t *scan, const lap_sgp4_t *m,
@@ -426,7 +722,7 @@ lap_sgp4_result_t lap_sgp4_scan_start(lap_sgp4_scan_t *scan, const lap_sgp4_t *m
     *scan = (lap_sgp4_scan_t){.model = m, .cursor = start, .end = end, .mask = mask};
     prepare_site(scan, site);
     lap_sgp4_look_t a;
-    const lap_sgp4_result_t r = look(scan, start, &a);
+    const lap_sgp4_result_t r = look(scan, start, &a, &scan->resonance);
     if (r != LAP_SGP4_OK) {
         scan->done = true;
         return r;
@@ -443,7 +739,7 @@ static lap_sgp4_result_t crossing(const lap_sgp4_scan_t *scan, double low, doubl
     while (high - low > 0.05) {
         const double mid = (low + high) * 0.5;
         lap_sgp4_look_t a;
-        const lap_sgp4_result_t r = look(scan, mid, &a);
+        const lap_sgp4_result_t r = look(scan, mid, &a, NULL);
         if (r != LAP_SGP4_OK) return r;
         if ((a.el_deg >= scan->mask) == rising) high = mid;
         else low = mid;
@@ -461,15 +757,15 @@ static lap_sgp4_result_t peak(const lap_sgp4_scan_t *scan, lap_sgp4_pass_t *pass
     while (high - low > 0.1) {
         const double x = low + (high - low) / 3, y = high - (high - low) / 3;
         lap_sgp4_look_t a, b;
-        lap_sgp4_result_t r = look(scan, x, &a);
-        if (r == LAP_SGP4_OK) r = look(scan, y, &b);
+        lap_sgp4_result_t r = look(scan, x, &a, NULL);
+        if (r == LAP_SGP4_OK) r = look(scan, y, &b, NULL);
         if (r != LAP_SGP4_OK) return r;
         if (a.el_deg < b.el_deg) low = x;
         else high = y;
     }
     pass->peak = (low + high) * 0.5;
     lap_sgp4_look_t a;
-    const lap_sgp4_result_t r = look(scan, pass->peak, &a);
+    const lap_sgp4_result_t r = look(scan, pass->peak, &a, NULL);
     if (r == LAP_SGP4_OK) {
         pass->peak_deg = a.el_deg;
         if (scan->best_el > a.el_deg) {
@@ -488,7 +784,7 @@ int lap_sgp4_scan_step(lap_sgp4_scan_t *scan, unsigned budget, lap_sgp4_pass_t *
         const double prev = scan->cursor;
         const double next = fmin(prev + SCAN_SECS, scan->end);
         lap_sgp4_look_t a;
-        lap_sgp4_result_t r = look(scan, next, &a);
+        lap_sgp4_result_t r = look(scan, next, &a, &scan->resonance);
         if (r != LAP_SGP4_OK) {
             scan->done = true;
             return -(int)r;

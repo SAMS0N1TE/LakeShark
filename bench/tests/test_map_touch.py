@@ -62,18 +62,18 @@ for wide in (False,True):
     options=run('options',wide,menu)
     select_script=menu
     for page in range(2,12):                    # sideways it is further on
-        if 'Markers' in options: break
+        if 'MARKERS' in options: break
         select_script+=',@pgdn'
         options=run('options-%d'%page,wide,select_script)
-    select_script+=','+tap(options,'Markers')
+    select_script+=','+tap(options,'MARKERS')
     markers=run('markers',wide,select_script)
     select_script+=','+tap(markers,'MARK 1')
     item=run('marker-item',wide,select_script)
-    assert all(x in item for x in ('Go to it','Rename'))
+    assert all(x in item for x in ('GO TO IT','RENAME'))
     assert all(x in item for x in ('DELETE','MOVE HERE')),item
-    send_page=run('marker-item-send',wide,select_script+',@pgdn') if 'SEND over' not in item else item
+    send_page=run('marker-item-send',wide,select_script+',@pgdn') if 'SEND OVER' not in item else item
     assert re.search(r'\|\s*SEND over\s*\|',send_page,re.I),send_page
-    select_script+=','+tap(item,'Go to it')
+    select_script+=','+tap(item,'GO TO IT')
     selection=run('select',wide,select_script)
     assert 'RENAME' in selection
     for step in range(5):                       # past the marks, to the line
@@ -95,10 +95,10 @@ for wide in (False,True):
     assert 'CHANNEL' in channels
     draw_script=menu; options=run('options',wide,menu)
     for page in range(2,12):
-        if 'Draw line' in options: break
+        if 'DRAW LINE' in options: break
         draw_script+=',@pgdn'
         options=run('options-%d'%page,wide,draw_script)
-    draw_script+=','+tap(options,'Draw line')
+    draw_script+=','+tap(options,'DRAW LINE')
     draw=run('draw-empty',wide,draw_script)
     draw_script+=','+tap(draw,'ADD')
     draw=run('draw-mode',wide,draw_script)

@@ -901,6 +901,70 @@ static lap_sig_fit_t lap_sig_clock_fit(const int16_t *v, uint32_t n, lap_sig_par
     return fit;
 }
 
+/* An estimate under way. Its passes over the samples are many, so it can
+   stop after any of them and carry on later: at[] says where. Everything
+   that has to outlive a stop is in here, and this is in the workspace. */
+typedef struct {
+    const int8_t *iq;
+    int16_t *v;
+    uint32_t *hist, *plateau;
+    lap_sig_vote_t *votes;
+    uint32_t pairs, rate;
+    float floor;
+    int at[2];
+    lap_sig_params_t p;             /* what the caller gets */
+    lap_sig_segments_t it;
+    lap_sig_segment_t s, longest, span;
+    lap_sig_fit_t phase, amplitude;
+    lap_sig_levels_t env, raw, filtered;
+    uint32_t nseg, gap, urh;
+    int mid;
+    bool use_floor, continuous, env_structured, env_pulses, off_level;
+    bool phase_clock, phase_reversals, raw_fsk, filtered_fsk;
+    /* the modulation test's votes */
+    unsigned tested, index, next, counts[LAP_SIG_CHIRP + 1];
+    uint8_t order[LAP_SIG_CHIRP + 1];
+    /* the step that is a loop of its own: radii tried, or tolerances */
+    lap_sig_params_t slice;
+    unsigned k, radius;
+    float period, clock, clock_score;
+    uint16_t tolerance;
+    bool settled;
+} lap_sig_job_t;
+_Static_assert(sizeof(lap_sig_job_t) <= LAP_SIG_JOB, "LAP_SIG_JOB is too small");
+
+/* Stop here; the next call goes on from the line below. */
+#define LAP_SIG_PAUSE(where) do { (where) = __LINE__; return LAP_SIG_MORE; case __LINE__:; } while (0)
+
+/* Pulses whose strength swings: average it and slice a quarter of the way up. */
+static int lap_sig_swinging_pulses(lap_sig_job_t *j)
+{
+    lap_sig_params_t *slice = &j->slice;
+    lap_sig_fit_t fit;
+    switch (j->at[1]) {
+    case 0:
+        *slice = j->p;
+        slice->mod = LAP_SIG_OOK;
+        slice->center = (int16_t)(j->env.low + (j->env.high - j->env.low) / 4);
+        j->period = 0.0f;
+        for (slice->tolerance = 12; slice->tolerance >= 4; slice->tolerance -= 4) {
+            lap_sig_smooth_ask(j->iq, j->pairs, 0, lap_sig_ask_radius(slice), j->v);
+            LAP_SIG_PAUSE(j->at[1]);
+            fit = lap_sig_clock_fit(j->v, j->pairs, *slice, 0, 8, j->hist);
+            if (fit.period > 3.0f * (float)slice->tolerance) {
+                const uint32_t level = (uint32_t)(slice->center > 0 ? slice->center : 0) * 181u / 32768u;
+                if (level * level > slice->noise_sq) slice->noise_sq = level * level;
+                j->p = *slice;
+                j->period = fit.period;
+                break;
+            }
+            LAP_SIG_PAUSE(j->at[1]);
+        }
+    }
+    j->at[1] = 0;
+    return LAP_SIG_OK;
+}
+
 static lap_sig_fit_t lap_sig_phase_fit(const int8_t *iq, uint32_t n, int16_t *v,
                                        lap_sig_params_t p, uint32_t *hist)
 {
@@ -933,33 +997,246 @@ static lap_sig_fit_t lap_sig_phase_fit(const int8_t *iq, uint32_t n, int16_t *v,
     return fit;
 }
 
-static float lap_sig_fsk_period(const int8_t *iq, int16_t *v, uint32_t n, uint32_t rate,
-                                lap_sig_params_t *p, uint32_t *hist, uint32_t urh)
+/* How well edges at a period line up, 0 to 1. Rising and falling edges are
+   summed apart: a slicing center off to one side moves them against each
+   other and stretches every other run, but leaves both in step. */
+static float lap_sig_edge_score(const uint32_t *edge, unsigned n, float period, float *apart)
 {
-    static const unsigned radii[] = {0, 2, 5, 11, 21, 31};
-    float period = 0.0f;
-    uint16_t tolerance = p->tolerance;
-    for (unsigned j = 0; j < sizeof(radii) / sizeof(radii[0]); ++j) {
-        unsigned radius = radii[j];
-        if (radius && p->deviation_hz >= 0.06f * (float)rate) break;
-        lap_sig_prepare_fsk(iq, n, rate, p, v, radius, (int32_t *)hist);
-        p->tolerance = radius / 4 > tolerance ? (uint16_t)(radius / 4) : tolerance;
-        lap_sig_run_hist(v, n, p, 0, false, hist);
-        float seed = lap_sig_period_seed(hist, urh, radius);
-        if (seed < 2.0f || seed < 3.0f * (float)radius) continue;
-        if (!radius || lap_sig_fsk_radius(seed, p->deviation_hz, rate) + 2 >= radius) period = seed;
+    uint32_t step = (uint32_t)(4294967296.0f / period);
+    int32_t re[2] = {0}, im[2] = {0};
+    for (unsigned i = 0; i < n; ++i) {
+        uint32_t phase = edge[i] * step;
+        re[i & 1] += lap_sig_sin_q15(phase + 0x40000000u);
+        im[i & 1] += lap_sig_sin_q15(phase);
     }
-    p->tolerance = tolerance;
-    if (period < 2.0f) return 0.0f;
-    unsigned radius = lap_sig_fsk_radius(period, p->deviation_hz, rate);
-    if (p->tolerance < radius / 4) p->tolerance = (uint16_t)(radius / 4);
-    lap_sig_prepare_fsk(iq, n, rate, p, v, radius, (int32_t *)hist);
-    lap_sig_run_hist(v, n, p, 0, false, hist);
-    float seed = lap_sig_period_seed(hist, urh, radius);
-    if (seed >= 2.0f) period = seed;
-    return lap_sig_refine(v, n, p, 0, period, urh);
+    float a = sqrtf((float)re[0] * (float)re[0] + (float)im[0] * (float)im[0]);
+    float b = sqrtf((float)re[1] * (float)re[1] + (float)im[1] * (float)im[1]);
+    if (apart) {
+        float dot = (float)re[0] * (float)re[1] + (float)im[0] * (float)im[1];
+        *apart = a > 0.0f && b > 0.0f ? dot / (a * b) : -1.0f;
+    }
+    return (a + b) / (32767.0f * (float)n);
 }
 
+enum { LAP_SIG_EDGES = 128 };
+
+/* The first edges of one packet, rising and falling in turn. */
+static unsigned lap_sig_edges(const int16_t *v, uint32_t n, const lap_sig_params_t *p, uint32_t *edge)
+{
+    lap_sig_runs_t r = {0, 0, 0, -1, -1};
+    unsigned count = 0;
+    int state, last = -1;
+    uint32_t start = 0, end;
+    while (count < LAP_SIG_EDGES && lap_sig_run_next(&r, v, n, p, &state, &end)) {
+        uint32_t length = end - start;
+        start = end;
+        /* Each packet starts its own clock: time one, not a row of them. */
+        if (state < 0 && count > 2 && length / 4u > (edge[count - 1] - edge[0]) / (count - 1)) {
+            if (count >= 24) break;
+            count = 0;
+            last = -1;
+        }
+        /* Edges beside a dropout say nothing; the clock carries on past it. */
+        if (state < 0 || r.state < 0 || end >= n || state == last) continue;
+        last = state;
+        edge[count++] = end;
+    }
+    return count;
+}
+
+/* The best score within reach of a period, and where. */
+static float lap_sig_edge_peak(const uint32_t *edge, unsigned n, float *period, float reach, float step)
+{
+    const float from = *period - reach, to = *period + reach;
+    float best = 0.0f, apart;
+    for (float t = from; t <= to; t += step) {
+        float s = lap_sig_edge_score(edge, n, t, &apart);
+        /* Alternating bits line up at two symbols too, half a period apart. */
+        if (apart >= 0.0f && s > best) { best = s; *period = t; }
+    }
+    return best;
+}
+
+/* The period at which the edges line up, tried from whole cycles (rising to
+   rising edge, two to four symbols), or 0 when none does. */
+static float lap_sig_edge_period(const int16_t *v, uint32_t n, const lap_sig_params_t *p,
+                                 unsigned radius, uint32_t *edge, float *score)
+{
+    enum { FEW = 48, CYCLES = 12 };
+    const unsigned count = lap_sig_edges(v, n, p, edge);
+    *score = 0.0f;
+    if (count < 24) return 0.0f;
+    /* A few edges place each candidate, all of them measure it. */
+    const unsigned few = count < FEW ? count : FEW;
+    const float span = (float)(edge[count - 1] - edge[0]), close = (float)(edge[few - 1] - edge[0]);
+    uint32_t tried[CYCLES];
+    unsigned ntried = 0;
+    float best = 0.0f;
+    for (unsigned j = 0; j < CYCLES; ++j) {
+        unsigned i = j * (count - 3) / (CYCLES - 1);
+        const uint32_t whole = edge[i + 2] - edge[i];
+        bool again = false;
+        for (unsigned k = 0; k < ntried; ++k) again |= whole + 1u >= tried[k] && whole <= tried[k] + 1u;
+        if (again) continue;
+        tried[ntried++] = whole;
+        for (unsigned k = 2; k <= 4; ++k) {
+            float period = (float)whole / (float)k;
+            if (period < 4.0f || period < 3.0f * (float)radius) break;
+            const float reach = 2.5f / (float)k + 0.01f * period, square = 0.2f * period * period;
+            const float step = fmaxf(square / close, reach / 24.0f);
+            if (lap_sig_edge_peak(edge, few, &period, reach, step) < 0.4f) continue;
+            const float s = lap_sig_edge_peak(edge, count, &period, step, square / span);
+            /* A half or a third of the period lines up as well: keep the longest. */
+            if (s > *score * (period > 1.3f * best ? 0.92f : period < best / 1.3f ? 1.09f : 1.0f)) {
+                *score = s;
+                best = period;
+            }
+        }
+    }
+    return best;
+}
+
+/* Average the clock over the whole capture, on the runs that fit it. */
+static float lap_sig_edge_refine(const int16_t *v, uint32_t n, const lap_sig_params_t *p, float period)
+{
+    const float first = period;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        uint64_t samples = 0, symbols = 0;
+        uint32_t start = 0, end;
+        int state, before = -1;
+        lap_sig_runs_t r = {0, 0, 0, -1, -1};
+        while (lap_sig_run_next(&r, v, n, p, &state, &end)) {
+            uint32_t length = end - start;
+            float units = (float)length / period, k = roundf(units);
+            bool whole = state >= 0 && before >= 0 && r.state >= 0 && end < n;
+            before = state;
+            start = end;
+            if (!whole || k < 1.0f || k > 32.0f || fabsf(units - k) > 0.3f) continue;
+            samples += length;
+            symbols += (uint32_t)k;
+        }
+        if (symbols < 16) break;
+        period = lap_sig_u64_to_float(samples) / lap_sig_u64_to_float(symbols);
+    }
+    /* A long way from the edges' own answer, the runs were not this clock's. */
+    return fabsf(period - first) <= 0.003f * first ? period : first;
+}
+
+static void lap_sig_shape_job(lap_sig_job_t *j, unsigned radius)
+{
+    memcpy(j->v, (const int16_t *)j->plateau, (size_t)j->pairs * sizeof(*j->v));
+    lap_sig_shape_fsk(j->v, j->pairs, j->rate, &j->p, radius, (int32_t *)j->hist);
+}
+
+/* Leaves the period in j->period, 0 when there is none. */
+static int lap_sig_fsk_period(lap_sig_job_t *j)
+{
+    static const unsigned radii[] = {0, 2, 5, 11, 21, 31};
+    lap_sig_params_t *p = &j->p;
+    const uint32_t n = j->pairs;
+    float score, edges, seed;
+    switch (j->at[1]) {
+    case 0:
+        j->period = j->clock = j->clock_score = 0.0f;
+        j->tolerance = p->tolerance;
+        /* Every radius starts from the same phase steps: work them out once.
+           The plateaus and votes are counted: their half of the workspace is free. */
+        lap_sig_prime_fsk(j->iq, n, p, (int16_t *)j->plateau);
+        LAP_SIG_PAUSE(j->at[1]);
+        for (j->k = 0; j->k < sizeof(radii) / sizeof(radii[0]); ++j->k) {
+            j->radius = radii[j->k];
+            if (j->radius && p->deviation_hz >= 0.06f * (float)j->rate) break;
+            lap_sig_shape_job(j, j->radius);
+            LAP_SIG_PAUSE(j->at[1]);
+            p->tolerance = j->radius / 4 > j->tolerance ? (uint16_t)(j->radius / 4) : j->tolerance;
+            edges = lap_sig_edge_period(j->v, n, p, j->radius, j->hist, &score);
+            if (score > j->clock_score + 0.02f) { j->clock_score = score; j->clock = edges; }
+            if (j->clock_score >= 0.9f) break;      /* settled: run lengths have no say */
+            LAP_SIG_PAUSE(j->at[1]);
+            lap_sig_run_hist(j->v, n, p, 0, false, j->hist);
+            seed = lap_sig_period_seed(j->hist, j->urh, j->radius);
+            if (!(seed < 2.0f || seed < 3.0f * (float)j->radius) &&
+                (!j->radius || lap_sig_fsk_radius(seed, p->deviation_hz, j->rate) + 2 >= j->radius)) j->period = seed;
+            LAP_SIG_PAUSE(j->at[1]);
+        }
+        /* Run lengths mislead when the center is off or noise splits runs; edges
+           that agree on a period do not. Noise alone scores under 0.3. */
+        j->settled = j->clock_score >= 0.6f;
+        if (j->settled) {
+            /* Two or three times the period is the clock if it lines up too, once
+               filtered to suit it: a short filter can lean its edges out of step. */
+            for (j->k = 3; j->k >= 2; --j->k) {
+                LAP_SIG_PAUSE(j->at[1]);
+                j->radius = lap_sig_fsk_radius(j->clock * (float)j->k, p->deviation_hz, j->rate);
+                p->tolerance = j->radius / 4 > j->tolerance ? (uint16_t)(j->radius / 4) : j->tolerance;
+                lap_sig_shape_job(j, j->radius);
+                LAP_SIG_PAUSE(j->at[1]);
+                const unsigned count = lap_sig_edges(j->v, n, p, j->hist);
+                if (count < 24) continue;
+                float longer = j->clock * (float)j->k;
+                const float span = (float)(j->hist[count - 1] - j->hist[0]);
+                if (lap_sig_edge_peak(j->hist, count, &longer, 0.004f * longer, 0.2f * longer * longer / span) <
+                    0.92f * j->clock_score) continue;
+                j->clock = longer;
+                break;
+            }
+            j->period = j->clock;
+        }
+        p->tolerance = j->tolerance;
+        if (j->period < 2.0f) { j->period = 0.0f; break; }
+        LAP_SIG_PAUSE(j->at[1]);
+        j->radius = lap_sig_fsk_radius(j->period, p->deviation_hz, j->rate);
+        if (p->tolerance < j->radius / 4) p->tolerance = (uint16_t)(j->radius / 4);
+        lap_sig_shape_job(j, j->radius);
+        LAP_SIG_PAUSE(j->at[1]);
+        if (j->settled) { j->period = lap_sig_edge_refine(j->v, n, p, j->period); break; }
+        lap_sig_run_hist(j->v, n, p, 0, false, j->hist);
+        seed = lap_sig_period_seed(j->hist, j->urh, j->radius);
+        if (seed >= 2.0f) j->period = seed;
+        LAP_SIG_PAUSE(j->at[1]);
+        j->period = lap_sig_refine(j->v, n, p, 0, j->period, j->urh);
+    }
+    j->at[1] = 0;
+    return LAP_SIG_OK;
+}
+
+
+/* Whether the frequency inside a stretch switches between two tones to a
+   clock. A keyed carrier has one tone and only noise between its pulses. */
+static int lap_sig_two_tones(lap_sig_job_t *j, bool *found)
+{
+    static const unsigned radii[] = {2, 5, 11};
+    const uint32_t n = j->longest.end - j->longest.start;
+    lap_sig_params_t *p = &j->slice;
+    lap_sig_levels_t tones;
+    float score;
+    *found = false;
+    switch (j->at[1]) {
+    case 0:
+        *p = j->p;
+        p->mod = LAP_SIG_FSK;
+        for (j->k = 0; j->k < sizeof(radii) / sizeof(radii[0]); ++j->k) {
+            lap_sig_prime_fsk(j->iq + 2u * (size_t)j->longest.start, n, p, j->v);
+            tones = lap_sig_levels(j->v, n, j->hist, false);
+            p->center = (int16_t)((tones.low + tones.high) / 2);
+            LAP_SIG_PAUSE(j->at[1]);
+            lap_sig_filter_fsk(j->v, n, p->center, radii[j->k], (int32_t *)j->hist);
+            tones = lap_sig_levels(j->v, n, j->hist, false);
+            if (!((uint64_t)tones.minority * 7u < tones.total || tones.high - tones.low < 950 ||
+                  tones.high - tones.low <= 3 * tones.spread)) {
+                p->center = (int16_t)((tones.low + tones.high) / 2);
+                p->tolerance = (uint16_t)(1 + radii[j->k] / 4);
+                if (lap_sig_edge_period(j->v, n, p, radii[j->k], j->hist, &score) > 0.0f && score >= 0.8f) {
+                    *found = true;
+                    break;
+                }
+            }
+            LAP_SIG_PAUSE(j->at[1]);
+        }
+    }
+    j->at[1] = 0;
+    return LAP_SIG_OK;
+}
 
 /* Average adjacent phase steps on the carrier, with weak samples skipped. */
 static float lap_sig_carrier(const int8_t *iq, const int16_t *v, uint32_t n,
@@ -991,200 +1268,283 @@ int lap_sig_estimate_floor(const int8_t *iq, uint32_t pairs, uint32_t rate_hz,
     return lap_sig_estimate_level(iq, pairs, rate_hz, floor_power, 0, ws, out);
 }
 
-int lap_sig_estimate_level(const int8_t *iq, uint32_t pairs, uint32_t rate_hz,
-                           float floor_power, uint32_t noise_given, lap_sig_ws_t *ws,
-                           lap_sig_params_t *out)
+static lap_sig_job_t *lap_sig_job(const lap_sig_ws_t *ws, uint32_t pairs)
 {
-    if (!iq || !out || !pairs || !rate_hz) return LAP_SIG_EINVAL;
+    return (lap_sig_job_t *)((uint8_t *)ws->buf + (((size_t)pairs * 4u + LAP_SIG_FIXED + 32u + 7u) & ~(size_t)7u));
+}
+
+int lap_sig_estimate_begin(const int8_t *iq, uint32_t pairs, uint32_t rate_hz,
+                           float floor_power, uint32_t noise_given, lap_sig_ws_t *ws)
+{
+    if (!iq || !pairs || !rate_hz) return LAP_SIG_EINVAL;
     if (!lap_sig_workspace(ws, lap_sig_ws_need(pairs))) return LAP_SIG_ESPACE;
-    memset(out, 0, sizeof(*out));
+    lap_sig_job_t *j = lap_sig_job(ws, pairs);
+    memset(j, 0, sizeof(*j));
+    lap_sig_params_t *out = &j->p;
     out->bits_per_symbol = 1;
     out->pause_symbols = 8;
+    j->iq = iq;
+    j->pairs = pairs;
+    j->rate = rate_hz;
     int16_t *v = (int16_t *)((uint8_t *)ws->buf + LAP_SIG_FIXED);
     memset(v, 0, (size_t)pairs * sizeof(*v));
     lap_sig_mark_gaps(iq, pairs, rate_hz, v);
     uint32_t chunk_noise = lap_sig_noise(iq, pairs, v, ws->buf);
     bool quiet_edge;
     out->noise_sq = lap_sig_edge_noise(iq, pairs, chunk_noise, v, &quiet_edge);
-    bool use_floor = false;
     if (floor_power > 0.0f && floor_power <= 32768.0f) {
         uint32_t peak = lap_sig_floor_peak(floor_power, pairs);
         /* A low ASK plateau can look quiet until compared with the trigger floor. */
-        use_floor = !chunk_noise || !quiet_edge || out->noise_sq > 4u * peak;
-        if (use_floor) out->noise_sq = peak;
+        j->use_floor = !chunk_noise || !quiet_edge || out->noise_sq > 4u * peak;
+        if (j->use_floor) out->noise_sq = peak;
     }
     if (noise_given) {
         out->noise_sq = noise_given;
-        use_floor = floor_power > 0.0f && floor_power <= 32768.0f;
+        j->use_floor = floor_power > 0.0f && floor_power <= 32768.0f;
     }
-    out->have = LAP_SIG_HAVE_NOISE;
-    uint32_t *hist = ws->buf;
-    uint32_t *plateau = (uint32_t *)(v + ((size_t)pairs + 3u) / 4u * 4u);
-    lap_sig_vote_t *votes = (lap_sig_vote_t *)(plateau + pairs / 4u + 1u);
-    lap_sig_segments_t it = {0};
-    lap_sig_segment_t s, longest = {0, 0};
-    lap_sig_segment_t span = {0, pairs};
-    unsigned nseg = 0;
-    out->mod = LAP_SIG_FSK;
-    lap_sig_fit_t phase = lap_sig_phase_fit(iq, pairs, v, *out, hist);
-    while (lap_sig_segment(&it, iq, pairs, out->noise_sq, &s)) {
-        if (!nseg) span.start = s.start;
-        span.end = s.end;
-        if (s.end - s.start > longest.end - longest.start) longest = s;
-        ++nseg;
-    }
-    out->segments = nseg < UINT16_MAX ? (uint16_t)nseg : UINT16_MAX;
-    if (!nseg) {
-        if (!phase.period) return LAP_SIG_ENOSIGNAL;
-        longest = (lap_sig_segment_t){0, pairs};
-    }
-    bool continuous = use_floor && longest.start == 0 && longest.end == pairs;
-    out->mod = LAP_SIG_ASK;
-    lap_sig_demod_values(iq, pairs, out, v);
-    for (uint32_t i = 0; i < pairs; ++i)
-        if (v[i] == LAP_SIG_NOISE) v[i] = 0;
-    lap_sig_mark_gaps(iq, pairs, rate_hz, v);
-    lap_sig_levels_t env = lap_sig_levels(v, pairs, hist, true);
-    int mid = (env.high + env.low) / 2;
-    uint32_t above = 0, on_count = 0, off_runs = 0, off = 0;
-    uint64_t signal = 0, noise = 0;
-    uint32_t quiet_count = 0;
-    for (uint32_t i = 0; i < pairs; ++i) {
-        if (v[i] == LAP_SIG_NOISE) { above = off = 0; continue; }
-        uint32_t pw = lap_sig_power(iq, i);
-        if (v[i] > mid) {
-            if (above && off >= 3) ++off_runs;
-            above = i + 1;
-            off = 0;
-        } else ++off;
-        if (pw <= out->noise_sq) {
-            noise += pw;
-            ++quiet_count;
-        } else {
-            signal += pw;
-            ++on_count;
+    j->v = v;
+    j->hist = ws->buf;
+    j->plateau = (uint32_t *)(v + ((size_t)pairs + 3u) / 4u * 4u);
+    j->votes = (lap_sig_vote_t *)(j->plateau + pairs / 4u + 1u);
+    j->span = (lap_sig_segment_t){0, pairs};
+    j->amplitude.loss = INFINITY;
+    j->p.have = LAP_SIG_HAVE_NOISE;
+    j->floor = floor_power;
+    return LAP_SIG_OK;
+}
+
+static int lap_sig_estimate_run(lap_sig_job_t *j)
+{
+    int step;
+    bool two;
+    switch (j->at[0]) {
+    case 0:
+        j->p.mod = LAP_SIG_FSK;
+        j->phase = lap_sig_phase_fit(j->iq, j->pairs, j->v, j->p, j->hist);
+        LAP_SIG_PAUSE(j->at[0]);
+        while (lap_sig_segment(&j->it, j->iq, j->pairs, j->p.noise_sq, &j->s)) {
+            if (!j->nseg) j->span.start = j->s.start;
+            j->span.end = j->s.end;
+            if (j->s.end - j->s.start > j->longest.end - j->longest.start) j->longest = j->s;
+            ++j->nseg;
         }
-    }
-    if (use_floor && on_count) {
-        float ratio = lap_sig_u64_to_float(signal) / ((float)on_count * floor_power);
-        out->snr_db = 4.342944819f * logf(ratio);
-    } else if (on_count && quiet_count && noise) {
-        float ratio = lap_sig_u64_to_float(signal) * (float)quiet_count /
-                      ((float)on_count * lap_sig_u64_to_float(noise));
-        out->snr_db = 4.342944819f * logf(ratio);
-    }
-    bool env_structured = off_runs >= 3 && (uint64_t)env.minority * 12u >= env.total &&
-                          env.high - env.low > 4 * env.spread;
-    int low_amplitude = env.low * 181 / 32768;
-    bool off_level = low_amplitude <= (int)lap_sig_isqrt(out->noise_sq) + 3 ||
-                     (!use_floor && env.low * 5 < env.high);
-    lap_sig_fit_t amplitude = {.loss = INFINITY};
-    if (env_structured) {
-        lap_sig_params_t slice = *out;
-        slice.center = (int16_t)mid;
-        slice.tolerance = 2;
-        amplitude = lap_sig_clock_fit(v, pairs, slice, 0, 3, hist);
-        env_structured = amplitude.period > 0.0f;
-    }
-    bool phase_clock = phase.period && phase.loss < amplitude.loss;
-    float deviation = (float)(phase.levels.high - phase.levels.low) * (float)rate_hz / 131072.0f;
-    if (phase_clock && lap_sig_use_phase_blocks(phase.period, deviation, rate_hz)) {
-        out->mod = LAP_SIG_FSK;
-        out->center = (int16_t)((phase.levels.low + phase.levels.high) / 2);
-        out->offset_hz = (float)out->center * (float)rate_hz / 65536.0f;
-        out->deviation_hz = deviation;
-        out->sps = phase.period;
-        out->baud = (float)rate_hz / out->sps;
-        out->tolerance = LAP_SIG_PHASE_BLOCK;
-        out->have |= LAP_SIG_HAVE_MOD | LAP_SIG_HAVE_FSK | LAP_SIG_HAVE_CENTER | LAP_SIG_HAVE_TOL | LAP_SIG_HAVE_SPS;
+        j->p.segments = j->nseg < UINT16_MAX ? (uint16_t)j->nseg : UINT16_MAX;
+        if (!j->nseg) {
+            if (!j->phase.period) return LAP_SIG_ENOSIGNAL;
+            j->longest = (lap_sig_segment_t){0, j->pairs};
+        }
+        j->continuous = j->use_floor && j->longest.start == 0 && j->longest.end == j->pairs;
+        j->p.mod = LAP_SIG_ASK;
+        LAP_SIG_PAUSE(j->at[0]);
+        lap_sig_demod_values(j->iq, j->pairs, &j->p, j->v);
+        for (uint32_t i = 0; i < j->pairs; ++i)
+            if (j->v[i] == LAP_SIG_NOISE) j->v[i] = 0;
+        lap_sig_mark_gaps(j->iq, j->pairs, j->rate, j->v);
+        LAP_SIG_PAUSE(j->at[0]);
+        j->env = lap_sig_levels(j->v, j->pairs, j->hist, true);
+        j->mid = (j->env.high + j->env.low) / 2;
+        {
+        uint32_t above = 0, on_count = 0, off_runs = 0, off = 0;
+        uint64_t signal = 0, noise = 0;
+        uint32_t quiet_count = 0;
+        for (uint32_t i = 0; i < j->pairs; ++i) {
+            if (j->v[i] == LAP_SIG_NOISE) { above = off = 0; continue; }
+            uint32_t pw = lap_sig_power(j->iq, i);
+            if (j->v[i] > j->mid) {
+                if (above && off >= 3) ++off_runs;
+                above = i + 1;
+                off = 0;
+            } else ++off;
+            if (pw <= j->p.noise_sq) {
+                noise += pw;
+                ++quiet_count;
+            } else {
+                signal += pw;
+                ++on_count;
+            }
+        }
+        if (j->use_floor && on_count) {
+            float ratio = lap_sig_u64_to_float(signal) / ((float)on_count * j->floor);
+            j->p.snr_db = 4.342944819f * logf(ratio);
+        } else if (on_count && quiet_count && noise) {
+            float ratio = lap_sig_u64_to_float(signal) * (float)quiet_count /
+                          ((float)on_count * lap_sig_u64_to_float(noise));
+            j->p.snr_db = 4.342944819f * logf(ratio);
+        }
+        j->env_structured = off_runs >= 3 && (uint64_t)j->env.minority * 12u >= j->env.total &&
+                              j->env.high - j->env.low > 4 * j->env.spread;
+        j->env_pulses = j->env_structured;
+        }
+        j->off_level = j->env.low * 181 / 32768 <= (int)lap_sig_isqrt(j->p.noise_sq) + 3 ||
+                         (!j->use_floor && j->env.low * 5 < j->env.high);
+        LAP_SIG_PAUSE(j->at[0]);
+        if (j->env_structured) {
+            lap_sig_params_t slice = j->p;
+            slice.center = (int16_t)j->mid;
+            slice.tolerance = 2;
+            j->amplitude = lap_sig_clock_fit(j->v, j->pairs, slice, 0, 3, j->hist);
+            j->env_structured = j->amplitude.period > 0.0f;
+        }
+        j->phase_clock = j->phase.period && j->phase.loss < j->amplitude.loss;
+        {
+        const float deviation = (float)(j->phase.levels.high - j->phase.levels.low) * (float)j->rate / 131072.0f;
+        if (j->phase_clock && lap_sig_use_phase_blocks(j->phase.period, deviation, j->rate)) {
+            j->p.mod = LAP_SIG_FSK;
+            j->p.center = (int16_t)((j->phase.levels.low + j->phase.levels.high) / 2);
+            j->p.offset_hz = (float)j->p.center * (float)j->rate / 65536.0f;
+            j->p.deviation_hz = deviation;
+            j->p.sps = j->phase.period;
+            j->p.baud = (float)j->rate / j->p.sps;
+            j->p.tolerance = LAP_SIG_PHASE_BLOCK;
+            j->p.have |= LAP_SIG_HAVE_MOD | LAP_SIG_HAVE_FSK | LAP_SIG_HAVE_CENTER | LAP_SIG_HAVE_TOL | LAP_SIG_HAVE_SPS;
+            return LAP_SIG_OK;
+        }
+        }
+        j->p.mod = LAP_SIG_FSK;
+        LAP_SIG_PAUSE(j->at[0]);
+        lap_sig_prime_fsk(j->iq, j->pairs, &j->p, j->v);
+        LAP_SIG_PAUSE(j->at[0]);
+        if (lap_sig_chirp(j->v + j->longest.start, j->longest.end - j->longest.start, j->rate, j->hist, &j->p)) return LAP_SIG_OK;
+        LAP_SIG_PAUSE(j->at[0]);
+        j->phase_reversals = lap_sig_phase_reversals(j->v + j->longest.start, j->longest.end - j->longest.start, j->hist);
+        j->raw = lap_sig_levels(j->v + j->longest.start, j->longest.end - j->longest.start, j->hist, false);
+        LAP_SIG_PAUSE(j->at[0]);
+        lap_sig_filter_fsk(j->v + j->longest.start, j->longest.end - j->longest.start, (int16_t)((j->raw.low + j->raw.high) / 2), 8, (int32_t *)j->hist);
+        LAP_SIG_PAUSE(j->at[0]);
+        j->filtered = lap_sig_levels(j->v + j->longest.start, j->longest.end - j->longest.start, j->hist, false);
+        j->raw_fsk = (uint64_t)j->raw.minority * 7u >= j->raw.total && j->raw.high - j->raw.low > 5 * j->raw.spread &&
+                       j->raw.high - j->raw.low >= 1200;
+        j->filtered_fsk = (uint64_t)j->filtered.minority * 7u >= j->filtered.total &&
+                            j->filtered.high - j->filtered.low > 4 * j->filtered.spread &&
+                            j->filtered.high - j->filtered.low >= 950;
+        if (j->env_structured && !j->phase_clock && j->longest.end - j->longest.start >= 256) {
+            do {
+                LAP_SIG_PAUSE(j->at[0]);
+                step = lap_sig_two_tones(j, &two);
+            } while (step == LAP_SIG_MORE);
+            if (two) j->env_structured = false, j->raw_fsk = true;
+        }
+        if (!j->phase_clock && !j->env_structured && !j->phase_reversals && !j->raw_fsk && !j->filtered_fsk && j->env_pulses && j->off_level) {
+            do {
+                LAP_SIG_PAUSE(j->at[0]);
+                step = lap_sig_swinging_pulses(j);
+            } while (step == LAP_SIG_MORE);
+            if (j->period > 0.0f) {
+                j->p.offset_hz = lap_sig_carrier(j->iq, j->v, j->pairs, j->p.center, j->rate);
+                j->p.sps = j->period;
+                j->p.baud = (float)j->rate / j->period;
+                j->p.have |= LAP_SIG_HAVE_MOD | LAP_SIG_HAVE_CENTER | LAP_SIG_HAVE_TOL | LAP_SIG_HAVE_SPS;
+                return LAP_SIG_OK;
+            }
+        }
+        /* The transforms cost more than all the rest: only for a signal nothing above has named. */
+        if (!j->phase_clock && !j->env_structured && !j->phase_reversals && !j->raw_fsk && !j->filtered_fsk) {
+            j->it = (lap_sig_segments_t){0};
+            /* A fragmented amplitude gate may isolate individual tones. In that case
+             * place the FFT windows across the full observed span. */
+            if (!j->nseg || j->nseg > 100) ++j->counts[lap_sig_detect_mod(j->iq, j->span, j->rate, j->hist)];
+            while (j->tested < 100 && lap_sig_segment(&j->it, j->iq, j->pairs, j->p.noise_sq, &j->s)) {
+                if (j->index++ != j->next) continue;
+                uint8_t mod = lap_sig_detect_mod(j->iq, j->s, j->rate, j->hist);
+                if (mod && !j->counts[mod]++) j->order[mod] = (uint8_t)j->tested;
+                ++j->tested;
+                j->next = j->nseg > 100 ? (unsigned)((uint64_t)j->tested * (j->nseg - 1) / 99) : j->tested;
+                LAP_SIG_PAUSE(j->at[0]);
+            }
+            for (unsigned type = LAP_SIG_OOK; type <= LAP_SIG_PSK; ++type)
+                if (j->counts[type] > j->counts[j->p.mod] ||
+                    (j->counts[type] && j->counts[type] == j->counts[j->p.mod] && j->order[type] < j->order[j->p.mod]))
+                    j->p.mod = (uint8_t)type;
+        }
+        {
+        const uint8_t wavelet_mod = j->p.mod;
+        if (j->phase_clock) j->p.mod = LAP_SIG_FSK;
+        else if (j->env_structured) j->p.mod = j->off_level ? LAP_SIG_OOK : LAP_SIG_ASK;
+        else if (j->phase_reversals) j->p.mod = LAP_SIG_PSK;
+        else if (j->raw_fsk || j->filtered_fsk || wavelet_mod == LAP_SIG_FSK) j->p.mod = LAP_SIG_FSK;
+        else j->p.mod = wavelet_mod;
+        }
+        j->p.have |= LAP_SIG_HAVE_MOD;
+        /* A steady carrier can have enough jitter to fool the period finder. */
+        if (j->continuous && !j->phase_clock && !j->env_structured && !j->phase_reversals && !j->raw_fsk && !j->filtered_fsk)
+            return LAP_SIG_EUNSURE;
+        LAP_SIG_PAUSE(j->at[0]);
+        if (j->p.mod == LAP_SIG_OOK && j->env_structured) {
+            uint32_t amp = (uint32_t)(j->mid > 0 ? j->mid : 0) * 181u / 32768u;
+            if (amp * amp > j->p.noise_sq) j->p.noise_sq = amp * amp;
+        }
+        if (j->p.mod == LAP_SIG_OOK) j->gap = lap_sig_ook_gap(j->iq, j->pairs, j->p.noise_sq);
+        if (j->p.mod == LAP_SIG_FSK) lap_sig_prime_fsk(j->iq, j->pairs, &j->p, j->v);
+        else {
+            /* Seed the Costas loop from the active carrier before slicing the phase. */
+            if (j->use_floor && j->p.mod == LAP_SIG_PSK && j->phase_reversals)
+                j->p.offset_hz = lap_sig_carrier(j->iq, j->v, j->pairs, LAP_SIG_NOISE, j->rate);
+            lap_sig_demod_values_at_rate(j->iq, j->pairs, &j->p, (float)j->rate, j->v);
+        }
+        LAP_SIG_PAUSE(j->at[0]);
+        j->urh = lap_sig_urh_period(j->iq, j->v, j->pairs, j->gap, &j->p, j->hist, j->plateau, j->votes);
+        LAP_SIG_PAUSE(j->at[0]);
+        if (j->p.mod == LAP_SIG_FSK) {
+            {
+            const lap_sig_levels_t tones = j->raw_fsk || !j->filtered_fsk ? j->raw : j->filtered;
+            if (!tones.minority || tones.high - tones.low < 256) return LAP_SIG_EUNSURE;
+            int c = (tones.high + tones.low) / 2;
+            if (!j->urh || abs(j->p.center - c) * 10 > tones.high - tones.low) j->p.center = (int16_t)c;
+            j->p.offset_hz = (float)c * (float)j->rate / 65536.0f;
+            j->p.deviation_hz = (float)(tones.high - tones.low) * (float)j->rate / 131072.0f;
+            j->p.have |= LAP_SIG_HAVE_FSK;
+            if (j->p.tolerance > 3) j->p.tolerance = 3;
+            }
+            do {
+                LAP_SIG_PAUSE(j->at[0]);
+                step = lap_sig_fsk_period(j);
+            } while (step == LAP_SIG_MORE);
+            j->p.sps = j->period;
+        } else {
+            if (j->env_structured && (j->p.mod == LAP_SIG_OOK || j->p.mod == LAP_SIG_ASK) &&
+                (!j->urh || j->p.center < j->env.low + (j->env.high - j->env.low) / 6 ||
+                 j->p.center > j->env.high - (j->env.high - j->env.low) / 6)) j->p.center = (int16_t)j->mid;
+            if (j->p.mod == LAP_SIG_PSK && (!j->urh || abs(j->p.center) > 4096)) j->p.center = 0;
+            if (!j->urh && !j->env_structured && j->p.mod != LAP_SIG_PSK) return LAP_SIG_EUNSURE;
+            if (lap_sig_amplitude(j->p.mod)) j->p.offset_hz = lap_sig_carrier(j->iq, j->v, j->pairs, j->p.center, j->rate);
+        LAP_SIG_PAUSE(j->at[0]);
+            lap_sig_run_hist(j->v, j->pairs, &j->p, j->gap, false, j->hist);
+            const float seed = lap_sig_period_seed(j->hist, j->urh, 0);
+            if (seed >= 2.0f) {
+                j->p.sps = lap_sig_refine(j->v, j->pairs, &j->p, j->gap, seed, j->urh);
+                if (lap_sig_amplitude(j->p.mod) && !j->env_structured &&
+                    lap_sig_period_loss(j->hist, LAP_SIG_RUN_HIST - 1, j->p.sps) > 0.04f) j->p.sps = 0.0f;
+            }
+        }
+        j->p.have |= LAP_SIG_HAVE_CENTER;
+        if (j->urh) j->p.have |= LAP_SIG_HAVE_TOL;
+        if (!(j->p.sps >= 2.0f)) {
+            j->p.sps = 0.0f;
+            return LAP_SIG_EUNSURE;
+        }
+        j->p.have |= LAP_SIG_HAVE_SPS | LAP_SIG_HAVE_TOL;
+        j->p.baud = (float)j->rate / j->p.sps;
         return LAP_SIG_OK;
     }
-    out->mod = LAP_SIG_FSK;
-    lap_sig_prime_fsk(iq, pairs, out, v);
-    if (lap_sig_chirp(v + longest.start, longest.end - longest.start, rate_hz, hist, out)) return LAP_SIG_OK;
-    bool phase_reversals = lap_sig_phase_reversals(v + longest.start, longest.end - longest.start, hist);
-    lap_sig_levels_t raw = lap_sig_levels(v + longest.start, longest.end - longest.start, hist, false);
-    lap_sig_filter_fsk(v + longest.start, longest.end - longest.start, (int16_t)((raw.low + raw.high) / 2), 8, (int32_t *)hist);
-    lap_sig_levels_t filtered = lap_sig_levels(v + longest.start, longest.end - longest.start, hist, false);
-    it = (lap_sig_segments_t){0};
-    uint8_t order[LAP_SIG_CHIRP + 1] = {0};
-    unsigned tested = 0, counts[LAP_SIG_CHIRP + 1] = {0};
-    /* A fragmented amplitude gate may isolate individual tones. In that case
-     * place the FFT windows across the full observed span. */
-    if (!nseg || nseg > 100) ++counts[lap_sig_detect_mod(iq, span, rate_hz, ws->buf)];
-    unsigned index = 0, next = 0;
-    while (tested < 100 && lap_sig_segment(&it, iq, pairs, out->noise_sq, &s)) {
-        if (index++ != next) continue;
-        uint8_t mod = lap_sig_detect_mod(iq, s, rate_hz, ws->buf);
-        if (mod && !counts[mod]++) order[mod] = (uint8_t)tested;
-        ++tested;
-        next = nseg > 100 ? (unsigned)((uint64_t)tested * (nseg - 1) / 99) : tested;
-    }
-    for (unsigned type = LAP_SIG_OOK; type <= LAP_SIG_PSK; ++type)
-        if (counts[type] > counts[out->mod] ||
-            (counts[type] && counts[type] == counts[out->mod] && order[type] < order[out->mod]))
-            out->mod = (uint8_t)type;
-    uint8_t wavelet_mod = out->mod;
-    bool raw_fsk = (uint64_t)raw.minority * 7u >= raw.total && raw.high - raw.low > 5 * raw.spread &&
-                   raw.high - raw.low >= 1200;
-    bool filtered_fsk = (uint64_t)filtered.minority * 7u >= filtered.total &&
-                        filtered.high - filtered.low > 4 * filtered.spread &&
-                        filtered.high - filtered.low >= 950;
-    if (phase_clock) out->mod = LAP_SIG_FSK;
-    else if (env_structured) out->mod = off_level ? LAP_SIG_OOK : LAP_SIG_ASK;
-    else if (phase_reversals) out->mod = LAP_SIG_PSK;
-    else if (raw_fsk || filtered_fsk || wavelet_mod == LAP_SIG_FSK) out->mod = LAP_SIG_FSK;
-    else out->mod = wavelet_mod;
-    out->have |= LAP_SIG_HAVE_MOD;
-    /* A steady carrier can have enough jitter to fool the period finder. */
-    if (continuous && !phase_clock && !env_structured && !phase_reversals && !raw_fsk && !filtered_fsk)
-        return LAP_SIG_EUNSURE;
-    uint32_t gap = 0;
-    if (out->mod == LAP_SIG_OOK && env_structured) {
-        uint32_t amp = (uint32_t)(mid > 0 ? mid : 0) * 181u / 32768u;
-        if (amp * amp > out->noise_sq) out->noise_sq = amp * amp;
-    }
-    if (out->mod == LAP_SIG_OOK) gap = lap_sig_ook_gap(iq, pairs, out->noise_sq);
-    if (out->mod == LAP_SIG_FSK) lap_sig_prime_fsk(iq, pairs, out, v);
-    else {
-        /* Seed the Costas loop from the active carrier before slicing the phase. */
-        if (use_floor && out->mod == LAP_SIG_PSK && phase_reversals)
-            out->offset_hz = lap_sig_carrier(iq, v, pairs, LAP_SIG_NOISE, rate_hz);
-        lap_sig_demod_values_at_rate(iq, pairs, out, (float)rate_hz, v);
-    }
-    uint32_t urh = lap_sig_urh_period(iq, v, pairs, gap, out, hist, plateau, votes);
-    if (out->mod == LAP_SIG_FSK) {
-        lap_sig_levels_t tones = raw_fsk || !filtered_fsk ? raw : filtered;
-        if (!tones.minority || tones.high - tones.low < 256) return LAP_SIG_EUNSURE;
-        int c = (tones.high + tones.low) / 2;
-        if (!urh || abs(out->center - c) * 10 > tones.high - tones.low) out->center = (int16_t)c;
-        out->offset_hz = (float)c * (float)rate_hz / 65536.0f;
-        out->deviation_hz = (float)(tones.high - tones.low) * (float)rate_hz / 131072.0f;
-        out->have |= LAP_SIG_HAVE_FSK;
-        if (out->tolerance > 3) out->tolerance = 3;
-        out->sps = lap_sig_fsk_period(iq, v, pairs, rate_hz, out, hist, urh);
-    } else {
-        if (env_structured && (out->mod == LAP_SIG_OOK || out->mod == LAP_SIG_ASK) &&
-            (!urh || out->center < env.low + (env.high - env.low) / 6 ||
-             out->center > env.high - (env.high - env.low) / 6)) out->center = (int16_t)mid;
-        if (out->mod == LAP_SIG_PSK && (!urh || abs(out->center) > 4096)) out->center = 0;
-        if (!urh && !env_structured && out->mod != LAP_SIG_PSK) return LAP_SIG_EUNSURE;
-        if (lap_sig_amplitude(out->mod)) out->offset_hz = lap_sig_carrier(iq, v, pairs, out->center, rate_hz);
-        lap_sig_run_hist(v, pairs, out, gap, false, hist);
-        float seed = lap_sig_period_seed(hist, urh, 0);
-        if (seed >= 2.0f) {
-            out->sps = lap_sig_refine(v, pairs, out, gap, seed, urh);
-            if (lap_sig_amplitude(out->mod) && !env_structured &&
-                lap_sig_period_loss(hist, LAP_SIG_RUN_HIST - 1, out->sps) > 0.04f) out->sps = 0.0f;
-        }
-    }
-    out->have |= LAP_SIG_HAVE_CENTER;
-    if (urh) out->have |= LAP_SIG_HAVE_TOL;
-    if (!(out->sps >= 2.0f)) {
-        out->sps = 0.0f;
-        return LAP_SIG_EUNSURE;
-    }
-    out->have |= LAP_SIG_HAVE_SPS | LAP_SIG_HAVE_TOL;
-    out->baud = (float)rate_hz / out->sps;
-    return LAP_SIG_OK;
+    return LAP_SIG_EINVAL;
+}
+
+int lap_sig_estimate_step(lap_sig_ws_t *ws, uint32_t pairs, lap_sig_params_t *out)
+{
+    if (!out || !lap_sig_workspace(ws, lap_sig_ws_need(pairs))) return LAP_SIG_EINVAL;
+    lap_sig_job_t *j = lap_sig_job(ws, pairs);
+    const int r = lap_sig_estimate_run(j);
+    if (r != LAP_SIG_MORE) *out = j->p;
+    return r;
+}
+
+int lap_sig_estimate_level(const int8_t *iq, uint32_t pairs, uint32_t rate_hz,
+                           float floor_power, uint32_t noise_given, lap_sig_ws_t *ws,
+                           lap_sig_params_t *out)
+{
+    if (!out) return LAP_SIG_EINVAL;
+    int r = lap_sig_estimate_begin(iq, pairs, rate_hz, floor_power, noise_given, ws);
+    if (r != LAP_SIG_OK) return r;
+    do r = lap_sig_estimate_step(ws, pairs, out); while (r == LAP_SIG_MORE);
+    return r;
 }

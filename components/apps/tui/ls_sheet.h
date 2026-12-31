@@ -45,7 +45,7 @@ void ls_frost_fill(const ls_frost_t *f, const ls_sheet_t *s, tui_rect r, int kee
    `low` where the glass has no rows to spare: a half as high. */
 typedef enum {
     LS_MARK_NONE, LS_MARK_SOUND, LS_MARK_MUTED, LS_MARK_MOON, LS_MARK_LOCK, LS_MARK_THEME,
-    LS_MARK_HOME, LS_MARK_MESH, LS_MARK_RADIO, LS_MARK_GEAR, LS_MARK_GRID,
+    LS_MARK_ANTENNA, LS_MARK_HOME, LS_MARK_MESH, LS_MARK_RADIO, LS_MARK_GEAR, LS_MARK_GRID,
     LS_MARK_EDGE, LS_MARK_TURN, LS_MARK_HELP, LS_MARKS
 } ls_mark_t;
 #define LS_BARS_W(low) ((low) ? 36 : 60)

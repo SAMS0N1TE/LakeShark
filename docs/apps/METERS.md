@@ -1,13 +1,18 @@
 # METERS
 
-A receive-only list of utility meters that broadcast their reading: Itron ERT
-meters on 902-928 MHz. It shows each meter's ID, its reading and how fast it is
-changing.
+A receive-only list of the utility meters around you. **REGION** picks which:
+
+- **US ERT**: Itron ERT meters on 902-928 MHz, with each meter's ID, its reading
+  and how fast it is changing. This is the default.
+- **EU WM-BUS**: Wireless M-Bus meters on 868 MHz, with each meter's maker, type,
+  security and signal. See [Europe](#europe).
+
+Your choice is kept across restarts.
 
 | | |
 |---|---|
 | HOME group | RADIO (inside the LABS folder) |
-| Radio | RTL-SDR or HackRF; LR2021 |
+| Radio | US: RTL-SDR, HackRF or LR2021. Europe: SX1262 or LR2021 |
 
 ## What it does
 
@@ -51,6 +56,7 @@ Opening METERS starts listening. Leaving it stops the receiver.
 | Up, Down, [ ] | Tap a meter in the list | Select a meter |
 | P | PIN, UNPIN | Pin or unpin the selected meter |
 | N | NAME | Name the selected meter |
+| E | REGION in OPTIONS, or the REGION key on a square screen | US ERT or EU WM-BUS |
 | O | OPTIONS | Open OPTIONS |
 | Esc | | Back to HOME |
 
@@ -61,8 +67,9 @@ NAME offers HOUSE, NEIGHBOUR, GARAGE, SHOP, WATER, GAS and POWER. Choose
 
 OPTIONS holds:
 
+- **REGION**: US ERT or EU WM-BUS.
 - **CENTRE MHz** (SDR only): 912.6, 911.0, 914.6, 916.5, 919.5 or SCAN. 912.6 is the default. SCAN visits all five.
-- **SCAN DWELL** (SDR only): 10 to 300 seconds at each centre, in steps of 10. The default is 30.
+- **CH TIME** (SDR only): 10 to 300 seconds at each centre, in steps of 10. The default is 30.
 - **SHOW**: ALL or PINNED.
 - **CLEAR**: forgets every meter that is not pinned or named.
 
@@ -82,6 +89,38 @@ still recorded about every ten minutes, so a quiet stretch counts as zero use.
 
 On a wide screen the list and the detail sit side by side. On a narrow one the
 detail sits above the list. If the screen is too small it asks for more space.
+
+## Europe
+
+With REGION on EU WM-BUS, METERS listens on the LoRa chip for Wireless M-Bus
+meters. An SDR cannot do this; without a LoRa chip the page says so.
+
+| Key | Touch | Action |
+|---|---|---|
+| M | MODE | How the meter sends: S (868.300 MHz), T, C A or C B (868.950 MHz) |
+| S | SIZE | Look for another frame size |
+| L | LISTEN | Start or pause listening |
+| Up, Down, Page Up, Page Down | Drag the list | Scroll |
+| E, O | REGION, OPTIONS | Back to US ERT, or MODE and CLEAR |
+
+The chip receives one mode and one frame size at a time. METERS reads the length
+from the first frame it catches, then counts whole frames of that size; SIZE
+shows it. Meters that send another size are missed until you press SIZE. If
+nothing appears after some minutes, try each MODE.
+
+Each row has the maker's code, the last three digits of the ID, the type,
+whether the reading is encrypted, how long ago it was heard, how many frames,
+the signal in dBm and the last 12 signal levels. OPEN means the meter says its
+data is not encrypted, and UNKNOWN that it does not say. The list holds the 64
+meters heard last. Frames with a wrong checksum count as rejected.
+
+While no meter is heard, the page shows how loud the channel has been over the
+last 30 seconds.
+
+METERS does not read what the meter says, encrypted or not. It uses the whole ID
+only in memory, to tell meters apart, and writes nothing to the card. The list is
+cleared when you change MODE or leave METERS. PIN, NAME, SHOW and the `meters`
+command are for US meters.
 
 ## Tips and limits
 

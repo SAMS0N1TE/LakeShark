@@ -26,10 +26,24 @@ static StaticTask_t s_worker_tcb;
 static StaticSemaphore_t s_worker_lock_storage;
 static SemaphoreHandle_t s_worker_lock;
 
+static unsigned s_active;
+bool ls_nvs_active(void)
+{
+    return __atomic_load_n(&s_active, __ATOMIC_RELAXED) != 0;
+}
+
+static esp_err_t invoke(ls_nvs_fn_t fn, void *ctx)
+{
+    __atomic_add_fetch(&s_active, 1, __ATOMIC_RELAXED);
+    esp_err_t err = fn(ctx);
+    __atomic_sub_fetch(&s_active, 1, __ATOMIC_RELAXED);
+    return err;
+}
+
 static void ls_nvs_worker(void *arg)
 {
     ls_nvs_job_t *j = (ls_nvs_job_t *)arg;
-    j->err = j->fn ? j->fn(j->ctx) : ESP_ERR_INVALID_ARG;
+    j->err = j->fn ? invoke(j->fn, j->ctx) : ESP_ERR_INVALID_ARG;
     xSemaphoreGive(j->done);
     /* Suspend after publishing the result so the caller can safely delete the
        transient task before another dispatch reuses its static storage. */
@@ -150,7 +164,7 @@ esp_err_t ls_nvs_run(ls_nvs_fn_t fn, void *ctx, unsigned stack_bytes)
     if (!fn) return ESP_ERR_INVALID_ARG;
     int64_t t0;
     const bool timed = timed_begin(&t0);
-    const esp_err_t err = ls_nvs_stack_is_flash_safe() ? fn(ctx) : nvs_call(fn, ctx, stack_bytes);
+    const esp_err_t err = ls_nvs_stack_is_flash_safe() ? invoke(fn, ctx) : nvs_call(fn, ctx, stack_bytes);
     if (timed) timed_end(t0);
     return err;
 }

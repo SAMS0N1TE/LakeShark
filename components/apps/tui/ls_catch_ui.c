@@ -131,15 +131,15 @@ static void slot_pick_open(const ls_opt_t *o)
     }
 }
 static const ls_opt_t CHAN_OPTIONS[]={
-    {.label="Add preset",.kind=LS_OPT_ACTION,.act=preset_open,.why_not=preset_why},
-    {.label="Add frequency",.kind=LS_OPT_NUMBER,.num=add_num,.set_num=add_set,.lo=25.2,.hi=1764.8,.unit="MHz",.show=add_show,.why_not=full_why},
-    {.label="Edit channel",.kind=LS_OPT_ACTION,.act=slot_pick_open,.why_not=slot_why},
+    {.label="Add preset",.kind=LS_OPT_ACTION, .mark = LS_OPT_OPENS,.act=preset_open,.why_not=preset_why},
+    {.label="Add freq",.kind=LS_OPT_NUMBER,.num=add_num,.set_num=add_set,.lo=25.2,.hi=1764.8,.unit="MHz",.show=add_show,.why_not=full_why},
+    {.label="Edit channel",.kind=LS_OPT_ACTION, .mark = LS_OPT_OPENS,.act=slot_pick_open,.why_not=slot_why},
 };
-static const ls_opt_ctx_t CHAN_MENU={.name="CHANNELS",.job=-1,.radio=LS_RSEL_SDR_RTL,LS_OPT_ROWS(CHAN_OPTIONS),.back_to_screen=true,.menu_arrows=true};
+static const ls_opt_ctx_t CHAN_MENU={.name="CHANNELS",.job=-1,.radio=LS_RSEL_SDR_RTL,LS_OPT_ROWS(CHAN_OPTIONS),.menu_arrows=true};
 
 static const ls_opt_t BAND_OPTIONS[]={
     {.label="Preset",.kind=LS_OPT_CYCLE,.names=BANDS,.n=5,.get=band_get,.set=band_set,.why_not=idle_only},
-    {.label="Custom centre",.kind=LS_OPT_NUMBER,.num=center_get,.set_num=center_set,.lo=25.2,.hi=1764.8,.unit="MHz",.why_not=idle_only},
+    {.label="Centre",.kind=LS_OPT_NUMBER,.num=center_get,.set_num=center_set,.lo=25.2,.hi=1764.8,.unit="MHz",.why_not=idle_only},
 };
 static const ls_opt_ctx_t BAND_MENU={.name="BAND",.job=-1,.radio=LS_RSEL_SDR_RTL,LS_OPT_ROWS(BAND_OPTIONS),.menu_arrows=true};
 static const ls_opt_t OPTIONS[]={
@@ -148,7 +148,7 @@ static const ls_opt_t OPTIONS[]={
     {.label="Channels",.kind=LS_OPT_MENU,.sub=&CHAN_MENU,.show=chan_summary},
     {.label="Only 433.92",.kind=LS_OPT_ACTION,.act=only_433,.show=only_show,.why_not=only_why},
 };
-static const ls_opt_ctx_t OPTION_MENU={.name="CATCH",.job=-1,.radio=LS_RSEL_SDR_RTL,LS_OPT_ROWS(OPTIONS),.back_to_screen=true,.menu_arrows=true};
+static const ls_opt_ctx_t OPTION_MENU={.name="CATCH",.job=-1,.radio=LS_RSEL_SDR_RTL,LS_OPT_ROWS(OPTIONS),.menu_arrows=true};
 static void toggle(void)
 {
     catch_status_t *s=&status;rec_catch_status(s);
@@ -252,7 +252,7 @@ void ls_catch_body_draw(tui_surface *sf,tui_rect a)
     a=tui_rect_make(a.x+2,a.y+1,a.w-4,a.h-2);
     LS_SNPRINTF(t_ls_catch_ui_s_6f_mhz_2, line,sizeof(line),"%s %.6f MHz / 2.4 MHz",s->running?"LISTEN":s->stopping?"STOPPING":"STOPPED",(s->running?s->center:center)/1e6);
     tui_put_str(sf,a,a.x,a.y,line,TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));
-    tui_put_str(sf,a,a.x,a.y+1,s->rtl_status[0]?s->rtl_status:"RTL-SDR spots; LR2021 decodes repeats",LS_ATTR_DIM);
+    tui_put_str(sf,a,a.x,a.y+1,s->rtl_status[0]?s->rtl_status:"RTL-SDR spots; the LoRa radio decodes repeats",LS_ATTR_DIM);
     tui_put_str(sf,a,a.x,a.y+2,s->lr_status,LS_ATTR_DIM);
     LS_SNPRINTF(t_ls_catch_ui_lu_bursts_lu_captures, line,sizeof(line),"%lu bursts  %lu captures  max %lu us",(unsigned long)s->detections,(unsigned long)s->captures,(unsigned long)s->max_latency_us);
     tui_put_str(sf,a,a.x,a.y+3,line,LS_ATTR_DIM);

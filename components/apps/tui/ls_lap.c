@@ -106,6 +106,44 @@ static const ls_app_doc_t doc = {
 static bool file_read(void *ctx, size_t offset, void *out, size_t n) {
     return fseek(ctx, (long)offset, SEEK_SET) == 0 && fread(out, 1, n, ctx) == n;
 }
+/* Opening the catalog reads the same ELF section tables and names for
+   several fields. Keep nearby reads on the same open file in PSRAM. The
+   buffer dies with this inspection, before any install or launch check. */
+typedef struct {
+    FILE *file;
+    size_t size, next;
+    struct { size_t offset, length; uint8_t bytes[2048]; } page[4];
+} scan_reader_t;
+
+static bool scan_read(void *ctx, size_t offset, void *out, size_t n)
+{
+    scan_reader_t *r = ctx;
+    if (offset > r->size || n > r->size - offset) return false;
+    uint8_t *dst = out;
+    while (n) {
+        const size_t block = sizeof(r->page[0].bytes);
+        const size_t start = offset - offset % block;
+        size_t i = 0;
+        while (i < 4 && (!r->page[i].length || r->page[i].offset != start)) ++i;
+        if (i == 4) {
+            i = r->next++ % 4;
+            size_t len = r->size - start;
+            if (len > block) len = block;
+            r->page[i].length = 0;
+            if (!file_read(r->file, start, r->page[i].bytes, len)) return false;
+            r->page[i].offset = start;
+            r->page[i].length = len;
+        }
+        size_t take = r->page[i].length - (offset - start);
+        if (take > n) take = n;
+        memcpy(dst, r->page[i].bytes + (offset - start), take);
+        dst += take;
+        offset += take;
+        n -= take;
+    }
+    return true;
+}
+
 static bool memory_read(void *ctx, size_t offset, void *out, size_t n) {
     memcpy(out, (const uint8_t *)ctx + offset, n);
     return true;
@@ -308,6 +346,15 @@ static bool read_info(const char *path, ls_lap_info_t *a, bool verify, char *why
     ls_lap_reader_t r = {file_read, f, (size_t)st.st_size};
     if (mem)
         r = (ls_lap_reader_t){memory_read, mem, (size_t)st.st_size};
+    scan_reader_t *scan = NULL;
+    if (f && !verify) {
+        scan = heap_caps_calloc(1, sizeof(*scan), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (scan) {
+            scan->file = f;
+            scan->size = r.size;
+            r = (ls_lap_reader_t){scan_read, scan, r.size};
+        }
+    }
     size_t elf_size;
     bool present;
     if (verify) {
@@ -333,6 +380,7 @@ static bool read_info(const char *path, ls_lap_info_t *a, bool verify, char *why
 done:
     if (f)
         fclose(f);
+    heap_caps_free(scan);
     heap_caps_free(mem);
     return ok;
 }

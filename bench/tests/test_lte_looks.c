@@ -145,6 +145,12 @@ LS_CASE(the_broadcast_is_read_from_a_look_and_sure_after_two)
     for(unsigned k=0;k<2;k++)
         lte_looks_add(&l,t.iq+2*(7756+400),LOOK,k*10000,t.ws,LTE_SYNC_FDD,0,40000,NULL,NULL);
     LS_EQ_UINT(l.cell[0].mibs,1);
+    /* The second copy and the following frame agree on a new timeline.
+       The next look starts 200 samples later within the frame. */
+    lte_looks_add(&l,t.iq+2*(7756+19200+600),LOOK,20104,t.ws,LTE_SYNC_FDD,0,40000,NULL,NULL);
+    LS_EQ_UINT(l.n,1);
+    LS_EQ_UINT(l.cell[0].mibs,2);
+    LS_EQ_INT(l.cell[0].mib.sfn,14);
     /* 676 samples of it have to be there: one that ends too early reads none. */
     lte_looks_begin(&l);(void)lte_looks_add(&l,t.iq+2*(7756+1640-LOOK),LOOK,-1,t.ws,LTE_SYNC_FDD,0,40000,NULL,NULL);
     LS_EQ_UINT(l.n,1);LS_EQ_UINT(l.cell[0].mibs,0);

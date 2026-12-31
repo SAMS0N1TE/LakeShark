@@ -68,9 +68,9 @@ OPTIONS holds:
 - **LOG TO SD**: ON by default. Turns the decode log off or on.
 - **TIME**: opens a second level.
   - **TIME TRIM**: -2.0 to +2.0 seconds added to the clock, in steps of 0.1.
-  - **APPLY DT**: moves the clock by the median DT so decodes centre on zero.
+  - **HEARD TIME**: moves the clock by the median DT so decodes centre on zero.
     It needs at least three decodes and says "need 3 decodes" until then.
-  - **GPS LAG**: 0 to 900 ms, in steps of 50, subtracted from the GPS time
+  - **GPS DELAY**: 0 to 900 ms, in steps of 50, subtracted from the GPS time
     because the GPS sentence arrives after its second. The default is 250.
 - **CLEAR LIST**: empties the decode list and the count.
 
@@ -103,7 +103,7 @@ lists the four farthest stations. It needs a GPS fix.
 
 ## Tips and limits
 
-- Slot timing matters. Check that the time source reads GPS, or use TIME TRIM and APPLY DT.
+- Slot timing matters. Check that the time source reads GPS, or use TIME TRIM and HEARD TIME.
 - Distance and bearing come from the grid in the message and your GPS fix. Your position is not logged.
 - Each decode is appended to `/sdcard/lakeshark/digi/YYYYMMDD.csv` with UTC, mode, dial, audio offset, SNR, DT, message, call, grid, distance and bearing. It needs an SD card.
 - From TERMINAL: `digi status|start|stop|mode|band|test|log|trim|lag|clear`. `digi selftest` and `digi wav <file>` decode a test or a 12 kHz 16-bit mono WAV file while DIGI is stopped.

@@ -51,6 +51,11 @@ void p25_spectrum_enable(bool enabled);
 bool p25_spectrum_enabled(void);
 void p25_spectrum_invalidate(void);
 
+/* A closer look round `view_hz` (0 the channel), from the same IQ; factor 1
+ * to SPEC_ZOOM_MAX by twos. A view the span cannot hold is the channel's. */
+bool p25_spectrum_zoom(unsigned factor, uint32_t view_hz);
+unsigned p25_spectrum_zoom_factor(void);
+
 /* Called only by the task that owns the P25 IQ session. `span_hz` and
  * `filter_hz` are the actual values returned by ls_radio_iq_configure().
  * Traffic IQ is intentionally accepted: observing the owned stream does not

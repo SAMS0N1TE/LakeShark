@@ -70,12 +70,6 @@ static void number_set(const ls_opt_t *o, double value)
 /* Index 3 came later: CUSTOM stays 2 so a saved choice keeps its meaning.
    144.930 is the APRS frequency in Argentina. */
 static const char *const presets[] = { "US 144.390", "EU 144.800", "CUSTOM", "AR 144.930" };
-static double preset_get(const ls_opt_t *o)
-{ return option_get(o); }
-static void preset_set(const ls_opt_t *o, double value)
-{ if (value >= 0 && value <= 3 && value == (int)value) option_set(o, (int)value); }
-static void preset_show(const ls_opt_t *o, char *out, size_t n)
-{ snprintf(out, n, "%s", presets[option_get(o)]); }
 static void number_show(const ls_opt_t *o, char *out, size_t n)
 {
     double value = number_get(o);
@@ -85,20 +79,19 @@ static void number_show(const ls_opt_t *o, char *out, size_t n)
     else snprintf(out, n, "%.0f %s", value, ls_units_imperial() ? "mi" : "km");
 }
 static const ls_opt_t frequency_rows[] = {
-    { .label = "PRESET", .kind = LS_OPT_LEVEL, .arg = 0, .num = preset_get, .set_num = preset_set,
-      .lo = 0, .hi = 3, .step = 1, .unit = "0 US / 1 EU / 2 custom / 3 AR", .show = preset_show },
+    { .label = "PRESET", .kind = LS_OPT_CYCLE, .arg = 0, .names = presets, .n = 4, .get = option_get, .set = option_set },
     { .label = "CUSTOM MHz", .kind = LS_OPT_LEVEL, .arg = 0, .num = number_get, .set_num = number_set,
       .lo = 24, .hi = 1766, .step = 0.005, .unit = "MHz / NFM receive only", .show = number_show }
 };
 static const ls_opt_ctx_t frequency_options = { .name = "FREQUENCY", .job = LS_RSEL_FM, LS_OPT_ROWS(frequency_rows) };
 static const ls_opt_t rows_options[] = {
     { .label = "FREQUENCY", .kind = LS_OPT_MENU, .sub = &frequency_options },
-    { .label = "KEEP STATIONS", .kind = LS_OPT_LEVEL, .arg = 1, .num = number_get, .set_num = number_set,
+    { .label = "KEEP FOR", .kind = LS_OPT_LEVEL, .arg = 1, .num = number_get, .set_num = number_set,
       .lo = 1, .hi = 1440, .step = 5, .unit = "minutes", .show = number_show },
     { .label = "MAX DISTANCE", .kind = LS_OPT_LEVEL, .arg = 2, .num = number_get, .set_num = number_set,
       .lo = 0, .hi = 20000, .step = 10, .unit = "0 shows all / fresh GPS", .show = number_show },
-    { .label = "SHOW MESSAGES", .kind = LS_OPT_TOGGLE, .arg = 1, .get = option_get, .set = option_set },
-    { .label = "SHOW ON MAP", .kind = LS_OPT_TOGGLE, .arg = 2, .get = option_get, .set = option_set }
+    { .label = "SHOW MSGS", .kind = LS_OPT_TOGGLE, .arg = 1, .get = option_get, .set = option_set },
+    { .label = "ON MAP", .kind = LS_OPT_TOGGLE, .arg = 2, .get = option_get, .set = option_set }
 };
 const ls_opt_ctx_t fm_aprs_options = { .name = "APRS", .job = LS_RSEL_FM, LS_OPT_ROWS(rows_options) };
 const ls_opt_ctx_t *fm_aprs_settings(void) { return &fm_aprs_options; }

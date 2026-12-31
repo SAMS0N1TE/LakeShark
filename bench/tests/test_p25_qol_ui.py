@@ -26,31 +26,30 @@ print("PASS the gain card says dB")
 def card_value(g, label):
     lines = g.splitlines()
     for i, line in enumerate(lines[:-1]):
-        match = re.search(r"\| *" + re.escape(label) + r" *\|", line)
+        match = re.search(r"[| ] *" + re.escape(label) + r" *\|", line)
         if match and line[:4].strip().isdigit():
             return lines[i + 1][match.start() + 1:match.end() - 1].strip(" |")
     raise AssertionError((label, g))
 
 
 # OPTIONS keeps the profile and talkgroup states on their own keys.
-swipe = "S45:66>8:66"
-policy = "32:63"
-g = grid("opt-profile", "-k", "o", "-x", ",".join([swipe] * 3))
-assert "4/5" in g and card_value(g, "PROFILE") == "none" and "ENTER chooses" not in g, g
+policy = "45:59,~3"
+g = grid("opt-profile", "-k", "o", "-x", "~3")
+assert "1/" not in g and card_value(g, "PROFILE") == "none" and "ENTER chooses" not in g, g
 g = grid("opt-policy", "-k", "o", "-x", policy)
 assert "P25 > Talkgroups" in g and card_value(g, "THIS SYSTEM") == "not named", g
-assert card_value(g, "ALLOW LIST") == "all", g
-g = grid("opt-clear", "-k", "o", "-x", f"{policy},{swipe}")
-assert "2/2" in g and card_value(g, "CLEAR TGS") == "clears it" and "ENTER clears" not in g, g
+assert card_value(g, "PLAY CALLS") == "all" and "ENTER clears" not in g, g
 print("PASS P25 OPTIONS values fit their rows")
 
 # HOLD shows the held talkgroup and releases it on a second tap.
-g = grid("opt-hold-off", "-k", "o", "-x", policy)
-assert card_value(g, "HOLD") == "off", g
-g = grid("opt-hold-on", "-k", "o", "-x", f"{policy},44:63")
-assert card_value(g, "HOLD") == "TG 1041", g
-g = grid("opt-hold-release", "-k", "o", "-x", f"{policy},44:63,44:63")
-assert card_value(g, "HOLD") == "off", g
+assert card_value(g, "HOLD TG") == "off", g
+y = next(i for i, line in enumerate(g.splitlines()) if re.search(r"\| *HOLD TG *\|", line))
+line = g.splitlines()[y]
+hold = f"{line[4:].index('HOLD TG') + 1}:{int(line[:4])},~3"
+g = grid("opt-hold-on", "-k", "o", "-x", f"{policy},{hold}")
+assert card_value(g, "HOLD TG") == "TG 1041", g
+g = grid("opt-hold-release", "-k", "o", "-x", f"{policy},{hold},{hold}")
+assert card_value(g, "HOLD TG") == "off", g
 print("PASS talkgroup hold reads OFF or the held TG")
 
 

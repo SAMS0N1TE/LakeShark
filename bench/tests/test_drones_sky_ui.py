@@ -57,11 +57,11 @@ assert "AROUND ITS PILOT" in g and "LOOK" not in g and "NORTH UP" in g, g
 print("PASS no fix here: drawn around the pilot")
 
 # What a sky without a link is worth depends on who listened: never quiet on a board that hears nothing.
-CLAIMS = {"none": ("NO RADIO LISTENING", None), "rid": ("REMOTE ID ONLY", "0:0"), "turn": ("QUIET, 5 OF 6 LISTENING", "0:0"),
+CLAIMS = {"none": ("NO RADIO LISTENING", None), "rid": ("REMOTE ID ONLY", "0:0"), "turn": ("QUIET, 6 OF 7 LISTENING", "0:0"),
           "all": ("SKY QUIET", "0:0")}
 for heard, (claim, since) in CLAIMS.items():
     for shape in SHAPES:
-        g = grid("claim-" + heard, shape, "~99", LSSIM_DW=heard, LSSIM_RID_FLY="", keys_first="1")
+        g = grid("claim-" + heard, shape, "~99", LSSIM_DW=heard, LSSIM_DV="home" if heard in ("turn", "all") else "", LSSIM_RID_FLY="", keys_first="1")
         assert claim in g, (heard, shape, g)
         for other, _ in CLAIMS.values():
             assert other == claim or other not in g, (heard, shape, other)

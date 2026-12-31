@@ -151,6 +151,15 @@ static ls_rsel_radio_t fm_in_use(void)
     return (s_lora_pager || FM.lr_iq_active) ? LS_RSEL_LORA : ls_rsel_sdr_held_by("fm");
 }
 
+/* What the LoRa chip's I/Q can do for the mode on the dial. */
+static bool lora_carries(void)
+{
+    return (ls_rsel_sx_iq() ? fm_sx_supported : fm_lr_supported)(FM.freq_hz, FM.mode);
+}
+/* It pages through that I/Q (app_fm.c). The FSK route here is for an SX1262
+   without it. */
+static bool lora_iq(void) { return ls_lora_chip() == LS_LORA_CHIP_LR20XX || ls_rsel_sx_iq(); }
+
 static void lora_pager_stop(bool give_back)
 {
     if (!s_lora_pager) return;
@@ -163,10 +172,8 @@ static void lora_pager_stop(bool give_back)
 static void lora_pager_sync(void)
 {
     if (s_pager_leaving && FM.mode != FM_MODE_POCSAG) s_pager_leaving = false;
-    /* The LR2021 pages through its I/Q stream (app_fm.c); this FSK route is
-       for the SX1262. */
     const bool want = FM.mode == FM_MODE_POCSAG && !s_pager_leaving &&
-                      ls_lora_chip() != LS_LORA_CHIP_LR20XX &&
+                      !lora_iq() &&
                       ls_rsel_resolved(LS_RSEL_PAGER) == LS_RSEL_LORA &&
                       ls_lora_rx_range_ok(ls_lora_caps(), FM.freq_hz, FM.freq_hz);
     if (want && !s_lora_pager) {
@@ -238,11 +245,11 @@ static bool hf_on(void);
 static bool choose_mode(fm_mode_t mode);
 static const char *lr_offer(void)
 {
-    if (FM.mode != FM_MODE_WFM || hf_on() || fm_lr_supported(FM.freq_hz, FM.mode)) return NULL;
+    if (FM.mode != FM_MODE_WFM || hf_on() || lora_carries()) return NULL;
     /* Asked as the RADIO list would be, for NFM here. */
     ls_rsel_fm_context(FM.freq_hz, true);
     const bool can = !ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) && !ls_rsel_absent(LS_RSEL_LORA);
-    ls_rsel_fm_context(FM.freq_hz, fm_lr_supported(FM.freq_hz, FM.mode));
+    ls_rsel_fm_context(FM.freq_hz, lora_carries());
     static char text[48];
     snprintf(text, sizeof(text), "or tap here for NFM on the %s", ls_rsel_name(LS_RSEL_LORA));
     return can ? text : NULL;
@@ -262,7 +269,7 @@ static const char *square_need(void)
     if (FM.freq_hz < FM_LR_MIN_HZ && ls_lora_chip() == LS_LORA_CHIP_LR20XX) return need;
     return strstr(need, "W16") ? need : "RTL-SDR, HackRF or a LoRa radio";
 }
-static void open_radio(void) { ls_rsel_fm_context(FM.freq_hz, fm_lr_supported(FM.freq_hz, FM.mode)); ls_rsel_open_capture(fm_job(), radio_chosen, FM.freq_hz); }
+static void open_radio(void) { ls_rsel_fm_context(FM.freq_hz, lora_carries()); ls_rsel_open_capture(fm_job(), radio_chosen, FM.freq_hz); }
 
 
 /* SHORTWAVE. HF is AM mode handing its audio to the HF demodulators
@@ -345,9 +352,9 @@ static void open_hf_band_picker(void)
     for (int i = 0; i < fm_hf_band_count(); ++i) {
         const fm_hf_band_t *b = fm_hf_band(i);
         char detail[24];
-        snprintf(detail, sizeof(detail), "%s%s %.3f", i == cur ? "* " : "",
-                 fm_hf_demod_label(b->demod), b->dial_hz / 1e6);
+        snprintf(detail, sizeof(detail), "%s %.3f", fm_hf_demod_label(b->demod), b->dial_hz / 1e6);
         ls_picker_add(b->name, detail);
+        if (i == cur) ls_picker_kind(i, LS_PICK_SET, true);
     }
 }
 
@@ -930,8 +937,8 @@ static void draw_vfo(tui_surface *sf, tui_rect r)
     }
     if (FM.lr_iq_active) {
         char loss[80];
-        LS_SNPRINTF(t_scr_fm_lr_iq_lost_lu, loss, sizeof(loss), "LR IQ lost >=%lu gaps %lu audio %lu",
-            (unsigned long)FM.lr_lost_pairs, (unsigned long)FM.lr_gaps,
+        LS_SNPRINTF(t_scr_fm_lr_iq_lost_lu, loss, sizeof(loss), "%s IQ lost >=%lu gaps %lu audio %lu",
+            FM.lr_sx ? "SX 1-BIT" : "LR", (unsigned long)FM.lr_lost_pairs, (unsigned long)FM.lr_gaps,
             (unsigned long)FM.lr_audio_drops);
         /* The gate's row is available in the compact landscape VFO too. */
         tui_put_str(sf, r, x0, last, loss, dim);
@@ -1300,7 +1307,7 @@ static tui_rect square_fix(tui_surface *sf, tui_rect a)
 static void draw_pages_square(tui_surface *sf, tui_rect a)
 {
     const pager_counts_t pc = pager_counts();
-    const bool flex_sdr = FM.mode == FM_MODE_FLEX && ls_rsel_saved(LS_RSEL_PAGER) == LS_RSEL_LORA && ls_lora_chip() != LS_LORA_CHIP_LR20XX;
+    const bool flex_sdr = FM.mode == FM_MODE_FLEX && ls_rsel_saved(LS_RSEL_PAGER) == LS_RSEL_LORA && !lora_iq();
     rx_pages_square(&s_pv, &FM_PAGES, &s_tape, s_sq_dead ? NULL : &pc, sf, a, flex_sdr ? "FLEX needs an SDR" : NULL);
 }
 
@@ -1375,10 +1382,8 @@ static void draw_pages(tui_surface *sf, tui_rect whole)
     else snprintf(box, sizeof(box), "DECODED PAGES");
     /* FLEX with the chip chosen: the chip reads POCSAG only, so FLEX
        stays on the SDR, and says so rather than looking deaf. */
-    /* The LR2021 reads FLEX through its I/Q stream (fm_lr_mode); only the
-       SX1262's FSK route is POCSAG-only. */
     const bool flex_sdr = FM.mode == FM_MODE_FLEX && ls_rsel_saved(LS_RSEL_PAGER) == LS_RSEL_LORA &&
-                          ls_lora_chip() != LS_LORA_CHIP_LR20XX;
+                          !lora_iq();
     if (flex_sdr) LS_SNPRINTF(t_scr_fm_flex_needs_an_sdr, why, sizeof(why), "FLEX needs an SDR; the %s reads POCSAG",
                            ls_rsel_name(LS_RSEL_LORA));
     const char *empty = flex_sdr ? why : sdr_held(why, sizeof(why)) ? why : NULL;
@@ -1943,12 +1948,12 @@ static void o_show_polarity(const ls_opt_t *o, char *out, size_t n)
     if (s_lora_pol) snprintf(out, n, "%s", POLARITY[s_lora_pol]);
     else snprintf(out, n, "AUTO (%s)", s_lora_inv ? "inverted" : "normal");
 }
-/* Only the SX1262's FSK route has a polarity to hold; the LR2021's I/Q
-   decoder takes either sense of the sync word by itself. */
+/* Only the FSK route has a polarity to hold; the I/Q decoder takes either
+   sense of the sync word by itself. */
 static const char *o_polarity_why(const ls_opt_t *o)
 {
     (void)o;
-    return ls_lora_chip() == LS_LORA_CHIP_LR20XX ? "the I/Q decoder takes both" : NULL;
+    return lora_iq() ? "the I/Q decoder takes both" : NULL;
 }
 
 static const char *const ACARS_CH[] = { "131.550", "130.025", "129.125", "136.975", "136.725", "136.775" };
@@ -2034,7 +2039,7 @@ static void o_freqs_show(const ls_opt_t *o, char *out, size_t n)
 static const ls_opt_t OPT_TONE[] = {
     { .label = "TONE SQUELCH", .kind = LS_OPT_CYCLE, .n = FM_TONE_CHOICES,
       .get = o_tone, .set = o_set_tone, .show = o_show_tone, .step = 1 },
-    { .label = "SHOW DETECTED", .kind = LS_OPT_TOGGLE,
+    { .label = "DETECTED", .kind = LS_OPT_TOGGLE,
       .get = o_tone_show, .set = o_set_tone_show },
 };
 static const ls_opt_ctx_t CTX_TONE = {
@@ -2082,26 +2087,15 @@ static const ls_opt_t OPT_NFM[] = {
     OPT_FREQS_SAVE,
 };
 /* HF rows. They sit on AM's list because HF is AM mode on the HF chain;
-   while the chain is off (plain AM on airband) all but DEMOD say why not,
-   and DEMOD is how SSB on VHF gets there. */
+   while the chain is off (plain AM on airband) they say why not. */
 static const char *hf_only(const ls_opt_t *o)
 {
     (void)o;
     return hf_on() ? NULL : "below 30 MHz, or SSB/CW";
 }
-/* One name a demod, FM_HF_DEMOD_COUNT of them: DEMOD's .n reads this far. */
-static const char *const HF_DEMODS[FM_HF_DEMOD_COUNT] = { "AM", "SAM", "USB", "LSB", "CW", "DSB" };
-static int o_hf_demod(const ls_opt_t *o) { (void)o; return fm_hf_get()->demod; }
-static void o_set_hf_demod(const ls_opt_t *o, int v) { (void)o; fm_hf_set_demod(v); }
-/* FILTER: the demod's own list of widths, narrowest first. Every one of the
-   AM family has HF_FILTERS of them (fm_hf.c). */
-#define HF_FILTERS 6
-static int o_hf_filter(const ls_opt_t *o) { (void)o; return fm_rx_filter_index(fm_rx_of_demod(fm_hf_get()->demod)); }
-static void o_set_hf_filter(const ls_opt_t *o, int v)
-{
-    (void)o;
-    fm_rx_set_filter_index(fm_rx_of_demod(fm_hf_get()->demod), v);
-}
+/* FILTER: the demod's own list of widths, narrowest first. */
+static void open_filter_picker(void);
+static void o_hf_filter(const ls_opt_t *o) { (void)o; open_filter_picker(); }
 static void o_show_hf_filter(const ls_opt_t *o, char *out, size_t n)
 {
     (void)o;
@@ -2141,7 +2135,7 @@ static void o_show_hf_band(const ls_opt_t *o, char *out, size_t n)
 static const ls_opt_t OPT_HF_MORE[] = {
     { .label = "AGC", .kind = LS_OPT_CYCLE, .names = HF_AGCS, .n = 3,
       .get = o_hf_agc, .set = o_set_hf_agc, .why_not = hf_only, .step = 1 },
-    { .label = "NOISE BLANKER", .kind = LS_OPT_CYCLE, .names = HF_NBS, .n = 3,
+    { .label = "BLANKER", .kind = LS_OPT_CYCLE, .names = HF_NBS, .n = 3,
       .get = o_hf_nb, .set = o_set_hf_nb, .why_not = hf_only, .step = 1 },
     { .label = "CW PITCH", .kind = LS_OPT_LEVEL, .step = 10, .num = o_hf_pitch,
       .set_num = o_set_hf_pitch, .lo = FM_HF_PITCH_MIN_HZ, .hi = FM_HF_PITCH_MAX_HZ,
@@ -2149,24 +2143,22 @@ static const ls_opt_t OPT_HF_MORE[] = {
     { .label = "CW SIDE", .kind = LS_OPT_CYCLE, .names = CW_SIDES, .n = 2,
       .get = o_cw_side, .set = o_set_cw_side, .why_not = cw_only, .step = 1 },
 };
+/* What the receiver page has a bar or a key for, while it shows it. */
+static bool fm_on_page(const ls_opt_t *o);
 static const ls_opt_ctx_t CTX_HF_MORE = {
-    .name = "HF", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_HF_MORE)
+    .name = "HF SOUND", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, .page_has = fm_on_page, LS_OPT_ROWS(OPT_HF_MORE)
 };
-#define OPT_HF_DEMOD { .label = "DEMOD", .kind = LS_OPT_CYCLE, .names = HF_DEMODS, \
-                       .n = FM_HF_DEMOD_COUNT, .get = o_hf_demod, .set = o_set_hf_demod, .step = 1 }
 /* The airband / CB channel scanner: on both AM lists, since CB on 27 MHz
    is on the HF chain until a scan starts and the scanner takes the LO. */
 #define OPT_AIR_SCAN { .label = "CHANNEL SCAN", .kind = LS_OPT_MENU, .radios = LS_OPT_SDR, \
                        .sub = &fm_air_options, .show = fm_air_options_show }
-/* Plain AM (airband) keeps its list; DEMOD at the end is the way to SSB or
-   CW on VHF, which moves the receiver onto the HF chain and its own list. */
+/* Plain AM (airband) keeps its list. */
 static const ls_opt_t OPT_AM[] = {
     OPT_IQ_STATUS,
     LS_CALLS_MENU,
     { .label = "SQUELCH", .kind = LS_OPT_LEVEL, .step = 1, .show = o_show_squelch, .num = o_squelch, .set_num = o_set_squelch,
       .lo = 0, .hi = 100, .unit = "carrier level, tenths of a percent" },
     OPT_GAIN,
-    OPT_HF_DEMOD,
     LS_RFFE_MENUS,
     OPT_AIR_SCAN,
     OPT_SSTV,
@@ -2175,19 +2167,17 @@ static const ls_opt_t OPT_AM[] = {
 /* HF: what is changed while tuning first, the rest a level down. */
 static const ls_opt_t OPT_HF[] = {
     OPT_IQ_STATUS,
-    OPT_HF_DEMOD,
-    { .label = "FILTER", .kind = LS_OPT_CYCLE, .n = HF_FILTERS, .get = o_hf_filter,
-      .set = o_set_hf_filter, .show = o_show_hf_filter, .why_not = hf_only, .step = 1 },
+    { .label = "FILTER", .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .act = o_hf_filter,
+      .show = o_show_hf_filter, .why_not = hf_only },
     { .label = "CLARIFIER", .kind = LS_OPT_LEVEL, .step = FM_HF_RIT_STEP_HZ,
       .num = o_hf_rit, .set_num = o_set_hf_rit, .show = o_show_hf_rit,
       .lo = -FM_HF_RIT_MAX_HZ, .hi = FM_HF_RIT_MAX_HZ,
       .unit = "Hz, moves what is heard, not the dial", .why_not = hf_only },
-    { .label = "BAND", .kind = LS_OPT_ACTION, .act = o_hf_bands, .show = o_show_hf_band,
-      .leaves = true },
+    { .label = "BAND", .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .act = o_hf_bands, .show = o_show_hf_band },
     { .label = "SQUELCH", .kind = LS_OPT_LEVEL, .step = 1, .show = o_show_squelch, .num = o_squelch, .set_num = o_set_squelch,
       .lo = 0, .hi = 100, .unit = "0 open; 1-100 is -110 to -20 dBFS" },
     OPT_GAIN,
-    { .label = "AGC / BLANKER", .kind = LS_OPT_MENU, .sub = &CTX_HF_MORE },
+    { .label = "HF SOUND", .kind = LS_OPT_MENU, .sub = &CTX_HF_MORE },
     LS_CALLS_MENU,
     LS_RFFE_MENUS,
     OPT_AIR_SCAN,
@@ -2220,12 +2210,12 @@ static const ls_opt_t OPT_ACARS[] = {
     OPT_FREQS_SAVE,
 };
 
-static const ls_opt_ctx_t CTX_NFM    = { .name = "NFM", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_NFM) };
-static const ls_opt_ctx_t CTX_AM     = { .name = "AM", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_AM) };
-static const ls_opt_ctx_t CTX_HF     = { .name = "AM/SSB", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_HF) };
-static const ls_opt_ctx_t CTX_POCSAG = { .name = "POCSAG", .job = LS_RSEL_PAGER, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_POCSAG) };
-static const ls_opt_ctx_t CTX_FLEX   = { .name = "FLEX", .job = LS_RSEL_PAGER, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_GAIN_ONLY) };
-static const ls_opt_ctx_t CTX_ACARS  = { .name = "ACARS", .job = LS_RSEL_ACARS, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_ACARS) };
+static const ls_opt_ctx_t CTX_NFM    = { .name = "NFM", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, .page_has = fm_on_page, LS_OPT_ROWS(OPT_NFM) };
+static const ls_opt_ctx_t CTX_AM     = { .name = "AM", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, .page_has = fm_on_page, LS_OPT_ROWS(OPT_AM) };
+static const ls_opt_ctx_t CTX_HF     = { .name = "AM/SSB", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, .page_has = fm_on_page, LS_OPT_ROWS(OPT_HF) };
+static const ls_opt_ctx_t CTX_POCSAG = { .name = "POCSAG", .job = LS_RSEL_PAGER, .radio = LS_RSEL_NONE, .page_has = fm_on_page, LS_OPT_ROWS(OPT_POCSAG) };
+static const ls_opt_ctx_t CTX_FLEX   = { .name = "FLEX", .job = LS_RSEL_PAGER, .radio = LS_RSEL_NONE, .page_has = fm_on_page, LS_OPT_ROWS(OPT_GAIN_ONLY) };
+static const ls_opt_ctx_t CTX_ACARS  = { .name = "ACARS", .job = LS_RSEL_ACARS, .radio = LS_RSEL_NONE, .page_has = fm_on_page, LS_OPT_ROWS(OPT_ACARS) };
 
 /* The mode's, or NULL in a sweep, which has nothing here to set. */
 static const ls_opt_ctx_t *fm_options(void)
@@ -2808,8 +2798,8 @@ static void draw_lcd(tui_surface *sf, tui_rect r)
 
     char lr_loss[32] = "";
     if (FM.lr_iq_active)
-        LS_SNPRINTF(t_scr_fm_lr_iq_lost_lu_2, lr_loss, sizeof(lr_loss), "LR IQ lost %lu gaps %lu",
-                 (unsigned long)FM.lr_lost_pairs, (unsigned long)FM.lr_gaps);
+        LS_SNPRINTF(t_scr_fm_lr_iq_lost_lu_2, lr_loss, sizeof(lr_loss), "%s IQ lost %lu gaps %lu",
+                 FM.lr_sx ? "SX" : "LR", (unsigned long)FM.lr_lost_pairs, (unsigned long)FM.lr_gaps);
 
     /* The readouts: beside the figures in landscape, under them otherwise. */
     int rx = wide ? x0 + fig_w + 2 : x0;
@@ -3107,7 +3097,8 @@ static void open_filter_picker(void)
     for (int i = 0; i < n; ++i) {
         char w[16];
         fm_rx_filter_label(fm_rx_filter_at(rx, i), w, sizeof(w));
-        ls_picker_add(w, i == cur ? "selected" : i == 0 ? "narrowest" : i == n - 1 ? "widest" : "");
+        ls_picker_add(w, i == 0 ? "narrowest" : i == n - 1 ? "widest" : "");
+        if (i == cur) ls_picker_kind(i, LS_PICK_SET, true);
     }
 }
 
@@ -3509,6 +3500,22 @@ static void draw_band_keys(tui_surface *sf, tui_rect r, bool filter)
     }
 }
 
+/* Three cards, or one strip that holds all three. */
+static bool step_drawn(int i) { return s_step_value[i].h > 0 || s_levels.name[i].h > 0; }
+bool fm_gain_on_page(void) { return step_drawn(1); }
+static bool fm_on_page(const ls_opt_t *o)
+{
+    bool controls = !ls_tui_is_square();      /* the keys above the page */
+    if (o->num == o_gain) return fm_gain_on_page();
+    if (o->act == o_hf_bands) return controls;
+    if (o->act == o_hf_filter) return s_flt_key[1].h > 0 || s_band_key[2].h > 0;
+    if (o->get == o_hf_agc) return s_agc_key.h > 0 || (s_band_key[3].h > 0 && !s_gain_key);
+    if (o->num != o_squelch) return false;
+    if (step_drawn(2)) return true;
+    for (int i = 0; controls && i < s_ctl_n; i++) if (s_ctl_id[i] == CTL_SQUELCH) return true;
+    return false;
+}
+
 static bool band_key_touch(int col, int row)
 {
     for (int i = 0; i < 5; i++) {
@@ -3804,7 +3811,7 @@ static void radio_view(void)
     LS_SNPRINTF(t_scr_fm_s_more_mode_waterfall, s_view.detail[3],64,"%s / MORE: mode, waterfall, pager",
              lakeshark_fm_frequency_locked() ? "FREQ LOCKED" : "FREQ FREE");
     if (FM.lr_iq_active) {
-        snprintf(s_view.detail[1],64,"LR IQ %s / SQL %s", FM.lr_channel_hz == 12500 ? "12.5k" : "25k", sql);
+        snprintf(s_view.detail[1],64,"%s IQ %s / SQL %s", FM.lr_sx ? "SX 1-BIT" : "LR", FM.lr_channel_hz == 12500 ? "12.5k" : "25k", sql);
     }
     if (FM.mode == FM_MODE_LISTEN && FM.tone_show) {
         char tone[20];
@@ -4425,7 +4432,7 @@ static bool band_layout(tui_rect *body, tui_rect *band, tui_rect *keys, bool com
 
 static void draw_page(tui_surface *sf, tui_rect area)
 {
-    ls_rsel_fm_context(FM.freq_hz, fm_lr_supported(FM.freq_hz, FM.mode));
+    ls_rsel_fm_context(FM.freq_hz, lora_carries());
     if (ls_here_up(&HERE)) {
         LS_SNPUTS(t_scr_fm_here_hint, s_hint, sizeof(s_hint), "UP/DOWN move  ENTER open/tune  G GPS  P packs  ESC back");
         ls_here_draw(sf, area);
@@ -4565,7 +4572,10 @@ static void draw_page(tui_surface *sf, tui_rect area)
        the pane and the controls stay on the bar above - which is the only
        posture where nothing is lost by it. */
     memset(s_step_box, 0, sizeof(s_step_box));
+    memset(s_step_value, 0, sizeof(s_step_value));
     memset(s_levels.name, 0, sizeof(s_levels.name));     /* another shape drew them elsewhere */
+    rx_strip_forget();
+    for (int i = 0; i < 5; i++) s_band_key[i] = tui_rect_make(0, -1, 0, 0);
     s_kbd_btn = tui_rect_make(0, -1, 0, 0);
     tui_rect deck_frame = tui_rect_make(0, -1, 0, 0);
     tui_rect band_r = tui_rect_make(0, -1, 0, 0), band_keys = band_r;
@@ -4676,6 +4686,9 @@ static void leave(void)
 
 static void enter(void)
 {
+    s_ctl_n = 0;      /* no key of this page is on the glass yet */
+    memset(s_step_value, 0, sizeof(s_step_value));
+    memset(s_levels.name, 0, sizeof(s_levels.name));
     s_freq_keyboard = false;
     s_freq_invalid = false;
     fm_same_enter();
@@ -4773,6 +4786,8 @@ static bool key_in(ls_tk_t k, char ch)
             if (ch == 'f') { filter_cycle(); return true; }
             if (ch == 'F') { filter_step(-1); return true; }
             if (ch == 'g' || ch == 'G') { agc_cycle(); return true; }
+            /* A square face shows the waterfall here, and the strip is not up. */
+            if (s_page == 0 && ls_tui_is_square() && !hf_on() && (ch == 'z' || ch == 'Z')) return ls_wf_key(k, ch);
             if (s_page == 0 && (ch == 'z' || ch == 'Z')) { fm_band_span_step(ch == 'z' ? -1 : 1); return true; }
             if (s_page == 0 && (ch == 'y' || ch == 'Y')) { mem_toggle(); return true; }
         }

@@ -14,7 +14,7 @@ static esp_err_t sx_deviation_configure(uint32_t hz, unsigned bitrate, unsigned 
         .freq_hz = hz,
         .bitrate = bitrate,
         .deviation_hz = deviation,
-        .bandwidth_hz = 117300,
+        .bandwidth_hz = bitrate + 2 * deviation > 117300 ? 234300 : 117300,
         .power_dbm = dbm,
         .payload_bytes = bytes,
         .raw_fsk_tx = true,

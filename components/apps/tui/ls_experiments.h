@@ -76,6 +76,8 @@ typedef struct ls_experiment {
        band the SX126x cannot receive). The list and `exp` mark it, and its start() refuses cleanly
        on any other chip with ls_exp_needs_lr2021. */
     bool lr2021_only;
+    bool sx_iq;             /* lr2021_only, but an SX1262 whose I/Q is wired will do */
+    bool sx_fsk;            /* lr2021_only, but any SX1262's own FSK packets will do */
     /* Optional worker upkeep, including while stopped. UI setters wake the
        worker; true asks for another pass without taking the radio socket. */
     bool (*maintenance)(void);
@@ -103,6 +105,8 @@ const ls_experiment_t *ls_exp_at(int i);
 const ls_experiment_t *ls_exp_find(const char *id);
 /* "IDEA", "TRIAL", "WORKS". */
 const char *ls_exp_maturity_name(ls_exp_maturity_t m);
+/* Whether this board needs an LR2021 it may not have. */
+bool ls_exp_lr_only(const ls_experiment_t *e);
 /* e->lines, with the count clamped to 0..max and every line terminated.
    0 for an experiment without a readout. */
 int ls_exp_read_lines(const ls_experiment_t *e, char (*out)[LS_EXP_LINE], int max);

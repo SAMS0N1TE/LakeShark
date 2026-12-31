@@ -37,23 +37,15 @@ for land in ([], ["-l"]):
     find(armed, "CLEAR again confirms")
 print("PASS log clear key")
 
-# SEND REPORT remains reachable by touch from the overview in both postures.
-# On short panes the Options tree provides the route.
+# SEND REPORT is a key of the overview in both postures, a boxed one or one
+# of the bar's.
 for land in ([], ["-l"]):
     sfx = "-land" if land else ""
     rows = grid("list" + sfx, *land)
     find(rows, "touch ")
     find(rows, "rebuild ")
-    if any("P REPORT" in row for row in rows):
-        x, y = find(rows, "P REPORT")
-        assert rows[y - 1][x - 1] == "+" and rows[y + 1][x - 1] == "+", rows[y - 1:y + 2]
-        script = "%d:%d,~3" % (x - 4 + 3, int(rows[y][:4]))
-    else:
-        x, y = find(rows, "OPTIONS")
-        options_tap = "%d:%d,~3" % (x - 4 + 2, int(rows[y][:4]))
-        options = grid("report-options" + sfx, *land, "-x", options_tap)
-        x, y = find(options, "SEND REPORT")
-        script = options_tap + ",%d:%d,~3" % (x - 4 + 2, int(options[y][:4]))
+    x, y = find(rows, "P REPORT" if any("P REPORT" in row for row in rows) else "REPORT ")
+    script = "%d:%d,~3" % (x - 4 + 2, int(rows[y][:4]))
     sheet = grid("report" + sfx, *land, "-x", script)
     find(sheet, "SEND A REPORT")
 print("PASS report can be opened by touch in both postures")

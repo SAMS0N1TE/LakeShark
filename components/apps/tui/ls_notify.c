@@ -282,6 +282,13 @@ static void draw_strip(tui_surface *sf, tui_rect area, const char *title, const 
     s_close = tui_rect_make(r.x + r.w - 7, r.y, 7, 2);
     tui_put_str(sf, r, s_close.x + 2, r.y + 1, "[X]", A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
     if (s_now.activate && s_now.actions[0][0]) {
+        /* the keys have the second row: the news follows its title when all of it fits */
+        const int bx = r.x + in + tl + 2, bl = (int)strlen(body);
+        if (bl && bx + bl < r.x + r.w) {
+            tui_put_char(sf, r, bx - 1, r.y, ' ', A(hue, TUI_BLACK));
+            tui_put_str(sf, r, bx, r.y, body, A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+            tui_put_char(sf, r, bx + bl, r.y, ' ', A(hue, TUI_BLACK));
+        }
         int x = r.x + in;
         for (int i = 0; i < 2 && s_now.actions[i][0]; i++) {
             char k[LS_NOTIFY_TITLE + 4];
@@ -437,8 +444,8 @@ bool ls_notify_touch(int col, int row)
     if (s_ttl <= 0 || s_rect.h <= 0) return false;
     /* two rows are thin for a thumb: the row below them counts too. Above them
        is the status bar, where a tap must not answer the question. */
-    const bool strip = ls_tui_is_square();
-    if (row < s_rect.y || row >= s_rect.y + s_rect.h + strip) return false;
+    const bool strip = ls_tui_is_square(), keys = s_rect.h >= 5 && s_now.activate && s_now.actions[0][0];
+    if (row < s_rect.y || row >= s_rect.y + s_rect.h + (strip || keys)) return false;
     if (col < s_rect.x || col >= s_rect.x + s_rect.w) return false;
 
     const bool close = (s_close.h > 0 && col >= s_close.x &&
@@ -449,7 +456,7 @@ bool ls_notify_touch(int col, int row)
     if (!close && s_now.activate) {
         int action=-1;
         if (strip) action = s_now.actions[0][0] ? (col >= s_split && s_now.actions[1][0] ? 1 : 0) : -1;
-        else if (s_rect.h>=5 && row==s_rect.y+s_rect.h-2) {
+        else if (keys && row>=s_rect.y+s_rect.h-2) {    /* its line, the frame and one more: a finger's height */
             int aw=(s_rect.w-9)/2;
             action=col>=s_rect.x+2+aw?1:0;
             if (!s_now.actions[action][0]) action=-1;

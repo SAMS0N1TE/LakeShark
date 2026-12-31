@@ -1,8 +1,8 @@
 {
   "category": "radio",
   "group": "radio",
-  "version": "2.1.2",
-  "description": "A bench instrument on any radio the board has (RTL-SDR, HackRF, LR2021): spectrum with floor, peak, channel and 99% bandwidth marked, SNR, channel power, frequency error and the PPM to set, clipping, DC and I/Q imbalance with its ellipse, and an SNR history.",
+  "version": "3.0.2",
+  "description": "RF LAB: which antenna, cable, filter or place is better, and is the difference real? Measure ten seconds of a signal, change something, measure again: how many dB of SNR it made, whether that is more than the scatter, and whether the signal or the noise changed. Runs keep their name on the card, and the signal now is held against the best one while you turn the antenna. READINGS is the bench instrument: spectrum with floor, peak, channel and 99% bandwidth, SNR, channel power, frequency error and the PPM to set, clipping, DC and I/Q imbalance. On an RTL-SDR, a HackRF or the LR2021. The C6 generator can send short tones, stepped sweeps and amplitude envelopes.",
   "thumb": "apps/media/rflab/thumb-20261029.png",
   "screens": [
     "apps/media/rflab/1-20261029.png"

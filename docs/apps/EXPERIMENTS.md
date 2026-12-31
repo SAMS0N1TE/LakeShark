@@ -56,14 +56,14 @@ in dB relative to that radio's full scale.
 
 Some notes on what each one offers in OPTIONS:
 
-- **AVIATION PULSES**: VIEW (1030 SSR, 1090 REPLIES, DME/TACAN), DME PRESET and DME FREQUENCY (962 to 1213 MHz).
+- **AVIATION PULSES**: SIGNAL (1030 SSR, 1090 REPLIES, DME/TACAN), DME PRESET and DME FREQ (962 to 1213 MHz).
 - **RADIOSONDE**: FREQUENCY (400 to 406 MHz), AUTO SWEEP and FILTER (12, 24 or 36 kHz). Launches are usually near 00Z and 12Z.
 - **LORA MONITOR**: PRESET (Mesh US, LongFast US, LongFast high SF).
 - **LR433**: BANDS (ALL, 315 TPMS, 433, 915, ERT METERS), DWELL (2 to 600 s), UNITS (PSI / F or KPA / C), OOK GAIN, HISTORY and CLEAR. An SX1262 runs the FSK sessions; the OOK and meter sessions need an LR2021.
 - **P25 SITE FINDER**: CHANNELS (PROFILE from the P25 profile on the card, or ONE FREQ), FREQUENCY and DWELL.
-- **PAGER RECON**: CHANNELS, FREQUENCY, DWELL, MESSAGE TEXT (off by default), PROBE (AUTO or a baud and polarity such as 1200N) and RECEIVE (NATIVE STREAM, PACKET, SIGN STREAM). The stream methods need an LR2021; an SX1262 uses packet receive.
-- **RS41 SONDES**: RECEIVER (FREQ MHz, PRESET MHz) and TRACKS (KEEP HOURS 1 to 24, SHOW ON MAP).
-- **BAND SURVEY**: one row per band group to switch it on or off, LOOKS PER CHUNK and ABOVE FLOOR. An LR2021 covers 150 to 1100 MHz and 1500 to 2500 MHz; an SX1262 covers 150 to 960 MHz.
+- **PAGER RECON**: CHANNELS, FREQUENCY, DWELL, SHOW TEXT (off by default), PROBE (AUTO or a baud and polarity such as 1200N) and RECEIVE (NATIVE STREAM, PACKET, SIGN STREAM). The stream methods need an LR2021; an SX1262 uses packet receive.
+- **RS41 SONDES**: RECEIVER (FREQ MHz, PRESET MHz) and TRACKS (KEEP HOURS 1 to 24, ON MAP).
+- **BAND SURVEY**: one row per band group to switch it on or off, LOOKS and OVER FLOOR. An LR2021 covers 150 to 1100 MHz and 1500 to 2500 MHz; an SX1262 covers 150 to 960 MHz.
 - **WI-SUN METERS**: MODE, CHANNEL and FEC.
 
 ## How to use it

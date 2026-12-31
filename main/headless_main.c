@@ -803,8 +803,12 @@ static int cmd_fm(int argc, char **argv)
     }
     fm_mode_t mode;
     if (!fm_mode_parse(argv[1], &mode)) {
-        LS_FPUTS(msg_headless_main_usage_fm_listen_scan, "usage: fm listen|scan|pocsag|wfm|am|acars|flex|same|aprs|ais\n", stdout);
+        LS_FPUTS(msg_headless_main_usage_fm_listen_scan, "usage: fm listen|scan|pocsag|wfm|am|acars|flex|same|aprs|ais [bench MHz]\n", stdout);
         return 0;
+    }
+    if (mode == FM_MODE_AIS) {
+        const double mhz = argc > 2 ? strtod(argv[2], NULL) : 0;
+        lakeshark_fm_ais_bench(mhz >= 137 && mhz <= 960 ? (uint32_t)(mhz * 1e6 + .5) : 0);
     }
     if (s_mode != FM_IDX) select_mode(FM_IDX);
     /* Explicit NFM is analogue-only. Do not inherit mixed P25 demodulation
@@ -923,7 +927,7 @@ static void rx_status(void)
            hz / 1e6, f, s, rx >= 0 && !fm_rx_step_chosen(rx) ? "(auto)" : "",
            fm_hf_agc_label(h->agc), fm_hf_nb_label(h->nb), h->rit_hz, h->pitch_hz,
            lakeshark_fm_squelch_get(), FM.squelch_open ? "open" : "mute",
-           FM.lr_iq_active ? "LR2021" : "SDR", FM.hf_active ? FM.hf_level_db : -150.0f);
+           FM.lr_sx ? "SX1262" : FM.lr_iq_active ? "LR2021" : "SDR", FM.hf_active ? FM.hf_level_db : -150.0f);
 }
 
 /* "2400", "2.4k", "12.5k", "1M" -> Hz; 0 for anything else. */
@@ -1923,7 +1927,8 @@ static int cmd_rec(int argc, char **argv)
             rec_get_status(&st);
             LS_PRINTF(fmt_headless_main_no_sdr_is_streaming, "no SDR is streaming (%s): plug in an RTL-SDR or HackRF%s\n",
                    ls_radio_err_name(st.receiver_error),
-                   ls_lora_chip() == LS_LORA_CHIP_LR20XX ? ", or 'rec iq arm <MHz>' for the LR2021" : "");
+                   !lr_wf_available() ? "" : lr_wf_sx() ? ", or 'rec iq arm <MHz>' for the SX1262"
+                                                       : ", or 'rec iq arm <MHz>' for the LR2021");
         }
 #endif
     } else if (!strcmp(argv[1], "stop")) {
@@ -3404,15 +3409,21 @@ static int cmd_heap(int argc, char **argv)
     if (ts && ls_lora_diagnostic_try_begin()) {
         n = uxTaskGetSystemState(ts, n, NULL);
         ls_lora_diagnostic_try_end();
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS && CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER
+        printf("tasks at %lld us, runtime in us\n", (long long)esp_timer_get_time());
+#endif
         printf("tasks    : %-16s %-8s %-10s %s\n", "name", "stack", "base", "free-hi-water");
         for (UBaseType_t i = 0; i < n; i++) {
             bool ext = esp_ptr_external_ram(ts[i].pxStackBase);
-            printf("           %-16s %-8s %p %u%s\n",
+            printf("           %-16s %-8s %p %u",
                    ts[i].pcTaskName, ext ? "PSRAM" :
                    (esp_ptr_in_dram(ts[i].pxStackBase) ? "DRAM" : "internal"),
                    (void *)ts[i].pxStackBase,
-                   (unsigned)ts[i].usStackHighWaterMark,
-                   ext ? "   <- must not write flash" : "");
+                   (unsigned)ts[i].usStackHighWaterMark);
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS && CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER
+            printf(" runtime_us=%lu", (unsigned long)ts[i].ulRunTimeCounter);
+#endif
+            puts(ext ? "   <- must not write flash" : "");
         }
         free(ts);
     } else if (ts) {
@@ -4440,9 +4451,10 @@ void app_main(void)
        long as the battery is out. Once, at boot, it costs 100 ms once.
        A failure is not an error: plenty of runs have no cell fitted. */
     (void)ls_gauge_start();
+#if !CONFIG_LS_BOARD_T_DISPLAY_P4
     compact_ui_boot_progress(76, "SETTLING");
-
     vTaskDelay(pdMS_TO_TICKS(1500));
+#endif
     compact_ui_boot_progress(88, "LINKS");
     /* The Flipper link and the keyboard radios want the same two pins. */
 

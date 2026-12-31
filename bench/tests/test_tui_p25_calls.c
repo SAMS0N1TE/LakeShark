@@ -85,6 +85,7 @@ void ls_opt_open(const ls_opt_ctx_t *ctx) { (void)ctx; }
 void ls_picker_open(const char *title, ls_picker_done_t done) { (void)title; (void)done; }
 bool ls_picker_add(const char *label, const char *detail) { (void)label; (void)detail; return true; }
 void ls_picker_select(int index) { (void)index; }
+void ls_picker_as(ls_pick_kind_t kind) { (void)kind; }
 void ls_picker_back(void (*back)(void)) { (void)back; }
 
 /* -------------------------------------------------------------- panel -- */

@@ -47,6 +47,43 @@ static int bits_lr_ook_plan(const lap_radio_info_t *info, const lap_bits_config_
     return 0;
 }
 
+/* Bits as signed runs in microseconds, ending on the last "on". 0 when there is none. */
+static unsigned bits_edges(const uint8_t *bits, uint32_t nbits, uint32_t bitrate, int32_t *edges, unsigned cap)
+{
+    unsigned n = 0;
+    int64_t from = 0;
+    for (uint32_t i = 0; i < nbits;) {
+        const bool on = bits[i / 8] >> (7 - i % 8) & 1;
+        while (i < nbits && (bits[i / 8] >> (7 - i % 8) & 1) == on) i++;
+        const int64_t to = ((int64_t)i * 1000000 + bitrate / 2) / bitrate;
+        if (n || on) {
+            if (n == cap) return 0;
+            edges[n++] = (int32_t)(on ? to - from : from - to);
+        }
+        from = to;
+    }
+    return n && edges[n - 1] < 0 ? n - 1 : n;
+}
+
+/* The SX1262 follows the frequency of samples 50000 times a second, so a chip
+   needs a few of those. Whole samples to a chip, enough of them for the tones. */
+static int bits_sx_plan(const lap_bits_config_t *c, uint32_t *rate)
+{
+    *rate = 0;
+    if (c->frequency_hz < 151000000u || c->frequency_hz > 959000000u) return LAP_RX_ERANGE;
+    /* On/off by switching the carrier: from edges, not samples. */
+    if (c->modulation == LAP_BITS_OOK) return c->bitrate < 100 || c->bitrate > 10000 ? LAP_RX_ERANGE :
+        c->nbits > 4096 || (uint64_t)c->nbits * 1000000 / c->bitrate > 10000000 ? LAP_IO_ESIZE : 0;
+    if (c->bitrate < 500 || c->bitrate > 12500 || c->deviation_hz < 200 || c->deviation_hz > 50000) return LAP_RX_ERANGE;
+    uint32_t each = (4 * c->deviation_hz + c->bitrate - 1) / c->bitrate;
+    if (each < 8) each = 8;
+    *rate = each * c->bitrate;
+    while (*rate < 4800) *rate += c->bitrate;
+    const size_t pairs = bits_mod_pairs(*rate, c->bitrate, c->nbits);
+    return !pairs || pairs > LR20XX_IQ_MAX_PAIRS || pairs > TX_BYTES / 2 || (uint64_t)pairs * 1000000 / *rate > LR20XX_IQ_LIMIT_US
+        ? LAP_IO_ESIZE : 0;
+}
+
 static uint32_t bits_hackrf_rate(const lap_bits_config_t *c)
 {
     uint32_t rate = c->bitrate * 4;
@@ -104,6 +141,10 @@ int lap_tx_bits(int radio, const lap_bits_config_t *cfg, const uint8_t *bits)
             (c.modulation != LAP_BITS_OOK && (c.deviation_hz < 600 || c.deviation_hz > 500000)) ||
             (ls_lap_radio_b(&info) && c.frequency_hz >= 1000000000u))
             return LAP_RX_ERANGE;
+    }
+    if (info.kind == LAP_RADIO_KIND_SX1262) {
+        uint32_t rate;
+        if ((e = bits_sx_plan(&c, &rate)) != 0) return e;
     }
     uint64_t air = ((uint64_t)c.nbits * 1000000 + c.bitrate - 1) / c.bitrate;
     if (bits_primary_ook(&info, &c)) {
@@ -197,11 +238,23 @@ static int bits_start(const ls_lap_io_backend_t *be, int radio, int tx, const la
         }
         return e;
     }
-    if (bits_primary_ook(&info, cfg)) {
-        bits_mod_t mod = {.bitrate = cfg->bitrate, .modulation = BITS_MOD_OOK, .amplitude = 48};
-        int e = bits_lr_ook_plan(&info, cfg, &mod.rate, &r->airtime_us);
+    const bool sx = info.kind == LAP_RADIO_KIND_SX1262;
+    if (sx || bits_primary_ook(&info, cfg)) {
+        bits_mod_t mod = {.bitrate = cfg->bitrate, .deviation = cfg->deviation_hz, .modulation = cfg->modulation,
+            .bt_tenths = cfg->bt_tenths, .amplitude = sx ? 110 : 48};
+        int e = sx ? bits_sx_plan(cfg, &mod.rate) : bits_lr_ook_plan(&info, cfg, &mod.rate, &r->airtime_us);
         if (e) return e;
-        size_t pairs = bits_mod_iq(&mod, bits, (cfg->nbits + 7u) & ~7u, (int8_t *)tx_work, TX_BYTES / 2);
+        if (sx && cfg->modulation == LAP_BITS_OOK) {
+            const unsigned edges = bits_edges(bits, cfg->nbits, cfg->bitrate, (int32_t *)tx_work, 4096);
+            if (!edges) return LAP_IO_EFORMAT;
+            lap_packet_config_t c = { .modulation = LAP_MOD_OOK, .frequency_hz = cfg->frequency_hz,
+                .power_dbm = cfg->power_dbm, .port = cfg->port, .bitrate = cfg->bitrate, .bandwidth_hz = 100000 };
+            if (ls_lap_tx_cancelled(tx)) return LAP_IO_ECANCELLED;
+            e = be->tx(radio, &c, LAP_RECORD_EDGES, tx_work, edges * 4, 0, 0, false, tx, &r->start_us);
+            if (!e) ls_lap_tx_air_end(tx, r->start_us + r->airtime_us);
+            return e;
+        }
+        size_t pairs = bits_mod_iq(&mod, bits, sx ? cfg->nbits : (cfg->nbits + 7u) & ~7u, (int8_t *)tx_work, TX_BYTES / 2);
         if (!pairs) return LAP_IO_ESIZE;
         /* Playback restores a valid LoRa configuration after the burst. */
         lap_packet_config_t c = { .modulation = LAP_MOD_LORA, .frequency_hz = cfg->frequency_hz,

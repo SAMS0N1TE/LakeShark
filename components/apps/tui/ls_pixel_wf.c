@@ -102,11 +102,11 @@ void ls_pwf_axis_even(ls_pwf_t *p, int lo, int hi)
 {
     if (!p || !p->first || hi < lo) return;
     p->lerp = false;
-    const int n = hi - lo + 1, f = p->freq_px;
+    const int f = p->freq_px;
     for (int i = 0; i < f; i++) {
         /* Pixel i from the low end. */
-        int a = lo + i * n / f, b = lo + (i + 1) * n / f - 1;
-        if (b < a) b = a;
+        int a, b;
+        ls_pwf_even(lo, hi, f, i, &a, &b);
         const int at = p->flow == LS_PWF_LEFT ? f - 1 - i : i;
         p->first[at] = (int16_t)a;
         p->last[at] = (int16_t)b;
@@ -114,14 +114,14 @@ void ls_pwf_axis_even(ls_pwf_t *p, int lo, int hi)
     p->redraw = true;
 }
 
-void ls_pwf_axis_lerp(ls_pwf_t *p, int lo, int hi)
+static void axis_blend(ls_pwf_t *p, int lo, int hi, bool points)
 {
     if (!p || !p->first || hi < lo) return;
     const int n = hi - lo + 1, f = p->freq_px;
     if (n >= f || n < 2) { ls_pwf_axis_even(p, lo, hi); return; }
     for (int i = 0; i < f; i++) {
         /* Pixel i's centre in bins, bin centres at k + 0.5, 8.8 fixed. */
-        int pos = (int)(((2 * i + 1) * n * 128) / f) - 128;
+        int pos = points ? i * (n - 1) * 256 / (f - 1) : (int)(((2 * i + 1) * n * 128) / f) - 128;
         if (pos < 0) pos = 0;
         if (pos > (n - 1) * 256) pos = (n - 1) * 256;
         int a = pos >> 8, w = pos & 255;
@@ -133,6 +133,8 @@ void ls_pwf_axis_lerp(ls_pwf_t *p, int lo, int hi)
     p->lerp = true;
     p->redraw = true;
 }
+void ls_pwf_axis_lerp(ls_pwf_t *p, int lo, int hi) { axis_blend(p, lo, hi, false); }
+void ls_pwf_axis_points(ls_pwf_t *p, int lo, int hi) { axis_blend(p, lo, hi, true); }
 
 static uint16_t stop_colour(const ls_pwf_stop_t *s, int n, int at)
 {

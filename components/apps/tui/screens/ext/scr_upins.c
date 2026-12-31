@@ -306,12 +306,12 @@ static const ls_opt_t OPT_TEST[] = {
     { .label = "INPUT PULL", .kind = LS_OPT_CYCLE, .names = PULLS, .n = 3, .get = pull_get, .set = pull_set, .step = 1 },
     { .label = "PUT PINS BACK", .kind = LS_OPT_ACTION, .act = opt_release },
 };
-static const ls_opt_ctx_t CTX_TEST = { .name = "TEST", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TEST) };
+static const ls_opt_ctx_t CTX_TEST = { .name = "PIN SETUP", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TEST) };
 static const ls_opt_t OPT_ROOT[] = {
-    { .label = "TEST", .kind = LS_OPT_MENU, .sub = &CTX_TEST },
-    { .label = "UNDO EDITS", .kind = LS_OPT_ACTION, .act = opt_undo },
+    { .label = "PIN SETUP", .kind = LS_OPT_MENU, .sub = &CTX_TEST },
+    { .label = "UNDO EDITS", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = opt_undo },
     { .label = "RELOAD CARD", .kind = LS_OPT_ACTION, .act = opt_reload },
-    { .label = "CLEAR ALL", .kind = LS_OPT_ACTION, .act = opt_clear },
+    { .label = "CLEAR ALL", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = opt_clear },
 };
 static const ls_opt_ctx_t CTX = { .name = "PINS", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_ROOT),
                                   .tag = "MAP", .menu_arrows = true };

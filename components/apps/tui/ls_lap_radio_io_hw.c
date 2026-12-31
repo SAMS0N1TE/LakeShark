@@ -17,6 +17,7 @@ void ls_decoded_tap(const ls_decoded_t *d) __attribute__((weak));
 #include "ls_lap_service.h"
 #include "ls_lora.h"
 #include "ls_lora_lr20xx.h"
+#include "ls_freq_tx.h"
 #include "ls_board_hw.h"
 #include "ls_lap_burst.h"
 #include "bits_mod.h"
@@ -86,6 +87,11 @@ static int modes(int radio, lap_radio_modes_t *out) {
     if (c & LS_LORA_CAP_RSSI_INST)
         out->modes |= LAP_MODE_RSSI;
     /* IQ upload is ROM-version-dependent; the send reports unsupported ROMs. */
+#if LS_BOARD_DEVIATION
+    /* I/Q of a steady level only (ls_freq_tx.h): FSK, GFSK, FM. */
+    if (ls_lora_fitted() == LS_LORA_CHIP_SX126X)
+        out->modes |= LAP_MODE_TX_IQ | LAP_MODE_TX_BITS | LAP_MODE_TX_EDGES;
+#endif
     if (r.kind == LAP_RADIO_KIND_LR2021)
         out->modes |= LAP_MODE_TX_IQ | LAP_MODE_TX_EDGES | LAP_MODE_TX_BITS;
     return 0;
@@ -345,6 +351,7 @@ static int read_rx(void *data, int cap, lap_packet_meta_t *m) {
     m->length = used * 4;
     return used * 4;
 }
+void ls_lap_lr_tx_key(uint64_t us);
 static int tx_start_hw(int radio, const lap_packet_config_t *c, int format, const void *data,
                     size_t bytes, uint32_t rate, unsigned vga, bool amp) {
     ls_tx_clear_error(LS_TX_SOCKET);
@@ -397,7 +404,10 @@ static int tx_start_hw(int radio, const lap_packet_config_t *c, int format, cons
             return LAP_IO_EPOWER;
         }
         const char *reason = NULL;
-        e = configure(c);
+        /* The SX1262 sends the frequency (ls_freq_tx.h) and sets its modem for
+           that itself; an open packet session would refuse it. */
+        if (ls_lora_fitted() == LS_LORA_CHIP_SX126X) ls_lap_lr_tx_key((uint64_t)esp_timer_get_time());
+        else e = configure(c);
         if (!e)
             e = map(ls_lora_iq_send_rate_reason(data, bytes, c->frequency_hz, c->power_dbm, rate,
                                                 &reason));
@@ -414,6 +424,23 @@ static int tx_start_hw(int radio, const lap_packet_config_t *c, int format, cons
             return LAP_RX_EUNSUPPORTED;
         }
         const int32_t *p = data;
+        if (ls_lora_fitted() == LS_LORA_CHIP_SX126X) {
+            /* The carrier itself goes on and off, each edge in its place. */
+            uint64_t span = 0;
+            e = bytes ? 0 : LAP_IO_EFORMAT;
+            for (size_t i = 0; i < bytes / 4 && !e; i++) {
+                if (!p[i]) e = LAP_IO_EFORMAT;
+                span += p[i] < 0 ? -(int64_t)p[i] : p[i];
+                if (span > 10000000) e = LAP_IO_ESIZE;
+            }
+            if (!e) {
+                ls_lap_lr_tx_key((uint64_t)esp_timer_get_time());
+                e = map(ls_lora_ook_edges(c->frequency_hz, c->power_dbm, p, bytes / 4));
+            }
+            const int left = ls_tx_last_error(LS_TX_SOCKET);
+            close_rx();
+            return e < 0 && left < 0 ? left : e;
+        }
         uint64_t elapsed = 0;
         unsigned at = 0;
         memset(chips, 0, sizeof(chips));

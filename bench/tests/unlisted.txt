@@ -3,12 +3,8 @@
 # path | reason
 
 # Built or read by another test or tool
-app-sdk/apps/tbeam_node/test/test_handover.c | built by run_tests.py beside it, which is test_node_app
-app-sdk/apps/tbeam_node/test/test_hour.c | built by run_tests.py beside it, which is test_node_app
 app-sdk/apps/tbeam_node/test/test_node_core.c | built by run_tests.py beside it, which is test_node_app
 app-sdk/apps/tbeam_node/test/test_node_mesh.c | built by run_tests.py beside it, which is test_node_app
-app-sdk/apps/tbeam_node/test/test_node_modes.c | built by run_tests.py beside it, which is test_node_app
-app-sdk/apps/tbeam_node/test/test_node_supreme.c | built by run_tests.py beside it, which is test_node_app
 bench/tests/test_ws_desktop.c | the C half of test_desk_eth.py
 bench/tests/test_screen_visual.js | the page half of bench/tools/test_rterm_visual.py, which makes the old page it compares with
 
@@ -23,9 +19,6 @@ app-sdk/tests/test_calls_doc.py | by hand: builds and runs a program for every c
 app-sdk/tests/test_example_contracts.py | by hand: builds every template and app for the board, about a quarter of an hour
 app-sdk/tests/test_games_assets.py | by hand, after test_example_contracts.py: reads the apps that one builds
 host/link/test_link.mjs | by hand: wants the website's transport from its own repository
-bench/lr2021sdr/bridge_test.py | by hand: talks to a board over its serial port
-bench/lr2021sdr/tx_test.py | by hand: transmits from a board
-bench/lr2021sdr/ustream_test.py | by hand: talks to a board over its serial port
 host/installer/smoke_test.py | by hand: wants a built installer and the compiler to put in it
 host/installer/test_updater_browser.js | by hand: drives a browser
 

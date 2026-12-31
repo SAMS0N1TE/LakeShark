@@ -41,6 +41,8 @@
 #define LR_SPAN_HZ 125000
 #define LR_REACH_HZ 52000          /* channel edges kept this close to the look's centre */
 #define LR_DC_OFFSET_HZ 25000      /* narrow mode: the channel sits off the LO */
+#define SX_IQ_LO_HZ 150000000u     /* the SX1262's sign I/Q */
+#define SX_IQ_HI_HZ 960000000u
 #define SIM_PASS_US 500000
 #define FILES_MAX 16
 
@@ -140,7 +142,7 @@ const char *ls_rfs_src_name(ls_rfs_src_t s)
     case LS_RFS_SRC_SWEEP: {
         static char t[24]; snprintf(t, sizeof(t), "%.12s SWEEP", ls_rsel_name(LS_RSEL_LORA)); return t;
     }
-    case LS_RFS_SRC_LR_IQ:  return "LR2021 IQ";
+    case LS_RFS_SRC_LR_IQ:  return ls_rsel_sx_iq() ? "SX1262 IQ" : "LR2021 IQ";
     case LS_RFS_SRC_CC1101: return ls_rsel_name(LS_RSEL_CC1101);
     case LS_RFS_SRC_SIM:    return "SIM";
     default:                return "?";
@@ -186,7 +188,7 @@ const char *ls_rfs_src_unavailable(ls_rfs_src_t s)
         if (!ls_lora_present()) return "No LoRa chip in the socket";
         if (s == LS_RFS_SRC_LR_IQ) {
             ls_rsel_hw_t hw; ls_rsel_hw(&hw);
-            if (!hw.lora_lr20xx) return "IQ needs the LR2021: this socket has an SX1262";
+            if (!hw.lora_lr20xx && !hw.sx_iq) return "IQ needs the LR2021: this socket has an SX1262";
         }
         return NULL;
     }
@@ -208,10 +210,14 @@ bool ls_rfs_start(const ls_rfs_settings_t *s)
 {
     if (!s || s->plan.n < 1 || s->plan.n > LS_RFS_CH_MAX) return false;
     const char *why = ls_rfs_src_unavailable(s->src);
+    const bool sx = s->src == LS_RFS_SRC_LR_IQ && ls_rsel_sx_iq();
+    for (int i = 0; sx && !why && i < s->plan.n; i++)
+        if (s->plan.ch[i].hz < SX_IQ_LO_HZ || s->plan.ch[i].hz > SX_IQ_HI_HZ)
+            why = "SX1262 IQ tunes 150 to 960 MHz";
     if (why) { say("%s", why); return false; }
     lock();
     const bool ok = !s_view.running && !s_view.busy && s_req == REQ_NONE;
-    if (ok) { s_want = *s; s_req = REQ_START; s_view.busy = true; snprintf(s_view.status, sizeof(s_view.status), "Starting"); }
+    if (ok) { s_want = *s; if (sx) s_want.wide = false; s_req = REQ_START; s_view.busy = true; snprintf(s_view.status, sizeof(s_view.status), "Starting"); }
     unlock();
     ls_field_start();
     return ok;
@@ -581,7 +587,9 @@ static void begin(void)
         break;
     }
     case LS_RFS_SRC_LR_IQ:
-        if (lr_spec_center()) { finish(LS_TEXT(t_ls_rfs_run_another_app_has_the, "Another app has the LR2021 IQ stream")); return; }
+        if (lr_spec_center()) {
+            finish(ls_rsel_sx_iq() ? "Another app has the SX1262 IQ stream" :
+                   LS_TEXT(t_ls_rfs_run_another_app_has_the, "Another app has the LR2021 IQ stream")); return; }
         ls_mesh_radio_hold(true); w.mesh_held = true;
         if (!w.wide_set) { lr_wf_wide_get(&w.wide_saved); w.wide_set = true; }
         lr_wf_set_wide(w.set.wide, LR_WF_WIDE_DEFAULT_HZ);
@@ -725,20 +733,27 @@ static void take_sweep(void)
 
 /* LR2021 IQ: one 125 kHz look at a time, each channel inside it measured
    from the same spectrum line, then on to the next channel not yet heard. */
-static uint32_t lr_centre_for(const ls_rfs_ch_t *c) { return w.set.wide ? c->hz : c->hz + LR_DC_OFFSET_HZ; }
+static uint32_t lr_centre_for(const ls_rfs_ch_t *c)
+{
+    if (w.set.wide) return c->hz;
+    const bool top = ls_rsel_sx_iq() && c->hz + LR_DC_OFFSET_HZ > SX_IQ_HI_HZ;
+    return top ? c->hz - LR_DC_OFFSET_HZ : c->hz + LR_DC_OFFSET_HZ;
+}
 
 static void take_lr(void)
 {
     if (!w.mesh_held) return;
     /* Acquire before starting IQ. Its worker then holds the SPI lock, so
        probing send completion again would stall the spectrum reader. */
-    if (!w.lr && !ls_mesh_radio_held()) { say("%s", LS_TEXT(t_ls_rfs_run_waiting_for_mesh_to, "Waiting for Mesh to let go of the LR2021")); return; }
+    if (!w.lr && !ls_mesh_radio_held()) {
+        say("%s", ls_rsel_sx_iq() ? "Waiting for Mesh to let go of the SX1262" :
+                  LS_TEXT(t_ls_rfs_run_waiting_for_mesh_to, "Waiting for Mesh to let go of the LR2021")); return; }
     int next = -1;
     for (int i = 0; i < w.set.plan.n; i++) if (!(w.got & (1u << i))) { next = i; break; }
     if (next < 0) { keep_row(); return; }
     if (!w.lr || !w.lr_tuned) {
         const uint32_t hz = lr_centre_for(&w.set.plan.ch[next]);
-        if (!w.spec_on) { if (!lr_spec_enable(true)) { finish(LS_TEXT(t_ls_rfs_run_lr_iq_memory_unavailable, "LR IQ memory unavailable")); return; } w.spec_on = true; }
+        if (!w.spec_on) { (void)lr_spec_zoom(1, 0); if (!lr_spec_enable(true)) { finish(LS_TEXT(t_ls_rfs_run_lr_iq_memory_unavailable, "LR IQ memory unavailable")); return; } w.spec_on = true; }
         if (!w.lr && rx_lr_bind) rx_lr_bind(RX_SURVEY,true);
         if (lr_wf_start_consumer(hz, NULL, RFS_LR_TAG) != ESP_OK) {
             if (rx_lr_bind) rx_lr_bind(RX_SURVEY,false);

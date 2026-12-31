@@ -245,8 +245,9 @@ static const char *const waves[] = {"SINE", "SQUARE", "SWEEP"};
    .unit = unit_,                                                              \
    .num = num,                                                                 \
    .set_num = set_num}
-#define ACTION(label_, id_)                                                    \
-  {.label = label_, .kind = LS_OPT_ACTION, .arg = id_, .act = act, .show = show}
+#define ACTION(label_, id_, ...)                                               \
+  {.label = label_, .kind = LS_OPT_ACTION, .arg = id_, .act = act,             \
+   .show = show, ##__VA_ARGS__}
 static const ls_opt_t analysis[] = {
     CYCLE("FFT", FFT, sizes),
     CYCLE("WINDOW", WINDOW, windows),
@@ -259,13 +260,13 @@ static const ls_opt_t analysis[] = {
     LEVEL("HIGH", HIGH, 1600, 22000, 100, "Hz")};
 static const ls_opt_t playback[] = {
     LEVEL("VARISPEED", SPEED, .5, 2, .1, "x, pitch changes"),
-    ACTION("SEEK CURSOR", SEEK),
-    ACTION("SET LOOP A", LOOP_A),
-    ACTION("SET B / LOOP", LOOP_B),
+    ACTION("CURSOR", SEEK, .mark = LS_OPT_SETS),
+    ACTION("LOOP A", LOOP_A, .mark = LS_OPT_SETS),
+    ACTION("LOOP B", LOOP_B, .mark = LS_OPT_SETS),
     ACTION("LOOP OFF", LOOP_OFF),
     ACTION("ADD MARKER", MARK_ADD),
     ACTION("NEXT MARKER", MARK_NEXT),
-    ACTION("CLEAR MARKERS", MARK_CLEAR)};
+    ACTION("CLEAR MARKERS", MARK_CLEAR, .mark = LS_OPT_ERASES)};
 static const ls_opt_t generator[] = {
     CYCLE("WAVE", GEN_KIND, waves),
     LEVEL("FREQUENCY", GEN_HZ, 40, 10000, 10, "Hz"),

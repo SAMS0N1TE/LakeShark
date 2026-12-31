@@ -19,6 +19,7 @@
 #include "lap_dissect.h"
 #include <stdio.h>
 #include <string.h>
+#include "lap_c6_panel.h"
 
 /* A pulse train over a cut line over coloured fields. */
 LAP_ICON_PX("....................",
@@ -130,7 +131,7 @@ static int dlg_h, dlg_kind, dlg_a, dlg_b;
 
 static void dialog_open(int h, int kind, int a, int b)
 {
-    if (h <= 0) return;
+    if (h <= 0) { lap_log("dissect dialog %d refused %d", kind, h); return; }
     dlg_h = h; dlg_kind = kind; dlg_a = a; dlg_b = b;
 }
 
@@ -463,7 +464,7 @@ void ui_type_baud(int ci)
     const ds_cap_t *c = ds_cap(ci);
     if (!c || ui_modal()) return;
     baud_c = ci;
-    lap_numpad_open("SYMBOL RATE (0 = MEASURE)", "Bd", (double)c->sig.baud, baud_done);
+    lap_numpad_open("RATE (0 = MEASURE)", "Bd", (double)c->sig.baud, baud_done);
 }
 
 /* ---- OPTIONS -------------------------------------------------------------- */
@@ -474,7 +475,7 @@ enum {
     O_CODING, O_FIND, O_PRENAME,
     O_POWER, O_REPEAT, O_GAP, O_TRIM, O_BT, O_FIXCRC, O_CHECK, O_KEEP, O_SENDON,
     O_LAYOUT, O_VIEW, O_TRACE, O_DIFF, O_WF, O_LIVE, O_WFLOOK,
-    O_STAR, O_RENAME, O_EXPORT, O_IMPORT, O_CLEAR, O_AUTOTRIG, O_NOISE,
+    O_BURST, O_STAR, O_RENAME, O_EXPORT, O_IMPORT, O_CLEAR, O_AUTOTRIG, O_NOISE,
 };
 static bool keep_noise, auto_trig = true;
 static int16_t trig_base = -1;          /* the trigger the user set, while AUTO TRIGGER has it lifted */
@@ -580,7 +581,7 @@ static void opt_set(int id, double v)
     case O_REDO: if (sel >= 0) ds_cap_reanalyse(sel); break;
     case O_CODING: ui_pick_coding(ui_cap_proto()); break;
     case O_FIND: if (ui_cap_proto() >= 0) ds_proto_find_fields(ui_cap_proto()); break;
-    case O_PRENAME: ui_rename_protocol(ui_cap_proto()); break;
+    case O_PRENAME: lap_options_close(); ui_rename_protocol(ui_cap_proto()); break;
     case O_POWER: s->power_dbm = (int8_t)iv; break;
     case O_REPEAT: s->repeat = (uint16_t)iv; break;
     case O_GAP: s->gap_ms = iv < 0 ? 0xFFFF : (uint16_t)iv; break;
@@ -597,11 +598,12 @@ static void opt_set(int id, double v)
     case O_WF: if (iv >= 0 && iv < 2) u->wf = (uint8_t)iv; break;
     case O_LIVE: if (iv >= 0 && iv < 2) u->live = (uint8_t)iv; break;
     /* The note under the glass says kept or why not; close OPTIONS so it shows. */
+    case O_BURST: ds_listen_stop(); burst_open(false); break;
     case O_STAR:
         ds_cap_star(sel, !c || !(c->mark & DS_MARK_STAR));
         lap_options_close();
         break;
-    case O_RENAME: ui_rename_capture(sel); break;
+    case O_RENAME: lap_options_close(); ui_rename_capture(sel); break;     /* the keyboard needs the screen */
     case O_EXPORT: if (ui_cap_proto() >= 0) ds_export(ui_cap_proto()); break;
     case O_IMPORT: ds_import(); break;
     case O_CLEAR: ds_clear(); break;
@@ -610,24 +612,24 @@ static void opt_set(int id, double v)
 }
 
 static const lap_opt_t o_listen[] = {
-    { "START FROM", LAP_OPT_ACTION, O_PRESET, NULL, 0, 0, 0, 0, NULL, NULL },
+    { "START FROM", LAP_OPT_ACTION, O_PRESET, NULL, 0, 0, 0, LAP_OPT_OPENS, NULL, NULL },
     { "FREQUENCY", LAP_OPT_NUMBER, O_FREQ, NULL, 0, 1.0, 6000.0, 0.0001, "MHz", NULL },
     { "FILTER", LAP_OPT_CYCLE, O_FILTER, n_filter, 5, 0, 0, 0, NULL, NULL },
-    { "GAIN (-1 AUTO)", LAP_OPT_NUMBER, O_GAIN, NULL, 0, -1.0, 80.0, 0.5, "dB", NULL },
+    { "GAIN", LAP_OPT_NUMBER, O_GAIN, NULL, 0, -1.0, 80.0, 0.5, "dB, -1 auto", NULL },
     { "TRIGGER", LAP_OPT_LEVEL, O_TRIG, NULL, 0, 2.0, 30.0, 0.5, "dB over floor", NULL },
-    { "AUTO TRIGGER", LAP_OPT_TOGGLE, O_AUTOTRIG, n_onoff, 2, 0, 0, 0, NULL, NULL },
+    { "AUTO TRIG", LAP_OPT_TOGGLE, O_AUTOTRIG, n_onoff, 2, 0, 0, 0, NULL, NULL },
     { "KEEP NOISE", LAP_OPT_TOGGLE, O_NOISE, n_onoff, 2, 0, 0, 0, NULL, NULL },
     { "LEAD-IN", LAP_OPT_LEVEL, O_PRE, NULL, 0, 0.0, 50.0, 1.0, "ms", NULL },
-    { "END AFTER QUIET", LAP_OPT_LEVEL, O_HANG, NULL, 0, 1.0, 1000.0, 1.0, "ms", NULL },
+    { "END AFTER", LAP_OPT_LEVEL, O_HANG, NULL, 0, 1.0, 1000.0, 1.0, "ms", NULL },
     { "LONGEST", LAP_OPT_LEVEL, O_MAX, NULL, 0, 10.0, 1000.0, 10.0, "ms", NULL },
     { "SHORTEST", LAP_OPT_NUMBER, O_MIN, NULL, 0, 0.0, 100000.0, 1.0, "us", NULL },
 };
 static const lap_opt_list_t l_listen = { "LISTEN", o_listen, NOPT(o_listen), opt_get, opt_set };
 
 static const lap_opt_t o_analyse[] = {
-    { "ANALYSE NEW", LAP_OPT_TOGGLE, O_AUTO, n_onoff, 2, 0, 0, 0, NULL, NULL },
-    { "FOLLOW NEWEST", LAP_OPT_TOGGLE, O_FOLLOW, n_onoff, 2, 0, 0, 0, NULL, NULL },
-    { "MODULATION", LAP_OPT_ACTION, O_MOD, NULL, 0, 0, 0, 0, NULL, NULL },
+    { "AUTO READ", LAP_OPT_TOGGLE, O_AUTO, n_onoff, 2, 0, 0, 0, NULL, NULL },
+    { "FOLLOW NEW", LAP_OPT_TOGGLE, O_FOLLOW, n_onoff, 2, 0, 0, 0, NULL, NULL },
+    { "MODULATION", LAP_OPT_ACTION, O_MOD, NULL, 0, 0, 0, LAP_OPT_OPENS, NULL, NULL },
     { "SYMBOL RATE", LAP_OPT_NUMBER, O_BAUD, NULL, 0, 0.0, 1000000.0, 1.0, "Bd, 0 measures", NULL },
     { "GLITCH", LAP_OPT_LEVEL, O_TOL, NULL, 0, 0.0, 64.0, 1.0, "samples, 0 measures", NULL },
     { "MESSAGE GAP", LAP_OPT_LEVEL, O_PAUSE, NULL, 0, 0.0, 200.0, 1.0, "symbols, 0 = 8", NULL },
@@ -636,7 +638,7 @@ static const lap_opt_t o_analyse[] = {
 static const lap_opt_list_t l_analyse = { "ANALYSE", o_analyse, NOPT(o_analyse), opt_get, opt_set };
 
 static const lap_opt_t o_proto[] = {
-    { "CODING", LAP_OPT_ACTION, O_CODING, NULL, 0, 0, 0, 0, NULL, NULL },
+    { "CODING", LAP_OPT_ACTION, O_CODING, NULL, 0, 0, 0, LAP_OPT_OPENS, NULL, NULL },
     { "FIND FIELDS", LAP_OPT_ACTION, O_FIND, NULL, 0, 0, 0, 0, NULL, NULL },
     { "RENAME", LAP_OPT_ACTION, O_PRENAME, NULL, 0, 0, 0, 0, NULL, NULL },
     { "EXPORT TABLE", LAP_OPT_ACTION, O_EXPORT, NULL, 0, 0, 0, 0, NULL, NULL },
@@ -644,15 +646,15 @@ static const lap_opt_t o_proto[] = {
 static const lap_opt_list_t l_proto = { "PROTOCOL", o_proto, NOPT(o_proto), opt_get, opt_set };
 
 static const lap_opt_t o_send[] = {
-    { "SEND ON", LAP_OPT_ACTION, O_SENDON, NULL, 0, 0, 0, 0, NULL, NULL },
+    { "SEND ON", LAP_OPT_ACTION, O_SENDON, NULL, 0, 0, 0, LAP_OPT_OPENS, NULL, NULL },
     { "POWER", LAP_OPT_LEVEL, O_POWER, NULL, 0, -17.0, 22.0, 1.0, "dBm", NULL },
-    { "COPIES (0 AS HEARD)", LAP_OPT_LEVEL, O_REPEAT, NULL, 0, 0.0, 64.0, 1.0, "", NULL },
-    { "GAP (-1 AS HEARD)", LAP_OPT_NUMBER, O_GAP, NULL, 0, -1.0, 10000.0, 1.0, "ms", NULL },
+    { "COPIES", LAP_OPT_LEVEL, O_REPEAT, NULL, 0, 0.0, 64.0, 1.0, "times, 0 as heard", NULL },
+    { "GAP", LAP_OPT_NUMBER, O_GAP, NULL, 0, -1.0, 10000.0, 1.0, "ms, -1 as heard", NULL },
     { "TRIM", LAP_OPT_NUMBER, O_TRIM, NULL, 0, -100000.0, 100000.0, 1.0, "Hz", NULL },
     { "SHAPE", LAP_OPT_CYCLE, O_BT, n_bt, 5, 0, 0, 0, NULL, NULL },
-    { "FIX CHECKSUM", LAP_OPT_TOGGLE, O_FIXCRC, n_onoff, 2, 0, 0, 0, NULL, NULL },
-    { "HEAR IT BACK", LAP_OPT_CYCLE, O_CHECK, n_hear, 3, 0, 0, 0, NULL, NULL },
-    { "KEEP WHAT IS HEARD", LAP_OPT_CYCLE, O_KEEP, n_hear, 3, 0, 0, 0, NULL, NULL },
+    { "FIX CRC", LAP_OPT_TOGGLE, O_FIXCRC, n_onoff, 2, 0, 0, 0, NULL, NULL },
+    { "HEAR BACK", LAP_OPT_CYCLE, O_CHECK, n_hear, 3, 0, 0, 0, NULL, NULL },
+    { "KEEP HEARD", LAP_OPT_CYCLE, O_KEEP, n_hear, 3, 0, 0, 0, NULL, NULL },
 };
 static const lap_opt_list_t l_send = { "SEND", o_send, NOPT(o_send), opt_get, opt_set };
 
@@ -661,9 +663,9 @@ static const lap_opt_t o_view[] = {
     { "BITS AS", LAP_OPT_CYCLE, O_VIEW, n_view, 3, 0, 0, 0, NULL, NULL },
     { "SIGNAL", LAP_OPT_CYCLE, O_TRACE, n_trace, 5, 0, 0, 0, NULL, NULL },
     { "WATERFALL", LAP_OPT_CYCLE, O_WF, n_wf, 2, 0, 0, 0, NULL, NULL },
-    { "LISTENING SHOWS", LAP_OPT_CYCLE, O_LIVE, n_live, 2, 0, 0, 0, NULL, NULL },
+    { "LIVE VIEW", LAP_OPT_CYCLE, O_LIVE, n_live, 2, 0, 0, 0, NULL, NULL },
     { "WATERFALL LOOK", LAP_OPT_DISPLAY, O_WFLOOK, NULL, 0, 0, 0, 0, NULL, NULL },
-    { "FADE THE SAME", LAP_OPT_TOGGLE, O_DIFF, n_onoff, 2, 0, 0, 0, NULL, NULL },
+    { "FADE SAME", LAP_OPT_TOGGLE, O_DIFF, n_onoff, 2, 0, 0, 0, NULL, NULL },
 };
 static const lap_opt_list_t l_view = { "VIEW", o_view, NOPT(o_view), opt_get, opt_set };
 
@@ -676,10 +678,11 @@ static const lap_opt_t o_root[] = {
     { "PROTOCOL", LAP_OPT_MENU, 0, NULL, 0, 0, 0, 0, NULL, &l_proto },
     { "SEND", LAP_OPT_MENU, 0, NULL, 0, 0, 0, 0, NULL, &l_send },
     { "VIEW", LAP_OPT_MENU, 0, NULL, 0, 0, 0, 0, NULL, &l_view },
-    { "KEEP CAPTURE (STAR)", LAP_OPT_ACTION, O_STAR, NULL, 0, 0, 0, 0, NULL, NULL },
+    { "2.4 GHz BURSTS", LAP_OPT_ACTION, O_BURST, NULL, 0, 0, 0, 0, NULL, NULL },
+    { "KEEP CAPTURE", LAP_OPT_ACTION, O_STAR, NULL, 0, 0, 0, 0, NULL, NULL },
     { "NAME CAPTURE", LAP_OPT_ACTION, O_RENAME, NULL, 0, 0, 0, 0, NULL, NULL },
-    { "OPEN A FILE", LAP_OPT_ACTION, O_IMPORT, NULL, 0, 0, 0, 0, NULL, NULL },
-    { "CLEAR UNKEPT", LAP_OPT_ACTION, O_CLEAR, NULL, 0, 0, 0, 0, NULL, NULL },
+    { "OPEN A FILE", LAP_OPT_ACTION, O_IMPORT, NULL, 0, 0, 0, LAP_OPT_OPENS, NULL, NULL },
+    { "CLEAR UNKEPT", LAP_OPT_ACTION, O_CLEAR, NULL, 0, 0, 0, LAP_OPT_ERASES, NULL, NULL },
 };
 static const lap_opt_list_t l_root = { "DISSECT", o_root, NOPT(o_root), opt_get, opt_set };
 _Static_assert(NOPT(o_root) + NOPT(o_listen) + NOPT(o_analyse) + NOPT(o_proto) +
@@ -907,6 +910,7 @@ static void enter(void)
 
 static void leave(void)
 {
+    burst_leave();
     /* what AUTO TRIGGER changed is never saved as the owner's setting */
     if (trig_base >= 0) ds_listen_cfg()->trigger_tenths_db = trig_base;
     trigger_reset();
@@ -925,6 +929,7 @@ static void draw(void)
             ds_capture_signal(hz);
         } else if (id) ds_open_saved(id);
     }
+    if(burst.active){burst_draw();return;}
     ds_tick();
     if (!ds_receiving_signal()) noise_guard();
     dialogs();
@@ -942,17 +947,20 @@ static void draw(void)
 
 static bool key(lap_key_t k, char ch)
 {
+    if(burst.active)return burst_action(k==LAP_KEY_BACK?'b':k==LAP_KEY_CHAR?(char)(ch|32):0);
+    if(k==LAP_KEY_CHAR && (ch|32)=='j'){ds_listen_stop();burst_open(false);return true;}
     if (ui_modal()) return false;
     return desk_now ? desk_key(k, ch) : hand_key(k, ch);
 }
 
 static bool touch(int col, int row)
 {
+    if(burst.active)return burst_touch(col,row);
     if (ui_modal()) return false;
     return desk_now ? desk_touch(col, row) : hand_touch(col, row);
 }
 
 LAP_APP(.id = "dissect", .name = "DISSECT", .sub = "take a burst apart and replay",
-        .version = "1.0.1", .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_CYAN,
+        .version = "1.2.2", .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_CYAN,
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

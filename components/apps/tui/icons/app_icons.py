@@ -892,6 +892,27 @@ def xlate():                        # XLATE: a line in one language, the same in
     return i
 
 
+def learn():                       # LEARN: signals in a row, one of them found and marked
+    i = Ic()
+    for x, h in ((1, 4), (3, 7), (5, 3), (13, 5), (15, 8), (17, 4)): i.rect(x, 17 - h, 1, h, '8')
+    i.rect(9, 5, 2, 12, A); i.rect(8, 9, 1, 8, a); i.rect(11, 9, 1, 8, a)
+    for x, y in ((6, 2), (13, 2)):
+        i.rect(x, y, 1, 3, 'f')
+    i.rect(6, 1, 3, 1, 'f'); i.rect(11, 1, 3, 1, 'f')
+    i.rect(0, 17, 20, 1, '7')
+    return i
+
+
+def dect():                         # DECT: a cordless handset standing in its base
+    i = Ic()
+    i.rect(8, 0, 1, 3, '7')
+    i.rect(8, 3, 6, 12, 'f'); i.rect(9, 4, 4, 3, A)
+    for y in (8, 10, 12): i.rect(9, y, 1, 1, '8'); i.rect(11, y, 1, 1, '8')
+    i.rect(4, 15, 14, 3, a); i.rect(15, 16, 2, 1, 'f')
+    for x, y in ((5, 3), (4, 4), (4, 5), (4, 6), (5, 7), (2, 1), (1, 2), (1, 3), (0, 4), (0, 5), (0, 6), (1, 7), (1, 8), (2, 9)): i.set(x, y, A if x > 3 else a); i.set(21 - x, y, A if x > 3 else a)
+    return i
+
+
 def tv():                           # LAKE TV: a 90s set, rabbit ears, colour bars on
     return art([                   # the glass, a power LED and the two knobs
         "....................",
@@ -932,7 +953,7 @@ ICONS = [  # (enum name, function, sample hue for the preview)
     ('CAT_FIELD', cat_field, 2), ('CAT_COMMS', cat_comms, 5), ('CAT_SYSTEM', cat_system, 7),
     ('CAT_USER', cat_user, 4), ('CAT_SIGNALS', cat_signals, 5),
     ('SPEAKER', speaker, 2), ('MUTED', muted, 1), ('TV', tv, 6),
-    ('BRIDGE', bridge, 5), ('XLATE', xlate, 3),
+    ('BRIDGE', bridge, 5), ('LEARN', learn, 6), ('DECT', dect, 2), ('XLATE', xlate, 3),
 ]
 
 

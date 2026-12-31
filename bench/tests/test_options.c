@@ -282,24 +282,41 @@ LS_CASE(each_row_shows_its_value)
     LS_EQ_STR(v, "45");
 }
 
-LS_CASE(a_choice_moves_in_place_and_the_list_stays_on_its_row)
+LS_CASE(two_choices_flip_in_place_and_more_open_a_list)
 {
     fresh(false);
     settings_reset();
+    s_baud = 1;
     ls_opt_open(&CTX);
+    /* The four bauds, with the one in use under the cursor. */
     choose(0);
     LS_EQ_INT(s_baud, 1);
     LS_CHECK(ls_picker_active());
+    LS_CHECK(ls_picker_has_back());
+    LS_EQ_INT(ls_picker_current(), 1);
     draw_picker();
-    LS_CHECK(row_says("BAUD", "512"));
-    /* The cursor stayed: ENTER again moves the same setting on. */
-    again(); again(); again();
-    LS_EQ_INT(s_baud, 0);              /* wrapped past 2400 back to AUTO */
+    LS_CHECK(row_of("512") >= 0);
+    LS_CHECK(row_of("2400") >= 0);
+    LS_CHECK(row_of("ALERT") < 0);
+    ls_picker_key(LS_TK_DOWN, 0);
+    ls_picker_key(LS_TK_ENTER, 0);
+    LS_EQ_INT(s_baud, 2);
+    /* Back on the key that opened it. */
     draw_picker();
-    LS_CHECK(row_says("BAUD", "AUTO"));
-    /* And a second setting without leaving the list. */
-    choose(1);
+    LS_CHECK(row_says("BAUD", "1200"));
+    LS_EQ_INT(ls_picker_current(), 0);
+    LS_CHECK(!ls_picker_has_back());
+    /* BACK out of the choices changes nothing. */
+    again();
+    LS_CHECK(ls_picker_key(LS_TK_ESC, 0));
+    LS_EQ_INT(s_baud, 2);
+    LS_CHECK(ls_picker_active());
+    LS_EQ_INT(ls_picker_current(), 0);
+    /* Off and on without leaving the sheet. */
+    choose(3);
     LS_EQ_INT(s_alert, 1);
+    draw_picker();
+    LS_CHECK(row_says("ALERT", "ON"));
     again();
     LS_EQ_INT(s_alert, 0);
     LS_CHECK(ls_picker_active());
@@ -314,7 +331,7 @@ LS_CASE(a_number_is_typed_and_the_list_comes_back_with_it)
     fresh(false);
     settings_reset();
     ls_opt_open(&CTX);
-    choose(2);                          /* SQUELCH, third row on the SDR */
+    choose(1);                          /* SQUELCH, after BAUD */
     LS_CHECK(ls_numpad_active());
     LS_CHECK(!ls_picker_active());
     LS_CHECK(ls_opt_returning());
@@ -356,7 +373,7 @@ LS_CASE(words_are_typed_on_the_keyboard)
     fresh(false);
     settings_reset();
     ls_opt_open(&CTX);
-    choose(3);                          /* NAME */
+    choose(2);                          /* NAME */
     LS_CHECK(ls_keyboard_active());
     ls_keyboard_key(LS_TK_CHAR, '2');
     ls_keyboard_key(LS_TK_ENTER, 0);
@@ -430,7 +447,7 @@ LS_CASE(the_list_does_not_come_back_over_another_app)
     fresh(false);
     settings_reset();
     ls_opt_open(&CTX);
-    choose(2);
+    choose(1);
     LS_CHECK(ls_numpad_active());
     ls_numpad_key(LS_TK_ESC, 0);
     s_screen = 5;                       /* the console moved the screen */
@@ -491,7 +508,7 @@ LS_CASE(a_menu_opens_its_own_list_and_back_returns_to_its_row)
     LS_EQ_INT(ls_opt_count(&CTX_TOP), 2);
     ls_opt_open(&CTX_TOP);
     draw_picker();
-    LS_CHECK(row_says("VOICE", ">"));
+    LS_CHECK(row_says("VOICE", "2 >"));
     LS_CHECK(row_of("CHIP ONLY") < 0);
     LS_CHECK(row_of("BACK") < 0);
 
@@ -521,8 +538,8 @@ LS_CASE(a_level_steps_with_left_right_and_its_arrows_and_stays_in_range)
     settings_reset();
     s_level = 50;
     ls_opt_open(&CTX_LEVEL);
+    /* The level comes before the switch the table has first. */
     for (int i = 0; i < 20; i++) ls_picker_key(LS_TK_UP, 0);
-    ls_picker_key(LS_TK_DOWN, 0);
     ls_picker_key(LS_TK_RIGHT, 0);
     LS_CHECK(s_level == 55);
     ls_picker_key(LS_TK_LEFT, 0);
@@ -552,7 +569,7 @@ LS_CASE(a_level_steps_with_left_right_and_its_arrows_and_stays_in_range)
     LS_CHECK(s_level == 0);
 
     /* On a row that is not a level, LEFT and RIGHT still page. */
-    ls_picker_key(LS_TK_UP, 0);
+    ls_picker_key(LS_TK_DOWN, 0);
     s_alert = 0;
     ls_picker_key(LS_TK_RIGHT, 0);
     LS_EQ_INT(s_alert, 0);
@@ -585,17 +602,70 @@ LS_CASE(a_cycle_can_opt_into_wrapping_arrow_steps)
     ls_picker_close();
 }
 
-LS_CASE(embedded_options_root_has_back_to_screen) {
-    fresh(false);static ls_opt_ctx_t embedded;embedded=CTX_TOP;embedded.back_to_screen=true;
-    ls_opt_open(&embedded);draw_picker();LS_CHECK(row_of("< BACK")>=0);
-    ls_picker_key(LS_TK_ESC,0);LS_CHECK(!ls_picker_active());ls_opt_poll();LS_CHECK(!ls_picker_active());
+LS_CASE(an_options_root_has_no_back)
+{
+    fresh(false);
+    ls_opt_open(&CTX_TOP);
+    draw_picker();
+    LS_CHECK(row_of("BACK") < 0);
+    ls_picker_key(LS_TK_ESC, 0);
+    LS_CHECK(!ls_picker_active());
+    ls_opt_poll();
+    LS_CHECK(!ls_picker_active());
+}
+
+/* What each kind of row is, and the marks a table can put on one. */
+LS_CASE(the_kind_of_a_row_comes_from_its_table)
+{
+    static const ls_opt_t rows[] = {
+        { .label = "BAUD", .kind = LS_OPT_CYCLE, .names = BAUD, .n = 4, .get = get_baud, .set = set_baud },
+        { .label = "CLEAR", .kind = LS_OPT_TOGGLE, .get = get_alert, .set = set_alert },
+        { .label = "CLEAR", .kind = LS_OPT_NUMBER, .num = get_sql, .set_num = set_sql },
+        { .label = "CLEAR", .kind = LS_OPT_TEXT, .text = get_name, .set_text = set_name },
+        { .label = "CLEAR", .kind = LS_OPT_LEVEL, .num = get_level, .set_num = set_level },
+        { .label = "CLEAR", .kind = LS_OPT_MENU, .sub = &CTX_LEVEL },
+        { .label = "CLEAR", .kind = LS_OPT_ACTION, .act = act },
+        { .label = "BAUD", .kind = LS_OPT_ACTION, .act = act, .mark = LS_OPT_ERASES },
+        { .label = "BAUD", .kind = LS_OPT_ACTION, .act = act, .mark = LS_OPT_OPENS },
+        { .label = "BAUD", .kind = LS_OPT_ACTION, .act = act, .mark = LS_OPT_SETS },
+        { .label = "BAUD", .kind = LS_OPT_ACTION, .act = act, .mark = LS_OPT_SWITCHES },
+    };
+    static const ls_pick_kind_t kinds[] = {
+        LS_PICK_SET, LS_PICK_SWITCH, LS_PICK_SET, LS_PICK_SET, LS_PICK_SET, LS_PICK_OPEN, LS_PICK_DO,
+        LS_PICK_ERASE, LS_PICK_OPEN, LS_PICK_SET, LS_PICK_SWITCH,
+    };
+    for (unsigned i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++)
+        LS_EQ_INT(ls_opt_face(&rows[i]), kinds[i]);
+}
+
+static bool s_page_key;
+static bool key_is_shown(const ls_opt_t *o) { return s_page_key && !strcmp(o->label, "ALERT"); }
+LS_CASE(a_row_the_page_has_a_key_for_is_left_out)
+{
+    static ls_opt_ctx_t ctx;
+    ctx = CTX;
+    ctx.page_has = key_is_shown;
+    fresh(false);
+    settings_reset();
+    s_page_key = true;
+    ls_opt_open(&ctx);
+    draw_picker();
+    LS_CHECK(row_of("ALERT") < 0);
+    LS_CHECK(row_of("BAUD") >= 0);
+    ls_picker_close();
+    s_page_key = false;
+    ls_opt_close();
+    ls_opt_open(&ctx);
+    draw_picker();
+    LS_CHECK(row_of("ALERT") >= 0);
+    ls_picker_close();
 }
 
 static bool returned_to_parent;
 static void parent_options(void) { returned_to_parent=true; }
 LS_CASE(options_root_returns_to_its_parent_picker) {
     fresh(false);returned_to_parent=false;
-    ls_opt_open(&CTX_TOP);ls_opt_back(parent_options);draw_picker();
+    ls_opt_open(&CTX_TOP);ls_opt_back("TEST", parent_options);draw_picker();
     LS_CHECK(row_of("< BACK")>=0);
     ls_picker_key(LS_TK_ESC,0);LS_CHECK(returned_to_parent);
     ls_opt_poll();LS_CHECK(!ls_picker_active());
@@ -614,7 +684,7 @@ static bool touch_caption(const char *name)
     return false;
 }
 
-LS_CASE(short_choices_cycle_on_tap_and_long_choices_have_a_back_cell)
+LS_CASE(choices_open_in_the_same_sheet_and_come_back_to_their_key)
 {
     static const char *const alerts[]={"OFF","TONE","VOICE"};
     static const char *const speeds[]={"SPEED 1","SPEED 2","SPEED 3","SPEED 4","SPEED 5","SPEED 6"};
@@ -632,6 +702,10 @@ LS_CASE(short_choices_cycle_on_tap_and_long_choices_have_a_back_cell)
     tui_frame_begin(&g_sf);
     ls_picker_panel(&g_sf,area);
     LS_CHECK(touch_caption("ALERT"));
+    LS_EQ_INT(s_alert,0);
+    tui_frame_begin(&g_sf);
+    ls_picker_panel(&g_sf,area);
+    LS_CHECK(touch_caption("TONE"));
     LS_EQ_INT(s_alert,1);
     LS_CHECK(ls_picker_active());
     tui_frame_begin(&g_sf);

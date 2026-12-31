@@ -56,8 +56,18 @@ void ls_picker_select(int index);
 void ls_picker_group(const char *name);
 /* Settings have live values. A choice list has one filled selection. */
 void ls_picker_options(int depth, bool settings);
-void ls_picker_option(int row, bool submenu, bool choice, bool active);
-bool ls_picker_tapped(void);
+/* What a key does, which is its colour: cyan sets a value or a switch,
+   magenta opens a list, yellow does something now, red erases or resets,
+   grey only shows something. BACK alone is green. A sheet puts its rows in
+   this order. A row nobody named is one of the choices in a list, cyan. */
+typedef enum {
+    LS_PICK_SET, LS_PICK_SWITCH, LS_PICK_INFO, LS_PICK_OPEN, LS_PICK_DO, LS_PICK_ERASE
+} ls_pick_kind_t;
+void ls_picker_kind(int row, ls_pick_kind_t kind, bool active);
+/* The kind of the last row added, in a list an app fills by hand. The rows
+   are put in the order above; `index` stays the order they were added in. */
+void ls_picker_as(ls_pick_kind_t kind);
+uint8_t ls_picker_hue(ls_pick_kind_t kind);
 void ls_picker_swipe(int dx, int dy);
 int ls_picker_tray_top(void);
 void ls_picker_pull(int dy, int finger, bool lift, int ch);
@@ -76,11 +86,14 @@ void ls_picker_off(int index, bool off);
    is closed before `on_back` runs, so it can open the one it came from.
    ls_picker_open clears it. */
 void ls_picker_back(void (*on_back)(void));
+bool ls_picker_has_back(void);
 /* Row `index` is a level: its value is drawn between a < and a > that a tap
    steps down and up, as LEFT and RIGHT do while the row is selected. The
    list stays up; `on_step` is handed the row and -1 or +1. ls_picker_open
    clears every row's. */
 void ls_picker_stepper(int index, void (*on_step)(int index, int dir));
+/* A setting whose choices are words: LEFT and RIGHT step it, and its key
+   takes one column with no arrows of its own. */
 void ls_picker_stepper_words(int index, void (*on_step)(int index, int dir));
 /* Optional menu navigation for LEFT/RIGHT on rows without value steppers. */
 void ls_picker_navigation(void (*navigate)(int index, int dir));
@@ -88,6 +101,7 @@ void ls_picker_navigation(void (*navigate)(int index, int dir));
 void ls_picker_keep_open(void);
 void ls_picker_close(void);
 bool ls_picker_active(void);
+bool ls_picker_filtered(void);   /* letters are typed over the list */
 void ls_picker_forget(void);   /* closed: lets go of the last owner's functions */
 /* Whether the list up now is the one opened with `on_done`. */
 bool ls_picker_is(ls_picker_done_t on_done);
@@ -97,14 +111,13 @@ bool ls_picker_touch(int col, int row);
 /* Keep the app above a bottom list interactive. The owner supplies the list
    rectangle each draw and the ink of each unfiltered item (-1 for the title).
    Reset on open. */
-void ls_picker_dock(tui_rect area, uint8_t (*ink)(int));
+void ls_picker_dock(tui_rect area);
 /* Optional instrument header; reset on open. Enables generous level keys. */
 void ls_picker_header(void (*draw)(tui_surface *, tui_rect));
 void ls_picker_fixed_rows(void); /* use normal touch height even with a short list */
 bool ls_picker_docked(void);
 /* First row of keys on the last rendered tray, after the title and grip. */
 int ls_picker_body_top(void);
-bool ls_picker_has_form(void);
 #ifndef ESP_PLATFORM
 void ls_picker_draw(tui_surface *sf, tui_rect area);
 #endif

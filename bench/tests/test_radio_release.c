@@ -74,6 +74,7 @@ bool lr_wf_stop_if(lr_wf_consumer_t consume,void *ctx)
 }
 void lr_wf_get_stats(lr_wf_stats *out) { memset(out, 0, sizeof(*out)); }
 void lr_wf_stop_stats(lr_wf_stats *out) { memset(out, 0, sizeof(*out)); }
+void lr_wf_capture_narrow(uint32_t hz, const int16_t *pairs, int n) { (void)hz; (void)pairs; (void)n; }
 uint32_t rec_get_freq(void) { return frequency; }
 bool rec_set_freq(uint32_t hz) { if (s_status.enabled) return false; frequency = hz; return true; }
 uint32_t ls_lora_caps(void) { return LS_LORA_CAP_RX_WIDE | LS_LORA_CAP_BAND_1G5_2G5 | LS_LORA_CAP_FSK_DETECT; }

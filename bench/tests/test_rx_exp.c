@@ -9,6 +9,8 @@
 
 static const ls_experiment_t *s_wanted, *s_running;
 static int s_starts, s_stops;
+/* The worker fixture has no SX I/Q session. */
+bool ls_exp_lr_only(const ls_experiment_t *e) { return e->lr2021_only; }
 void ls_exp_start(const ls_experiment_t *e) { s_wanted = s_running = e; s_starts++; }
 void ls_exp_stop(void) { s_wanted = s_running = NULL; s_stops++; }
 const ls_experiment_t *ls_exp_wanted(void) { return s_wanted; }

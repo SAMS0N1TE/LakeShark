@@ -12,6 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ls_textpack.h"
+#include "lr_wf_session.h"
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 #define LOCK()   portENTER_CRITICAL(&s_mux)
@@ -71,6 +72,9 @@ const char *ls_exp_maturity_name(ls_exp_maturity_t m)
     }
     return "?";
 }
+
+bool ls_exp_lr_only(const ls_experiment_t *e) { return e->lr2021_only && !(e->sx_iq && lr_wf_sx()) &&
+        !(e->sx_fsk && ls_lora_fitted() == LS_LORA_CHIP_SX126X); }
 
 int ls_exp_read_lines(const ls_experiment_t *e, char (*out)[LS_EXP_LINE], int max)
 {
@@ -323,7 +327,7 @@ int ls_exp_console(int argc, char **argv)
             char state[80];
             ls_exp_state_line(s_list[i], state, sizeof(state));
             printf("  %-10s %-6s %s%s\n", s_list[i]->id, ls_exp_maturity_name(s_list[i]->maturity), state,
-                   s_list[i]->lr2021_only ? "  [LR2021 only]" : "");
+                   ls_exp_lr_only(s_list[i]) ? "  [LR2021 only]" : "");
         }
         return 0;
     }
@@ -336,10 +340,12 @@ int ls_exp_console(int argc, char **argv)
         return settled ? 0 : 1;
     }
     const ls_experiment_t *e = ls_exp_find(argv[1]);
+    /* One a page started for itself, WM-BUS METERS, answers while it runs. */
+    if (!e && (e = ls_exp_running()) && strcmp(e->id, argv[1])) e = NULL;
     if (!e) { LS_PRINTF(t_ls_experiments_exp_no_experiment_s, "exp: no experiment '%s'; 'exp' lists them\n", argv[1]); return 1; }
     if (argc == 2) {
         printf("exp: %s, %s - %s\n", e->name, ls_exp_maturity_name(e->maturity), e->sub ? e->sub : "");
-        if (e->lr2021_only) printf("exp: LR2021 radios only\n");
+        if (ls_exp_lr_only(e)) printf("exp: LR2021 radios only\n");
         if (e->needs) printf("exp: needs %s\n", e->needs);
         print_lines(e);
         print_state(e);

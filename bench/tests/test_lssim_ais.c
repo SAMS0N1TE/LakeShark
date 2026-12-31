@@ -73,8 +73,14 @@ LS_CASE(layered_options_step_in_both_directions_with_keys_and_touch)
         run("fm", "-k 2o -x @enter,@right", wide); LS_CHECK(strstr(output, "35 min"));
         run("fm", "-k 2o -x @enter,@right,@left", wide); LS_CHECK(strstr(output, "30 min"));
     }
-    run("fm", "-k 2o -x @enter,35:63", false); LS_CHECK(strstr(output, "35 min"));
-    run("fm", "-k 2o -x @enter,35:63,15:63", false); LS_CHECK(strstr(output, "30 min"));
+    int uc = 0, ur = 0, dc = 0, dr = 0;
+    char taps[96];
+    run("fm", "-k 2o -x @enter", false); LS_CHECK(drawn_value(output, "KEEP FOR", "30 min"));
+    LS_CHECK(drawn_end(output, "KEEP FOR", '+', &uc, &ur)); LS_CHECK(drawn_end(output, "KEEP FOR", '-', &dc, &dr));
+    snprintf(taps, sizeof(taps), "-k 2o -x @enter,%d:%d", uc, ur);
+    run("fm", taps, false); LS_CHECK(drawn_value(output, "KEEP FOR", "35 min"));
+    snprintf(taps, sizeof(taps), "-k 2o -x @enter,%d:%d,%d:%d", uc, ur, dc, dr);
+    run("fm", taps, false); LS_CHECK(drawn_value(output, "KEEP FOR", "30 min"));
     run("fm", "-k 2o -x @down,@enter,@enter,@esc,@esc", false);
     LS_CHECK(strstr(output, "366123453")); LS_CHECK(!strstr(output, "SEA TEST"));
 }
@@ -85,8 +91,21 @@ LS_CASE(map_shows_received_vessel_labels_in_both_postures)
     }
 }
 
+/* Opens LAYERS, taps the group and the layer in it, checks what the key says then, and closes both sheets. */
+static void layer_off(const char *group, const char *layer)
+{
+    int gc = 0, gr = 0, lc = 0, lr = 0;
+    char taps[120];
+    run("map", "-k l", false); LS_CHECK(drawn_at(output, group, &gc, &gr));
+    snprintf(taps, sizeof(taps), "-k l -x %d:%d", gc, gr);
+    run("map", taps, false); LS_CHECK(drawn_value(output, layer, " on ")); LS_CHECK(drawn_at(output, layer, &lc, &lr));
+    snprintf(taps, sizeof(taps), "-k l -x %d:%d,%d:%d", gc, gr, lc, lr);
+    run("map", taps, false); LS_CHECK(drawn_value(output, layer, " off "));
+    snprintf(taps, sizeof(taps), "-k l -x %d:%d,%d:%d,@esc,@esc", gc, gr, lc, lr);
+    run("map", taps, false); LS_CHECK(!strstr(output, "LAYERS >"));
+}
 LS_CASE(map_layer_toggle_hides_vessels_without_hiding_other_layers)
 {
-    run("map", "-k l -x @down,@down,@down,@down,@down,@down,@down,@enter,@esc,@esc", false);
+    layer_off("STATIONS", "AIS VESSELS");
     LS_CHECK(!strstr(output, "SEA TEST")); LS_CHECK(strstr(output, "UAL442"));
 }

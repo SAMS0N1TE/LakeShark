@@ -36,9 +36,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "ls_lora.h"
+#include "lr_wf_session.h"
 #include "ls_textpack.h"
 #ifdef ESP_PLATFORM
-#include "lr_wf_session.h"
 #include "ls_mesh.h"
 #include <stdatomic.h>
 #endif
@@ -135,9 +135,9 @@ static volatile bool s_ert_fixed;
 
 static uint32_t tuned_hz(const plan_t *p) { return (uint32_t)((int64_t)p->freq_hz + s_offset_hz); }
 
-/* The PKT sessions need the LR2021's I/Q stream; its extended receive
-   range is what marks the part. */
-static bool iq_capable(uint32_t caps) { return (caps & LS_LORA_CAP_RX_EXT) != 0; }
+/* The PKT and ERT sessions need the shared I/Q stream: an LR2021 marked by
+   its extended receive range, or the T-Display's SX1262. */
+static bool iq_capable(uint32_t caps) { return (caps & LS_LORA_CAP_RX_EXT) != 0 || lr_wf_available(); }
 
 #define DWELL_MIN 2
 #define DWELL_MAX 600
@@ -615,7 +615,7 @@ static bool lr433_start(char *why, size_t n)
         if (s_on[i]) s_n_on++;
     }
     if (!s_n_on) {
-        if (sel == SEL_ERT) snprintf(why, n, "ERT needs the LR2021 I/Q receiver");
+        if (sel == SEL_ERT) snprintf(why, n, "ERT needs a LoRa radio with I/Q");
         else LS_SNPRINTF(t_exp_lr433_this_chip_has_no, why, n, "This chip has no OOK or FSK receiver for %s", SEL_NAMES[sel]);
         return false;
     }
@@ -1063,7 +1063,7 @@ static const ls_opt_t OPTS[] = {
     { .label = "UNITS", .kind = LS_OPT_CYCLE, .names = UNIT_NAMES, .n = 2, .get = o_get_units, .set = o_set_units },
     { .label = "OOK GAIN", .kind = LS_OPT_CYCLE, .names = GAIN_NAMES, .n = 2, .get = o_get_gain, .set = o_set_gain },
     { .label = "HISTORY", .kind = LS_OPT_MENU, .sub = &lr433_history_ctx },
-    { .label = "CLEAR", .kind = LS_OPT_ACTION, .act = o_clear, .show = o_show_clear },
+    { .label = "CLEAR", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = o_clear, .show = o_show_clear },
     /* last, so the rows before keep their places */
     { .label = "OFFSET", .kind = LS_OPT_NUMBER, .num = o_offset, .set_num = o_set_offset,
       .lo = -OFFSET_MAX_KHZ, .hi = OFFSET_MAX_KHZ, .unit = "kHz off each band's frequency", .show = o_show_offset },

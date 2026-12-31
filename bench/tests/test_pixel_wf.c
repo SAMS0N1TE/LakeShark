@@ -9,6 +9,7 @@
 #include "ls_panel.h"
 #include "ls_pixel_wf.h"
 #include "ls_pull.h"
+#include "ls_hills.h"
 #include "ls_slide.h"
 #include "esp_timer.h"
 #include <stdlib.h>
@@ -162,6 +163,62 @@ static void exact_and_bounded(bool landscape, bool cw, ls_pwf_flow_t flow, int l
     ls_tui_end();
     ls_tui_set_rotation_cw(true);
 }
+/* The trace over a picture: only what moved in it is written, and the glass
+   holds what drawing all of it gives. Letters, the marks, a clean frame and
+   the bars kept in the cells for a reader without pixels are in the way. */
+static void trace_exact(bool landscape, bool cw)
+{
+    ls_tui_set_rotation_cw(cw);
+    LS_CHECK(landscape ? ls_tui_begin(1232, 568) : ls_tui_begin(568, 1232));
+    int cols, rows, cwid, chgt;
+    ls_tui_geometry(&cols, &rows, &cwid, &chgt);
+    const tui_rect r = tui_rect_make(3, 4, cols - 6, 9);
+    const int w = r.w * cwid, h = r.h * chgt;
+    unsigned seed = 5;
+    int level[1600] = {0};
+    for (int f = 0; f < 60; f++) {
+        for (int pass = 0; pass < 2; pass++) {
+            tui_surface *sf = ls_tui_surface();
+            uint16_t *moved = pass ? snapshot() : NULL;
+            if (pass) ls_tui_invalidate();
+            tui_frame_begin(sf);
+            ls_tui_plot_t *p = ls_tui_plot(r, w, h);
+            LS_CHECK(p != NULL);
+            if (!p) return;
+            p->ground = 0; p->grid = 0x1234; p->peak = 0xffff; p->mark_colour = 0xfe00;
+            for (int i = 0; i < 4; i++) p->grid_y[i] = (int16_t)(i < 3 ? 20 + 40 * i : -1);
+            p->dial = (int16_t)(w / 3 + f / 20); p->mark = (int16_t)(w / 2); p->slim = f >= 30;
+            for (int y = 0; y < h; y++) { p->line[y] = (uint16_t)(0x8000 + y); p->fill[y] = (uint16_t)(0x4000 + y); }
+            for (int x = 0; x < w; x++) {
+                if (!pass && f % 5) {           /* every fifth frame nothing is new */
+                    seed = seed * 1664525u + 1013904223u;
+                    level[x] = f % 7 == 3 ? h : (int)((seed >> 16) % (unsigned)(x % 3 ? 12 : h));
+                }
+                const int top = h - 2 - level[x] < 0 ? 0 : h - 2 - level[x];
+                p->col[x] = (ls_tui_plot_col_t){(int16_t)top, (int16_t)(top + 3 > h ? h : top + 3),
+                    (int16_t)(top > 9 ? top - 9 : 0), (int16_t)(top > 9 ? top - 8 : 0)};
+            }
+            for (int y = 0; y < r.h; y++)
+                for (int x = 0; x < r.w; x++) {
+                    tui_cell *c = &sf->back[(r.y + y) * sf->w + r.x + x];
+                    c->face = TUI_PLOT;
+                    if (y == 2 && x < 4) { c->ch = 'A' + x; c->attr = 7; c->face = TUI_PLOT_TEXT; }
+                    else if ((x + f) % 5 == y % 5) c->ch = '#';
+                }
+            tui_put_str(sf, tui_rect_make(0, 0, cols, rows), 3, r.y + r.h, f & 8 ? "433.920" : "162.550", 7);
+            ls_tui_present();
+            if (pass) {
+                LS_CHECK_MSG(moved && !memcmp(moved, g_fb, sizeof(g_fb)), "frame %d differs", f);
+            }
+            free(moved);
+        }
+    }
+    ls_tui_end();
+    ls_tui_set_rotation_cw(true);
+}
+LS_CASE(a_trace_moves_exactly_portrait){trace_exact(false, true);}
+LS_CASE(a_trace_moves_exactly_landscape){trace_exact(true, true);}
+LS_CASE(a_trace_moves_exactly_the_other_way_round){trace_exact(true, false);}
 LS_CASE(left_portrait_moves_exactly){exact_and_bounded(false, true, LS_PWF_LEFT, 4);}
 LS_CASE(left_landscape_cw_moves_exactly){exact_and_bounded(true, true, LS_PWF_LEFT, 4);}
 LS_CASE(left_landscape_ccw_moves_exactly){exact_and_bounded(true, false, LS_PWF_LEFT, 3);}
@@ -496,4 +553,33 @@ LS_CASE(idle_gate_slows_after_a_run_and_wakes_at_once)
     ls_idle_t h = {0};
     for (int i = 0; i < 2 * LS_IDLE_AFTER; i++) p = ls_idle_period(&h, true, false, 250);
     LS_EQ_INT(p, 250);
+}
+
+/* Single measurements across a pane: the trace over the picture and the
+   picture itself have each of them in the same place, ends on the ends. */
+LS_CASE(points_stand_where_the_trace_has_them)
+{
+    static ls_pwf_t p;
+    LS_CHECK(ls_pwf_size(&p, LS_PWF_DOWN, 460, 34, 64));
+    ls_pwf_axis_points(&p, 0, 63);
+    for (int i = 0; i < 64; i++) {
+        const int x = (i * 459 + 31) / 63, at = p.first[x] * 256 + p.last[x];
+        LS_CHECK_MSG(abs(at - i * 256) <= 20, "point %d reads %d", i, at);
+    }
+    LS_EQ_INT(0, p.first[0] * 256 + p.last[0]);
+    LS_EQ_INT(63 * 256, p.first[459] * 256 + p.last[459]);
+    ls_pwf_free(&p);
+}
+/* Fewer marks than values: no narrow peak falls between two of them. */
+LS_CASE(a_narrow_peak_is_on_every_trace)
+{
+    float v[96];
+    for (int dots = 20; dots <= 192; dots += 7)
+        for (int i = 0; i < 96; i++) {
+            memset(v, 0, sizeof(v));
+            v[i] = 1;
+            float most = 0;
+            for (int d = 0; d < dots; d++) { const float m = ls_hills_mark(v, 96, d, dots); if (m > most) most = m; }
+            LS_CHECK_MSG(most > 0.49f, "value %d of 96 on %d marks shows %.2f", i, dots, (double)most);
+        }
 }

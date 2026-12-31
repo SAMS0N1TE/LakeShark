@@ -21,8 +21,14 @@ if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/private_console.cpp)
     list(APPEND LS_PRIVATE_SRC private_console.cpp)
 endif()
 
+# Sources kept as firmware modules (components/apps/modules/modules.json)
+# leave the image here; build_modules.py compiles them.
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/ls_modules.cmake)
+set(LS_CONSOLE_SRC ${CMAKE_CURRENT_LIST_DIR}/sx1262_console.cpp)
+ls_modules_filter(LS_CONSOLE_SRC "main/")
+
 idf_component_register(
-    SRCS headless_main.c compact_ui.cpp sx1262_console.cpp ${LS_PRIVATE_SRC} ls_wifi.c ls_wifi_sta_core.c ls_wireless.c ls_sweep_runtime.c ls_ota.c ls_fetch.c ls_packs.c ls_p25_packs.c ls_hub.c ls_official.c ls_report.c ls_locker.c ls_chat.c ls_c6_update.c ls_c6_core.c ls_hosted_promisc.c ls_hosted_sdr.c flipper_link.c flipper_link_telemetry.c flipper_link_aux.c ${LS_BLE_SRC} bsod.c ls_hosted_board.c panic_crumb.c coredump_fit.c ls_vfprintf.c cache_sync_lock.c console_lock.c console_fast.c ls_console_text.c ls_cast.c ls_netcon.c tab5_diag.c
+    SRCS headless_main.c compact_ui.cpp ${LS_CONSOLE_SRC} ${LS_PRIVATE_SRC} ls_wifi.c ls_wifi_sta_core.c ls_wireless.c ls_sweep_runtime.c ls_ota.c ls_fetch.c ls_packs.c ls_p25_packs.c ls_hub.c ls_official.c ls_report.c ls_locker.c ls_chat.c ls_c6_update.c ls_c6_core.c ls_hosted_promisc.c ls_hosted_sdr.c flipper_link.c flipper_link_telemetry.c flipper_link_aux.c ${LS_BLE_SRC} bsod.c ls_hosted_board.c panic_crumb.c coredump_fit.c ls_vfprintf.c cache_sync_lock.c console_lock.c console_fast.c ls_console_text.c ls_cast.c ls_netcon.c tab5_diag.c
     INCLUDE_DIRS .
     PRIV_REQUIRES ls_textpack console esp_driver_uart esp_driver_gpio esp_timer lakeshark apps meshcore espressif__esp_hosted
                   esp_eth esp_netif lwip esp_driver_jpeg esp_event esp_http_client app_update esp_app_format mbedtls nvs_flash spi_flash bt ${LS_BLE_REQ})

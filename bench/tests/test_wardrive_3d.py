@@ -62,11 +62,11 @@ def replay_entry(exe, root, shape=()):
     if shape:
         assert title.search(opening), cancelled
     assert title.search(listed) and not title.search(outside), cancelled
-    date = 'Nov 22, 10:00a' if shape else 'SUN NOV 22'
+    date = 'Jan 1, 10:00a' if shape else 'SAT JAN  1'
     assert date in listed and date not in outside, cancelled
     assert not (drive / 'drive.txt').exists(), cancelled
 
-    select = '23:3' if shape else '@enter'
+    select = '23:2' if shape else '@enter'
     result = picker(f'{loading},@esc,~4,#dump,{loading},{select},#dump,~30,#dump')
     assert result.count('Loading saved drives...') == 2, result
     assert 'Reading the drive' in result and 'REPLAY WD_20000101' in result, result

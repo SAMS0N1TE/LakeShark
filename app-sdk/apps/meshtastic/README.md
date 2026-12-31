@@ -59,7 +59,7 @@ short of the camera hole (firmware with `ui.cutout`).
   ack requests; re-acks a repeated DM; answers a router's ping
 - Background: keeps listening after you leave the app when it is the
   primary mesh (MESH > OPTIONS > RADIO > PRIMARY MESH, or console
-  `mesh primary meshtastic`, which open this app), or KEEP RUNNING =
+  `mesh primary meshtastic`, which open this app), or KEEP ON =
   ALWAYS. It checks the primary every 3 s while it runs, so switching back
   to MeshCore lets the radio go without closing the app. A radio app that
   wants the LoRa chip (P25, FM, ADS-B on the LR2021) takes it, and the app
@@ -83,7 +83,7 @@ languages to read, L the language the phrasebook and QUICK send in.
 
 ## Settings (OPTIONS)
 One tree, laid out as the official apps have it. A row whose words change
-(a name, a role) brings its list back fresh, with `< ALL SETTINGS` on top.
+(a name, a role) brings its list back fresh, with `ALL SETTINGS` on top.
 
 - TRANSMIT
 - NODE: NAME (long name), SHORT NAME (4), LICENSED (HAM: nothing encrypted,
@@ -91,28 +91,28 @@ One tree, laid out as the official apps have it. A row whose words change
   DMS (PKI), ROLE (CLIENT, CLIENT_MUTE, CLIENT_HIDDEN, CLIENT_BASE, TRACKER,
   SENSOR, ROUTER, ROUTER_LATE, REPEATER, LOST_AND_FOUND, TAK, TAK_TRACKER),
   REBROADCAST (all, all without decoding, local only, known only, none, core
-  only), NODE INFO EVERY (1 to 24 hours, 3 by default), KEEP RUNNING
+  only), INFO EVERY (1 to 24 hours, 3 by default), KEEP ON
 - LORA: REGION (all 26), PRESET, CUSTOM (no preset: BANDWIDTH 31.25 to 500
   kHz, SPREAD FACTOR 5-12, CODING RATE 4/5-4/8), HOP LIMIT 1-7, TX POWER,
   FREQUENCY SLOT (0 = by the channel name, else that slot), FREQUENCY OFFSET
-  (kHz), OVERRIDE DUTY CYCLE
-- POSITION: SHARE POSITION, POSITION EVERY, SMART POSITION (send when moved
-  so many metres, not more often than so many seconds), FIXED POSITION
+  (kHz), FULL DUTY
+- POSITION: SHARE GPS, GPS EVERY, SMART GPS (send when moved
+  so many metres, not more often than so many seconds), FIXED SPOT
 - CHANNELS: eight, as Meshtastic keeps them. CHANNEL picks one (< >), then
   its NAME, ROLE (primary, secondary, off; making one primary swaps it into
   slot 1), KEY (default AQ==, none, a new random AES-256 or AES-128, or type
-  one), MUTE, POSITION ON IT (off, precise, 45 m to 23 km), SHARE: LINK +
+  one), MUTE, GPS DETAIL (off, precise, 45 m to 23 km), SHARE: LINK +
   QR, ADD FROM A LINK
-- MODULES: ALERTS, SEND TELEMETRY, RANGE TEST (off, log only, send every
-  15 s to 5 min; a sender stops after 8 hours), NEIGHBOR INFO (off, 4 to 24
-  hours; never on the default channel), AUTO TRANSLATE, QUICK IN (a list:
-  English or any phrasebook language), SPEAK MESSAGES
+- MODULES: ALERTS, TELEMETRY, RANGE TEST (off, log only, send every
+  15 s to 5 min; a sender stops after 8 hours), NEIGHBORS (off, 4 to 24
+  hours; never on the default channel), TRANSLATE, QUICK IN (a list:
+  English or any phrasebook language), SPEAK
 - BACKUP TO CARD, RESTORE FROM CARD: every setting and this node's keys in
   `meshtastic/settings.bin` on the card (keep it private: it holds the key)
 
 MORE also has: SHARE CHANNELS, ADD CHANNELS FROM A LINK, DROP A WAYPOINT
 HERE (sent on the channel in use, gone after a day), SEND POSITION NOW,
-SAY HELLO, QUICK REPLY, AUTO TRANSLATE, TRANSLATE FROM, MOTION, CLEAR CHAT,
+SAY HELLO, QUICK REPLY, TRANSLATE, TRANSLATE FROM, MOTION, CLEAR CHAT,
 CLEAR NODE LIST.
 
 ## Roles, as this node plays them
@@ -164,7 +164,7 @@ Sync word 0x2B, preamble 16 (12 on LORA_24).
 - The live list: from, to, hop limit/start, hash, packet id, and what it was
   when it reads with the default key (AQ==)
 - OPTIONS on SCAN: SCAN, DWELL, PIN, PRESETS (each in the cycle or out),
-  CLEAR TABLE, and `< ALL SETTINGS`
+  CLEAR TABLE, and `ALL SETTINGS`
 - While it runs the node sends nothing and does not hear its own mesh;
   sends wait. STOP or leaving the app puts the node back
 - Both radios: one preset at a time. The SX1262 and the LR2021 both retune

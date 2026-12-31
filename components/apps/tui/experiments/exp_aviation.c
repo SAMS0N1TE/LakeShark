@@ -330,14 +330,14 @@ static void set_station(const ls_opt_t *o, int v)
 }
 static const char *const views[] = {"1030 SSR", "1090 REPLIES", "DME/TACAN"};
 static const ls_opt_t opts[] = {
-    {.label = "VIEW", .kind = LS_OPT_CYCLE, .names = views, .n = 3, .get = get_view, .set = set_view},
+    {.label = "SIGNAL", .kind = LS_OPT_CYCLE, .names = views, .n = 3, .get = get_view, .set = set_view},
     {.label = "DME PRESET",
      .kind = LS_OPT_CYCLE,
      .names = station_names,
      .n = 5,
      .get = get_station,
      .set = set_station},
-    {.label = "DME FREQUENCY",
+    {.label = "DME FREQ",
      .kind = LS_OPT_NUMBER,
      .num = freq,
      .set_num = set_freq,

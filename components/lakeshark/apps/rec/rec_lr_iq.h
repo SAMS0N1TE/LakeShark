@@ -29,6 +29,24 @@ typedef struct {
 } rec_lr_iq_classifier_t;
 size_t rec_lr_iq_convert_report(const uint8_t *iq, size_t bytes, uint8_t *out, size_t cap,
                                uint32_t rate, rec_lr_iq_classifier_t *report);
+/* The recording as on/off pulses: signed us, high positive, starting high and
+   ending high. 0 when it is not on/off keying or does not fit. Overwrites `iq`. */
+int rec_lr_iq_pulses(uint8_t *iq, size_t bytes, int32_t *edges, int cap);
+/* A recording of constant level (FSK, GFSK, NFM) as the frequency it had, in
+   ls_freq_tx.h's units: what a radio without an I/Q input can send. Silence at
+   both ends is left off, silence between two bursts becomes the plain carrier.
+   0 with *why when it is something else. `sx` is a recording an SX1262 made:
+   its level comes from sign bits and swings by itself, so there only the
+   frequency can tell, and it has to move by more than it does on a carrier. */
+typedef struct {
+    double level_ripple;    /* of the level inside the signal: 0 is constant */
+    double match;           /* how much of the recording the steps give back, 0..1 */
+    double spread_hz;       /* of the frequency around its middle, 1 sigma */
+    double peak_hz;         /* 99 of 100 samples are this close to the tuned frequency */
+    unsigned bursts;
+} rec_lr_iq_steps_t;
+size_t rec_lr_iq_steps(const uint8_t *iq, size_t bytes, bool sx, int16_t *out, size_t cap,
+                       rec_lr_iq_steps_t *report, const char **why);
 /* Callback receives complete newline-terminated records; false cancels output. */
 typedef bool (*rec_lr_iq_dump_emit_t)(void *ctx, const char *line);
 bool rec_lr_iq_dump(const uint8_t *iq, size_t bytes, uint32_t hz,

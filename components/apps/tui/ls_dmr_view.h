@@ -13,17 +13,15 @@ static dmr_watch_t s_dmr_snapshot;
 static bool s_dmr;
 static tui_rect s_dmr_bar;
 static const char *const dmr_slots[] = {"BOTH", "1", "2"};
-static double dmr_slot_get(const ls_opt_t *o) { (void)o; return s_dmr_filter.slot; }
-static void dmr_slot_set(const ls_opt_t *o, double v)
+static int dmr_slot_get(const ls_opt_t *o) { (void)o; return (int)s_dmr_filter.slot; }
+static void dmr_slot_set(const ls_opt_t *o, int v)
 { (void)o; if (v >= 0 && v <= 2) s_dmr_filter.slot = (unsigned)v; }
-static void dmr_slot_show(const ls_opt_t *o, char *out, size_t n)
-{ (void)o; snprintf(out, n, "%s", dmr_slots[s_dmr_filter.slot]); }
 /* MUTED is the default and the promise. The other setting hands the
    encrypted-flagged payload to the vocoder: with no key, or the wrong one,
    that is noise; with a matching Basic Privacy key set below it is the
    actual speech, descrambled. Hence NOISE/DECODED - which of the two you
    get depends on the key. The archive still refuses the call unless
-   "Record BP decoded" below is on as well. */
+   "Record BP" below is on as well. */
 static const char *const dmr_enc_names[] = {"MUTED", "NOISE/DECODED"};
 static int dmr_enc_get(const ls_opt_t *o)
 { (void)o; return s_dmr_filter.hear_encrypted ? 1 : 0; }
@@ -68,7 +66,7 @@ static void dmr_record_set(const ls_opt_t *o, int v)
    screen makes. This is the one exception, and it is off until asked for:
    the operator has set a Basic Privacy key, heard speech rather than a
    rasp, and says so. Nothing in the bits confirms the key, so the firmware
-   cannot decide this on its own. Needs "Encrypted audio" on DECODED, a key
+   cannot decide this on its own. Needs "Encrypted" on DECODED, a key
    other than 0, and "Record calls" on. Voice whose link control never
    checks out is covered too, and filed as TG 0. Kept across restarts with
    the rest of the archive's switches. */
@@ -77,13 +75,12 @@ static int dmr_record_bp_get(const ls_opt_t *o)
 static void dmr_record_bp_set(const ls_opt_t *o, int v)
 { (void)o; call_archive_set_option(CALL_OPT_DMR_BP, v ? 1 : 0); }
 static const ls_opt_t OPT_DMR_FILTER[] = {
-    {.label = "Slot", .kind = LS_OPT_LEVEL, .num = dmr_slot_get,
-     .set_num = dmr_slot_set, .lo = 0, .hi = 2, .step = 1,
-     .unit = "0 BOTH / 1 / 2", .show = dmr_slot_show},
+    {.label = "Slot", .kind = LS_OPT_CYCLE, .names = dmr_slots, .n = 3,
+     .get = dmr_slot_get, .set = dmr_slot_set},
     {.label = "Colour code", .kind = LS_OPT_LEVEL, .num = dmr_cc_get,
      .set_num = dmr_cc_set, .lo = -1, .hi = 15, .step = 1,
      .unit = "-1 ANY / 0..15", .show = dmr_cc_show},
-    {.label = "Talkgroup allow list", .kind = LS_OPT_TEXT, .text = dmr_allow_get,
+    {.label = "Allow list", .kind = LS_OPT_TEXT, .text = dmr_allow_get,
      .set_text = dmr_allow_set, .max = 127, .show = dmr_allow_show},
 };
 static const ls_opt_ctx_t CTX_DMR_FILTER = {
@@ -102,29 +99,27 @@ static void dmr_invert_set(const ls_opt_t *o, int v) { (void)o; s_wk_invert = v 
 static int dmr_flash_get(const ls_opt_t *o) { (void)o; return s_wk_flash ? 1 : 0; }
 static void dmr_flash_set(const ls_opt_t *o, int v) { (void)o; s_wk_flash = v != 0; }
 static const ls_opt_t OPT_DMR_GLASS[] = {
-    {.label = "Look", .kind = LS_OPT_TOGGLE, .names = dmr_look_names,
+    {.label = "Look", .kind = LS_OPT_CYCLE, .names = dmr_look_names, .n = 2,
      .get = dmr_look_get, .set = dmr_look_set},
-    {.label = "Display", .kind = LS_OPT_TOGGLE, .names = dmr_glass_names,
+    {.label = "Display", .kind = LS_OPT_CYCLE, .names = dmr_glass_names, .n = 2,
      .get = dmr_invert_get, .set = dmr_invert_set},
-    {.label = "Flash on a new call", .kind = LS_OPT_TOGGLE,
+    {.label = "Call flash", .kind = LS_OPT_TOGGLE,
      .get = dmr_flash_get, .set = dmr_flash_set},
 };
 static const ls_opt_ctx_t CTX_DMR_GLASS = {
     .name = "RADIO LOOK", .job = LS_RSEL_P25, LS_OPT_ROWS(OPT_DMR_GLASS)};
 static const ls_opt_t OPT_DMR[] = {
     {.label = "Receive filters", .kind = LS_OPT_MENU, .sub = &CTX_DMR_FILTER},
-    {.label = "Encrypted audio", .kind = LS_OPT_TOGGLE, .names = dmr_enc_names,
+    {.label = "Encrypted", .kind = LS_OPT_CYCLE, .names = dmr_enc_names, .n = 2,
      .get = dmr_enc_get, .set = dmr_enc_set},
     {.label = "Basic Privacy key", .kind = LS_OPT_LEVEL, .num = dmr_bp_get,
      .set_num = dmr_bp_set, .lo = 0, .hi = 255, .step = 1,
      .unit = "0 OFF / 1..255", .show = dmr_bp_show},
     {.label = "Record calls", .kind = LS_OPT_TOGGLE,
      .get = dmr_record_get, .set = dmr_record_set},
-    {.label = "Record BP decoded", .kind = LS_OPT_TOGGLE,
+    {.label = "Record BP", .kind = LS_OPT_TOGGLE,
      .get = dmr_record_bp_get, .set = dmr_record_bp_set},
-    {.label = "Look", .kind = LS_OPT_TOGGLE, .names = dmr_look_names,
-     .get = dmr_look_get, .set = dmr_look_set},
-    {.label = "Radio display", .kind = LS_OPT_MENU, .sub = &CTX_DMR_GLASS},
+    {.label = "Radio look", .kind = LS_OPT_MENU, .sub = &CTX_DMR_GLASS},
     LS_CALLS_MENU,
 };
 static const ls_opt_ctx_t CTX_DMR = {

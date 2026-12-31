@@ -44,3 +44,62 @@ LS_CASE(zwave_is_marked_lr2021_only)
 {
     LS_CHECK(exp_zwave.lr2021_only);
 }
+
+/* The SX1262's 125 kHz of I/Q: an R2 frame, then an R1 frame, each at its own
+   place beside the tuned frequency. */
+#include "lr_wf_session.h"
+#include <math.h>
+static bool s_sx_board;
+static lr_wf_consumer_t s_take;
+ls_lora_chip_t ls_lora_fitted(void) { return s_sx_board ? LS_LORA_CHIP_SX126X : LS_LORA_CHIP_LR20XX; }
+esp_err_t lr_wf_start_consumer(uint32_t hz, lr_wf_consumer_t take, void *ctx) { (void)ctx; LS_EQ_UINT(hz, 908410000u); s_take = take; return ESP_OK; }
+bool lr_wf_stop_if(lr_wf_consumer_t take, void *ctx) { (void)ctx; if (take != s_take) return false; s_take = NULL; return true; }
+static double s_ph;
+static uint32_t s_rnd = 5;
+static double hiss(void) { double v = 0; for (int k = 0; k < 6; k++) { s_rnd = s_rnd * 1664525u + 1013904223u; v += (s_rnd >> 8) / 8388608.0 - 1; } return v * 500; }
+static void on_air(const uint8_t *chips, int n, double baud, double offset)
+{
+    static int16_t iq[2 * 64]; int have = 0;
+    const int samples = (int)(n * 125000.0 / baud);
+    for (int k = 0; k < samples; k++) {
+        const int at = (int)(k * baud / 125000.0);
+        s_ph += 2 * M_PI * (offset + (chips[at] == 2 ? 0 : chips[at] ? 20000 : -20000)) / 125000;
+        const double amp = chips[at] == 2 ? 0 : 6000;
+        iq[2 * have] = (int16_t)(amp * cos(s_ph) + hiss()); iq[2 * have + 1] = (int16_t)(amp * sin(s_ph) + hiss());
+        if (++have == 64) { s_take(NULL, (const uint8_t *)iq, sizeof(iq), false); have = 0; }
+    }
+}
+static int frame_chips(uint8_t *out, const uint8_t *p, int n, bool manchester)
+{
+    int c = 0;
+    for (int k = 0; k < 100; k++) out[c++] = 2;                 /* quiet first */
+    for (int k = -11; k < n; k++) {
+        const uint8_t b = k < -1 ? 0x55 : k == -1 ? 0xf0 : p[k];
+        for (int j = 7; j >= 0; j--) {
+            const uint8_t one = b >> j & 1;
+            out[c++] = one;
+            if (manchester) out[c++] = !one;
+        }
+    }
+    for (int k = 0; k < 100; k++) out[c++] = 2;
+    return c;
+}
+LS_CASE(the_sx1262_hears_both_slow_rates_from_its_iq)
+{
+    static uint8_t chips[2048]; char why[80], out[20][LS_EXP_LINE];
+    uint8_t p[] = {0x12,0x34,0x56,0x78,7,0x41,1,11,1,0x25,0}; uint8_t sum = 0xff;
+    for (int i = 0; i < 10; i++) { sum ^= p[i]; } p[10] = sum;
+    s_sx_board = true;
+    LS_CHECK(exp_zwave.start(why, sizeof(why))); LS_CHECK(s_take != NULL);
+    on_air(chips, frame_chips(chips, p, sizeof(p), false), 40000, -10000 + 1500);
+    p[4] = 9; p[10] ^= 7 ^ 9;
+    on_air(chips, frame_chips(chips, p, sizeof(p), true), 19200, 10000 - 1500);
+    for (int k = 0; k < 4; k++) exp_zwave.poll();
+    const int n = exp_zwave.lines(out, 20); bool r2 = false, r1 = false;
+    for (int i = 0; i < n; i++) {
+        printf("  %s\n", out[i]); LS_CHECK(!strstr(out[i], "dBm") && !strstr(out[i], "nan"));
+        r2 |= strstr(out[i], "12345678   7     1") != NULL; r1 |= strstr(out[i], "12345678   9     1") != NULL;
+    }
+    LS_CHECK(r2); LS_CHECK(r1);
+    exp_zwave.stop(); LS_CHECK(s_take == NULL); s_sx_board = false;
+}

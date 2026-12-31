@@ -651,3 +651,7 @@ lap_c6_tx
 lap_c6_result
 lap_aircraft_heard
 lap_air_picture
+lap_band_start
+lap_band_tune
+lap_band_row
+lap_band_stop

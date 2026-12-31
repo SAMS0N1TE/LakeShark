@@ -139,7 +139,7 @@ mode EUNSUPPORTED, a conflicting lease EBUSY. Check both service and mode bits.
 | Backend | Packet reception | Edges | RSSI | TX backend |
 |---|---|---|---|---|
 | LR2021 | LoRa, FSK; OOK decisions when implemented by fitted backend | Run-length encoded OOK decisions | Instantaneous/channel and packet level | LoRa/FSK/OOK packets; bounded IQ8 on supported ROM; short OOK edge replay |
-| SX1262 | LoRa and implemented fixed-length FSK | Unsupported | Driver-dependent instantaneous/packet level | LoRa/FSK packets |
+| SX1262 | LoRa and implemented fixed-length FSK | Unsupported | Driver-dependent instantaneous/packet level | LoRa/FSK packets, OOK edges, raw bits, I/Q of one level (FSK, GFSK, FM) |
 | MIX-RF CC1101 | OOK raw edge service; no packet reconstruction | Captured signed pulse durations | CC1101 receiver level | OOK captured edges, nominal -10/0/5/10 dBm steps |
 | RTL-SDR/HackRF | Existing I/Q receive APIs | Unsupported by this adapter | Unsupported by this adapter | Existing HackRF firmware driver has no TX backend; EUNSUPPORTED |
 | SIM | Scripted LoRa/FSK/OOK packets and edges | Scripted signed pulses | Scripted trajectory | Synthetic completion and the shared protection ledger; never RF |
@@ -376,6 +376,11 @@ error. Check the return value before testing bits. The fitted LR2021 reports
 `LAP_RADIO_MULTI_SCAN` and `LAP_RADIO_CHIP_SWEEP`. An unavailable operation
 returns `LAP_IO_ENOTSUP`.
 
+A fitted SX1262 reports the same two for 150 to 960 MHz. The firmware steps it
+through the channels one at a time and stays where a preamble shows, so it
+hears everything on two or three channels and misses short preambles on a long
+list. Packets with a bad check sum are counted in `lost` and not handed out.
+
 * **LoRa.** Initialize a `lap_lrscan_config_t` with its size, version 1, one
   sync byte and 1 to 32 channels. Each channel supplies Hz, SF 5 to 12 and
   bandwidth in Hz (7813 to 1000000, rounded to the nearest chip setting).
@@ -403,6 +408,22 @@ returns `LAP_IO_ENOTSUP`.
   while pending, then the point count and dBm values in frequency order.
   A short array returns `LAP_IO_ELIMIT` and preserves the result for retry.
   Reading a completed result or a terminal job error consumes the handle.
+
+* **A band, row after row (API 2.25).** `lap_band_start(lo_hz, hi_hz,
+  columns)` watches a range the way FALLS does: 125 kHz to stay on one
+  frequency, or tens of MHz as a sweep. A row has as many levels as asked
+  for, 64 to 640, low frequency first, and a column holds the strongest
+  signal under it. `lap_band_row` returns the columns of a new row, or 0
+  when there is none, and its `lap_band_row_t` has the range, the time the
+  row took and how many points were measured. `lap_band_tune` moves the
+  range without stopping. The range lies between 104 and 1500 MHz or
+  between 1500 and 2740 MHz. `lap_wf_push` takes a row of any of these
+  sizes. End with `lap_band_stop`.
+  An SX1262 looks at one frequency at a time, between 150 and 960 MHz. It
+  returns as many columns as fit in half a second, at most what was asked:
+  about 200 over 26 MHz and 16 over 125 kHz, so size the picture by the
+  count that `lap_band_row` returns. Its `missed_ms` is the whole row, since
+  a frequency gets its next look one row later.
 
 An app can own one of these handles at a time. Both `next` calls return 1 for data, 0 for an empty queue, or a negative
 error. Start calls return before the radio is ready. The worker acquires
@@ -496,7 +517,9 @@ FSK/GFSK uses the first 1 to 15 bits as the hardware sync field and up to
 255 payload bytes, with CRC and whitening off. It reports any required
 alternating preamble in `lead_bits`. OOK accepts up to 2040 bits. A partial
 final OOK byte is padded with carrier-off symbols that count toward airtime.
-Primary LR2021 OOK uses ROM 1.24 I/Q playback and its power, sample and
+An SX1262 sends FSK and GFSK bits by their frequency (500 to 12500 bit/s, up to
+50 kHz deviation, 900 ms) and OOK bits by switching the carrier (100 to 10000
+bit/s). Primary LR2021 OOK uses ROM 1.24 I/Q playback and its power, sample and
 duration limits. Radio B OOK and LR2021 FSK/GFSK use the packet engine.
 HackRF, when enabled, modulates an IQ8 waveform of
 up to 32767 pairs per repeat. `lap_tx_bits_result` reports the backend,

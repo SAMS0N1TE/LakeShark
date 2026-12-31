@@ -43,7 +43,7 @@ void ls_rx_plugin_from_exp(ls_rx_plugin_t *out, const ls_experiment_t *e)
                   : e->maturity == LS_EXP_TRYING ? LS_RX_TRYING : LS_RX_IDEA;
     out->needs.rsel_job = -1;
     out->needs.flags = LS_RX_F_OWNS_RADIO | LS_RX_F_EXCLUSIVE |
-                       (e->lr2021_only ? LS_RX_F_NEEDS_LR2021 : 0) |
+                       (ls_exp_lr_only(e) ? LS_RX_F_NEEDS_LR2021 : 0) |
                        (e->maturity != LS_EXP_WORKS ? LS_RX_F_TRYING : 0);
     out->opts = e->opts;
     out->n_opts = e->n_opts;

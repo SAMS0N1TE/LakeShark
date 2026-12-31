@@ -69,6 +69,57 @@ bool lorafam_wisun_phr(uint16_t raw, lorafam_phr_t *out)
     out->crc16 = !!(raw & 0x1000); out->whitening = !!(raw & 0x0800);
     return out->mode_switch || out->length >= (out->crc16 ? 2 : 4);
 }
+static unsigned raw_bit(const uint8_t *p, size_t at) { return p[at >> 3] >> (7 - (at & 7)) & 1; }
+static bool sun_fcs(const uint8_t *p, size_t n, bool crc16)
+{
+    if (crc16) {
+        uint16_t c = 0;
+        for (size_t i = 0; i < n; i++) { c ^= p[i]; for (int b = 0; b < 8; b++) c = (uint16_t)(c >> 1 ^ (c & 1 ? 0x8408 : 0)); }
+        return c == 0;                     /* over the FCS as well */
+    }
+    uint32_t c = 0xffffffffu;
+    size_t body = n - 4;
+    /* A body under four octets is filled up with zeros for the sum. */
+    for (size_t i = 0; i < (body < 4 ? 4 : body); i++) { c ^= i < body ? p[i] : 0; for (int b = 0; b < 8; b++) c = c >> 1 ^ (c & 1 ? 0xedb88320u : 0); }
+    return ~c == le32(p + body);
+}
+bool lorafam_sun_next(const uint8_t *raw, size_t bytes, size_t *bit, uint8_t *psdu, size_t cap, lorafam_sun_t *out)
+{
+    const size_t end = bytes * 8;
+    uint32_t last = *bit ? 0 : 0x00555555u;       /* the preamble the radio matched */
+    size_t at = *bit;
+    for (; at < end; ) {
+        last = last << 1 | raw_bit(raw, at++);
+        if (last != 0x5555904Eu && last != 0x55556F4Eu) continue;
+        memset(out, 0, sizeof(*out));
+        if (last == 0x55556F4Eu) { *bit = end; out->n = -3; return true; }
+        out->n = -2;
+        *bit = end;
+        if (at + 16 > end) return true;
+        for (int i = 0; i < 16; i++) out->phr = (uint16_t)(out->phr << 1 | raw_bit(raw, at++));
+        lorafam_phr_t phr;
+        if (!lorafam_wisun_phr(out->phr, &phr)) { *bit = at; out->n = -1; return true; }
+        out->length = phr.length;
+        if (phr.mode_switch) return true;         /* what follows has another speed */
+        if (at + phr.length * 8u > end || phr.length > cap) return true;
+        /* PN9, x9 + x5 + 1 from all ones; the PSDU goes out low bit first. */
+        unsigned pn = 0x1ff;
+        for (size_t i = 0; i < phr.length; i++) {
+            uint8_t v = 0;
+            for (int b = 0; b < 8; b++) {
+                const unsigned w = (pn ^ pn >> 5) & 1;
+                pn = pn >> 1 | w << 8;
+                v |= (uint8_t)((raw_bit(raw, at++) ^ (phr.whitening ? w : 0)) << b);
+            }
+            psdu[i] = v;
+        }
+        *bit = at;
+        out->n = sun_fcs(psdu, phr.length, phr.crc16) ? phr.length : -1;
+        return true;
+    }
+    *bit = end;
+    return false;
+}
 bool lorafam_wisun_mac(const uint8_t *p, size_t n, uint8_t *type)
 {
     if (!p || !type || n < 2) return false;

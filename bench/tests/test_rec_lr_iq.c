@@ -76,6 +76,13 @@ static void iq_delay(TickType_t ticks);
    ever proven, so replay stays on the I/Q path these cases measure. */
 #include "fsk_packet.h"
 static int clean_fsk_packets(fsk_pkt_t *pkt,int found){(void)pkt;(void)found;return 0;}
+static bool test_sx;
+#define lr_wf_sx() test_sx
+/* The SX1262's pulse sender, as the runtime calls it. */
+static int32_t sent_edges[4096];
+static int sent_n;
+static void replay_ook(const char *what,uint32_t hz,const int32_t *edges,int n,int dbm,char *result,size_t len)
+{(void)hz;(void)dbm;sent_n=n;memcpy(sent_edges,edges,(size_t)n*sizeof(*edges));snprintf(result,len,"Sent %s on SX1262 OOK",what);}
 /* The runtime's stage text and air view; only the I/Q path is measured here. */
 #ifndef REC_AIR_FSK
 #define REC_AIR_FSK 2
@@ -87,6 +94,13 @@ static void air_edges(bool tx,uint8_t kind,uint32_t hz,int dbm,uint32_t dev_hz,
 static void send_fsk_packets(const char *what,uint32_t freq_hz,uint32_t deviation_hz,
                              const fsk_pkt_t *pkt,int n,int dbm,char *result,size_t len)
 {(void)what;(void)freq_hz;(void)deviation_hz;(void)pkt;(void)n;(void)dbm;if(len)result[0]=0;}
+/* The SX1262's frequency sender, as the runtime calls it. */
+#include "ls_freq_tx.h"
+static int16_t sent_steps[20000];
+static size_t sent_steps_n;
+static esp_err_t test_freq_send(uint32_t hz,int dbm,const int16_t *v,size_t n)
+{(void)hz;(void)dbm;LS_CHECK(lease);sent_steps_n=n;if(n<=20000)memcpy(sent_steps,v,n*sizeof(*v));return ESP_OK;}
+#define ls_freq_tx_send test_freq_send
 /* The worker runs the request inline here: nothing to wake. */
 static void worker_wake(void){}
 #include "../../components/lakeshark/apps/rec/rec_lr_iq_runtime.inc"
@@ -357,6 +371,155 @@ LS_CASE(lriq_mesh_auto_listen_rx_replay_restores_rx_and_keeps_gates)
     LS_CHECK(!lease && !mesh_paused);runtime_cleanup();
 }
 
+/* A 24-bit remote as the SX1262 records it: about 20 dB over its noise and
+   700 Hz off tune, 350 us a step. It goes out as pulses, never as samples. */
+static int sx_remote(int32_t *want)
+{
+    static const int T=350;
+    int n=0,at=0;double ph=0;uint32_t r=9;
+    memset(iq,0,sizeof(iq));
+    for(int rep=0;rep<5;rep++)for(int k=23;k>=0;k--) {
+        const bool one=0xA5C3E1>>k&1;
+        want[n++]=one?3*T:T;want[n++]=one?-T:-3*T;
+        if(!k){want[n++]=T;want[n++]=-31*T;}
+    }
+    int edge=0;double left=want[0]+2000;bool lead=true;
+    for(at=0;at<(int)REC_LR_IQ_SAMPLES;at++) {
+        const bool on=!lead && edge<n && want[edge]>0;
+        double ni=0,nq=0;
+        for(int k=0;k<6;k++) {r=r*1664525u+1013904223u;ni+=(r>>8)/8388608.0-1;r=r*1664525u+1013904223u;nq+=(r>>8)/8388608.0-1;}
+        ph+=2*3.14159265358979*700/REC_LR_IQ_RATE;
+        pair((size_t)at,(int)((on?10583*cos(ph):0)+ni*330),(int)((on?10583*sin(ph):0)+nq*330));
+        left-=8;
+        if(left<=0){if(lead){lead=false;left+=want[0];}else if(++edge<n)left+=abs(want[edge]);else left=1e9;}
+    }
+    return n-1;                              /* ends on its last pulse */
+}
+/* A real SX1262 recording (2026-12-30) of a 350/1050 us test remote, close by:
+   the level swings 12 dB inside every pulse. */
+LS_CASE(lriq_sx1262_strong_recording_keeps_its_pulses_whole)
+{
+    static uint8_t raw[65536];static int32_t got[4096];
+    FILE *f=fopen(SX_OOK_PULSES,"rb");
+    LS_CHECK(f!=NULL);if(!f)return;
+    LS_EQ_INT(fread(raw,1,sizeof(raw),f),sizeof(raw));fclose(f);
+    const int n=rec_lr_iq_pulses(raw,sizeof(raw),got,4096);
+    LS_CHECK_MSG(n>=100,"%d edges",n);
+    int odd=0;
+    for(int i=0;i+1<n;i++) {
+        const int us=abs(got[i]);
+        if(abs(us-350)>60 && abs(us-1050)>60 && us<9000)odd++;
+        LS_CHECK((got[i]>0)==!(i&1));
+    }
+    LS_CHECK_MSG(odd<=2,"%d odd widths of %d",odd,n);
+}
+LS_CASE(lriq_sx1262_sends_the_pulses_in_a_recording)
+{
+    static int32_t want[400],got[4096];char result[160];
+    const int n=sx_remote(want);
+    memcpy(copy,iq,sizeof(iq));
+    const int have=rec_lr_iq_pulses(copy,sizeof(copy),got,4096);
+    LS_EQ_INT(have,n);
+    for(int i=0;i<n && i<have;i++)LS_CHECK_MSG(abs(got[i]-want[i])<=24,"edge %d: %ld for %ld",i,(long)got[i],(long)want[i]);
+    LS_EQ_INT(rec_lr_iq_pulses(copy,sizeof(copy),got,20),0);          /* never cut short */
+    const char *path="test-sx-lriq.sub";unlink(path);
+    LS_CHECK(rec_lr_iq_save(path,433920000,iq,sizeof(iq)));
+    test_sx=true;sent_n=0;
+    iq_replay(path,0,result,sizeof(result));
+    LS_EQ_STR(result,"Sent test-sx-lriq.sub on SX1262 OOK");LS_EQ_INT(sent_n,n);
+    for(size_t i=0;i<REC_LR_IQ_SAMPLES;i++)pair(i,(int)(i*7919%600)-300,(int)(i*104729%600)-300);
+    unlink(path);LS_CHECK(rec_lr_iq_save(path,433920000,iq,sizeof(iq)));
+    sent_n=0;sent_steps_n=0;iq_replay(path,0,result,sizeof(result));
+    LS_CHECK_MSG(strstr(result,"No packet or pulses in this recording, and it is"),"%s",result);
+    LS_EQ_INT(sent_n,0);LS_EQ_UINT(sent_steps_n,0);
+    test_sx=false;unlink(path);
+}
+/* Signals of our own at 125k: what of them goes out as frequency steps. */
+enum { SIG_GFSK,SIG_NFM,SIG_CARRIER,SIG_AM,SIG_SSB,SIG_WIDE,SIG_NOISE,SIG_KEYED };
+static double sig_f(int kind,double t)
+{
+    const unsigned bit=(unsigned)(t*9600),b=(bit*2654435761u)>>31;
+    if(kind==SIG_GFSK)return 1500+(b?5000:-5000);
+    if(kind==SIG_NFM)return -800+2500*sin(6.283185307*1000*t);
+    if(kind==SIG_WIDE)return bit&1?61500:-61500;
+    return 700;
+}
+static void signal_iq(int kind,bool bursts)
+{
+    double ph=0;uint32_t r=11;
+    for(size_t i=0;i<REC_LR_IQ_SAMPLES;i++) {
+        const double t=i/(double)REC_LR_IQ_RATE;
+        const bool on=!bursts || (i>2000 && i%8000>1500);
+        double ni=0,nq=0,a=kind==SIG_NOISE || !on?0:8000;
+        for(int k=0;k<6;k++) {r=r*1664525u+1013904223u;ni+=(r>>8)/8388608.0-1;r=r*1664525u+1013904223u;nq+=(r>>8)/8388608.0-1;}
+        if(kind==SIG_AM)a*=1+0.6*sin(6.283185307*900*t);
+        if(kind==SIG_SSB)a*=sin(6.283185307*500*t);
+        if(kind==SIG_KEYED && ((unsigned)(t*31250)*2654435761u)>>31)a=0;       /* 32 us on/off */
+        ph+=6.283185307179586*sig_f(kind,t)/REC_LR_IQ_RATE;
+        pair(i,(int)(a*cos(ph)+ni*400),(int)(a*sin(ph)+nq*400));
+    }
+}
+LS_CASE(lriq_constant_level_becomes_frequency_steps)
+{
+    static int16_t v[20000];rec_lr_iq_steps_t r;const char *why;
+    signal_iq(SIG_GFSK,true);
+    size_t n=rec_lr_iq_steps(iq,sizeof(iq),false,v,20000,&r,&why);
+    LS_CHECK_MSG(n>12000 && n<=13107 && !why,"%u, %s",(unsigned)n,why?why:"");
+    LS_EQ_UINT(r.bursts,4);LS_CHECK_MSG(r.match>0.95 && r.level_ripple<0.1,"match %.3f ripple %.3f",r.match,r.level_ripple);
+    LS_CHECK_MSG(r.peak_hz>6000 && r.peak_hz<9000,"peak %.0f",r.peak_hz);
+    /* In the middle of a bit the steps have the frequency it was sent at. The
+       first burst starts at sample 2001, or a few before for the smoothing. */
+    unsigned best=1000,looked=0;int from=0;
+    for(int start=1985;start<=2010;start++) {
+        unsigned wrong=0;looked=0;
+        for(size_t i=2600;i<30000;i++) {
+            const double b=i/(double)REC_LR_IQ_RATE*9600;
+            if(fabs(b-floor(b)-0.5)>0.04 || i%8000<1800 || i%8000>7900)continue;
+            const double want=sig_f(SIG_GFSK,i/(double)REC_LR_IQ_RATE),got=v[(size_t)((i-start)/2.5)]*(double)LS_FREQ_TX_HZ;
+            looked++;if(fabs(want-got)>3000)wrong++;
+        }
+        if(wrong<best){best=wrong;from=start;}
+    }
+    LS_CHECK_MSG(looked>1500 && best*100<looked,"%u of %u from %d",best,looked,from);
+    signal_iq(SIG_NFM,false);
+    n=rec_lr_iq_steps(iq,sizeof(iq),false,v,20000,&r,&why);
+    LS_CHECK_MSG(n>13000 && r.spread_hz>1500 && r.spread_hz<2200,"%u spread %.0f %s",(unsigned)n,r.spread_hz,why?why:"");
+    LS_EQ_UINT(rec_lr_iq_steps(iq,sizeof(iq),false,v,100,&r,&why),100);        /* no more than fit */
+}
+LS_CASE(lriq_steps_refuse_what_has_no_steady_level)
+{
+    static int16_t v[20000];rec_lr_iq_steps_t r;
+    static const struct {int kind;const char *word;} T[]={{SIG_AM,"level changes"},{SIG_SSB,"level changes"},{SIG_KEYED,"level changes"},
+        {SIG_CARRIER,"plain carrier"},{SIG_WIDE,"wider"}};
+    for(unsigned i=0;i<sizeof(T)/sizeof(T[0]);i++) {
+        const char *why=NULL;signal_iq(T[i].kind,false);
+        LS_EQ_UINT(rec_lr_iq_steps(iq,sizeof(iq),false,v,20000,&r,&why),0);
+        LS_CHECK_MSG(why && strstr(why,T[i].word),"%s: %s (ripple %.2f match %.2f)",T[i].word,why?why:"-",r.level_ripple,r.match);
+    }
+    const char *why=NULL;signal_iq(SIG_NOISE,false);
+    LS_EQ_UINT(rec_lr_iq_steps(iq,sizeof(iq),false,v,20000,&r,&why),0);
+    LS_EQ_UINT(rec_lr_iq_steps(iq,sizeof(iq),true,v,20000,&r,&why),0);LS_CHECK(why && strstr(why,"weak"));
+    signal_iq(SIG_CARRIER,true);
+    LS_EQ_UINT(rec_lr_iq_steps(iq,sizeof(iq),true,v,20000,&r,&why),0);
+    LS_EQ_UINT(rec_lr_iq_steps(iq,40,true,v,20000,&r,&why),0);LS_CHECK(strstr(why,"empty"));
+}
+LS_CASE(lriq_sx1262_sends_a_recording_by_its_frequency)
+{
+    char result[256];const char *path="test-sx-steps.sub";unlink(path);
+    signal_iq(SIG_GFSK,true);
+    LS_CHECK(rec_lr_iq_save(path,433920000,iq,sizeof(iq)));
+    test_sx=true;sent_n=0;sent_steps_n=0;
+    iq_replay(path,0,result,sizeof(result));
+    LS_CHECK_MSG(strstr(result,"Sent once by its frequency") && strstr(result,"4 bursts"),"%s",result);
+    LS_CHECK(sent_steps_n>12000);LS_EQ_INT(sent_n,0);LS_CHECK(!lease);
+    /* The console's replay is the same as the key on the screen. */
+    snprintf(s_iq_path,sizeof(s_iq_path),"%s",path);s_iq_dbm=-9;s_iq_rate=125000;s_iq_mode=3;sent_steps_n=0;
+    iq_diagnostic(result,sizeof(result));LS_CHECK_MSG(strstr(result,"4 bursts"),"%s",result);LS_CHECK(sent_steps_n>12000);
+    s_iq_hz=433920000;s_iq_dbm=-9;s_iq_mode=5;iq_diagnostic(result,sizeof(result));
+    LS_EQ_UINT(sent_steps_n,5125);LS_EQ_INT(sent_steps[0],10000);LS_EQ_INT(sent_steps[11],-10000);LS_EQ_INT(sent_steps[1000],0);
+    s_iq_mode=2;iq_diagnostic(result,sizeof(result));LS_EQ_UINT(sent_steps_n,25000);
+    test_sx=false;unlink(path);
+}
 LS_CASE(lriq_test_waveform_timing_and_stats)
 {
     for(unsigned rate=9600;rate<=19200;rate*=2) {

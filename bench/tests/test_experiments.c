@@ -40,6 +40,7 @@ static float s_rssi = -100.0f;
 static esp_err_t s_rssi_err;
 
 uint32_t ls_lora_caps(void) { return s_caps; }
+ls_lora_chip_t ls_lora_chip(void) { return LS_LORA_CHIP_NONE; }
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz) { return hz < 14600 ? 14600 : hz; }
 esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg)
 {

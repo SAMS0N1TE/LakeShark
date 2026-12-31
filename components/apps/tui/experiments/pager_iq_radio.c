@@ -127,7 +127,7 @@ static void fail(capture_t *c, esp_err_t error)
 bool pgr_iq_radio_supported(void)
 {
     /* ROM/version validation remains in the raw-IQ driver. */
-    return ls_lora_chip() == LS_LORA_CHIP_LR20XX;
+    return lr_wf_available();
 }
 
 void pgr_iq_radio_stats(pgr_iq_radio_stats_t *out)
@@ -210,7 +210,7 @@ esp_err_t pgr_iq_radio_begin(uint32_t hz)
     if (c->owner_priority < 10) vTaskPrioritySet(NULL, 10);
     esp_err_t e;
     pgr_iq_init(&c->frontend);
-    if (lr_wf_wide_on()) {
+    if (lr_wf_wide_on() || lr_wf_sx()) {
         /* WIDE I/Q: the shared session programs and restores the modem and
            runs the channel spectrum; this only takes its blocks. */
         c->wide = true;

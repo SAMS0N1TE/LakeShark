@@ -573,6 +573,40 @@ static void test_messages_tx(void)
     }
 }
 
+/* The quick checksum search finds what trying every start in turn finds: a
+   1 KB workspace is too small for it on messages this long. */
+static void test_checksum_search(void)
+{
+    enum { MSGS = 11 };
+    static uint8_t all[MSGS * 1200];
+    lap_sig_msg_t msg[MSGS];
+    uint32_t seed = 0x71c2a905u;
+    unsigned found = 0;
+    for (unsigned kind = 0; kind < LAP_SIG_NCRC; ++kind) {
+        const unsigned order = LAP_SIG_CRCS[kind].order, start = prng(&seed) % 64u, trash = prng(&seed) % 7u;
+        lap_sig_msgs_t m = {msg, MSGS, MSGS, all, 0, sizeof(all), NULL};
+        for (unsigned i = 0; i < MSGS; ++i) {
+            uint8_t *b = all + m.nbit;
+            unsigned n = 0, bits = 1060u + (prng(&seed) >> 24) % 60u;
+            for (; n < bits; ++n) b[n] = (uint8_t)(prng(&seed) >> 31);
+            n += put_bits(b + n, lap_sig_crc(LAP_SIG_CRCS + kind, b + start, n - start), order);
+            for (unsigned k = 0; k < trash; ++k) b[n++] = (uint8_t)(prng(&seed) >> 31);
+            if (i == kind % MSGS) b[start + 100] ^= 1u;     /* one in ten may miss */
+            msg[i] = (lap_sig_msg_t){m.nbit, n, 0, 0, 0, 0, 0};
+            m.nbit += n;
+        }
+        lap_sig_field_t quick[8], plain[8];
+        memset(quick, 0, sizeof(quick));
+        memset(plain, 0, sizeof(plain));
+        lap_sig_ws_t small = {ws.buf, 1024};
+        int a = lap_sig_find_fields(&m, &ws, quick, COUNT(quick)), b = lap_sig_find_fields(&m, &small, plain, COUNT(plain));
+        CHECK(a == b && !memcmp(quick, plain, sizeof(quick)));
+        for (int k = 0; k < a; ++k)
+            found += quick[k].type == LAP_SIG_F_CHECKSUM && quick[k].crc == (int)kind;
+    }
+    CHECK(found == LAP_SIG_NCRC);
+}
+
 static void test_fields(void)
 {
     uint8_t all[6000];
@@ -707,6 +741,132 @@ static void test_scratch(void)
     CHECK(lap_sig_estimate(iq, 64, RATE, &ws, &p) == LAP_SIG_ENOSIGNAL);
 }
 
+/* A CC1101 beacon through the SX1262's one-bit receiver, as DISSECT cut it:
+   2,400 baud, sync D391 D391, payload 01 01 00 01, CRC. Its carrier starts
+   before the data and its tones are not even, so the runs are 46 and 58. */
+static void test_uneven_capture(const char *name)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", LAP_SIG_FIXTURES, name);
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    if (!f) return;
+    uint32_t n = (uint32_t)(fread(iq, 1, sizeof(iq), f) / 2);
+    fclose(f);
+    uint8_t want[80];
+    unsigned bits = put_bits(want, 0xD391D391u, 32);
+    bits += put_bits(want + bits, 0x01010001u, 32);
+    bits += put_bits(want + bits, 0x9435u, 16);
+    uint64_t power = 0;
+    for (uint32_t i = 0; i < n; ++i) power += lap_sig_power(iq, i);
+    float level = (float)power / (float)n, floor = 14.94f;      /* -30.4 dBFS */
+    uint32_t threshold = level < 16.0f * floor ? (uint32_t)sqrtf(floor * level) : 0;
+    lap_sig_params_t p;
+    int r = lap_sig_estimate_level(iq, n, 125000, floor, threshold, &ws, &p);
+    printf("%s: baud %.1f\n", name, (double)p.baud);
+    CHECK(r == LAP_SIG_OK && p.mod == LAP_SIG_FSK && fabsf(p.baud - 2400.0f) < 12.0f);
+    if (r != LAP_SIG_OK) return;
+    lap_sig_msgs_t m = {rows, 0, COUNT(rows), decoded, 0, COUNT(decoded), bit_pair};
+    CHECK(lap_sig_demod(iq, n, 125000, &p, &ws, &m) > 0);
+    CHECK(lap_sig_find_pattern(decoded, m.nbit, want, bits) != UINT32_MAX);
+}
+
+/* An on/off remote at the tuned frequency of a one-bit receiver: 24 bits of
+   A5C3E1 as 1:3 and 3:1 pulses of 350 us. The strength swings between 28 and
+   70 inside a pulse, so slicing halfway up cuts every pulse to pieces. */
+static void test_swinging_remote(const char *name, unsigned frames)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", LAP_SIG_FIXTURES, name);
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    if (!f) return;
+    uint32_t n = (uint32_t)(fread(iq, 1, sizeof(iq), f) / 2);
+    fclose(f);
+    uint8_t want[96];
+    for (unsigned i = 0; i < 24; ++i) put_bits(want + 4 * i, 0xA5C3E1u >> (23 - i) & 1u ? 0xEu : 0x8u, 4);
+    lap_sig_params_t p;
+    int r = lap_sig_estimate_level(iq, n, 125000, 20.2f, 0, &ws, &p);
+    printf("%s: baud %.1f\n", name, (double)p.baud);
+    CHECK(r == LAP_SIG_OK && p.mod == LAP_SIG_OOK && fabsf(p.baud - 2857.0f) < 30.0f);
+    if (r != LAP_SIG_OK) return;
+    lap_sig_msgs_t m = {rows, 0, COUNT(rows), decoded, 0, COUNT(decoded), bit_pair};
+    CHECK(lap_sig_demod(iq, n, 125000, &p, &ws, &m) > 0);
+    unsigned found = 0;
+    for (uint32_t at = 0; at + 96 <= m.nbit; ++at) found += !memcmp(decoded + at, want, 96);
+    CHECK(found == frames);
+}
+
+/* Two tones with quiet either side: the quiet is not on/off keying. The
+   noise is bell-shaped, like a receiver's: its peaks look like short pulses. */
+static void test_fsk_between_silence(void)
+{
+    unsigned good = 0;
+    for (uint32_t trial = 1; trial <= 8; ++trial) {
+        uint32_t seed = 7919u * trial;
+        float phase = 0.0f;
+        uint8_t bits[128];
+        for (unsigned i = 0; i < 32; ++i) bits[i] = i & 1u;
+        for (unsigned i = 32; i < 128; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            bits[i] = (uint8_t)(seed >> 31);
+        }
+        const uint32_t start = 700, end = start + 128 * 26, n = end + 900;
+        for (uint32_t i = 0; i < n; ++i) {
+            const bool on = i >= start && i < end;
+            if (on) phase += (bits[(i - start) / 26] ? 1.0f : -1.0f) * 2.0f * LAP_SIG_PI * 4400.0f / 125000.0f;
+            float x[2] = {on ? 15.4f * cosf(phase) : 0.0f, on ? 15.4f * sinf(phase) : 0.0f};
+            for (unsigned k = 0; k < 12; ++k) x[k & 1u] += 1.93f * uniform(&seed);
+            iq[2u * i] = quantize(x[0]);
+            iq[2u * i + 1] = quantize(x[1]);
+        }
+        lap_sig_params_t p;
+        int r = lap_sig_estimate_level(iq, n, 125000, 14.94f, 50, &ws, &p);
+        good += r == LAP_SIG_OK && p.mod == LAP_SIG_FSK && fabsf(p.baud - 4807.7f) < 34.0f;
+    }
+    printf("FSK between silence: %u of 8\n", good);
+    CHECK(good >= 7);
+}
+
+/* A long capture measured in slices: the same answer as in one go, also when
+   an earlier measurement was given up half way in the same workspace. */
+static void test_sliced(void)
+{
+    static const uint32_t lengths[] = {900, 8000, 56000, 250000};
+    for (unsigned k = 0; k < COUNT(lengths); ++k) for (unsigned ook = 0; ook < 2; ++ook) {
+        const uint32_t n = lengths[k];
+        uint32_t seed = 77 + k;
+        float phase = 0.0f;
+        unsigned bit = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (i % 52 == 0) bit = uniform(&seed) > 0.0f;
+            const bool on = i >= n / 16 && i < n - n / 16;
+            phase += (bit ? 1.0f : -1.0f) * (ook ? 0.0f : 2.0f * LAP_SIG_PI * 3400.0f / 125000.0f);
+            const float amp = on && (!ook || bit) ? 40.0f : 0.0f;
+            iq[2u * i] = quantize(amp * cosf(phase) + 3.0f * uniform(&seed));
+            iq[2u * i + 1] = quantize(amp * sinf(phase) + 3.0f * uniform(&seed));
+        }
+        lap_sig_params_t whole, sliced, untouched;
+        const int want = lap_sig_estimate_floor(iq, n, 125000, 6.0f, &ws, &whole);
+        CHECK(want == LAP_SIG_OK && whole.mod == (ook ? LAP_SIG_OOK : LAP_SIG_FSK));
+        /* a handful of symbols has no speed worth checking */
+        if (n >= 56000) CHECK(fabsf(whole.baud - 125000.0f / 52.0f) < 12.0f);
+        memset(&sliced, 0x5a, sizeof(sliced));
+        memcpy(&untouched, &sliced, sizeof(sliced));
+        CHECK(lap_sig_estimate_begin(iq, n, 125000, 6.0f, 0, &ws) == LAP_SIG_OK);
+        for (unsigned i = 0; i < 5; ++i) CHECK(lap_sig_estimate_step(&ws, n, &sliced) == LAP_SIG_MORE);
+        CHECK(!memcmp(&sliced, &untouched, sizeof(sliced)));
+        CHECK(lap_sig_estimate_begin(iq, n, 125000, 6.0f, 0, &ws) == LAP_SIG_OK);
+        unsigned steps = 1;
+        int r;
+        while ((r = lap_sig_estimate_step(&ws, n, &sliced)) == LAP_SIG_MORE && steps < 1000) ++steps;
+        CHECK(r == want && !memcmp(&sliced, &whole, sizeof(whole)));
+        CHECK(steps >= 10 && steps < 200);
+    }
+    CHECK(lap_sig_estimate_begin(iq, 0, 125000, 0.0f, 0, &ws) == LAP_SIG_EINVAL);
+    CHECK(lap_sig_estimate_step(NULL, 64, NULL) == LAP_SIG_EINVAL);
+}
+
 int main(int argc, char **argv)
 {
     test_urh_integers();
@@ -715,14 +875,21 @@ int main(int argc, char **argv)
     test_bursts();
     test_low_level_fsk();
     test_fsk_rates();
+    test_uneven_capture("cc1101-fsk-ch1-t1-strong.iq");
+    test_uneven_capture("cc1101-fsk-ch1-t1-weak.iq");
+    test_swinging_remote("ook-remote-swing-short.iq", 1);
+    test_swinging_remote("ook-remote-swing-long.iq", 2);
+    test_fsk_between_silence();
     if (argc > 1) test_rtl_file(argv[1]);
     test_continuous();
     test_chirps();
     test_messages_tx();
     test_fields();
+    test_checksum_search();
     test_manual_and_trace();
     test_addresses();
     test_scratch();
+    test_sliced();
     printf("lap_sig: %u failures\n", failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -242,6 +242,46 @@ static lap_burst_config_t burst_config(void) {
     return (lap_burst_config_t){.size = sizeof(lap_burst_config_t), .version = 1,
         .center_hz = 915000000, .hang_ms = 3};
 }
+/* A 10 ms burst anywhere in a recording shows in the spectrum and on the
+   meter, also when the app did not look until the end. */
+static void short_burst_shows(void) {
+    const char *path = "lap-sd-burst212/apps_data/burst212/short.sub";
+    for (unsigned at = 0; at < 6; ++at) {
+        FILE *sub = fopen(path, "w");
+        assert(sub);
+        fputs("Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 915000000\n"
+              "Protocol: LR2021_IQ\nSampleRate: 125000\nSamples: 32000\n", sub);
+        const unsigned start = 4000 + at * 4000;
+        for (unsigned i = 0; i < 32000; ++i) {
+            if (i % 16 == 0) fputs("IQ_Data: ", sub);
+            const int level = i >= start && i < start + 1250 ? 80 : 1;
+            const uint8_t sample = (uint8_t)(i % 2 ? level : -level);
+            fprintf(sub, "00%02x00%02x%s", sample, sample, i % 16 == 15 ? "\n" : "");
+        }
+        fclose(sub);
+        lap_burst_config_t c = burst_config();
+        strcpy(c.file, "short.sub");
+        int h = lap_burst_start(-1, &c);
+        assert(h > 0);
+        lap_burst_status_t status;
+        lap_burst_meta_t meta;
+        unsigned pumps = 0;
+        do { pump(32); assert(!lap_burst_status(h, &status)); }
+        while (status.state != LAP_BURST_DONE && ++pumps < 200);
+        assert(status.state == LAP_BURST_DONE);
+        float db[64], top = -200;
+        uint32_t seq = 0;
+        assert(lap_burst_spectrum(h, db, 64, &seq) == 64 && seq);
+        for (unsigned i = 0; i < 64; ++i) if (db[i] > top) top = db[i];
+        if (top < -20) printf("burst at %u: loudest bin %.0f dBFS, line %u\n", start, top, (unsigned)seq);
+        assert(top > -20);
+        assert(lap_burst_next(h, &meta) == 1);
+        lap_burst_stop(h);
+        pump(1);
+    }
+    remove(path);
+}
+
 static void run_service(void) {
     remove("lap-sd-burst212/apps_data/burst212/burst.lsr");
     ls_lap_api_host_clock = clock_ms;
@@ -288,6 +328,8 @@ static void run_service(void) {
     assert(!memcmp(part, overlap, sizeof(overlap)));
     lap_burst_stop(file);
     pump(1);
+
+    short_burst_shows();
 
     const char *sub_path = "lap-sd-burst212/apps_data/burst212/input.sub";
     FILE *sub = fopen(sub_path, "w");
@@ -485,6 +527,71 @@ static void lr_routes(void) {
     ls_lap_io_test_backend = NULL;
 }
 
+/* An SX1262: FSK bits as samples of a steady level, OOK bits as edges. */
+static int sx_list(lap_radio_info_t *out, int max) {
+    (void)max;
+    out[0] = (lap_radio_info_t){ .present = true, .kind = LAP_RADIO_KIND_SX1262,
+        .features = LAP_RXF_BURST, .min_hz = 150000000, .max_hz = 960000000 };
+    return 1;
+}
+static unsigned sx_calls;
+static int sx_format;
+static int check_sx(int radio, const lap_packet_config_t *c, int format, const void *data,
+                    size_t bytes, uint32_t rate, unsigned vga, bool amp, int tx, uint64_t *started) {
+    (void)vga; (void)amp; (void)tx;
+    assert(!radio && c->frequency_hz == 433920000 && format == sx_format);
+    if (format == LAP_RECORD_EDGES) {
+        /* 1010 0101 1 at 1000 a second: the last "on" ends it. */
+        static const int32_t want[] = { 1000, -1000, 1000, -2000, 1000, -1000, 2000 };
+        assert(bytes == sizeof(want) && !memcmp(data, want, bytes));
+    } else {
+        const int8_t *iq = data;
+        assert(rate >= 4u * 4800 && rate % 1200 == 0 && bytes / 2 == (uint64_t)9 * rate / 1200);
+        for (size_t i = 0; i < bytes / 2; ++i) {
+            const int power = iq[2 * i] * iq[2 * i] + iq[2 * i + 1] * iq[2 * i + 1];
+            assert(power > 108 * 108 && power < 112 * 112);
+        }
+    }
+    *started = (uint64_t)ms * 1000;
+    ++sx_calls;
+    return 0;
+}
+static void sx_routes(void) {
+    uint8_t data[2] = { 0xA5, 0x80 };
+    const ls_lap_rx_backend_t radios = { .list = sx_list };
+    ls_lap_radio_set_backend(&radios);
+    ls_lap_io_backend_t backend = *ls_lap_io_backend();
+    backend.tx = check_sx;
+    backend.bits = NULL;
+    ls_lap_io_test_backend = &backend;
+    begin("burst212sx", 3);
+    lap_app_t app = {.id = "burst212sx", .flags = LAP_CAP_RADIO_TX};
+    ls_lap_radio_begin(&app);
+    pump(1);
+    lap_bits_config_t cfg = {.size = sizeof(cfg), .version = 1, .frequency_hz = 433920000, .power_dbm = -9,
+        .modulation = LAP_BITS_FSK, .nbits = 9, .bitrate = 1200, .deviation_hz = 4800};
+    lap_bits_result_t r;
+    sx_format = LAP_RECORD_IQ16;
+    int tx = lap_tx_bits(0, &cfg, data);
+    pump(3);
+    assert(tx > 0 && !lap_tx_bits_result(tx, &r) && sx_calls == 1 && r.backend == LAP_BITS_BY_IQ);
+    cfg.bitrate = 20000;                       /* too fast to follow by its frequency */
+    assert(lap_tx_bits(0, &cfg, data) == LAP_RX_ERANGE);
+    cfg.bitrate = 1200; cfg.deviation_hz = 60000;
+    assert(lap_tx_bits(0, &cfg, data) == LAP_RX_ERANGE);
+    cfg.frequency_hz = 2440000000u; cfg.deviation_hz = 4800;
+    assert(lap_tx_bits(0, &cfg, data) == LAP_RX_ERANGE);
+    cfg.frequency_hz = 433920000; cfg.modulation = LAP_BITS_OOK; cfg.deviation_hz = 0; cfg.bitrate = 1000;
+    sx_format = LAP_RECORD_EDGES;
+    tx = lap_tx_bits(0, &cfg, data);
+    pump(3);
+    assert(tx > 0 && !lap_tx_bits_result(tx, &r) && sx_calls == 2);
+    end();
+    pump(1);
+    ls_lap_radio_set_backend(NULL);
+    ls_lap_io_test_backend = NULL;
+}
+
 static void idle_before_first_start(void) {
     char line[160] = "";
     ls_lap_burst_trig_stats(line, sizeof(line));
@@ -502,6 +609,7 @@ int main(void) {
     modulator();
     run_service();
     lr_routes();
+    sx_routes();
     puts("API 2.12 trigger, waveform, and burst service passed");
     return 0;
 }

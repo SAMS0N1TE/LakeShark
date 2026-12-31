@@ -143,8 +143,51 @@ static bool lap_sig_checksum_match(const lap_sig_msgs_t *m, uint32_t i, unsigned
     return lap_sig_crc(c, b + start, stop - start) == lap_sig_read_bits(b + stop, c->order, false);
 }
 
+/* Mark every data start whose CRC matches in message i. A CRC is linear, so
+   one walk from the last bit back to the first gives it for all of them:
+   the register after n bits is the start value stepped n times, plus for
+   each 1 bit what that bit alone leaves behind. */
+static void lap_sig_checksum_starts(const lap_sig_msgs_t *m, uint32_t i, unsigned kind, unsigned trash,
+                                    uint32_t starts, uint8_t *hit)
+{
+    const lap_sig_msg_t *s = m->msg + i;
+    const lap_sig_crc_t *c = LAP_SIG_CRCS + kind;
+    if (s->nbits <= c->order + trash) return;
+    const uint32_t stop = s->nbits - c->order - trash;
+    const uint8_t *b = m->bit + s->first_bit;
+    const uint32_t high = UINT32_C(1) << (c->order - 1), mask = high | (high - 1);
+    /* The register that would print as the value found in the message. */
+    uint32_t want = (uint32_t)lap_sig_read_bits(b + stop, c->order, false), t = 0;
+    if (c->little_endian) {
+        for (unsigned k = 0; k < c->order; k += 8) t = (t << 8) | ((want >> k) & 255u);
+        want = t;
+    }
+    if (c->refout) {
+        t = 0;
+        for (unsigned k = 0; k < c->order; ++k) t = (t << 1) | ((want >> k) & 1u);
+        want = t;
+    }
+    want = (want ^ c->xorout) & mask;
+    /* Reflected input takes whole bytes, so its end moves with the start. */
+    const uint32_t step = c->refin ? 8 : 1;
+    for (uint32_t rest = 0; rest < step && rest < stop; ++rest) {
+        uint32_t from = stop - rest, sum = 0, one = c->poly & mask, reg = c->init & mask;
+        if (from < starts && reg == want) hit[from] = 1;
+        while (from >= step) {
+            from -= step;
+            for (uint32_t k = 0; k < step; ++k) {
+                if (b[from + k]) sum ^= one;
+                one = ((one << 1) ^ (one & high ? c->poly : 0)) & mask;
+                reg = ((reg << 1) ^ (reg & high ? c->poly : 0)) & mask;
+            }
+            if (from < starts && (sum ^ reg) == want) hit[from] = 1;
+        }
+    }
+}
+
 /* ChecksumEngine: score each CRC and data start across the shared format. */
-static lap_sig_field_t lap_sig_checksum(const lap_sig_msgs_t *m, uint32_t min, uint32_t begin)
+static lap_sig_field_t lap_sig_checksum(const lap_sig_msgs_t *m, uint32_t min, uint32_t begin,
+                                        uint8_t *hits, size_t room)
 {
     lap_sig_field_t result = {0};
     uint32_t best = 0, misses = m->nmsg / 10;
@@ -153,8 +196,15 @@ static lap_sig_field_t lap_sig_checksum(const lap_sig_msgs_t *m, uint32_t min, u
         for (unsigned trash = 0; trash <= 6 && width + trash < min; ++trash) {
             uint32_t stop = min - width - trash;
             uint32_t preferred = begin < stop ? begin : 0;
+            /* A start that misses in the first misses + 1 messages is out. */
+            const bool marked = stop <= room;
+            if (marked) {
+                memset(hits, 0, stop);
+                for (uint32_t i = 0; i <= misses; ++i) lap_sig_checksum_starts(m, i, k, trash, stop, hits);
+            }
             for (uint32_t j = 0; j < stop; ++j) {
                 uint32_t start = (preferred + j) % stop;
+                if (marked && !hits[start]) continue;
                 uint32_t hit = 0, miss = 0;
                 for (uint32_t i = 0; i < m->nmsg && miss <= misses; ++i) {
                     if (lap_sig_checksum_match(m, i, k, start, trash)) ++hit;
@@ -265,7 +315,7 @@ int lap_sig_find_fields(const lap_sig_msgs_t *m, lap_sig_ws_t *ws, lap_sig_field
     lap_sig_field_t pre = {0}, sync = {0}, len = {0}, seq = {0}, crc = {0};
     uint32_t begin = lap_sig_prefix(m, &pre, &sync);
     if (m->nmsg >= 2) {
-        crc = lap_sig_checksum(m, min, begin);
+        crc = lap_sig_checksum(m, min, begin, ws->buf, ws->size);
         uint32_t last = crc.type ? min - (m->msg[0].nbits - crc.start) : min;
         len = lap_sig_length(m, begin, last, crc.type != 0);
         if (m->nmsg >= 3) seq = lap_sig_sequence(m, len.type ? len.end : begin, last, ws->buf);

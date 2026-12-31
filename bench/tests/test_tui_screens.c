@@ -82,6 +82,7 @@ bool ls_lora_rx_no_crc(void) { return false; }   /* LORA LABS */
 #include <fcntl.h>
 #endif
 #include <time.h>
+#include <ctype.h>
 #include <stdio.h>
 
 /* The board ls_radio_select sees (bench/tools/lssim_rsel.c). */
@@ -108,6 +109,24 @@ static void picker_row(int row)
 {
     for (int i = 0; i < 20; i++) ls_picker_key(LS_TK_UP, 0);
     for (int i = 0; i < row; i++) ls_picker_key(LS_TK_DOWN, 0);
+}
+
+/* Move it to the row called `name`, as it is typed: a sheet orders its rows
+   by what they do. */
+static void picker_find(const char *name)
+{
+    while (ls_picker_filtered()) ls_picker_key(LS_TK_BACKSPACE, 0);
+    for (; *name; name++) ls_picker_key(LS_TK_CHAR, *name);
+}
+/* A row of three or more choices opens them; take number `n`. */
+static bool find_text(const char *text, int *col, int *row);
+static bool find_text_below(const char *over, const char *text, int *col, int *row);
+static void picker_choose(const char *name, int n)
+{
+    picker_find(name);
+    ls_picker_key(LS_TK_ENTER, 0);
+    picker_row(n);
+    ls_picker_key(LS_TK_ENTER, 0);
 }
 
 /* Move it to a radio's row. A dongle that was never plugged in has no row,
@@ -425,7 +444,8 @@ void rec_disarm_only(void) { s_rec_armed = false; }
    needs nothing but esp_timer, and is seeded with actual aircraft through its
    own creation path - a list screen tested against an empty list is a list
    screen tested against its early return. */
-fm_state_t FM;
+static float s_scan_db[FM_SCAN_BINS_MAX];
+fm_state_t FM = { .scan_db = s_scan_db };
 bool ls_wf_owns_iq(void) { return false; }
 void p25_request_gain(int v) { P25.rtl_gain_tenths = v; }
 static int s_fm_gain_saves;
@@ -456,6 +476,16 @@ int lakeshark_fm_squelch_get(void){return FM.squelch_tenths;}
 extern int ls_test_wf_pumps, ls_test_wf_releases;
 const char *ls_wf_source_label(ls_wf_src_t src) { static const char *names[]={"AUTO","P25","FM","LORA"}; return names[src]; }
 const char *ls_wf_source_blocked(ls_wf_src_t src) { (void)src; return NULL; }
+bool ls_wf_source_set_view(ls_wf_src_t src, ls_wf_view_t view, uint32_t lo, uint32_t hi, const char **why)
+{ (void)src; (void)view; (void)lo; (void)hi; (void)why; return false; }
+void ls_wf_source_get_view(ls_wf_src_t src, ls_wf_view_t *view, uint32_t *lo, uint32_t *hi)
+{ (void)src; if (view) *view = LS_WF_VIEW_LIVE; if (lo) *lo = 0; if (hi) *hi = 0; }
+void ls_wf_source_remembered(ls_wf_src_t src, ls_wf_view_t view, uint32_t *lo, uint32_t *hi)
+{ (void)src; (void)view; if (lo) *lo = 0; if (hi) *hi = 0; }
+int ls_wf_source_live_spans(ls_wf_src_t src, uint32_t *hz, int max) { (void)src; (void)hz; (void)max; return 0; }
+int ls_wf_source_limits(ls_wf_src_t src, uint32_t (*lohi)[2], int max) { (void)src; (void)lohi; (void)max; return 0; }
+void ls_wf_source_listen(void) { }
+void ls_wf_source_c6_register(const ls_wf_c6_ops_t *ops) { (void)ops; }
 bool ls_wf_source_w16(void) { return false; }
 const char *ls_wf_source_progress(void) { return NULL; }
 ls_wf_idle_t ls_wf_source_idle(void) { return LS_WF_IDLE_WAITING; }
@@ -513,7 +543,7 @@ const uint16_t *perf_history_good(void)
 
 static void seed_fm(void)
 {
-    memset(&FM, 0, sizeof(FM));
+    memset(&FM, 0, sizeof(FM)); FM.scan_db = s_scan_db;
     FM.freq_hz = 162550000u;
     FM.gain_tenths = 280;
     FM.squelch_tenths = 120;
@@ -528,7 +558,7 @@ static void seed_fm(void)
     /* A fraction of FM_SCAN_FLOOR_DB..FM_SCAN_TOP_DB, which is what
        the sweep writes. This filled it with -90..-51, the same mistaken dBFS
        reading the waterfall's pump made. */
-    for (int i = 0; i < 128 && i < (int)(sizeof(FM.scan_db) / sizeof(FM.scan_db[0])); i++)
+    for (int i = 0; i < 128 && i < FM_SCAN_BINS_MAX; i++)
         FM.scan_db[i] = 0.05f + 0.02f * (float)(i % 40);
 
     FM.page_count = FM_PAGE_LOG_MAX;
@@ -618,14 +648,20 @@ const ls_tui_screen_t ls_scr_gps = { .name = "GPS", .draw=rec_gps_draw, .key=rec
 extern const ls_tui_screen_t ls_scr_falls, ls_scr_settings, ls_scr_diag, ls_scr_rec,
                              ls_scr_home, ls_scr_fm, ls_scr_adsb, ls_scr_labs, ls_scr_journal, ls_scr_subghz, ls_scr_mixrf,
                              ls_scr_notes, ls_scr_compass, ls_scr_experiments, ls_scr_terminal,
-                             ls_scr_update, ls_scr_lorasniff, ls_scr_zigbee;
+                             ls_scr_update, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_dect;
 
 static const ls_tui_screen_t *const SCREENS[] = {
     &ls_scr_settings, &ls_scr_diag, &ls_scr_rec, &ls_scr_home,
     &ls_scr_fm, &ls_scr_adsb, &ls_scr_labs, &ls_scr_journal, &ls_scr_subghz, &ls_scr_mixrf,
     &ls_scr_notes, &ls_scr_compass, &ls_scr_experiments, &ls_scr_terminal,
-    &ls_scr_update, &ls_scr_lorasniff, &ls_scr_zigbee,
+    &ls_scr_update, &ls_scr_lorasniff, &ls_scr_zigbee, &ls_scr_dect,
 };
+
+extern bool lssim_rsel_m5;
+/* No LR2021 I/Q here to look at closer. */
+bool lr_spec_zoom(unsigned factor, uint32_t view_hz) { (void)factor; (void)view_hz; return false; }
+unsigned lr_spec_zoom_factor(void) { return 1; }
+bool ls_wf_source_zoom(ls_wf_owner_t owner, unsigned factor, uint32_t hz) { (void)owner; (void)factor; (void)hz; return false; }
 
 LS_CASE(terminal_down_preserves_live_draft_and_history_restores_it)
 {
@@ -687,6 +723,7 @@ bool ls_tui_image_now(tui_rect *cells, const uint16_t **src, int *w, int *h, uin
 void ls_tui_image_ring(tui_rect cells, const uint16_t *src, int w, int h,
                        int x0, int y0, int dx, int dy, uint32_t serial)
 { (void)x0; (void)y0; (void)dx; (void)dy; ls_tui_image(cells,src,w,h,serial); }
+ls_tui_plot_t *ls_tui_plot(tui_rect cells, int w, int h) { (void)cells; (void)w; (void)h; return NULL; }
 void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch)
 {
     if (cols) *cols = s_grid_cols;
@@ -957,11 +994,38 @@ LS_CASE(fm_mode_strip_puts_every_receiver_mode_and_its_filter_on_the_face)
     }
 }
 
+/* On the T-Display the SX1262 pages through its I/Q: the receiver's decoder
+   and its AUTO, and the packet engine stays with the mesh. */
+LS_CASE(fm_pocsag_on_the_t_displays_sx1262_stays_with_the_receiver)
+{
+    fresh();
+    const tui_rect pane = {1, 2, 46, 63};
+    grid_for(pane);
+    board_usual();
+    ls_field_direct(false);
+    ls_rsel_set(LS_RSEL_PAGER, LS_RSEL_LORA);
+    FM.mode = FM_MODE_POCSAG;
+    FM.freq_hz = 152600000;
+    ls_scr_fm.enter();
+    ls_scr_fm_show_page(1);
+    fresh(); ls_scr_fm.draw(&g_sf, pane);
+    ls_field_state_t st; ls_field_snapshot(&st);
+    LS_CHECK(!st.direct);
+    int x, y;
+    FM.mode = FM_MODE_FLEX;
+    fresh(); ls_scr_fm.draw(&g_sf, pane);
+    LS_CHECK(!find_text("needs an SDR", &x, &y));
+    FM.mode = FM_MODE_LISTEN;
+    ls_rsel_set(LS_RSEL_PAGER, LS_RSEL_NONE);
+    ls_scr_fm.leave();
+}
+
 /* RADIO on FM is the same list as everywhere, for the job the receiver is
    doing. A pager put on the LoRa chip runs there - the Labs paging engine at
    this frequency - and a mode the chip cannot run takes it back. */
 LS_CASE(fm_pocsag_moves_to_the_lora_chip_when_radio_puts_the_pager_there)
 {
+    lssim_rsel_m5 = true;    /* the SX1262 without I/Q, on its FSK route */
     fresh();
     const tui_rect pane = {1, 2, 46, 63};
     grid_for(pane);
@@ -1004,6 +1068,7 @@ LS_CASE(fm_pocsag_moves_to_the_lora_chip_when_radio_puts_the_pager_there)
     LS_CHECK(!st.direct);
     ls_scr_fm.leave();
     board_usual();
+    lssim_rsel_m5 = false;
 }
 
 /* OPTIONS IS THE MODE'S, ON THE RADIO IN USE.
@@ -1013,6 +1078,7 @@ LS_CASE(fm_pocsag_moves_to_the_lora_chip_when_radio_puts_the_pager_there)
    to set and no button. */
 LS_CASE(fm_options_follow_the_mode_and_the_radio)
 {
+    lssim_rsel_m5 = true;    /* the SX1262 without I/Q, on its FSK route */
     fresh();
     const tui_rect pane = {1, 2, 46, 63};
     grid_for(pane);
@@ -1031,7 +1097,8 @@ LS_CASE(fm_options_follow_the_mode_and_the_radio)
     LS_CHECK(ls_picker_active());
     fresh(); ls_picker_draw(&g_sf, pane);
     LS_CHECK(find_text("NFM OPTIONS / RTL-SDR", &x, &y));
-    LS_CHECK(find_text("SQUELCH", &x, &y));
+    LS_CHECK(!find_text("SQUELCH", &x, &y));     /* the page has a key for it */
+    LS_CHECK(find_text("TONE", &x, &y));
     LS_CHECK(!find_text("BAUD", &x, &y));
     ls_picker_close();
 
@@ -1040,11 +1107,9 @@ LS_CASE(fm_options_follow_the_mode_and_the_radio)
     LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'o'));
     fresh(); ls_picker_draw(&g_sf, pane);
     LS_CHECK(find_text("POCSAG OPTIONS / RTL-SDR", &x, &y));
-    LS_CHECK(find_text("GAIN", &x, &y));
     LS_CHECK(!find_text("POLARITY", &x, &y));
     LS_CHECK(!find_text("SQUELCH", &x, &y));
-    picker_row(0);
-    LS_CHECK(ls_picker_key(LS_TK_ENTER, 0));
+    picker_choose("BAUD", 1);
     LS_CHECK(!FM.pocsag_auto);
     LS_EQ_INT(FM.pocsag_baud, 512);
     LS_CHECK(ls_picker_active());
@@ -1059,17 +1124,14 @@ LS_CASE(fm_options_follow_the_mode_and_the_radio)
     LS_CHECK(find_text("POCSAG OPTIONS / SX1262", &x, &y));
     LS_CHECK(find_text("POLARITY", &x, &y));
     LS_CHECK(!find_text("GAIN", &x, &y));
-    picker_row(1);
-    LS_CHECK(ls_picker_key(LS_TK_ENTER, 0));           /* AUTO -> NORMAL */
-    LS_CHECK(ls_picker_key(LS_TK_ENTER, 0));           /* NORMAL -> INVERTED */
+    picker_choose("POLARITY", 2);                      /* AUTO, NORMAL, INVERTED */
     ls_picker_close();
     fresh(); ls_scr_fm.draw(&g_sf, pane);
     ls_field_state_t st; ls_field_snapshot(&st);
     LS_CHECK(st.direct);
     LS_CHECK(st.config.invert_iq);
     LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'o'));
-    picker_row(1);
-    LS_CHECK(ls_picker_key(LS_TK_ENTER, 0));           /* INVERTED -> AUTO */
+    picker_choose("POLARITY", 0);
     ls_picker_close();
 
     /* A sweep: no button, and O is nobody's. */
@@ -1084,6 +1146,7 @@ LS_CASE(fm_options_follow_the_mode_and_the_radio)
     FM.mode = FM_MODE_LISTEN;
     ls_scr_fm.leave();
     board_usual();
+    lssim_rsel_m5 = false;
 }
 
 /* REF MOVED TO I. O is OPTIONS on every screen the strip is drawn on, and
@@ -1628,6 +1691,24 @@ LS_CASE(zigbee_alone_says_it_needs_the_lr2021_and_stays_inside)
     }
 }
 
+LS_CASE(dect_alone_says_it_needs_the_lr2021_and_stays_inside)
+{
+    for (int p = 0; p < N_PANES; p++) {
+        ls_scr_dect.enter();
+        for (char page = '1'; page <= '2'; page++) {
+            ls_scr_dect.key(LS_TK_CHAR, page);
+            fresh(); draw_pane(&ls_scr_dect, PANES[p]);
+            LS_CHECK_MSG(escaped(PANES[p]) == 0, "dect page %c escaped %dx%d", page, PANES[p].w, PANES[p].h);
+            LS_CHECK_MSG(PANES[p].w < 36 || PANES[p].h < 16 || grid_has("LR2021"), "dect does not say what it needs on %dx%d", PANES[p].w, PANES[p].h);
+        }
+        ls_scr_dect.key(LS_TK_CHAR, 'g');
+        ls_scr_dect.key(LS_TK_CHAR, 's');
+        fresh(); draw_pane(&ls_scr_dect, PANES[p]);
+        LS_CHECK(escaped(PANES[p]) == 0);
+        ls_scr_dect.leave();
+    }
+}
+
 LS_CASE(drones_log_keeps_links_after_they_fade_and_takes_alerts_while_closed)
 {
     extern const ls_tui_screen_t ls_scr_drones;
@@ -2163,10 +2244,10 @@ static void adsb_sort_step(void)
 {
     ls_picker_close();
     LS_CHECK(ls_scr_adsb.key(LS_TK_CHAR, 'o'));
-    picker_row(2);
+    picker_find("DISPLAY");
     ls_picker_key(LS_TK_ENTER, 0);
-    picker_row(3);
-    ls_picker_key(LS_TK_ENTER, 0);
+    static int at;
+    picker_choose("SORT", at = (at + 1) % 3);
     ls_picker_close();
 }
 
@@ -2341,21 +2422,21 @@ static bool level_holds(ls_tk_t k, int n, double (*read)(void), double *end)
     return true;
 }
 
-/* Into OPTIONS on ADS-B, and the sub-list on row `menu`, cursor on `row`. */
-static void adsb_options_at(int menu, int row)
+/* Into OPTIONS on ADS-B, the list `menu` in it and the row `row` there. */
+static void adsb_options_at(const char *menu, const char *row)
 {
     ls_picker_close();
     LS_CHECK(ls_scr_adsb.key(LS_TK_CHAR, 'o'));
-    picker_row(menu);
+    picker_find(menu);
     ls_picker_key(LS_TK_ENTER, 0);
-    picker_row(row);
+    picker_find(row);
 }
 
 /* Every level in ADS-B's OPTIONS steps with < and > and stops at its ends,
    never coming round to the other: MAP ZOOM with FOLLOW picking the zoom and
    without, the speaker, the HackRF's gain and the LR2021's boost. FOLLOW
-   itself is a choice of four and goes round. */
-LS_CASE(adsb_options_levels_stop_at_their_ends_and_follow_goes_round)
+   itself is a list of four. */
+LS_CASE(adsb_options_levels_stop_at_their_ends_and_follow_is_a_list)
 {
     apps_once();
     seed_follow_traffic();
@@ -2364,37 +2445,36 @@ LS_CASE(adsb_options_levels_stop_at_their_ends_and_follow_goes_round)
     fresh(); draw_pane(&ls_scr_adsb, PANES[1]);
     double end;
 
+    /* The page has a key for both while it is drawn; OPTIONS has them before. */
+    ls_scr_adsb.enter();
+    adsb_options_at("DISPLAY", "MAP ZOOM");
+    fresh(); draw_pane(&ls_scr_adsb, PANES[1]);
     /* MAP ZOOM under FIT ALL: four steps either side of the fit. */
     const int fit = ls_map_zoom();
-    adsb_options_at(2, 2);
     LS_CHECK(level_holds(LS_TK_RIGHT, 12, read_zoom, &end));
     LS_EQ_INT((int)end, fit + LS_FOLLOW_BIAS_MAX);
     LS_CHECK(level_holds(LS_TK_LEFT, 20, read_zoom, &end));
     LS_EQ_INT((int)end, fit - LS_FOLLOW_BIAS_MAX);
     LS_EQ_INT(adsb_map_follow(), LS_FOLLOW_ALL);
 
-    /* FOLLOW in the same list: SELECTED, NEAREST, OFF, then round. */
-    picker_row(1);
-    ls_picker_key(LS_TK_ENTER, 0);
+    /* FOLLOW in the same list. */
+    picker_choose("FOLLOW", LS_FOLLOW_SELECTED);
     LS_EQ_INT(adsb_map_follow(), LS_FOLLOW_SELECTED);
     LS_CHECK(ls_picker_active());
-    ls_picker_key(LS_TK_ENTER, 0);
-    LS_EQ_INT(adsb_map_follow(), LS_FOLLOW_NEAREST);
-    ls_picker_key(LS_TK_ENTER, 0);
+    picker_choose("FOLLOW", LS_FOLLOW_OFF);
     LS_EQ_INT(adsb_map_follow(), LS_FOLLOW_OFF);
 
     /* MAP ZOOM by hand: the map's whole range, and no further. */
-    picker_row(2);
+    picker_find("MAP ZOOM");
     LS_CHECK(level_holds(LS_TK_RIGHT, 30, read_zoom, &end));
     LS_EQ_INT((int)end, 22);
     LS_CHECK(level_holds(LS_TK_LEFT, 30, read_zoom, &end));
     LS_EQ_INT((int)end, 0);
-    picker_row(1);
-    ls_picker_key(LS_TK_ENTER, 0);
+    picker_choose("FOLLOW", LS_FOLLOW_ALL);
     LS_EQ_INT(adsb_map_follow(), LS_FOLLOW_ALL);
 
     /* VOICE > SPEAKER. */
-    adsb_options_at(1, 6);
+    adsb_options_at("VOICE", "SPEAKER");
     LS_CHECK(level_holds(LS_TK_RIGHT, 30, read_speaker, &end));
     LS_EQ_INT((int)end, 100);
     LS_CHECK(level_holds(LS_TK_LEFT, 30, read_speaker, &end));
@@ -2403,7 +2483,7 @@ LS_CASE(adsb_options_levels_stop_at_their_ends_and_follow_goes_round)
     /* RECEIVER on the HackRF: its gain. */
     board_full();
     ls_rsel_set(LS_RSEL_ADSB, LS_RSEL_SDR_HACKRF);
-    adsb_options_at(0, 0);
+    adsb_options_at("RECEIVER", "GAIN");
     LS_CHECK(level_holds(LS_TK_RIGHT, 80, read_gain, &end));
     LS_CHECK(level_holds(LS_TK_LEFT, 80, read_gain, &end));
     LS_EQ_INT((int)end, 0);
@@ -2418,7 +2498,7 @@ LS_CASE(adsb_options_levels_stop_at_their_ends_and_follow_goes_round)
     lssim_rsel_board(&hw);
     ls_rsel_set(LS_RSEL_ADSB, LS_RSEL_LORA);
     ls_test_modes_session = true;
-    adsb_options_at(0, 1);
+    adsb_options_at("RECEIVER", "BOOST");
     LS_CHECK(level_holds(LS_TK_RIGHT, 12, read_boost, &end));
     LS_EQ_INT((int)end, 7);
     LS_CHECK(level_holds(LS_TK_LEFT, 12, read_boost, &end));
@@ -3513,6 +3593,7 @@ LS_CASE(fm_vfo_inline_frequency_entry_applies_cancels_and_obeys_lock)
 
 LS_CASE(fm_pager_counters_come_from_the_decoder_that_is_running)
 {
+    lssim_rsel_m5 = true;    /* the SX1262 without I/Q, on its FSK route */
     seed_fm();                       /* POCSAG left 12 pages and sync */
     FM.flex_sync = false;
     FM.flex_pages = 7;
@@ -3564,6 +3645,7 @@ LS_CASE(fm_pager_counters_come_from_the_decoder_that_is_running)
     ls_scr_fm.leave();
     lssim_field_pager(0, 0);
     board_usual();
+    lssim_rsel_m5 = false;
 }
 
 /* Pages newest first, addresses 100 up, text "msg-<address>", as the decoder
@@ -5477,25 +5559,40 @@ static bool find_word(const char *text)
    SETTINGS key lists the ones for that page. CATCH's own rows follow where
    the build has CATCH. */
 int ls_scr_subghz_option_row(const char *label);
-static const char *const SG_SETTING[]={"Radio","Frequency","TX power","TX limits","After a send","Modulation",
-    "Capture setup","LEARN a remote","LEARN window","Undo LEARN","Apply last LEARN","Pulse inspector",
-    "List legend","Detect threshold","On detection","Analyzer chart","Chart colour","Mesh alerts",
+static const char *const SG_SETTING[]={"Radio","Frequency","TX power","TX limits","After send","Modulation",
+    "Capture setup","LEARN a remote","Learn for","Undo LEARN","Apply last LEARN","Pulse inspector",
+    "List legend","Detect threshold","When found","Analyzer chart","Chart colour","Mesh alerts",
     "Recorder view","Save to FREQS"};
 #define SG_SETTINGS ((int)(sizeof(SG_SETTING)/sizeof(SG_SETTING[0])))
 /* Open SETTINGS if it is not up, put the cursor on a row and draw the list,
    so the row can be read, stepped or tapped. False when it is not there. */
+static bool find_text_below(const char *over,const char *text,int *col,int *row)
+{
+    int ox,oy;
+    if(!find_text(over,&ox,&oy))return false;
+    const int n=(int)strlen(text);
+    for(int y=oy+1;y<g_sf.h;y++)for(int x=0;x+n<=g_sf.w;x++) {
+        int i=0;
+        while(i<n && tolower((unsigned char)g_back[y*W+x+i].ch)==tolower((unsigned char)text[i]))i++;
+        if(i==n) { *col=x;*row=y;return true; }
+    }
+    return false;
+}
 static bool subghz_setting(const char *label,tui_rect pane,int *x,int *y)
 {
     if(!ls_picker_active())ls_scr_subghz.key(LS_TK_CHAR,'o');
     if(!ls_picker_active())return false;
-    const int i=ls_scr_subghz_option_row(label);
-    if(i<0)return false;
-    ls_picker_select(i);
+    if(ls_scr_subghz_option_row(label)<0)return false;
+    picker_find(label);
     fresh();ls_picker_draw(&g_sf,pane);
-    if(find_text(label,x,y))return true;
-    if(!strcmp(label,"LEARN a remote"))return find_text("LEARN",x,y);
-    if(!strcmp(label,"Recorder view"))return find_text("Recorder",x,y) || find_text("RECORDER",x,y);
-    return false;
+    /* A narrow key has the short words; what was typed is in the title. */
+    char word[24],typed[20];
+    snprintf(typed,sizeof(typed),"/%.15s",label);
+    snprintf(word,sizeof(word),"%.*s",(int)strcspn(label," "),label);
+    if(find_text_below(typed,label,x,y))return true;
+    if(find_text_below(typed,word,x,y))return true;
+    const char *last=strrchr(label,' ');
+    return last && find_text_below(typed,last+1,x,y);
 }
 
 void rec_watch_sim_hits(int n);
@@ -6443,10 +6540,10 @@ LS_CASE(subghz_catch_lives_on_the_analyzer)
     LS_CHECK(!find_text("Waiting for real bursts",&x,&y));
     /* And the sweep's SETTINGS lead to CATCH's under its name, last. */
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'o'));
-    ls_picker_select(ls_scr_subghz_option_row("Catch"));
+    ls_picker_select(ls_scr_subghz_option_row("Catch setup"));
     fresh();ls_picker_draw(&g_sf,pane);
     LS_CHECK(find_text("CATCH bursts",&x,&y));
-    LS_CHECK(find_text("Catch",&x,&y));
+    LS_CHECK(find_text("Catch setup",&x,&y));
     ls_opt_close();ls_picker_close();
     rec_watch_scan_stop();
     ls_scr_subghz.leave();
@@ -6669,9 +6766,6 @@ LS_CASE(subghz_lr2021_learns_from_settings_and_records_iq_on_record_raw)
         LS_EQ_INT(escaped(panes[p]),0);
         /* READ's SETTINGS has LEARN, live on this radio. */
         LS_CHECK(subghz_setting("LEARN a remote",panes[p],&x,&y));
-        int detail_x, detail_y;
-        LS_CHECK(find_text("measure a 2-FSK remote",&detail_x,&detail_y) ||
-                 row_word("measure",y+1,&detail_x));
         ls_opt_close();ls_picker_close();
         LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
         subghz_settle(panes[p]);
@@ -6681,7 +6775,6 @@ LS_CASE(subghz_lr2021_learns_from_settings_and_records_iq_on_record_raw)
         LS_EQ_INT(escaped(panes[p]),0);
         /* RECORD RAW's SETTINGS has the recorder view, live on this radio. */
         LS_CHECK(subghz_setting("Recorder view",panes[p],&x,&y));
-        LS_CHECK(find_text("level, trigger",&detail_x,&detail_y) || row_word("level",y+1,&detail_x));
         ls_opt_close();ls_picker_close();
     }
     /* LEARN from its row, on READ's SETTINGS. */
@@ -6836,8 +6929,8 @@ LS_CASE(subghz_air_option_keeps_read_until_dismissed)
     tui_rect pane={1,2,46,63};subghz_draw(pane);
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'5'));
     LS_CHECK(ls_picker_active());
-    ls_picker_select(6);
-    LS_CHECK(ls_picker_key(LS_TK_RIGHT,0));
+    picker_find("Send view");
+    LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
     LS_CHECK(settings_get_subghz_expert()&(1<<12));
     LS_CHECK(ls_picker_key(LS_TK_ESC,0));
 
@@ -6863,7 +6956,7 @@ LS_CASE(subghz_air_option_keeps_read_until_dismissed)
     LS_CHECK(find_text("READ /",&x,&y));
     LS_CHECK(ls_scr_subghz.key(LS_TK_ESC,0));
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'5'));
-    ls_picker_select(6);
+    picker_find("Send view");
     LS_CHECK(ls_picker_key(LS_TK_LEFT,0));
     LS_CHECK(!(settings_get_subghz_expert()&(1<<12)));
     LS_CHECK(ls_picker_key(LS_TK_ESC,0));
@@ -7596,7 +7689,8 @@ LS_CASE(subghz_file_row_date_comes_from_the_name_stamp)
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
     subghz_settle(SG_PORTRAIT);
     int x,y;
-    LS_CHECK(find_text("433.794 MHz  LR2021 I/Q",&x,&y));
+    LS_CHECK(find_text("433.794 MHz  I/Q",&x,&y));
+    LS_CHECK(!find_text("LR2021 I/Q",&x,&y));
     LS_CHECK_MSG(find_text("Nov 24 7:34p",&x,&y),"the row took the card's date over the name's");
     LS_CHECK(!find_text("Nov 25",&x,&y));
     ls_scr_subghz.leave();
@@ -7629,7 +7723,8 @@ LS_CASE(subghz_file_rows_say_frequency_type_date_and_size)
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
     subghz_settle(SG_PORTRAIT);
     int x,y;
-    LS_CHECK_MSG(find_text("915.000 MHz  LR2021 I/Q",&x,&y),"the I/Q recording does not say its frequency and kind");
+    LS_CHECK_MSG(find_text("915.000 MHz  I/Q",&x,&y),"the I/Q recording does not say its frequency and kind");
+    LS_CHECK(!find_text("LR2021 I/Q",&x,&y));
     LS_CHECK(find_text("433.920 MHz  OOK  garage",&x,&y));
     LS_CHECK(find_text("Nov 24 2:10p",&x,&y));
     LS_CHECK(find_text("garage.sub",&x,&y));            /* the file name, on the second line */
@@ -7643,7 +7738,8 @@ LS_CASE(subghz_file_rows_say_frequency_type_date_and_size)
     subghz_menu();
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'3'));
     subghz_settle(SG_PORTRAIT);
-    LS_CHECK(find_text("915.000 MHz  LR2021 I/Q",&x,&y));
+    LS_CHECK(find_text("915.000 MHz  I/Q",&x,&y));
+    LS_CHECK(!find_text("LR2021 I/Q",&x,&y));
     LS_CHECK(find_text("433.920 MHz  OOK  garage",&x,&y));
     LS_CHECK(find_text("Nov 24 2:10p",&x,&y));
     ls_scr_subghz.leave();
@@ -7816,7 +7912,11 @@ LS_CASE(falls_identify_follows_the_sdr_and_cancels_on_leave)
         ls_scr_falls.enter();
         fresh(); draw_pane(&ls_scr_falls, PANES[0]);
         int x, y;
+        LS_CHECK(!find_text("IDENTIFY", &x, &y));      /* in the sheet, not on the page */
+        LS_CHECK(ls_scr_falls.key(LS_TK_MENU, 0));
+        fresh(); draw_pane(&ls_scr_falls, PANES[0]);
         LS_CHECK(find_text("IDENTIFY", &x, &y));
+        LS_CHECK(ls_scr_falls.key(LS_TK_ESC, 0));
         int stops = ls_test_wf_releases, pumps = ls_test_wf_pumps;
         id_ready = false;
         ls_scr_falls.key(LS_TK_CHAR, 'i');
@@ -7852,8 +7952,8 @@ LS_CASE(falls_square_identify_is_only_in_the_sheet)
     fresh(); draw_pane(&ls_scr_falls, tui_rect_make(0, 0, 48, 28));
 
     int x, y;
-    const char *const face[] = {"BAND", "CNTRST", "SPLIT", "DETAIL", "SPEED"};
-    const char *const direct[] = {"COLOR", "ZOOM", "HOLD", "TUNE"};
+    const char *const face[] = {"COLOURS", "CONTRAST", "SPLIT", "DETAIL", "SPEED", "ZOOM", "HOLD", "TUNE"};
+    const char *const direct[] = {"RADIO", "FREQ", "VIEW", "RANGE"};
     for (size_t i = 0; i < sizeof(direct) / sizeof(direct[0]); i++)
         LS_CHECK_MSG(find_text(direct[i], &x, &y) && y >= 23, "%s outside the bottom row", direct[i]);
     for (size_t i = 0; i < sizeof(face) / sizeof(face[0]); i++)
@@ -7862,16 +7962,15 @@ LS_CASE(falls_square_identify_is_only_in_the_sheet)
     fresh(); draw_pane(&ls_scr_falls, tui_rect_make(0, 0, 48, 28));
     LS_CHECK(find_text("TUNE", &x, &y) && y < 4);
     LS_CHECK(ls_scr_falls.key(LS_TK_MENU,0));
-    bool zoom=false, colour=false, band=false, identify=false;
+    bool zoom=false, colour=false, identify=false;
     for (int k=0;k<36;k++) {
         fresh(); draw_pane(&ls_scr_falls, tui_rect_make(0, 0, 48, 28));
         zoom |= find_text("ZOOM",&x,&y);
         colour |= find_text("COLOURS",&x,&y);
-        band |= find_text("BAND",&x,&y);
         identify |= find_text("IDENTIFY",&x,&y) || find_text("ID",&x,&y);
         LS_CHECK(ls_scr_falls.key(LS_TK_RIGHT,0));
     }
-    LS_CHECK(zoom && colour && band && identify);
+    LS_CHECK(zoom && colour && identify);
 
     /* Press the actual tray key, whose short square caption is ID. */
     bool identified = false;
@@ -7916,8 +8015,7 @@ LS_CASE(falls_all_radio_data_views_release_spectrum_and_preserve_recording_sourc
     LS_CHECK(ls_scr_falls.radio==NULL);
     for(int i=0;i<6;i++) {
         ls_scr_falls.enter();
-        /* R and V both open the list. */
-        LS_CHECK(ls_scr_falls.key(LS_TK_CHAR,i&1?'r':'v'));
+        LS_CHECK(ls_scr_falls.key(LS_TK_CHAR,'r'));
         picker_radio(radios[i]);
         ls_picker_key(LS_TK_ENTER,0);
         ls_field_sample_t sample;ls_field_sample_snapshot(&sample);
@@ -7969,7 +8067,7 @@ LS_CASE(falls_all_radio_data_views_release_spectrum_and_preserve_recording_sourc
     LS_EQ_INT(sample.source,LS_FIELD_BLE);
     ls_scr_falls.leave();
     ls_field_source(LS_FIELD_CC1101);ls_field_record(true);
-    ls_scr_falls.enter();ls_scr_falls.key(LS_TK_CHAR,'v');
+    ls_scr_falls.enter();ls_scr_falls.key(LS_TK_CHAR,'r');
     picker_radio(LS_RSEL_NRF24);
     ls_picker_key(LS_TK_ENTER,0);
     ls_field_sample_snapshot(&sample);
@@ -8945,7 +9043,7 @@ LS_CASE(falls_p25_lr2021_names_the_radio_and_explains_missing_spectrum)
         fresh();
         draw_pane(&ls_scr_falls, PANES[pane]);
         LS_CHECK(find_text("LR2021", &x, &y));
-        LS_CHECK(find_text("LR IQ acquiring", &x, &y));
+        LS_CHECK(find_text("I/Q acquiring", &x, &y));
         LS_CHECK(!find_text("LR FSK: no IQ", &x, &y));
         LS_CHECK(!find_text("select LR IQ", &x, &y));
         LS_CHECK(!find_text("no receiver is producing a spectrum", &x, &y));
@@ -8955,7 +9053,7 @@ LS_CASE(falls_p25_lr2021_names_the_radio_and_explains_missing_spectrum)
         P25.lr_iq_active = true;
         fresh();
         draw_pane(&ls_scr_falls, PANES[pane]);
-        LS_CHECK(!find_text("LR IQ acquiring", &x, &y));
+        LS_CHECK(!find_text("I/Q acquiring", &x, &y));
         LS_CHECK(!find_text("LR2021 gives no P25 spectrum", &x, &y));
         P25.lr_iq_active = false;
     }
@@ -9010,12 +9108,13 @@ LS_CASE(aprs_layered_options_step_presets_limits_and_honour_frequency_lock)
     aprs_options_t saved, o; aprs_options_get(&saved);
     o = saved; o.preset = 0; o.keep_minutes = 30; o.max_km = 0; aprs_options_set(&o);
     FM.mode = FM_MODE_APRS; FM.freq_hz = 144390000; lakeshark_fm_frequency_lock(false);
-    ls_opt_open(&fm_aprs_options); ls_picker_select(1);
+    ls_opt_open(&fm_aprs_options); picker_find("KEEP FOR");
     LS_CHECK(ls_picker_key(LS_TK_RIGHT, 0)); aprs_options_get(&o); LS_EQ_INT(35, o.keep_minutes);
     LS_CHECK(ls_picker_key(LS_TK_LEFT, 0)); aprs_options_get(&o); LS_EQ_INT(30, o.keep_minutes);
-    ls_picker_select(2); LS_CHECK(ls_picker_key(LS_TK_RIGHT, 0));
+    picker_find("MAX DISTANCE"); LS_CHECK(ls_picker_key(LS_TK_RIGHT, 0));
     aprs_options_get(&o); LS_EQ_INT(16, o.max_km);    /* one step is 10 miles */
-    ls_picker_select(0); LS_CHECK(ls_picker_key(LS_TK_ENTER, 0));
+    picker_find("FREQUENCY"); LS_CHECK(ls_picker_key(LS_TK_ENTER, 0));
+    picker_find("PRESET");
     LS_CHECK(ls_picker_key(LS_TK_RIGHT, 0)); aprs_options_get(&o);
     LS_EQ_INT(1, o.preset); LS_EQ_INT(144800000, FM.freq_hz);
     lakeshark_fm_frequency_lock(true);
@@ -9043,14 +9142,14 @@ LS_CASE(fm_tone_readout_and_layered_arrow_controls)
     const tui_rect pane={1,2,46,63};
     grid_for(pane); fresh(); ls_scr_fm.draw(&g_sf,pane);
     LS_CHECK(ls_scr_fm.key(LS_TK_CHAR,'o'));
-    ls_picker_select(0); LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
+    picker_find("TONE"); LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
     fresh(); ls_picker_draw(&g_sf,pane);
     int x,y;
     LS_CHECK(find_text("NFM > TONE",&x,&y));
     LS_CHECK(find_text("TONE SQUELCH",&x,&y));
     LS_CHECK(ls_picker_key(LS_TK_RIGHT,0)); LS_EQ_INT(FM.tone_required,14);
     LS_CHECK(ls_picker_key(LS_TK_LEFT,0)); LS_EQ_INT(FM.tone_required,13);
-    ls_picker_select(1); LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
+    picker_find("DETECTED"); LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
     LS_CHECK(!FM.tone_show);
     ls_opt_close();
     fm_page_drawn(FM_MODE_LISTEN,0,pane);
@@ -9265,6 +9364,7 @@ LS_CASE(fm_mute_touch_and_key_preserve_volume_and_reentry)
 
 LS_CASE(fm_chip_auto_searches_both_rates_and_polarities_and_holds_pages)
 {
+    lssim_rsel_m5 = true;    /* the SX1262 without I/Q, on its FSK route */
     board_usual(); ls_rsel_set(LS_RSEL_PAGER, LS_RSEL_LORA);
     ls_shim_time_set(1000000);
     lssim_field_pager(0, 0);
@@ -9288,6 +9388,7 @@ LS_CASE(fm_chip_auto_searches_both_rates_and_polarities_and_holds_pages)
     LS_EQ_INT(held.config.invert_iq, state.config.invert_iq);
     ls_scr_fm.leave(); board_usual(); lssim_field_pager(0, 0);
     ls_shim_time_set(120000000);
+    lssim_rsel_m5 = false;
 }
 
 LS_CASE(fm_options_squelch_arrows_step_in_am_tenths)
@@ -9296,7 +9397,7 @@ LS_CASE(fm_options_squelch_arrows_step_in_am_tenths)
     FM.mode = FM_MODE_AM; FM.squelch_tenths = 30;
     ls_scr_fm.enter();
     LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'o'));
-    ls_picker_select(1); /* CALLS, SQUELCH, GAIN */
+    picker_find("SQUELCH");
     LS_CHECK(ls_picker_key(LS_TK_RIGHT, 0));
     LS_CHECK(fabsf(s_sql_seen - 31.0f) < 0.001f);
     FM.squelch_tenths = 31;
@@ -9356,6 +9457,37 @@ LS_CASE(mixrf_runs_with_its_page)
 }
 /* A radio's glass opens its page; a tap on the band stays on that spot; SEND
    sends what was caught, once a press. */
+bool ls_mixrf_sim_command(const char *c);
+/* Each kind of tag on the NFC page: its name, its technology, what it holds. */
+LS_CASE(mixrf_nfc_names_every_kind)
+{
+    static const struct { const char *step, *name, *tech, *more; } KIND[] = {
+        {"mixrf=card:ntag216", "NTAG216", "NFC-A", "north-lake"}, {"mixrf=card:desfire3", "DESFire EV3", "NFC-A", "No message area on it"},
+        {"mixrf=card:payment", "Payment card", "NFC-A", "Only named"}, {"mixrf=card:typeb", "ISO 14443-4 card", "NFC-B", "008171"},
+        {"mixrf=card:type3", "FeliCa Lite-S", "NFC-F", "88B4"}, {"mixrf=card:type5", "ISO 15693, NXP", "NFC-V", "28 x 4"}};
+    const tui_rect panes[] = {{0, 4, 56, 66}, {0, 2, 123, 30}};
+    int x, y;
+    for (unsigned p = 0; p < 2; p++) {
+        for (unsigned i = 0; i < sizeof(KIND) / sizeof(KIND[0]); i++) {
+            ls_mixrf_sim_command("mixrf=");
+            ls_scr_mixrf.enter(); ls_scr_mixrf.key(LS_TK_CHAR, '4');
+            for (int k = 0; k < 4; k++) mixrf_frame(panes[p]);
+            ls_mixrf_sim_command(KIND[i].step);
+            for (int k = 0; k < 8; k++) mixrf_frame(panes[p]);
+            LS_CHECK(find_text(KIND[i].name, &x, &y)); LS_CHECK(find_text(KIND[i].tech, &x, &y)); LS_CHECK(find_text(KIND[i].more, &x, &y));
+            ls_scr_mixrf.leave();
+        }
+        ls_mixrf_sim_command("mixrf=none");
+        ls_scr_mixrf.enter(); ls_scr_mixrf.key(LS_TK_CHAR, '4');
+        for (int k = 0; k < 4; k++) mixrf_frame(panes[p]);
+        LS_CHECK(find_text("The reader does not answer", &x, &y)); LS_CHECK(find_text("Keyboard board not found", &x, &y));
+        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, 'r')); LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, 's'));
+        mixrf_frame(panes[p]);
+        ls_scr_mixrf.key(LS_TK_CHAR, '1');
+        ls_scr_mixrf.leave();
+    }
+    ls_mixrf_sim_command("mixrf=");
+}
 LS_CASE(mixrf_touch_holds_and_sends)
 {
     board_full();
@@ -9423,8 +9555,9 @@ LS_CASE(sky_touch_hits_follow_rows_markers_and_gsv_freshness)
     g.sats[0]=(ls_gps_sat_t){.prn=7,.azimuth=90,.elevation=45,.snr=38};
     g.sats[1]=(ls_gps_sat_t){.prn=9};
     fresh();ls_skyview_draw(&g_sf,PANES[1],&g,0);
-    int x,y;LS_CHECK(find_text("[ PREV ] [ NEXT ]",&x,&y));
-    LS_EQ_INT(-2,ls_skyview_touch(x+2,y));LS_EQ_INT(-3,ls_skyview_touch(x+12,y));
+    /* PREV and NEXT are the screen's own keys, not a second pair in here. */
+    int x,y;LS_CHECK(!find_text("PREV",&x,&y) && !find_text("NEXT",&x,&y));
+    LS_CHECK(find_text("@ selected",&x,&y));
     bool plotted=false;
     for(int row=PANES[1].y;row<y;row++) for(int col=PANES[1].x;col<PANES[1].x+PANES[1].w;col++)
         if(g_back[row*W+col].ch=='@') {LS_EQ_INT(0,ls_skyview_touch(col,row));plotted=true;}
@@ -10114,11 +10247,11 @@ LS_CASE(freqs_load_into_scanner_asks_twice_and_loads_nfm_p25)
     freqs_fake_scanner_loaded = -1;
     LS_CHECK(ls_scr_freqs.key(LS_TK_CHAR, 'o'));
     LS_CHECK(ls_picker_active());
-    picker_row(6);
+    picker_find("LOAD INTO SCANNER");
     LS_CHECK(ls_picker_key(LS_TK_ENTER, 0));
     LS_EQ_INT(freqs_fake_scanner_loaded, -1);           /* once: only asked */
     LS_CHECK(ls_scr_freqs.key(LS_TK_CHAR, 'o'));
-    picker_row(6);
+    picker_find("LOAD INTO SCANNER");
     LS_CHECK(ls_picker_key(LS_TK_ENTER, 0));
     /* cordoba: four NFM and a P25; mine: one NFM. */
     LS_EQ_INT(freqs_fake_scanner_loaded, 6);

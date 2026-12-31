@@ -297,6 +297,26 @@ void ls_tui_release_layers(void);
 
 /* A rectangle of the grid whose pixels somebody else owns. */
 
+/* A trace in panel pixels, for the spectrum over a waterfall. ls_tui_plot
+   lends the caller the picture to fill, w x h pixels behind `cells`, or NULL
+   when there is none; the cells it shows in carry TUI_PLOT in their face. It
+   is kept as columns, not as pixels: no picture is stored, and a present
+   paints only the cells where a column moved. */
+typedef struct {
+    int16_t top, end;     /* the line covers rows top..end-1, the fill the rest */
+    int16_t peak, under;  /* the held peaks' line, rows peak..under-1           */
+} ls_tui_plot_col_t;
+typedef struct {
+    ls_tui_plot_col_t *col;                     /* one for each pixel column    */
+    uint16_t *line, *fill;                      /* their colour at each row     */
+    uint16_t ground, grid, peak, mark_colour;
+    int16_t grid_y[4];                          /* dotted level lines, -1 none  */
+    int16_t dial, mark;                         /* pixel columns, -1 for none   */
+    bool slim;                                  /* the mark is a dashed hairline */
+    bool repaint;                               /* line[] or fill[] is new      */
+} ls_tui_plot_t;
+ls_tui_plot_t *ls_tui_plot(tui_rect cells, int w, int h);
+
 /* Snapshot the clean basemap. Cells replaced by overlays retain the TUI theme.
  * NULL clears it on leave. Palette changes invalidate only basemap cells. */
 void ls_tui_basemap(tui_surface *sf,tui_rect cells,const uint16_t palette[16]);

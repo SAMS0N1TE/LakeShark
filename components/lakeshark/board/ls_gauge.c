@@ -12,6 +12,7 @@
 
 #include "ls_board.h"
 #include "ls_i2c.h"
+#include "ls_nvs_safe.h"
 #include "ls_textpack.h"
 
 static const char *TAG = "ls_gauge";
@@ -69,6 +70,11 @@ static void gauge_sampler(void *arg)
     int64_t last = 0;
     int slow = 0;
     for (;;) {
+        /* Flash erase can suspend the gauge while it owns the touch bus.
+           Leave the cached reading in place during cleanup. Bound the wait
+           so a continuous writer cannot prevent battery updates. */
+        for (int retry = 0; last && retry < 16 && ls_nvs_active(); ++retry)
+            vTaskDelay(pdMS_TO_TICKS(250));
         bool ok;
         if (slow == 0) {
             ls_gauge_t full;
@@ -103,7 +109,7 @@ static void gauge_sampler(void *arg)
 static bool pm1_rd16(uint8_t reg, uint16_t *out)
 {
     uint8_t v[2] = { 0, 0 };
-    if (i2c_master_transmit_receive(s_dev, &reg, 1, v, sizeof(v), 100) != ESP_OK) return false;
+    if (ls_i2c_primary_read(s_dev, &reg, 1, v, sizeof(v), 100) != ESP_OK) return false;
     *out = (uint16_t)(v[0] | v[1] << 8);
     return true;
 }
@@ -124,7 +130,7 @@ static bool rd16(uint8_t reg, uint16_t *out)
 {
     if (!s_dev) return false;
     uint8_t v[2] = { 0, 0 };
-    if (i2c_master_transmit_receive(s_dev, &reg, 1, v, sizeof(v), 100) != ESP_OK)
+    if (ls_i2c_primary_read(s_dev, &reg, 1, v, sizeof(v), 100) != ESP_OK)
         return false;
     /* Little endian on the wire, per the datasheet's word commands. */
     *out = (uint16_t)(v[0] | (v[1] << 8));

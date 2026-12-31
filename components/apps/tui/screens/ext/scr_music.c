@@ -208,12 +208,6 @@ static void o_show(const ls_opt_t *o, char *out, size_t n) {
   case SPAN:
     snprintf(out, n, "%.1f ms/PX", span_ms());
     break;
-  case TONE:
-    snprintf(out, n, "%s", ls_music_warm() ? "WARM" : "FLAT");
-    break;
-  case SOURCE:
-    snprintf(out, n, "%s", source ? "FLASH" : "SD");
-    break;
   default:
     break;
   }
@@ -226,6 +220,8 @@ static int o_get(const ls_opt_t *o) {
   case WF_O_AXIS: return wf_axis;
   case WF_O_TOP: return wf_top;
   case WF_O_HOLD: return wf_hold;
+  case TONE: return ls_music_warm();
+  case SOURCE: return source;
   default: return span_step;
   }
 }
@@ -236,6 +232,8 @@ static void o_set(const ls_opt_t *o,int v) {
   case WF_O_AXIS: wf_axis=v&1; break;
   case WF_O_TOP: wf_top=v<0?0:v>3?3:v; break;
   case WF_O_HOLD: wf_hold=v!=0; break;
+  case TONE: ls_music_set_warm(v!=0); break;
+  case SOURCE: act(SOURCE); break;
   default: span_step=v;ls_audio_view_reset(); break;
   }
 }
@@ -255,7 +253,7 @@ static void top_show(const ls_opt_t *o, char *out, size_t n) {
   snprintf(out,n,"%s%s",k,wf_top?"":" FULL");
 }
 static const char *const TOP_NAME[4]={"FULL","1/2","1/4","1/8"};
-static const char *const HOLD_NAME[2]={"RUNNING","HELD"};
+static const char *const HOLD_NAME[2]={"RUNNING","HELD"},*const TONES[2]={"FLAT","WARM"},*const SOURCES[2]={"SD","FLASH"};
 static const ls_opt_t OPT_WATERFALL[] = {
     {.label="HOLD",.kind=LS_OPT_TOGGLE,.arg=WF_O_HOLD,.names=HOLD_NAME,.get=o_get,.set=o_set},
     {.label="AXIS",.kind=LS_OPT_CYCLE,.arg=WF_O_AXIS,.names=AXIS_NAME,.n=2,.step=1,.get=o_get,.set=o_set},
@@ -263,7 +261,12 @@ static const ls_opt_t OPT_WATERFALL[] = {
     {.label="FLOOR",.kind=LS_OPT_LEVEL,.arg=WF_O_FLOOR,.lo=-130,.hi=-40,.step=5,.unit="dB, the colour map's black",.num=o_num,.set_num=o_set_num},
     {.label="RANGE",.kind=LS_OPT_LEVEL,.arg=WF_O_RANGE,.lo=20,.hi=110,.step=5,.unit="dB from black to white",.num=o_num,.set_num=o_set_num},
 };
-static const ls_opt_ctx_t CTX_WATERFALL = {.name = "WATERFALL", .job = -1,
+/* Its own key is on the player now: hits[] is what the last frame drew. */
+static bool o_drawn(const ls_opt_t *o) {
+  const int id = o->arg == WF_O_AXIS ? AXIS : o->arg == WF_O_HOLD ? HOLD : o->arg;
+  return id > 0 && id < ACTIONS && hits[id].h > 0;
+}
+static const ls_opt_ctx_t CTX_WATERFALL = {.page_has = o_drawn, .name = "WATERFALL", .job = -1,
                                            .radio = LS_RSEL_NONE,
                                            LS_OPT_ROWS(OPT_WATERFALL)};
 #define MUSIC_ROW(l, id)                                                       \
@@ -277,12 +280,13 @@ static const ls_opt_t OPT_MUSIC[] = {
     {.label="ANALYSIS",.kind=LS_OPT_MENU,.sub=&ls_music_analysis_options},
     {.label="GENERATOR",.kind=LS_OPT_MENU,.sub=&ls_music_generator_options},
     {.label="WATERFALL",.kind=LS_OPT_MENU,.sub=&CTX_WATERFALL},
-    MUSIC_ROW("TONE", TONE),
-    MUSIC_ROW("SOURCE", SOURCE), MUSIC_ROW("STOP", STOP),
+    {.label="TONE",.kind=LS_OPT_CYCLE,.arg=TONE,.names=TONES,.n=2,.get=o_get,.set=o_set},
+    {.label="SOURCE",.kind=LS_OPT_CYCLE,.arg=SOURCE,.names=SOURCES,.n=2,.get=o_get,.set=o_set},
+    MUSIC_ROW("STOP", STOP),
     MUSIC_ROW("REPAIR WAV", REPAIR),
 };
 #undef MUSIC_ROW
-static const ls_opt_ctx_t CTX_MUSIC = {.name = "MUSIC", .job = -1,
+static const ls_opt_ctx_t CTX_MUSIC = {.page_has = o_drawn, .name = "MUSIC", .job = -1,
                                        .radio = LS_RSEL_NONE,
                                        LS_OPT_ROWS(OPT_MUSIC), .tag = "PLAYER"};
 static void view_pick_done(int i) { if (i >= 0 && i < VIEWS) view = i; }

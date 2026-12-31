@@ -212,7 +212,7 @@ XP_PART senders(tui_surface *sf, tui_rect r)
         xk_put_r(sf, row, row.x + row.w, row.y, LS_ATTR_DIM, "%s ago", g);
         ms_text(a, sizeof(a), n->air_ms);
         xk_put(sf, row, row.x + 2, row.y + 1, XA(TUI_WHITE), "%lu packet%s, %s of air", (unsigned long)n->count, n->count == 1 ? "" : "s", a);
-        xk_put_r(sf, row, row.x + row.w, row.y + 1, XB(xk_heat((n->rssi + 125) / 70) & 7), "%.0f dBm", (double)n->rssi);
+        if (!isnan(n->rssi)) xk_put_r(sf, row, row.x + row.w, row.y + 1, XB(xk_heat((n->rssi + 125) / 70) & 7), "%.0f dBm", (double)n->rssi);
         xk_list_mark(sf, &s_list, i, hue);
     }
 }
@@ -237,7 +237,7 @@ XP_PART latest(tui_surface *sf, tui_rect r)
             who(f, t, sizeof(t));
             xk_put(sf, in, in.x + 27, y, LS_ATTR_DIM, "%.*s", in.w - 32, t);
         }
-        xk_put_r(sf, in, in.x + in.w, y, LS_ATTR_DIM, "%.0f", (double)p->rssi);
+        if (!isnan(p->rssi)) xk_put_r(sf, in, in.x + in.w, y, LS_ATTR_DIM, "%.0f", (double)p->rssi);
     }
 }
 

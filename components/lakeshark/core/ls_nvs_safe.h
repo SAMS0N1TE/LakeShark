@@ -25,6 +25,9 @@ esp_err_t ls_nvs_init(void);
 
 esp_err_t ls_nvs_call(ls_nvs_fn_t fn, void *ctx, unsigned stack_bytes);
 
+/* Includes inline callbacks and the worker, for fault diagnostics. */
+bool ls_nvs_active(void);
+
 /* The time one task spends in ls_nvs_run and ls_nvs_call, its turn and the
  * work, summed until taken. The UI task reads it per frame: a frame held by
  * a settings write or a SPIFFS read says so. */

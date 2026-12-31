@@ -132,6 +132,12 @@ void ls_tui_screen_on_move(void (*fn)(const ls_tui_screen_t *to));
    from inside the screen that would leave (an SD app's callback, through
    lap_action), so that screen is not closed while its own code runs. */
 void ls_tui_screen_show_later(int index);
+/* BACK out of `from` goes to `to` instead of HOME, once, for as long as `from`
+   stays in front: a frequency opened from a waterfall comes back to it. With
+   nothing pressed there first, one BACK does it from any page of that app. */
+void ls_tui_screen_back_to(int from, int to);
+/* In enter(): this is that return, so be as you were. */
+bool ls_tui_screen_came_back(void);
 /* The switch show_later left, taken once: -1 when there is none, and dropped
    (-1) while the lock is up, so it never lands under the lock page. The
    router takes it at the start of its draw; the desk at the start of its own,
@@ -222,6 +228,7 @@ bool ls_tui_router_edge_back(int x0, int y0, int x1, int y1);
    second, by Ctrl+L, from an app's OPTIONS, or by an app's auto lock. */
 bool ls_tui_pocket_locked(void);
 void ls_tui_pocket_set(bool on);
+void ls_tui_pocket_say(void);           /* the screen just lit: say again how to unlock */
 /* Lock after this long with no touch or key (0 off). An app sets it while
    it is on screen and clears it when it leaves. */
 void ls_tui_pocket_auto(uint32_t ms);

@@ -73,7 +73,7 @@ static const preset_t PRESETS[] = {
     { "APRS",           "packets, 144.39 MHz",              FM_MODE_APRS,   false, LS_RSEL_FM },
     { "SAME",           "weather radio alerts",             FM_MODE_SAME,   false, LS_RSEL_FM },
     { "ACARS",          "aircraft datalink",                FM_MODE_ACARS,  false, LS_RSEL_ACARS },
-    { "AIS",            "ships, SDR only",                  FM_MODE_AIS,    false, LS_RSEL_FM },
+    { "AIS",            "ships and their course",                  FM_MODE_AIS,    false, LS_RSEL_FM },
 };
 #define N_PRESETS ((int)(sizeof(PRESETS) / sizeof(PRESETS[0])))
 

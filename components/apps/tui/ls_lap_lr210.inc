@@ -3,6 +3,8 @@
 #define LR_DEVICE 1
 #include "ls_lora.h"
 #include "ls_lora_lr20xx.h"
+#include "ls_lora_hop.h"
+#include "lr_chip_wf.h"
 #include "ls_lap_service.h"
 #include "ls_mesh.h"
 #include "ls_field.h"
@@ -28,6 +30,13 @@ typedef struct {
             unsigned count;
             float dbm[LAP_SWEEP_POINTS];
         } sweep;
+        struct {
+            uint32_t lo, hi, seen;
+            unsigned columns;
+            int n;                     /* columns of the newest row, 0 none yet */
+            lap_band_row_t row;
+            float dbm[LAP_BAND_COLUMNS], work[LAP_BAND_COLUMNS];
+        } band;
     };
 } lr_job_t;
 
@@ -36,6 +45,8 @@ static LS_LAP_POOL lr_job_t lr_jobs[LS_LAP_CONTEXTS];
 static int lr_features(void) {
 #if LR_DEVICE
     uint32_t caps = ls_lora_fitted_caps();
+    /* The SX1262 steps through the channels one by one, and sweeps RSSI. */
+    if (ls_lora_fitted() == LS_LORA_CHIP_SX126X) return LAP_RADIO_MULTI_SCAN | LAP_RADIO_CHIP_SWEEP;
     if (!(caps & LS_LORA_CAP_RX_EXT)) return 0;
     int bits = LAP_RADIO_RX_24GHZ | LAP_RADIO_IEEE802154;
     if (caps & LS_LORA_CAP_CHIP_PROGRAMS) bits |= LAP_RADIO_MULTI_SCAN | LAP_RADIO_CHIP_SWEEP;
@@ -246,6 +257,79 @@ int lap_sweep_result(int h, float *dbm, unsigned capacity) {
     return e;
 }
 
+/* The feature word is shared with the one-shot sweep; the job says which. */
+#define LR_BAND (LAP_RADIO_CHIP_SWEEP | 0x4000)
+static bool lr_band_ok(uint32_t lo, uint32_t hi) {
+#if LR_DEVICE
+    if (ls_lora_fitted() == LS_LORA_CHIP_SX126X && (lo < 150000000u || hi > 960000000u)) return false;
+#endif
+    return lr_hz_ok(lo) && lr_hz_ok(hi) && hi > lo && hi - lo >= 62500u &&
+           (hi <= 1500000000u || lo >= 1500000000u);
+}
+int lap_band_start(uint32_t lo_hz, uint32_t hi_hz, unsigned columns) {
+    int e = lr_start_access(LAP_RADIO_CHIP_SWEEP);
+    if (e) return e;
+    if (!lr_band_ok(lo_hz, hi_hz) || columns < 64) return LAP_IO_EINVAL;
+    if (columns > LAP_BAND_COLUMNS) return LAP_IO_ELIMIT;
+    lr_job_t *j = &lr_jobs[ls_lap_context_index()];
+    lk();
+    e = lr_open_locked(j, LR_BAND);
+    if (e > 0) {
+        j->band.lo = lo_hz;
+        j->band.hi = hi_hz;
+        j->band.columns = columns;
+    }
+    ul();
+    return e;
+}
+int lap_band_tune(int h, uint32_t lo_hz, uint32_t hi_hz) {
+    int e = lr_access(LAP_RADIO_CHIP_SWEEP);
+    if (e) return e;
+    if (!lr_band_ok(lo_hz, hi_hz)) return LAP_IO_EINVAL;
+    lr_job_t *j = &lr_jobs[ls_lap_context_index()];
+    lk();
+    e = lr_handle(j, h, LR_BAND);
+    if (!e) e = j->status.error;
+    if (!e) {
+        j->band.lo = lo_hz;
+        j->band.hi = hi_hz;
+    }
+    ul();
+    return e;
+}
+int lap_band_row(int h, float *dbm, unsigned capacity, lap_band_row_t *row) {
+    int e = lr_access(LAP_RADIO_CHIP_SWEEP);
+    if (e) return e;
+    if (!ptr(row, sizeof(*row))) return LAP_IO_EINVAL;
+    lr_job_t *j = &lr_jobs[ls_lap_context_index()];
+    lk();
+    e = lr_handle(j, h, LR_BAND);
+    if (!e) e = j->status.error;
+    if (!e && j->band.n && j->band.seen != j->band.row.serial) {
+        const unsigned n = (unsigned)j->band.n;
+        if (capacity < n) e = LAP_IO_ELIMIT;
+        else if (!ptr(dbm, n * sizeof(*dbm))) e = LAP_IO_EINVAL;
+        else {
+            memcpy(dbm, j->band.dbm, n * sizeof(*dbm));
+            *row = j->band.row;
+            j->band.seen = row->serial;
+            e = (int)n;
+        }
+    }
+    ul();
+    return e;
+}
+int lap_band_stop(int h) {
+    int e = lr_access(LAP_RADIO_CHIP_SWEEP);
+    if (e) return e;
+    lr_job_t *j = &lr_jobs[ls_lap_context_index()];
+    lk();
+    e = lr_handle(j, h, LR_BAND);
+    if (!e) lr_close_locked(j);
+    ul();
+    return e;
+}
+
 static void lr_finished_locked(lr_job_t *j, int error) {
     j->status.error = error;
     j->status.state = error ? LAP_IO_FAILED : LAP_IO_DONE;
@@ -260,7 +344,15 @@ static void lr_finished_locked(lr_job_t *j, int error) {
 static void lr_sim_locked(lr_job_t *j) {
     j->status.state = LAP_IO_RUNNING;
     unsigned n = j->head;
-    if (j->feature == LAP_RADIO_CHIP_SWEEP) {
+    if (j->feature == LR_BAND) {
+        /* A carrier in the middle of the range and one a tenth in, over noise. */
+        for (unsigned i = 0; i < j->band.columns; i++)
+            j->band.dbm[i] = i == j->band.columns / 2 ? -80.0f : i == j->band.columns / 10 ? -100.0f :
+                             -120.0f + (float)((i * 2654435761u + j->band.row.serial * 40503u) >> 29) * 0.4f;
+        j->band.n = (int)j->band.columns;
+        j->band.row = (lap_band_row_t){.lo_hz = j->band.lo, .hi_hz = j->band.hi, .serial = j->band.row.serial + 1,
+                                       .period_ms = 90, .points = j->band.columns, .missed_ms = 10};
+    } else if (j->feature == LAP_RADIO_CHIP_SWEEP) {
         for (unsigned i = 0; i < j->sweep.count; i++)
             j->sweep.dbm[i] = -100.0f + (float)(((j->sweep.start + i * j->sweep.step) / 1000u) % 31u);
         lr_finished_locked(j, 0);
@@ -295,7 +387,7 @@ static bool lr_service_locked(bool available) {
             lr_finished_locked(j, LAP_IO_ELIMIT);
     }
 #else
-    if (!(lr_features() & j->feature)) lr_close_locked(j);
+    if (!(lr_features() & j->feature & ~0x4000)) lr_close_locked(j);
     else if (available) lr_sim_locked(j);
 #endif
     return j->reserved;

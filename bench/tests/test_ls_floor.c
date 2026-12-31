@@ -364,4 +364,64 @@ LS_CASE(the_iq_row_helper_flattens_the_lr_scale_in_place)
     }
     LS_EQ_INT(0, warm);
 }
+
+/* The SX1262's rows: 24 transforms averaged, and one total power, so a
+   carrier `loud_db` over the noise pushes the noise itself down by `sink`. */
+static void sx_row(float *bins, float sink, int at, float over, int wide)
+{
+    for (int i = 0; i < IQ_N; i++) {
+        float p = 0;
+        for (int k = 0; k < 24; k++) p += expo();
+        float db = -59.0f - sink + 10.0f * log10f(p / 24);
+        const int off = i < IQ_N / 2 ? i : IQ_N - 1 - i;
+        if (off < 12) db -= 0.5f * (float)(12 - off);         /* the filter's slope */
+        if (at >= 0 && i >= at && i < at + wide) db += over;
+        bins[i] = (db + 100.0f) / 100.0f;
+    }
+}
+static float sx_over(float v) { return v * LS_FLOOR_IQ_WINDOW_DB - LS_FLOOR_IQ_PAD_DB; }
+
+LS_CASE(the_sx_ground_stays_put_while_a_carrier_keys)
+{
+    seed(1262);
+    static ls_floor_t f;
+    /* A steady carrier that was there first, another that keys, a weak one. */
+    ls_floor_init(&f, &LS_FLOOR_SX);
+    float bins[IQ_N];
+    for (int r = 0; r < 600; r++) {
+        const bool on = r / 7 & 1;
+        /* On the board two strong lines lift it as well as sink it. */
+        sx_row(bins, on ? 9.0f : -7.0f, 200, 6.0f, 1);
+        bins[60] += 0.30f; if (on) bins[130] += 0.35f;
+        const float low = ls_floor_ground(bins, IQ_N, -59.0f);
+        LS_CHECK(on ? low < -61 && low > -72 : low > -54);
+        ls_floor_iq_row(&f, bins, IQ_N, 12.0f);
+        if (r < 40) continue;
+        float sum = 0, most = -99; int n = 0;
+        for (int i = 0; i < IQ_N; i++) {
+            if (i == 60 || i == 130 || i == 200) continue;
+            const float o = sx_over(bins[i]);
+            sum += o; n++; if (o > most) most = o;
+        }
+        LS_CHECK_MSG(fabsf(sum / (float)n) < 1.0f, "row %d: the ground is %.1f dB off", r, (double)(sum / (float)n));
+        LS_CHECK_MSG(most < 5.5f, "row %d: noise %.1f dB over", r, (double)most);
+        LS_CHECK_MSG(sx_over(bins[60]) > 24, "row %d: the steady carrier sank to %.1f dB", r, (double)sx_over(bins[60]));
+        LS_CHECK(!on || sx_over(bins[130]) > 27);
+    }
+    LS_CHECK(ls_floor_base(&f, 200) <= -57.9f);               /* still shown, not learned */
+}
+LS_CASE(a_signal_over_the_whole_sx_channel_is_not_taken_for_ground)
+{
+    seed(125);
+    static ls_floor_t f;
+    ls_floor_init(&f, &LS_FLOOR_SX);
+    float bins[IQ_N];
+    for (int r = 0; r < 120; r++) {
+        const bool on = r >= 60 && r < 66;
+        sx_row(bins, 0, on ? 0 : -1, 12.0f, IQ_N);
+        ls_floor_ground(bins, IQ_N, -59.0f);
+        ls_floor_iq_row(&f, bins, IQ_N, 12.0f);
+        if (r > 30) LS_CHECK_MSG(on == (sx_over(bins[128]) > 5), "row %d reads %.1f dB", r, (double)sx_over(bins[128]));
+    }
+}
 #endif

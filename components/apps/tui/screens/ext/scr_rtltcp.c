@@ -14,6 +14,7 @@
 #include "../../ls_pixel_wf.h"
 #include "../../rtltcp/rtltcp_server.h"
 #include "ls_lora.h"
+#include "lr_wf_session.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include <inttypes.h>
@@ -21,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static const char *lora_name(void) { return lr_wf_sx() ? "SX1262" : "LR2021"; }
 
 enum { K_ON, K_SOURCE, K_PORT, K_ONLY, KEYS };
 
@@ -102,7 +105,7 @@ static void action(int i)
         if (st.on) rtltcp_stop();
         else if (!rtltcp_start(0, st.rtl, feedback, sizeof(feedback)) && !feedback[0]) snprintf(feedback, sizeof(feedback), "Could not start");
     } else if (i == K_SOURCE) {
-        if (st.rtl && ls_lora_chip() != LS_LORA_CHIP_LR20XX) snprintf(feedback, sizeof(feedback), "This board has no LR2021");
+        if (st.rtl && !lr_wf_available()) snprintf(feedback, sizeof(feedback), "The LoRa radio here has no I/Q");
         else if (!rtltcp_set_source(!st.rtl)) snprintf(feedback, sizeof(feedback), "In use: the source changes for the next client");
     } else if (i == K_PORT) {
         if (st.on) snprintf(feedback, sizeof(feedback), "Turn the server off to change the port");
@@ -124,7 +127,15 @@ static void look(void)
 {
     rtltcp_watch_t *w = rtltcp_watch();
     if (!V->st.client) { V->looks = 0; return; }
-    if (V->hz != V->st.hz || V->rate_hz != V->st.rate_hz) { V->looks = 0; V->hz = V->st.hz; V->rate_hz = V->st.rate_hz; }
+    if (V->hz != V->st.hz || V->rate_hz != V->st.rate_hz) {
+        /* Another band: the lines so far, and a block taken before the move,
+           would stand at the wrong frequencies. */
+        V->looks = 0; V->hz = V->st.hz; V->rate_hz = V->st.rate_hz;
+        if (V->wf.img) ls_pwf_clear(&V->wf);
+        rtltcp_watch_take(w, V->iq, &V->iq_seq);
+        rtltcp_watch_want(w);
+        return;
+    }
     if (rtltcp_watch_take(w, V->iq, &V->iq_seq)) {
         rtltcp_spectrum(V->iq, V->fresh, V->work);
         for (int i = 0; i < RTLTCP_FFT_N; i++) {
@@ -198,7 +209,7 @@ static void draw_radio(tui_surface *sf, tui_rect r)
 {
     const rtltcp_status_t *s = &V->st;
     const bool lost = s->rtl && !s->rtl_present;
-    const tui_rect in = pane(sf, r, "RECEIVER", TUI_YELLOW, s->rtl ? lost ? "RTL-SDR NOT PLUGGED IN" : "RTL-SDR" : "LR2021", lost ? B(TUI_RED) : B(TUI_WHITE));
+    const tui_rect in = pane(sf, r, "RECEIVER", TUI_YELLOW, s->rtl ? lost ? "RTL-SDR NOT PLUGGED IN" : "RTL-SDR" : lora_name(), lost ? B(TUI_RED) : B(TUI_WHITE));
     char f[24], t[48];
     snprintf(f, sizeof(f), "%" PRIu32 ".%03" PRIu32, s->hz / 1000000u, s->hz / 1000u % 1000u);
     int x = in.x, y = in.y;
@@ -229,7 +240,8 @@ static void draw_reach(tui_surface *sf, tui_rect r)
     const tui_rect in = pane(sf, r, "REACH", TUI_MAGENTA, "", 0);
     if (in.h < 6 || in.w < 30) return;
     const int air = (in.h - 13) / 2 > 0 ? (in.h - 13) / 2 : 0;
-    static const struct { const char *name; float lo, hi; bool rtl; } RADIO[2] = { {"RTL-SDR", 24, 1766, true}, {"LR2021", 84, 2740, false} };
+    const struct { const char *name; float lo, hi; bool rtl; } RADIO[2] = { {"RTL-SDR", 24, 1766, true},
+        {lora_name(), lr_wf_sx() ? 150 : 84, lr_wf_sx() ? 960 : 2740, false} };
     for (int i = 0; i < 2; i++) {
         const bool on = RADIO[i].rtl == V->st.rtl;
         const int a = band_x(in, RADIO[i].lo), b = band_x(in, RADIO[i].hi), y = in.y + (air > 1) + i * (air > 0 ? 3 : 2);
@@ -279,7 +291,7 @@ static void draw_air(tui_surface *sf, tui_rect r)
     for (int i = 4; V->looks && i < RTLTCP_FFT_N - 4; i++) if (best < 0 || V->db[i] > V->db[best]) best = i;
     const double wide = V->rate_hz, first = V->hz - wide / 2;
     char t[48] = "";
-    if (best >= 0 && V->db[best] - V->ground > 8) snprintf(t, sizeof(t), "PEAK %.3f  %.0f dB", (first + wide * (best + 0.5) / RTLTCP_FFT_N) / 1e6, (double)(V->db[best] - V->ground));
+    if (best >= 0 && V->db[best] - V->ground > 8) snprintf(t, sizeof(t), "PEAK %.3f  %.0f dB", (first + wide * best / RTLTCP_FFT_N) / 1e6, (double)(V->db[best] - V->ground));
     const tui_rect in = pane(sf, r, "WHAT IT HEARS", TUI_CYAN, t, B(TUI_YELLOW));
     if (in.h < 5) return;
     if (!V->looks) { tui_put_str(sf, in, in.x + (in.w - 24) / 2, in.y + in.h / 2, "waiting for first samples", A(TUI_CYAN)); return; }
@@ -421,7 +433,7 @@ static void leave(void)
 static void square(tui_surface *sf, tui_rect a, const rtltcp_status_t *st)
 {
     snprintf(port_text, sizeof(port_text), "%u", st->port);
-    const bool flow = st->client && st->bytes_per_s > 0, no_lr = ls_lora_chip() != LS_LORA_CHIP_LR20XX, bare = !st->rtl && no_lr;
+    const bool flow = st->client && st->bytes_per_s > 0, no_lr = !lr_wf_available(), bare = !st->rtl && no_lr;
     const bool gone = bare || (st->rtl && !st->rtl_present);
     char t[64], rate[24];
     const tui_rect in = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h - 5);
@@ -434,7 +446,7 @@ static void square(tui_surface *sf, tui_rect a, const rtltcp_status_t *st)
     y += 2;
     /* receiver, this board, the program */
     const struct { const char *top, *low; uint8_t hue; bool lit; } box[3] = {
-        { st->rtl ? "RTL-SDR" : "LR2021", gone ? "not there" : st->rtl ? "on USB" : "inside", gone ? TUI_RED : TUI_YELLOW, !gone },
+        { st->rtl ? "RTL-SDR" : lora_name(), gone ? "not there" : st->rtl ? "on USB" : "inside", gone ? TUI_RED : TUI_YELLOW, !gone },
         { "THIS BOARD", st->on ? "serving" : "off", TUI_CYAN, st->on },
         { "PROGRAM", st->client ? st->peer : "no one yet", TUI_MAGENTA, st->client },
     };
@@ -464,7 +476,7 @@ static void square(tui_surface *sf, tui_rect a, const rtltcp_status_t *st)
 #define ROW(name, h, ...) do { row[n].k = name; row[n].hue = h; snprintf(row[n].v, sizeof(row[n].v), __VA_ARGS__); n++; } while (0)
     ROW("Speed", TUI_GREEN, "%u.%02u MB/s", (unsigned)(st->bytes_per_s / 1000000u), (unsigned)(st->bytes_per_s / 10000u % 100u));
     if (st->client) ROW("Tuned", TUI_YELLOW, "%u.%03u MHz at %s", (unsigned)(st->hz / 1000000u), (unsigned)(st->hz / 1000u % 1000u), rate);
-    else ROW("Covers", TUI_YELLOW, "%s", st->rtl ? "24 to 1766 MHz" : "84 to 2740 MHz at 125 kS/s");
+    else ROW("Covers", TUI_YELLOW, "%s", st->rtl ? "24 to 1766 MHz" : "85 to 2740 MHz at 125 kS/s");
     ROW("Sent", TUI_CYAN, "%" PRIu64 " KB", st->sent_bytes / 1000u);
     ROW("Dropped", st->dropped_bytes ? TUI_RED : TUI_CYAN, "%" PRIu64 " B in %" PRIu32 " gaps", st->dropped_bytes, st->gaps);
     ROW("Turned away", TUI_CYAN, "%" PRIu32, st->refused_clients);
@@ -479,7 +491,7 @@ static void square(tui_surface *sf, tui_rect a, const rtltcp_status_t *st)
     ls_safe_line(sf, a, in.y + in.h - 1, note, SQ_BRIGHT(TUI_YELLOW));
     const ls_btn_t k[] = {
         { st->on ? "STOP" : "START", st->on ? "server on" : "server off", 's', st->on, false, false },
-        { "SOURCE", st->rtl ? "RTL-SDR" : "LR2021", 'r', false, st->client || (st->rtl && no_lr), false },
+        { "SOURCE", st->rtl ? "RTL-SDR" : lora_name(), 'r', false, st->client || (st->rtl && no_lr), false },
         { "PORT", port_text, 'p', false, st->on, false },
     };
     ls_btn_bar_square(sf, tui_rect_make(a.x + 1, a.y + a.h - 4, a.w - 2, 4), k, 3, focus, LS_BTN_SLOT_SCREEN);
@@ -512,7 +524,7 @@ static void draw(tui_surface *sf, tui_rect a)
     snprintf(only_text, sizeof(only_text), "%s", s->only[0] ? s->only : "ANYONE");
     const ls_btn_t k[KEYS] = {
         { s->on ? "STOP" : "START", s->on ? "ON" : "OFF", 's', s->on, false, false },
-        { "SOURCE", s->rtl ? "RTL-SDR" : "LR2021", 'r', false, s->client, false },
+        { "SOURCE", s->rtl ? "RTL-SDR" : lora_name(), 'r', false, s->client, false },
         { "PORT", port_text, 'p', false, s->on, false },
         { "LET IN", wide || !s->only[0] ? only_text : strrchr(only_text, '.') ? strrchr(only_text, '.') : only_text, 'l', s->only[0] != 0, !s->only[0] && !s->client && !s->last_peer[0], false },
     };

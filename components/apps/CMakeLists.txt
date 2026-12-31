@@ -66,7 +66,7 @@ list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_wide_swe
 # MAP and DRONES share the Remote ID reader.
 list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_rid.c)
 
-# What DRONES, SWEEP, WARDRIVE, SUB-GHZ and CELL WATCH take from app-sdk/lib: in the image where those screens are, which is
+# What DRONES, SWEEP, WARDRIVE, SUB-GHZ, CELL WATCH and METERS take from app-sdk/lib: in the image where those screens are, which is
 # every board without modules and the CoreP4X (LS_APP_MODULES_SMALL). Elsewhere it goes into their modules.
 set(LS_SCREEN_LIB ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_sky.c
     ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_wide.c
@@ -74,7 +74,8 @@ set(LS_SCREEN_LIB ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_sky.c
     ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_spot.c
     ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_press.c
     ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_bits.c
-    ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_cross.c)
+    ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_cross.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_meter.c)
 ls_modules_filter(LS_SCREEN_LIB "app-sdk/lib/")
 list(APPEND APPS_C_SRCS ${LS_SCREEN_LIB})
 
@@ -108,7 +109,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LS_APP_MODULES)
         COMMAND ${LS_MOD_PY} ${CMAKE_CURRENT_LIST_DIR}/modules/build_modules.py
                 --project ${LS_MOD_PROJECT} --build ${CMAKE_BINARY_DIR}
         BYPRODUCTS ${LS_MOD_OUT}/ls_mod_exports.S ${LS_MOD_OUT}/ls_mod_table.inc ${LS_MOD_OUT}/ls_mod_config.h
-                   ${LS_MOD_OUT}/ls_mod_weak.ld
+                   ${LS_MOD_OUT}/ls_mod_weak.ld ${LS_MOD_OUT}/ls_lap_exports_fw.inc
         COMMENT "Building firmware modules"
         VERBATIM)
     add_dependencies(${COMPONENT_LIB} ls_modules_gen)

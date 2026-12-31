@@ -5,6 +5,7 @@
 #include "rec_unique_name.h"
 #include "ls_time.h"
 #include "ls_lora_lr20xx.h"
+#include "ls_freq_tx.h"
 #include "fsk_packet.h"
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -74,7 +75,7 @@ static bool iq_on_card(const char *path) { return path != NULL; }
 
 static bool iq_request(int mode,const char *path,uint32_t hz,int dbm,uint32_t rate)
 {
-    if(mode!=1 && mode!=3 && mode!=4 && (!ls_lora_rx_range_ok(ls_lora_caps(),hz,hz) || ls_lora_chip()!=LS_LORA_CHIP_LR20XX))return false;
+    if(mode!=1 && mode!=3 && mode!=4 && (!ls_lora_rx_range_ok(ls_lora_caps(),hz,hz) || !lr_wf_available()))return false;
     if(path && strlen(path)>=sizeof(s_iq_path))return false;
     if(path && !iq_on_card(path))return false;
     if(!rec_watch_start())return false;
@@ -210,7 +211,7 @@ static void iq_record(uint32_t hz,char *result,size_t len)
     rec_sidecar_t sc={.freq_hz=hz,.sample_rate=REC_LR_IQ_RATE,.bw_hz=31250,
         .span_us=(uint32_t)(s_iq_used/4*8),.gain_tenths=0};
     ls_time_render_stamp(sc.time,sizeof(sc.time));
-    snprintf(sc.radio,sizeof(sc.radio),"LR2021");
+    snprintf(sc.radio,sizeof(sc.radio),"%s",lr_wf_sx()?"SX1262":"LR2021");
     bool ok=rec_lr_iq_save(path,hz,s_iq_data,s_iq_used);
     if(ok && rec_sidecar_write(rec_dir(),base,&sc)) {unlink(path);ok=false;}
     snprintf(result,len,ok?"Saved %s (I/Q, %lu us)":"I/Q save failed: %s (%lu us)",path,(unsigned long)sc.span_us);
@@ -241,7 +242,7 @@ static void iq_replay_rate(const char *path,int dbm,uint32_t rate,char *result,s
     int64_t start=esp_timer_get_time();
     uint32_t hz;size_t bytes;
     if(!rec_lr_iq_load(path,&hz,s_iq_data,sizeof(s_iq_data),&bytes)) {
-        snprintf(result,len,"Replay: invalid/truncated LR2021 I/Q file");return;
+        snprintf(result,len,"Replay: invalid/truncated I/Q file");return;
     }
     char dir[160],base[64];
     const char *slash=strrchr(path,'/'),*name=slash?slash+1:path;
@@ -253,8 +254,8 @@ static void iq_replay_rate(const char *path,int dbm,uint32_t rate,char *result,s
     if(slash) {memcpy(dir,path,(size_t)(slash-path));dir[slash-path]=0;}
     else strcpy(dir,".");
     rec_sidecar_t sc;
-    if(!rec_sidecar_read(dir,base,&sc) || strcmp(sc.radio,"LR2021") || sc.freq_hz!=hz || sc.sample_rate!=REC_LR_IQ_RATE) {
-        snprintf(result,len,"Replay: missing/mismatched LR2021 sidecar");return;
+    if(!rec_sidecar_read(dir,base,&sc) || (strcmp(sc.radio,"LR2021") && strcmp(sc.radio,"SX1262")) || sc.freq_hz!=hz || sc.sample_rate!=REC_LR_IQ_RATE) {
+        snprintf(result,len,"Replay: missing/mismatched I/Q sidecar");return;
     }
     unsigned load_ms=(unsigned)((esp_timer_get_time()-start)/1000);
     start=esp_timer_get_time();rec_lr_iq_classifier_t report;
@@ -275,13 +276,61 @@ static void iq_replay_rate(const char *path,int dbm,uint32_t rate,char *result,s
    goes out as a clean packet: the I/Q path re-sends whatever the recording
    heard, clipping and all, and a CC1101 receiver acting on the packet wants
    it bit-exact. Anything else is the I/Q, as recorded. */
+static void replay_ook(const char *what,uint32_t hz,const int32_t *edges,int n,int dbm,char *result,size_t len);
+
+/* The radio for a transmission of our own. */
+static bool iq_radio_take(void)
+{
+    const int64_t end=esp_timer_get_time()+1000000;
+    while(!ls_mesh_radio_hold(true) && esp_timer_get_time()<end)vTaskDelay(1);
+    if(ls_mesh_radio_held())return true;
+    ls_mesh_radio_hold(false);
+    return false;
+}
+static void steps_send(uint32_t hz,int dbm,const int16_t *steps,size_t n,char *result,size_t len)
+{
+    const char *why=subghz_tx_radio_refusal(hz,dbm);
+    if(why){snprintf(result,len,"Replay refused: %s",why);return;}
+    if(!iq_radio_take()){snprintf(result,len,"Replay: radio busy");return;}
+    const esp_err_t err=ls_freq_tx_send(hz,dbm,steps,n);
+    ls_mesh_radio_hold(false);
+    if(err!=ESP_OK)snprintf(result,len,"Replay failed: %s",esp_err_to_name(err));
+    else snprintf(result,len,"Sent once by its frequency: %lu us, %d dBm",(unsigned long)(n*(1000000u/LS_FREQ_TX_RATE)),dbm);
+}
+/* What is neither packet nor pulses, on the SX1262: by its frequency when the
+   level stays the same, which FSK, GFSK and NFM do. */
+static void iq_steps_replay(const char *path,int dbm,char *result,size_t len)
+{
+    uint32_t hz;size_t bytes;
+    char dir[160]=".",base[64]="";
+    const char *slash=strrchr(path,'/'),*name=slash?slash+1:path;
+    if(slash)snprintf(dir,sizeof(dir),"%.*s",(int)(slash-path),path);
+    if(strlen(name)>4)snprintf(base,sizeof(base),"%.*s",(int)strlen(name)-4,name);
+    rec_sidecar_t sc;
+    const bool sx=rec_sidecar_read(dir,base,&sc) && !strcmp(sc.radio,"SX1262");
+    /* The pulse search wrote over the samples. */
+    if(!rec_lr_iq_load(path,&hz,s_iq_data,sizeof(s_iq_data),&bytes)){snprintf(result,len,"Replay: invalid/truncated I/Q file");return;}
+    const size_t cap=REC_LR_IQ_SAMPLES*(uint64_t)LS_FREQ_TX_RATE/REC_LR_IQ_RATE;
+    int16_t *steps=malloc(cap*sizeof(*steps));
+    rec_lr_iq_steps_t r;const char *why="no memory";
+    const size_t n=steps?rec_lr_iq_steps(s_iq_data,bytes,sx,steps,cap,&r,&why):0;
+    if(!n)snprintf(result,len,"No packet or pulses in this recording, and it is %s",why);
+    else {
+        steps_send(hz,dbm,steps,n,result,len);
+        const size_t used=strlen(result);
+        if(!strncmp(result,"Sent",4) && used<len)snprintf(result+used,len-used,", %u burst%s, up to %.1f kHz off, %.0f%% alike",
+            r.bursts,r.bursts==1?"":"s",r.peak_hz/1000,r.match*100);
+    }
+    free(steps);
+}
 static void iq_replay(const char *path,int dbm,char *result,size_t len)
 {
     if(!iq_on_card(path)){snprintf(result,len,"I/Q: recordings play from the SD card");return;}
     uint32_t hz;size_t bytes;
     fsk_pkt_rf_t rf={0};
     size_t n=0;
-    if(s_replay_clean && rec_lr_iq_load(path,&hz,s_iq_data,sizeof(s_iq_data),&bytes)) {
+    const bool sx=lr_wf_sx();          /* packets, pulses or frequency steps: it has no I/Q input */
+    if((s_replay_clean || sx) && rec_lr_iq_load(path,&hz,s_iq_data,sizeof(s_iq_data),&bytes)) {
         replay_stage("Decoding the recording");
         n=fsk_pkt_iq16_edges((const int16_t *)s_iq_data,bytes/4,REC_LR_IQ_RATE,s_iq_pkt_edges,IQ_PKT_EDGES,&rf);
         const int found=n?clean_fsk_packets(s_iq_pkts,fsk_pkt_from_edges(s_iq_pkt_edges,n,s_iq_pkts,4)):0;
@@ -290,6 +339,16 @@ static void iq_replay(const char *path,int dbm,char *result,size_t len)
             send_fsk_packets(slash?slash+1:path,hz,(uint32_t)(rf.deviation_hz+0.5f),s_iq_pkts,found,dbm,result,len);
             return;
         }
+    }
+    if(sx) {
+        const char *slash=strrchr(path,'/');
+        const int pulses=rec_lr_iq_load(path,&hz,s_iq_data,sizeof(s_iq_data),&bytes)?
+            rec_lr_iq_pulses(s_iq_data,bytes,s_iq_pkt_edges,IQ_PKT_EDGES):0;
+        if(pulses<2){iq_steps_replay(path,dbm,result,len);return;}
+        const char *why=subghz_tx_radio_refusal(hz,dbm);
+        if(why){snprintf(result,len,"Replay refused: %s",why);return;}
+        replay_ook(slash?slash+1:path,hz,s_iq_pkt_edges,pulses,dbm,result,len);
+        return;
     }
     replay_stage("Sending the I/Q recording");
     iq_replay_rate(path,dbm,REC_LR_IQ_TX_RATE,result,len);
@@ -308,13 +367,45 @@ static bool iq_dump_console(void *ctx,const char *line)
     return true;
 }
 
+/* The SX1262's own check of ls_freq_tx.h: with `fsk` the same frames the
+   LR2021 sends, otherwise a tone that slides from 200 Hz to 20 kHz in half a
+   second at 10 kHz deviation, to read the bandwidth off another receiver. */
+static void iq_steps_test(uint32_t hz,int dbm,bool fsk,char *result,size_t len)
+{
+    const size_t n=fsk?LS_FREQ_TX_RATE*102500ull/1000000:LS_FREQ_TX_RATE/2;
+    int16_t *v=malloc(n*sizeof(*v));
+    if(!v){snprintf(result,len,"I/Q: no memory");return;}
+    float phase=0,hop=200;
+    const float grow=powf(100,1.f/n);
+    for(size_t i=0;i<n;i++) {
+        if(fsk) {
+            const unsigned us=(unsigned)(i*(1000000u/LS_FREQ_TX_RATE)%22500),b=us*48/10000;
+            const unsigned bit=b<32?!(b%2):b<56?(0xA53C96u>>(55-b))&1:!(b%2);
+            v[i]=(int16_t)(b>=60?0:bit?20000/LS_FREQ_TX_HZ:-20000/LS_FREQ_TX_HZ);
+        } else {
+            v[i]=(int16_t)lrintf(10000.f/LS_FREQ_TX_HZ*sinf(phase));
+            phase+=6.2831853f*hop/LS_FREQ_TX_RATE;hop*=grow;
+            if(phase>6.2831853f)phase-=6.2831853f;
+        }
+    }
+    steps_send(hz,dbm,v,n,result,len);
+    free(v);
+    ls_freq_tx_cost_t c;ls_freq_tx_cost(&c);
+    const size_t used=strlen(result);
+    if(used<len)snprintf(result+used,len-used,", %u%% of a core, %u late, every %u us, %u us behind",
+        c.percent,c.late,c.every_us,c.behind_us);
+}
+
 static void iq_diagnostic(char *result,size_t len)
 {
+    /* The SX1262 has no I/Q rate to pick: the same as REPLAY on the screen. */
+    if(s_iq_mode==3 && lr_wf_sx()){iq_replay(s_iq_path,s_iq_dbm,result,len);return;}
     if(s_iq_mode==3){iq_replay_rate(s_iq_path,s_iq_dbm,s_iq_rate,result,len);return;}
     if(s_iq_mode==2 || s_iq_mode==5) {
         size_t bytes=s_iq_mode==5?rec_lr_iq_test_fsk(s_iq_data,sizeof(s_iq_data),s_iq_rate):
             rec_lr_iq_test(s_iq_data,sizeof(s_iq_data),s_iq_rate);
         if(!bytes){snprintf(result,len,"I/Q: invalid test signal/rate");return;}
+        if(lr_wf_sx()){iq_steps_test(s_iq_hz,s_iq_dbm,s_iq_mode==5,result,len);return;}
         iq_send(s_iq_hz,s_iq_dbm,bytes,s_iq_rate,result,len);return;
     }
     uint32_t hz;size_t bytes;rec_lr_iq_stats_t stats;

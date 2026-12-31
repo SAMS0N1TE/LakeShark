@@ -503,7 +503,12 @@ LS_CASE(the_iq_path_and_the_chip_path_agree_on_the_same_frame)
         const int one = (F_IDENT[b / 8] & (0x80 >> (b % 8))) != 0;
         iq[2 * (100 + 16 + 2 * b + (one ? 0 : 1))] = 227;
     }
+    adsb_window_t w;
+    adsb_window_read(true, &w);
     adsb_on_sample(iq, (int)sizeof(iq));
+    adsb_window_read(false, &w);
+    LS_EQ_UINT(w.good, 1);
+    LS_EQ_UINT(w.aircraft, 1);
     const adsb_aircraft_t *a = tracked(0x4840D6);
     LS_CHECK(a != NULL);
     char iq_call[9] = "";
@@ -513,6 +518,13 @@ LS_CASE(the_iq_path_and_the_chip_path_agree_on_the_same_frame)
     adsb_decode_init();
     chips_of(F_IDENT, 0, 112, chips, sizeof(chips), 0);
     LS_EQ_INT(ADSB_FRAME_OK, adsb_on_chips(chips, sizeof(chips), ADSB_CHIPS_FULL, -700));
+    adsb_window_read(false, &w);
+    LS_EQ_UINT(w.good, 2);
+    LS_EQ_UINT(w.aircraft, 1);
+    ls_shim_time_advance(60000000);
+    adsb_window_read(false, &w);
+    LS_EQ_UINT(w.good, 2);
+    LS_EQ_UINT(w.elapsed_us, 60000000);
     a = tracked(0x4840D6);
     LS_CHECK(a != NULL);
     if (a) {

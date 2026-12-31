@@ -244,8 +244,6 @@ bool ls_anim_draw(tui_surface *sf, tui_rect area)
     const int cx = area.x + area.w / 2;
     const int cy = area.y + area.h / 2;
 
-    tui_fill(sf, area, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
-
     switch (s_icon) {
     case LS_ICON_WAVE:
     case LS_ICON_PAGER:  wave(sf, area, cy, f);    break;

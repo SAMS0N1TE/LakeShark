@@ -11,11 +11,16 @@ extern "C" {
 
 typedef enum {
     LAP_SGP4_OK, LAP_SGP4_FORMAT, LAP_SGP4_CHECKSUM, LAP_SGP4_CATALOG,
-    LAP_SGP4_RANGE, LAP_SGP4_DEEP_SPACE, LAP_SGP4_EPHEMERIS,
+    LAP_SGP4_RANGE, LAP_SGP4_DEEP_SPACE, LAP_SGP4_EPHEMERIS, /* DEEP_SPACE is a legacy value. */
     LAP_SGP4_DECAYED, LAP_SGP4_NUMERIC
 } lap_sgp4_result_t;
 
-/* Caller-owned near-Earth model. Initialize with lap_sgp4_init and treat
+typedef struct {
+    /* Columns are the coefficients of F2, F3 and sin(true anomaly). */
+    double terms[5][3], phase;
+} lap_sgp4_third_body_t;
+
+/* Caller-owned SGP4/SDP4 model. Initialize with lap_sgp4_init and treat
    the fields as read-only. No allocation or firmware calls. */
 typedef struct {
     double epoch, period_minutes;
@@ -26,6 +31,11 @@ typedef struct {
     double mean_rate, arg_rate, node_rate, node_drag;
     double arg_drag, mean_drag, eta, epoch_eta3, epoch_sin;
     double ay, xl;
+    bool deep;
+    lap_sgp4_third_body_t solar, lunar;
+    double deep_e_rate, deep_i_rate, deep_mean_rate, deep_arg_rate, deep_node_rate;
+    unsigned resonance_terms;
+    double resonance[10], sidereal_epoch, resonance_phase, resonance_drift;
 } lap_sgp4_t;
 
 typedef struct { double position_km[3], velocity_km_s[3]; } lap_sgp4_teme_t;
@@ -37,12 +47,15 @@ typedef struct {
     bool ongoing;             /* already above mask at search start */
 } lap_sgp4_pass_t;
 
+typedef struct { double minutes, longitude, motion; } lap_sgp4_resonance_t;
+
 /* Incremental search. The model must outlive the search. */
 typedef struct {
     const lap_sgp4_t *model;
     double east[3], north[3], up[3], ecef[3]; /* prepared WGS-84 observer */
     double cursor, end, mask, rise, best_time, best_el;
     bool above, ongoing, done;
+    lap_sgp4_resonance_t resonance;
 } lap_sgp4_scan_t;
 
 /* Exactly 69 TLE columns per line, with optional trailing CR. */

@@ -22,7 +22,7 @@
 
 static esp_err_t hold(const atomic_bool *cancel)
 {
-    if (ls_lora_chip() != LS_LORA_CHIP_LR20XX) return ESP_ERR_NOT_SUPPORTED;
+    if (!lr_wf_available()) return ESP_ERR_NOT_SUPPORTED;
     int64_t end = esp_timer_get_time()+1000000;
     do {
         if (cancel && atomic_load(cancel)) break;
@@ -97,7 +97,7 @@ static void save_capture(const void *iq, size_t bytes, uint32_t hz)
 
 static esp_err_t capture(uint32_t hz, unsigned ms, sigid_result_t *out, const atomic_bool *cancel, bool save)
 {
-    if (ls_lora_chip() != LS_LORA_CHIP_LR20XX) return ESP_ERR_NOT_SUPPORTED;
+    if (!lr_wf_available()) return ESP_ERR_NOT_SUPPORTED;
     if (!out || ms < 5 || ms > 2000 || !ls_lora_packet_rx_hz_ok(ls_lora_caps(), hz))
         return ESP_ERR_INVALID_ARG;
     capture_t c = {.goal = ms*(RATE/1000)*4};

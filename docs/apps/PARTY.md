@@ -119,9 +119,9 @@ bench session. Joining from the console leaves saved profiles alone.
   SIGN**, **GLYPH**, **COLOUR**.
 - **MY POSITION**: SHARE, RATE, IN A VEHICLE.
 - **WATCH PRESET**: one of the six sets above.
-- **SEND FINDS**: each kind on or off, and ONLY STRONGER THAN (ANY, -85,
+- **SEND FINDS**: each kind on or off, and MIN SIGNAL (ANY, -85,
   -75 or -65 dBm).
-- **RECEIVE**: each kind on or off, and ONLY WITHIN (ANYWHERE, 500 M, 2 KM
+- **RECEIVE**: each kind on or off, and WITHIN (ANYWHERE, 500 M, 2 KM
   or 10 KM).
 - **ALERTS**: each kind OFF, BANNER, BUZZ, SOUND or BANNER+BUZZ.
 - **BUZZ PATTERNS**: a pattern per kind (TAP, DOUBLE, TRIPLE, LONG,

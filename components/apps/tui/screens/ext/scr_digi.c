@@ -257,24 +257,26 @@ static const char *o_apply_why(const ls_opt_t *o)
 static const ls_opt_t OPT_TIME[] = {
     {.label = "TIME TRIM", .kind = LS_OPT_LEVEL, .arg = O_TRIM, .lo = -2, .hi = 2, .step = 0.1,
      .unit = "seconds added to the clock", .num = o_num, .set_num = o_set_num},
-    {.label = "APPLY DT", .kind = LS_OPT_ACTION, .arg = O_APPLY, .act = o_act, .show = o_show,
+    {.label = "HEARD TIME", .kind = LS_OPT_ACTION, .arg = O_APPLY, .act = o_act, .show = o_show,
      .why_not = o_apply_why},
-    {.label = "GPS LAG", .kind = LS_OPT_LEVEL, .arg = O_LAG, .lo = 0, .hi = 900, .step = 50,
+    {.label = "GPS DELAY", .kind = LS_OPT_LEVEL, .arg = O_LAG, .lo = 0, .hi = 900, .step = 50,
      .unit = "ms the GPS sentence trails its second", .num = o_num, .set_num = o_set_num},
 };
 static const ls_opt_ctx_t CTX_TIME = {.name = "TIME", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TIME)};
 static const ls_opt_t OPT_DIGI[] = {
-    {.label = "MODE", .kind = LS_OPT_CYCLE, .arg = O_MODE, .names = MODE_NAMES, .n = 3, .step = 1,
+    {.label = "MODE", .kind = LS_OPT_CYCLE, .page_key = 'm', .arg = O_MODE, .names = MODE_NAMES, .n = 3, .step = 1,
      .get = o_get, .set = o_set},
-    {.label = "BAND", .kind = LS_OPT_CYCLE, .arg = O_BAND, .names = digi_band_names, .n = DIGI_BAND_COUNT, .step = 1,
+    {.label = "BAND", .kind = LS_OPT_CYCLE, .page_key = 'b', .arg = O_BAND, .names = digi_band_names, .n = DIGI_BAND_COUNT, .step = 1,
      .get = o_get, .set = o_set},
     {.label = "TEST SIGNAL", .kind = LS_OPT_TOGGLE, .arg = O_TEST, .names = ONOFF, .get = o_get, .set = o_set},
     {.label = "LOG TO SD", .kind = LS_OPT_TOGGLE, .arg = O_LOG, .names = ONOFF, .get = o_get, .set = o_set},
     {.label = "TIME", .kind = LS_OPT_MENU, .sub = &CTX_TIME},
     {.label = "EXPORT ADIF", .kind = LS_OPT_ACTION, .arg = O_ADIF, .act = o_act, .show = o_show},
-    {.label = "CLEAR LIST", .kind = LS_OPT_ACTION, .arg = O_CLEAR, .act = o_act, .show = o_show},
+    {.label = "CLEAR LIST", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = O_CLEAR, .act = o_act, .show = o_show},
 };
-static const ls_opt_ctx_t CTX_DIGI = {.name = "DIGI", .job = -1, .radio = LS_RSEL_NONE,
+/* The square page has BAND and MODE keys of its own. */
+static bool sq_keyed(const ls_opt_t *o) { return ls_tui_is_square() && (o->arg == O_MODE || o->arg == O_BAND) && o->kind == LS_OPT_CYCLE; }
+static const ls_opt_ctx_t CTX_DIGI = {.page_has = sq_keyed, .name = "DIGI", .job = -1, .radio = LS_RSEL_NONE,
                                       LS_OPT_ROWS(OPT_DIGI), .tag = "DIGI", .refresh_ms = 500};
 
 /* ---- actions -------------------------------------------------------------------- */
@@ -436,6 +438,12 @@ static void head(tui_surface *sf, tui_rect r)
     }
 }
 
+static int loudest(const uint8_t *v, int n, int i, int of)
+{
+    int a = i * n / of, m = v[a];
+    while (++a < (i + 1) * n / of) if (v[a] > m) m = v[a];
+    return m;
+}
 /* Live audio spectrum 0..3 kHz in braille, the last slot's calls under it. */
 static void band(tui_surface *sf, tui_rect r)
 {
@@ -447,9 +455,9 @@ static void band(tui_surface *sf, tui_rect r)
     for (int c = 0; c < w; ++c) {
         int lv[2], pk[2];
         for (int s = 0; s < 2; ++s) {
-            int i = (2 * c + s) * DIGI_SPEC_CELLS / (2 * w);
-            lv[s] = live ? s_v.spec[i] * (rows * 4) / 256 : 0;
-            pk[s] = live ? s_v.spec_peak[i] * (rows * 4) / 256 : 0;
+            /* The loudest it stands for: a narrow pane has fewer dots than cells. */
+            lv[s] = live ? loudest(s_v.spec, DIGI_SPEC_CELLS, 2 * c + s, 2 * w) * (rows * 4) / 256 : 0;
+            pk[s] = live ? loudest(s_v.spec_peak, DIGI_SPEC_CELLS, 2 * c + s, 2 * w) * (rows * 4) / 256 : 0;
         }
         for (int k = 0; k < rows; ++k) {
             uint8_t bits = 0;
@@ -702,7 +710,7 @@ static void ring(tui_surface *sf, tui_rect r)
    written when the spectrum actually changed in that second, so no audio
    leaves it still; a slot boundary is marked down its left edge. */
 #define WF_ROWS 24
-#define WF_COLS 48
+#define WF_COLS DIGI_SPEC_CELLS
 static EXT_RAM_BSS_ATTR uint8_t s_wf[WF_ROWS][WF_COLS];
 static EXT_RAM_BSS_ATTR uint8_t s_wf_acc[WF_COLS];
 static EXT_RAM_BSS_ATTR uint8_t s_wf_last[DIGI_SPEC_CELLS];
@@ -714,6 +722,8 @@ static void wf_take(void)
 {
     if (!s_v.running || s_v.audio_age_ms < 0 || s_v.audio_age_ms > 1000 || !s_v.time_ok) return;
     if (!memcmp(s_wf_last, s_v.spec, sizeof(s_wf_last))) return;       /* nothing new */
+    static uint64_t dial;
+    if (dial != s_v.dial_hz) { dial = s_v.dial_hz; s_wf_n = 0; s_wf_acc_sec = -1; }        /* another band's sound */
     memcpy(s_wf_last, s_v.spec, sizeof(s_wf_last));
     const int64_t sec = s_v.utc_ms / 1000;
     if (s_wf_acc_sec >= 0 && sec != s_wf_acc_sec) {
@@ -724,11 +734,7 @@ static void wf_take(void)
         s_wf_acc_sec = -1;
     }
     if (s_wf_acc_sec < 0) { memset(s_wf_acc, 0, sizeof(s_wf_acc)); s_wf_acc_sec = sec; }
-    for (int c = 0; c < WF_COLS; ++c) {
-        const uint8_t a = s_v.spec[c * DIGI_SPEC_CELLS / WF_COLS], b = s_v.spec[(c * DIGI_SPEC_CELLS + DIGI_SPEC_CELLS / 2) / WF_COLS];
-        const uint8_t m = a > b ? a : b;
-        if (m > s_wf_acc[c]) s_wf_acc[c] = m;
-    }
+    for (int c = 0; c < WF_COLS; ++c) if (s_v.spec[c] > s_wf_acc[c]) s_wf_acc[c] = s_v.spec[c];
 }
 
 /* The rows of the list as it would draw them: header, a divider per slot, a row per decode. */
@@ -825,7 +831,7 @@ static void activity(tui_surface *sf, tui_rect r)
             tui_put_char(sf, r, gx - 1, wy + row, '>', ATTR(TUI_BLUE | TUI_BRIGHT));
         } else tui_put_char(sf, r, gx - 1, wy + row, '|', ATTR(TUI_BLUE));
         for (int c = 0; c < gw; ++c) {
-            const int v = s_wf[idx][c * WF_COLS / gw];
+            const int v = loudest(s_wf[idx], WF_COLS, c, gw);
             int lv = v < 24 ? 0 : (v - 24) * 7 / 160 + 1;
             if (lv > 7) lv = 7;
             if (!lv) continue;

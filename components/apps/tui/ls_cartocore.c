@@ -10,6 +10,7 @@
 #include "ls_tiles.h"
 #include "nvs.h"
 #include "core/ls_nvs_safe.h"
+#include "core/display_ctl.h"
 #include "ls_options.h"
 #include "ls_picker.h"
 #include "ls_numpad.h"
@@ -664,7 +665,13 @@ static void cache_idle(void *arg) {
     /* Two ticks between reads while a map streams in: ten held a 32 KB TCP
        window shut for most of each turn. Reads block on the socket and the
        card, so IDLE0 still runs; the whole ticks are the 2026-10-30 rule. */
-    for(;;) { cache_step();vTaskDelay((cells_receiving() || pause<2)?2:pause); }
+    for (;;) {
+        cache_step();
+        TickType_t delay = pause;
+        if (cells_receiving()) delay = 2;
+        else if (!atomic_load(&view_active) && display_ctl_off()) delay = pdMS_TO_TICKS(100);
+        vTaskDelay(delay < 2 ? 2 : delay);
+    }
 }
 #endif
 static int show(unsigned z)

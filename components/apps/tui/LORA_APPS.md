@@ -15,6 +15,7 @@ want every LoRa and FSK setting by hand.
 | POCSAG listen | PAGERS (LoRa chip source) | RADIO | both |
 | BEARING with the compass | FOX HUNT (LORA, MESH, BAND sources) | SURVEY | both |
 | ZIGBEE | ZIGBEE | NETWORKS | LR2021 |
+| (none) | DECT | NETWORKS | LR2021 |
 | Compass calibration | COMPASS > CALIBRATE | FIELD | any |
 
 ## LORA SNIFF (new, id `lorasniff`)
@@ -57,6 +58,23 @@ steps for packets not heard too; the share needs LISTEN, as a scan leaves the
 channel. A dash for the level means the chip no longer had it: an ACK came in
 before the frame was read.
 
+## DECT (id `dect`)
+
+The cordless phone bases near the board, on the LR2021's 2.4 GHz input. US has
+five carriers, 1921.536 to 1928.448 MHz, Europe ten, 1881.792 to 1897.344 MHz.
+BASES lists each base by its RFPI with level, carrier, bursts, when it was last
+heard, and CALL while handset bursts come in; the marked one shows what it
+broadcasts about itself. AIR is the 10 ms frame, 24 slots on every carrier.
+
+It receives only, and reads only the 64 bit A-field at the head of a burst:
+identities and system information, sent in the clear. The speech behind it is
+dropped with the noise and never decoded or stored. Nothing goes to the card
+but the page's own settings.
+
+`ls_dect` (components/lakeshark/radio) decodes, shared with `lrb dect` on the
+dual radio board; `ls_dect_watch` learns bases, slots and calls from the
+bursts. Slot numbers come from the base itself, about once in 1.3 seconds.
+
 ## PAGERS (store app, id `pagers`)
 
 One pager app for every receiver. It already decodes POCSAG and FLEX from
@@ -73,8 +91,8 @@ BEARING was the first version of that.
 
 ## Built how
 
-- LORA SNIFF and ZIGBEE are screens in the `compass` firmware module with
-  Labs, sharing its HUNT and ZIGBEE engines. The app slot only carries their
+- LORA SNIFF, ZIGBEE and DECT are screens in the `compass` firmware module with
+  Labs, the first two sharing its HUNT and ZIGBEE engines. The app slot only carries their
   tiles, docs and proxies.
 - PAGERS is an SD app (`app-sdk/apps/pagers`).
 

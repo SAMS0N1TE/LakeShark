@@ -151,10 +151,10 @@ static void o_test_show(const ls_opt_t *o, char *out, size_t n)
 }
 
 #define ROW_VOICE                                                              \
-    { .label = "VOICE", .kind = LS_OPT_ACTION, .act = o_voice,                 \
+    { .label = "VOICE", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .act = o_voice,                 \
       .show = o_voice_show, .why_not = no_speech }
 #define ROW_READING                                                            \
-    { .label = "READING", .kind = LS_OPT_TOGGLE, .names = READING,             \
+    { .label = "READING", .kind = LS_OPT_CYCLE, .names = READING, .n = 2,             \
       .get = o_reading, .set = o_set_reading, .why_not = no_reading }
 #define ROW_LEVEL                                                              \
     { .label = "VOICE LEVEL", .kind = LS_OPT_LEVEL, .num = o_level,            \
@@ -196,7 +196,7 @@ static void o_set_which(const ls_opt_t *o, int v) { (void)o; audio_events_mesh_s
       .n = AUD_MESH_COUNT, .get = o_read_out, .set = o_set_read_out,           \
       .why_not = no_speech }
 #define ROW_WHICH                                                              \
-    { .label = "MESSAGES", .kind = LS_OPT_TOGGLE, .names = WHICH,              \
+    { .label = "MESSAGES", .kind = LS_OPT_CYCLE, .names = WHICH, .n = 2,              \
       .get = o_which, .set = o_set_which, .why_not = no_speech }
 
 /* ---------------------------------------------------------------- lists -- */

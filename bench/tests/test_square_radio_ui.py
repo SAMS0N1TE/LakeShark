@@ -84,7 +84,7 @@ g = grid("lorasniff", "~4", **lr)
 assert "8 CHANNELS" in g and "STOP" in g and "PLAN" in g and "SAVE" in g and "MORE" not in g, g
 sheet = grid("lorasniff", "~4,`b,`p360:440,~20", **lr)   # OPTIONS is in the overflow sheet
 assert "SNIFF OPTIONS" in sheet and "SIGNAL FLOOR" in sheet, sheet
-assert re.search(r"\| *SAVE *\|.*\n *\d+ .*\| *off *\|", sheet), sheet
+assert not re.search(r"\| *(SAVE|PLAN) *\|", sheet[sheet.index("SNIFF OPTIONS"):]), sheet      # keys on the page
 assert "|  SENDERS" in grid("lorasniff", "S35:12>10:12,~3", **lr)     # sideways: the next page
 g = grid("lorasniff", "~2,20:8,~2")
 assert "channel 3 of 8" in g and "918.875" in g, g          # a tap picks the SX1262's channel
@@ -188,35 +188,32 @@ print("PASS MIX-RF on the square face")
 opened = "+o,~3"
 g = grid("rfsurvey", opened)
 opts = g.split("RF SURVEY OPTIONS", 1)[1]
-assert all(label in opts for label in ("1/3", "ROW EVERY", "66 feet", "GROUND")), g
+assert all(label in opts for label in ("1/2", "READ EVERY", "66 feet", "HEAT CELL", "82 feet", "CH TIME", "10 dB")), g
 assert all(word not in g for word in ("PAGE UP", "PAGE DN", "::::", "< BACK")), g
-g = grid("rfsurvey", opened + ",30:20,~3")
-assert re.search(r"\| *GROUND *\|.*\n *\d+ .*\| *off *\|.*WALKED", g), g
+assert "92 feet" in grid("rfsurvey", opened + ",42:16,~3")
+assert "72 feet" in grid("rfsurvey", opened + ",26:16,~3")
 more = opened + ",S40:20>8:20,~5"
 g = grid("rfsurvey", more)
 opts = g.split("RF SURVEY OPTIONS", 1)[1]
-assert all(label in opts for label in ("2/3", "HEAT CELL", "82 feet", "DWELL", "CUSTOM LOW", "10 dB")), g
-g = grid("rfsurvey", more + ",S40:20>8:20,~5")
-opts = g.split("RF SURVEY OPTIONS", 1)[1]
-assert "3/3" in opts and "USE CUSTOM" in opts and "10 dB" not in opts, g
-assert "GROUND" in grid("rfsurvey", more + ",S8:20>40:20,~5")
-assert "92 feet" in grid("rfsurvey", more + ",20:20,~3")
-assert "72 feet" in grid("rfsurvey", more + ",2:20,~3")
+assert all(label in opts for label in ("2/2", "FILL GAPS", "CUSTOM LOW", "USE CUSTOM")) and "10 dB" not in opts, g
+g = grid("rfsurvey", more + ",29:16,~3")
+assert re.search(r"\|FILL GAPS\|.*\n *\d+ .*\| *off *\|", g), g
+assert "READ EVERY" in grid("rfsurvey", more + ",S8:20>40:20,~5")
 assert "20 metres" in grid("rfsurvey", opened, LSSIM_UNITS="m")
 g = grid("rfsurvey", "+r,~3")
 assert "SX1262" in g and "selected" in g and "split" not in g, g
 g = grid("rfsurvey", "+r,~3", **bare)
 # The LoRa slot and both survey modes are visible together, all unavailable.
 rows = {int(s[:3]): s[4:] for s in g.splitlines() if s[:3].strip().isdigit()}
-for y, col, label, reason in ((20, 24, "LoRa", "No chip"),
-                              (24, 24, "LORA SWEEP", "No LoRa"),
-                              (24, 36, "LR2021 IQ", "No LoRa")):
+for y, col, label, reason in ((16, 24, "LoRa", "No chip"),
+                              (20, 24, "LORA SWEEP", "No LoRa"),
+                              (20, 36, "LR2021 IQ", "No LoRa")):
     assert rows[y][col:col+11].strip("| ") == label, g
     assert rows[y+1][col:col+11].strip("| ") == reason, g
 assert "SX1262" not in g and "selected" not in g, g
 assert "OPTIONS / RTL-SDR" in grid("falls", "+o,~3")
 g = grid("falls", "+o,~3", **bare)
-assert "FALLS OPTIONS" in g and "RTL-SDR" not in g, g
+assert "FRONT END OPTIONS" in g and "RTL-SDR" not in g, g      # the only list FALLS has left
 g = grid("rfsurvey", "+b,~3,@down,@down")
 assert re.search(r"\| *PUBLIC UHF\|.*\n *\d+ .*\|16 cells \|", g), g
 g = grid("rfsurvey", "+b,~3,@down,@down,@enter")

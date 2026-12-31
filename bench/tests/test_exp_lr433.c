@@ -228,6 +228,8 @@ static int s_next_len;
 static float s_next_rssi;
 
 uint32_t ls_lora_caps(void) { return s_caps; }
+/* No I/Q but the LR2021 the capability bit stands for. */
+ls_lora_chip_t ls_lora_chip(void) { return LS_LORA_CHIP_NONE; }
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz) { return hz; }
 esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg)
 {

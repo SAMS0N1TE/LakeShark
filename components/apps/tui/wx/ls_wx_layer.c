@@ -1,6 +1,7 @@
 #include "ls_wx_layer.h"
 #include "ls_tz.h"
 #include "../ls_picker.h"
+#include "../ls_action.h"
 #include "esp_timer.h"
 #include <math.h>
 #include <stdlib.h>
@@ -262,8 +263,10 @@ static const wx_site *reference(void)
            &scene->site[selected]:NULL;
 }
 
+static int s_row;
 static void options(int base)
 {
+    if(base>0) s_row=base;
     const char *name=modes[wx_choice];
     if(base<0)ls_picker_set_detail(-base,name);
     else ls_picker_add("Weather",name);
@@ -278,9 +281,22 @@ static void options(int base)
     if(base<0)ls_picker_set_detail(-base+3,detail);
     else ls_picker_add("APRS estimates",detail);
 }
+static void show(int mode) { wx_choice=mode;selected=0;scene=NULL;described=-1; }
+static void mode_pick(int i)
+{
+    if(i>=0 && i<WX_MODES) show(i);
+    ls_val_t out;
+    ls_action_call("map.layers",&(ls_args_t){0},&out,LS_CAP_UI);
+    ls_picker_select(s_row);
+}
 static void pick(int i)
 {
-    if(i<=0) { wx_choice=i<0?0:(wx_choice+1)%WX_MODES; selected=0;scene=NULL;described=-1; }
+    if(i<0) show(WX_OFF);
+    else if(!i) {
+        ls_picker_open("WEATHER",mode_pick);
+        for(int k=0;k<WX_MODES;k++) ls_picker_add(modes[k],NULL);
+        ls_picker_select(wx_choice);
+    }
     else if(i<=2) { char detail[40];wx_pair(i-1,detail,true); }
     else if(i==3) { char detail[40];wx_approve(reference(),detail,true); }
 }

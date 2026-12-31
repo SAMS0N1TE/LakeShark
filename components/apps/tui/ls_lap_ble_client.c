@@ -2,6 +2,7 @@
 #include "ls_lap_net_audio.h"
 #include "ls_lap_ble_peripheral.h"
 #include "ls_input_ev.h"
+#include "ls_node_lines.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +45,7 @@ static EXT_RAM_BSS_ATTR struct {
 
 static const uint8_t NODE_EVT[] = {0x68,0x53,0x65,0x6b,0x61,0x4c,0,0x80,0x45,0x44,0x4f,0x4e,3,0,0x73,0x6c};
 static const char NODE_MOUSE_ON[] = "pad p4mouse 1";
+#define LEARN_OP (-8)                   /* the write is LEARN's, the app never hears of it */
 
 static void mouse_cancel(void)
 {
@@ -419,6 +421,7 @@ static bool ble_command(ls_lap_ble_command_t *out) {
     return ready;
 }
 static void ble_event(const lap_ble_event_t *event, const void *data, size_t n) {
+    const size_t had = n;
     if (!av_take(&lock)) {
         atomic_fetch_add(&p4_lost, 1);
         return;
@@ -431,6 +434,7 @@ static void ble_event(const lap_ble_event_t *event, const void *data, size_t n) 
         }
         if (event->kind == LAP_BLE_DISCONNECTED) {
             mouse_cancel();
+            ls_node_lines_reset();
             p4_b.mouse_enabled = false;
             p4_b.connected = false;
             p4_b.pending = p4_b.pairing = p4_b.info_valid = false;
@@ -447,6 +451,16 @@ static void ble_event(const lap_ble_event_t *event, const void *data, size_t n) 
         }
         if (p4_b.mouse_enabled && event->kind == LAP_GATT_NOTIFY && event->attribute == p4_b.mouse_evt &&
             mouse_notification(data, n)) {
+            av_give(&lock);
+            return;
+        }
+        if (event->kind == LAP_GATT_NOTIFY && p4_b.mouse_evt && event->attribute == p4_b.mouse_evt && n) {
+            const size_t ours = ls_node_lines_take(data, n);
+            data = (const uint8_t *)data + ours;
+            n -= ours;
+        }
+        if ((event->kind == LAP_GATT_NOTIFY && !n && had) ||
+            (event->kind == LAP_GATT_WRITTEN && event->operation == LEARN_OP)) {
             av_give(&lock);
             return;
         }
@@ -842,6 +856,7 @@ bool ls_lap_ble_service(void) {
     }
     if (p4_b.connection && (stale || atomic_load(&p4_canceled_conn) == p4_b.connection)) {
         mouse_cancel();
+        ls_node_lines_reset();
         p4_b.mouse_enabled = false;
         /* Disconnect is retained until the host takes it, before lease release. */
         set_command(LS_BLE_CMD_CLOSE, p4_b.connection, 0, 0, 0);
@@ -851,6 +866,14 @@ bool ls_lap_ble_service(void) {
         p4_b.connection = 0;
         p4_b.pending = p4_b.connected = p4_b.pairing = p4_b.info_valid = false;
         p4_b.eh = p4_b.et = 0;
+    }
+    if (p4_b.mouse_cmd && p4_b.connected && !p4_b.command_ready && !p4_b.pending) {
+        const size_t n = ls_node_say_take((char *)p4_b.command.data, LAP_GATT_VALUE_MAX);
+        if (n) {
+            set_command(LS_BLE_CMD_WRITE_CMD, p4_b.connection, LEARN_OP, p4_b.mouse_cmd, 0);
+            p4_b.command.len = n;
+            p4_b.command_ready = true;
+        }
     }
     if (p4_b.mouse_held && ls_lap_av_now() - p4_b.mouse_at > 1000) mouse_cancel();
     bool want = p4_b.scan || p4_b.connection || p4_b.closing || p4_b.command_ready;

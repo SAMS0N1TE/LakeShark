@@ -304,24 +304,45 @@ static void look_stop(void) {
     mdns_h = ssdp_h = 0;
     scanning = false;
 }
+static void ports_stop(void) {
+    for (int i = 0; i < SCAN_PAR; i++) if (conn[i].h >= 0) {
+        lap_tcp_close(conn[i].h);
+        conn[i].h = -1;
+    }
+    if (target && target->scanned == 1) {
+        for (int p = 0; p < NPORTS; p++) if (target->port[p] == P_TRYING) target->port[p] = P_NONE;
+        target->scanned = 3;
+    }
+}
+static bool update_network(void) {
+    lap_net_info_t next = {0};
+    lap_net_info(LAP_NETIF_ACTIVE, &next);
+    lap_wifi_status(&wifi);
+    const bool changed = next.link_up != net.link_up || next.kind != net.kind ||
+        strcmp(next.ip, net.ip) || strcmp(next.mask, net.mask) || strcmp(next.gateway, net.gateway);
+    if (changed) {
+        look_stop();
+        ports_stop();
+        book_save();
+        nhosts = 0; slot[0] = 0; target = NULL; target_ip = 0; named = false; view = 0;
+        self_ip = base = gw_ip = 0;
+        memset(roll, 0, sizeof(*roll));
+        stale = true;
+    }
+    net = next;
+    return changed;
+}
 static void look_start(bool with_names) {
     look_stop();
-    lap_net_info(LAP_NETIF_ACTIVE, &net);
-    lap_wifi_status(&wifi);
+    update_network();
     uint32_t m;
     look_at = now;
     if (!net.link_up || !parse_ip(net.ip, &self_ip) || !parse_ip(net.mask, &m)) return;
     mask = m | 0xFFFFFF00u;                 /* a /24 at most: 254 addresses */
     span = ~mask + 1;
-    const uint32_t was = gw_ip;
+    base = self_ip & mask;
     gw_ip = 0;
     parse_ip(net.gateway, &gw_ip);
-    if (base != (self_ip & mask) || was != gw_ip) {        /* another network, another book */
-        book_save();
-        base = self_ip & mask;
-        nhosts = 0; slot[0] = 0; target = NULL; target_ip = 0; named = false; view = 0;
-        memset(roll, 0, sizeof(*roll));
-    }
     for (int i = 0; i < nhosts; i++) hosts[i].flags &= (uint8_t)~(F_ARP | F_PING);
     host_t *me = host(self_ip, true);
     if (me) { me->flags |= F_SELF; memcpy(me->mac, net.mac, 6); }
@@ -467,17 +488,11 @@ static uint32_t gap(void) { return !net.link_up ? 3000 : roll->looks < LAP_ROLL_
 /* All of the work, from draw() or from the service, whichever runs. */
 static void run(void) {
     now = lap_millis();
-    if (!scanning) {
-        if (now - table_at > 1000) {
-            table_at = now;
-            lap_net_info(LAP_NETIF_ACTIVE, &net);
-            char ip[16] = "";
-            if (self_ip) ip_text(ip, self_ip);
-            if (net.link_up && strcmp(ip, net.ip)) look_start(true);
-        }
-        if (!scanning && now - look_at >= gap()) look_start(false);
+    if (now - table_at > 1000) {
+        table_at = now;
+        if (update_network() && net.link_up) look_start(true);
     }
-    if (scanning && !net.link_up) look_stop();
+    if (!scanning && now - look_at >= gap()) look_start(false);
     if (scanning) look_step();
     book_poll();
     if (unsaved && !scanning) book_save();
@@ -494,13 +509,7 @@ static void watch(bool on) {
 
 /* ---- port scan ------------------------------------------------------------------ */
 static void ports_start(host_t *h) {
-    for (int i = 0; i < SCAN_PAR; i++) if (conn[i].h >= 0) lap_tcp_close(conn[i].h), conn[i].h = -1;
-    /* a scan cut short by this one stops where it was: its knocking ports
-       go back to untried, so it never reads "30/30 scanning" for ever */
-    if (target && target != h && target->scanned == 1) {
-        for (int p = 0; p < NPORTS; p++) if (target->port[p] == P_TRYING) target->port[p] = P_NONE;
-        target->scanned = 3;
-    }
+    ports_stop();
     target = h;
     target_ip = h->ip;
     memset(h->port, 0, sizeof(h->port));
@@ -1126,8 +1135,7 @@ static void enter(void) {
 }
 static void leave(void) {
     if (dialog > 0) { lap_dialog_cancel(dialog); dialog = 0; }
-    for (int i = 0; i < SCAN_PAR; i++) if (conn[i].h >= 0) { lap_tcp_close(conn[i].h); conn[i].h = -1; }
-    if (target && target->scanned == 1) target->scanned = 3;
+    ports_stop();
     if (watching()) return;                 /* it goes on looking: keep the session */
     look_stop();
     job = -1; save_wait = 0;

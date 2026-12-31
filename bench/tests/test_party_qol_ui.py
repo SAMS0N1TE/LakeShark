@@ -25,40 +25,43 @@ def finds(g):
 
 
 def page(g):
-    shown = re.search(r"(?m)^ *\d+ +PARTY OPTIONS +([1-4])/4 *$", g)
+    shown = re.search(r"(?m)^ *\d+ +PARTY OPTIONS +([12])/2 *$", g)
     assert shown, g
     page = int(shown[1]) - 1
-    visible = 1 if page == 3 else 7
-    assert re.search(rf"(?m)^layout-menu keys 22 {visible} 4 1 \d+ {page} \d+$", g), g
+    assert re.search(rf"(?m)^layout-menu keys 21 {(16, 5)[page]} 2 1 \d+ {page} \d+$", g), g
     return page
 
 
-# WATCH PRESET is the ninth row. It names the preset both lists match, CUSTOM
-# when they match none, and ENTER steps through every preset and back to the
-# set it replaced.
-PRESET = "+o" + ",@down" * 8
-SEND = ",@down,@enter,~2"
+# WATCH PRESET is the eighth row. It names the preset both lists match, CUSTOM
+# when they match none. ENTER opens the seven with the current one lit, and
+# CUSTOM gives back the set a preset replaced.
+PRESET = "+o" + ",@down" * 7
+def pick(at):   # up from CUSTOM, the last
+    return ",@enter" + ",@up" * (6 - at) + ",@enter"
+
+
+SEND = ",@down,@down,@down,@down,@enter,~2"
 g = grid("preset-0", PRESET + ",~2")
-assert page(g) == 1 and "WATCH PRESET\tCUSTOM" in g and re.search(r"\| +custom +\|", g), g
+assert page(g) == 0 and "WATCH PRESET\tCUSTOM" in g and re.search(r"\| +custom +\|", g), g
 own = finds(grid("send-0", PRESET + SEND))
 assert own["ALPR / FLOCK"] == "ON" and own["VEHICLE"] == "ON" and own["TRACKER"] == "OFF", own
 NAMES = ("FLOCK + POLICE", "DRONES", "TRACKERS + FOLLOW", "VEHICLES", "SKIMMERS + HACKS", "EVERYTHING", "CUSTOM")
-for i, name in enumerate(NAMES):
-    g = grid("preset-%d" % (i + 1), PRESET + ",@enter" * (i + 1) + ",~2")
-    assert "WATCH PRESET\t" + name + "\n" in g and any(name in line for line in g.splitlines() if re.match(r"^ *\d+ ", line)), (name, g)
-drones = finds(grid("send-2", PRESET + ",@enter,@enter" + SEND))
-assert drones["DRONE"] == "ON" and drones["MARK"] == "ON" and drones["ALPR / FLOCK"] == "OFF", drones
-assert finds(grid("send-7", PRESET + ",@enter" * 7 + SEND)) == own
-print("PASS WATCH PRESET names what is set, steps through all six, and gives the custom set back")
+for i, name in enumerate(NAMES[:-1]):
+    g = grid("preset-%d" % (i + 1), PRESET + pick(i) + ",~2")
+    assert page(g) == 0 and "WATCH PRESET\t" + name + "\n" in g, (name, g)
+drones = finds(grid("send-2", PRESET + pick(1) + SEND))
+assert drones["DRONE"] == "ON" and drones["MARKS"] == "ON" and drones["ALPR / FLOCK"] == "OFF", drones
+back = PRESET + pick(5) + ",@enter,@down,@enter"        # EVERYTHING, then CUSTOM below it
+assert "WATCH PRESET\tCUSTOM\n" in grid("preset-7", back + ",~2")
+assert finds(grid("send-7", back + SEND)) == own
+print("PASS WATCH PRESET names what is set, sets each of the six, and gives the custom set back")
 
 # The list's PAGE UP / PAGE DN keys page it, as its two buttons do.
 g = grid("pgdn", "+o,@pgdn,~2")
 assert page(g) == 1 and g == grid("right", "+o,@right,~2").replace("right.bmp", "pgdn.bmp"), g
 assert page(grid("pgup", "+o,@pgdn,@pgup,~2")) == 0
-third = grid("third", "+o,@pgdn,@pgdn,~2")
-assert page(third) == 2 and "layout-hit 20" in third and "NEW" in third, third
-last = grid("last", "+o,@pgdn,@pgdn,@pgdn,~2")
-assert page(last) == 3 and "layout-hit 21" in last and "DELETE" in last, last
+last = grid("last", "+o,@pgdn,@pgdn,~2")
+assert page(last) == 1 and "layout-hit 20" in last and "NEW" in last and "DELETE" in last, last
 print("PASS PgUp and PgDn page a long OPTIONS list")
 
 # TFT landscape, either way up: a row the camera sits on ends short of it or

@@ -434,8 +434,8 @@ static const char *trial_tag(const ls_experiment_t *e, bool run)
     if (run) return "RUNNING";
     if (e->no_radio) return ls_exp_maturity_name(e->maturity);
     const ls_lora_chip_t chip = radio_in();
-    if (chip == LS_LORA_CHIP_NONE) return e->lr2021_only ? "LR2021 only" : "any LoRa";
-    if (e->lr2021_only && chip != LS_LORA_CHIP_LR20XX) return "needs LR2021";
+    if (chip == LS_LORA_CHIP_NONE) return ls_exp_lr_only(e) ? "LR2021 only" : "any LoRa";
+    if (ls_exp_lr_only(e) && chip != LS_LORA_CHIP_LR20XX) return "needs LR2021";
     return ls_exp_maturity_name(e->maturity);
 }
 

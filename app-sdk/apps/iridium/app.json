@@ -1,6 +1,9 @@
 {
+  "schema": 2,
+  "id": "iridium",
   "category": "radio",
   "group": "radio",
-  "version": "1.1.1",
-  "description": "IRIDIUM BURSTS from EXPERIMENTS: hops Iridium's simplex channels at 1626 MHz (or the whole 1616-1626.5 MHz band) on the LR2021 or an SDR and counts the satellites' TDMA bursts: a bar per channel that brightens with fresh bursts and marks the one being listened to, bursts a second over the last minute, and a Doppler trace of the strongest channel each cycle as a pass moves it. Energy and timing only. Needs open sky."
+  "version": "2.0.1",
+  "description": "Shows the Iridium satellites passing over you, from the short calls they make on 1626.27 MHz. It tells the satellites apart and works out each pass from the way the pitch of the calls falls: when it is nearest, how many miles away, how high it stands, and about when the next one follows. SKY draws every satellite as a curve over your horizon with the pitch below it. What was heard is a line, what is worked out is a row of dots, and every figure says how far off it may be. PASSES keeps the last forty. Works with the LR2021 or an SDR, and needs an antenna for 1.6 GHz under open sky. Receive only: it measures the calls and does not read what is sent.",
+  "license": "GPL-3.0-or-later"
 }

@@ -21,18 +21,18 @@ def grid(name, script):
                                     "-o", str(out / (name + ".bmp"))], env=base, text=True, cwd=out)
 
 
-# X asks before it deletes, in the list MORE > DELETE opens, resting on CANCEL.
+# X asks before it deletes, in the list DELETE opens, resting on CANCEL.
 g = grid("x", "+x")
 assert "DELETE FROM THE LOCKER?" in g and "DELETE again" not in g, g
 assert "deleted" not in grid("x-cancel", "+x,@enter")
-assert "deleted" in grid("x-yes", "+x,@up,@enter")
+assert "deleted" in grid("x-yes", "+x,@down,@enter")
 print("PASS X asks first and names a control that is on the screen")
 
 # UNLINK COMPUTERS ends every session, so it asks too.
-UNLINK = "+m,@enter,@down,@down,@down,@enter"
+UNLINK = "+m,@enter,@down,@down,@down,@down,@enter"
 assert "UNLINK COMPUTERS?" in grid("unlink", UNLINK)
 assert "sessions ended" not in grid("unlink-cancel", UNLINK + ",@enter")
-assert "sessions ended" in grid("unlink-yes", UNLINK + ",@up,@enter")
+assert "sessions ended" in grid("unlink-yes", UNLINK + ",@down,@enter")
 print("PASS UNLINK COMPUTERS asks first")
 
 # A folder with more files than the list holds says how many it left out.

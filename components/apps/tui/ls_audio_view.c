@@ -665,6 +665,8 @@ static void wf_settings(unsigned rate) {
     ls_spectro_rows(wf->pwf.h, LS_MUSIC_FFT_SIZE, rate, wf_opts.log_axis,
                     rate / 2.0f / wf_opts.top_div, wf->pwf.first, wf->pwf.last);
     ls_pwf_axis_changed(&wf->pwf);
+    if (wf->rows_rate && wf->rows_rate != rate)
+      ls_pwf_clear(&wf->pwf); /* the old lines' bins stood at other frequencies */
     wf->rows_rate = rate;
     wf->rows_log = wf_opts.log_axis;
     wf->rows_div = wf_opts.top_div;

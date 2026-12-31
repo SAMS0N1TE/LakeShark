@@ -1067,6 +1067,148 @@ void word_reader_rest(void)
 }
 #endif
 
+/* The first line from a 1W with LEARN brings its module in; it stays while it
+   has something to do. */
+#ifdef LS_MOD_HAS_LEARN
+#include "learn/ln_run.h"
+#include "ls_node_lines.h"
+bool ls_learn_poll(ls_notice_t *out) {
+    bool (*f)(ls_notice_t *) = MOD_FN("learn", ls_learn_poll, false);
+    if (f) return f(out);
+    if (ls_node_lines_waiting()) ls_mod_want("learn");
+    return false;
+}
+#endif
+
+#ifdef LS_MOD_HAS_FALLS
+#include "ls_tune_to.h"
+int ls_tune_to_list(uint32_t hz, ls_rsel_radio_t heard, const char *last, ls_tune_to_t *out, int max) {
+    int (*f)(uint32_t, ls_rsel_radio_t, const char *, ls_tune_to_t *, int) = MOD_FN("falls", ls_tune_to_list, true);
+    return f ? f(hz, heard, last, out, max) : 0;
+}
+bool ls_tune_to_run(const ls_tune_to_t *t, uint32_t hz, ls_rsel_radio_t heard, char *msg, int n) {
+    bool (*f)(const ls_tune_to_t *, uint32_t, ls_rsel_radio_t, char *, int) = MOD_FN("falls", ls_tune_to_run, true);
+    return f && f(t, hz, heard, msg, n);
+}
+void ls_tune_to_open(uint32_t hz, ls_rsel_radio_t heard, const char *name, void (*here)(uint32_t), void (*said)(const char *)) {
+    void (*f)(uint32_t, ls_rsel_radio_t, const char *, void (*)(uint32_t), void (*)(const char *)) = MOD_FN("falls", ls_tune_to_open, true);
+    if (f) f(hz, heard, name, here, said);
+}
+#endif
+
+#ifdef LS_MOD_HAS_FSKBENCH
+/* A receive listens for up to two minutes: held, not only used. */
+static int fskbench(const char *name, int argc, char **argv) {
+    int (*f)(int, char **) = ls_mod_hold_sym("fskbench", name, true);
+    if (!f) {
+        MOD_ABSENT("lora");
+        return 1;
+    }
+    const int rc = f(argc, argv);
+    ls_mod_drop("fskbench");
+    return rc;
+}
+int sx1262_receive_command(int argc, char **argv);
+int sx1262_receive_command(int argc, char **argv) { return fskbench("sx1262_receive_command", argc, argv); }
+int sx1262_transmit_command(int argc, char **argv);
+int sx1262_transmit_command(int argc, char **argv) { return fskbench("sx1262_transmit_command", argc, argv); }
+int sx1262_capture_command(int argc, char **argv);
+int sx1262_capture_command(int argc, char **argv) { return fskbench("sx1262_capture_command", argc, argv); }
+#endif
+
+#ifdef LS_MOD_HAS_LAPKIT
+#include "../../../app-sdk/include/lakeshark_ui.h"
+#include "ls_lap_kit.h"
+#include "ls_lap_map.h"
+#include "ls_lap_net_audio.h"
+#include "ls_lap_system.h"
+#include "ls_lap_usage.h"
+/* A store app that is entered is told to the module, so that brings it in. The
+   rest is about what the module shows or fetches: without it that is nothing. */
+#define KIT(sym) MOD_FN("lapkit", sym, false)
+void ls_lap_kit_begin(void) {
+    void (*f)(void) = MOD_FN("lapkit", ls_lap_kit_begin, true);
+    if (f) f();
+}
+void ls_lap_kit_end(void) {
+    void (*f)(void) = KIT(ls_lap_kit_end);
+    if (f) f();
+}
+int ls_lap_kit_desk_key(int col, int row) {
+    int (*f)(int, int) = KIT(ls_lap_kit_desk_key);
+    return f ? f(col, row) : -1;
+}
+bool ls_lap_dialog_active(void) {
+    bool (*f)(void) = KIT(ls_lap_dialog_active);
+    return f && f();
+}
+void ls_lap_dialog_forget(void) {
+    void (*f)(void) = KIT(ls_lap_dialog_forget);
+    if (f) f();
+}
+bool lap_ui_overlay(void) {
+    bool (*f)(void) = KIT(lap_ui_overlay);
+    return f ? f() : ls_lap_api_inside() && ls_lap_system_picker_active();
+}
+/* Without the module there is nobody to ask: the answer is no. */
+int ls_lap_dialog_serve(int port) {
+    int (*f)(int) = KIT(ls_lap_dialog_serve);
+    return f ? f(port) : LAP_RX_EUNSUPPORTED;
+}
+int lap_dialog_poll(int id, char *out, size_t cap, int *value) {
+    int (*f)(int, char *, size_t, int *) = KIT(lap_dialog_poll);
+    return f ? f(id, out, cap, value) : LAP_RX_EINVAL;
+}
+void lap_dialog_cancel(int id) {
+    void (*f)(int) = KIT(lap_dialog_cancel);
+    if (f) f(id);
+}
+int ls_lap_dmr_prompt(const char *text, const char *target);
+int ls_lap_dmr_prompt(const char *text, const char *target) {
+    int (*f)(const char *, const char *) = KIT(ls_lap_dmr_prompt);
+    return f ? f(text, target) : LAP_RX_EACCES;
+}
+int ls_lap_nfm_consent(uint32_t hz, int tone, int dialog);
+int ls_lap_nfm_consent(uint32_t hz, int tone, int dialog) {
+    int (*f)(uint32_t, int, int) = KIT(ls_lap_nfm_consent);
+    return f ? f(hz, tone, dialog) : LAP_RX_EACCES;
+}
+void ls_lap_map_end(void) {
+    void (*f)(void) = KIT(ls_lap_map_end);
+    if (f) f();
+}
+void ls_lap_mixrf_end(void);
+void ls_lap_mixrf_end(void) {
+    void (*f)(void) = KIT(ls_lap_mixrf_end);
+    if (f) f();
+}
+bool ls_lap_wifi_http_service(void) {
+    bool (*f)(void) = KIT(ls_lap_wifi_http_service);
+    return f && f();
+}
+bool ls_lap_netdiag_service(void) {
+    bool (*f)(void) = KIT(ls_lap_netdiag_service);
+    return f && f();
+}
+bool ls_lap_udp_service(void) {
+    bool (*f)(void) = KIT(ls_lap_udp_service);
+    return f && f();
+}
+ls_lap_usage_t ls_lap_http_usage(unsigned slot) {
+    ls_lap_usage_t (*f)(unsigned) = KIT(ls_lap_http_usage);
+    return f ? f(slot) : (ls_lap_usage_t){0};
+}
+ls_lap_usage_t ls_lap_netdiag_usage(unsigned slot) {
+    ls_lap_usage_t (*f)(unsigned) = KIT(ls_lap_netdiag_usage);
+    return f ? f(slot) : (ls_lap_usage_t){0};
+}
+ls_lap_usage_t ls_lap_udp_usage(unsigned slot) {
+    ls_lap_usage_t (*f)(unsigned) = KIT(ls_lap_udp_usage);
+    return f ? f(slot) : (ls_lap_usage_t){0};
+}
+#undef KIT
+#endif
+
 #ifdef LS_MOD_HAS_STATIONS
 #include "screens/main/fm_stations.h"
 bool fm_stations_draw(tui_surface *sf, tui_rect a) {

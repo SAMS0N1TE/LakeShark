@@ -26,15 +26,20 @@ unsigned ls_tm_fmt_parse(const char *name)
 }
 
 static const char *const RADIO_NAMES[] = { "", "RTL-SDR", "HackRF", "LR2021", "FILE" };
+static bool s_lora_sx;
+
+void ls_tm_lora_is_sx(bool sx) { s_lora_sx = sx; }
 
 const char *ls_tm_radio_name(unsigned radio)
 {
+    if (radio == LS_TM_RADIO_LR2021 && s_lora_sx) return "SX1262";
     return radio < sizeof(RADIO_NAMES) / sizeof(RADIO_NAMES[0]) ? RADIO_NAMES[radio] : "";
 }
 
 unsigned ls_tm_radio_parse(const char *name)
 {
     if (!name || !*name) return LS_TM_RADIO_NONE;
+    if (!strcmp(name, "SX1262")) return LS_TM_RADIO_LR2021;
     for (unsigned i = 1; i < sizeof(RADIO_NAMES) / sizeof(RADIO_NAMES[0]); i++)
         if (!strcmp(name, RADIO_NAMES[i])) return i;
     return LS_TM_RADIO_NONE;

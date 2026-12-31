@@ -1,6 +1,7 @@
 #include "ls_test.h"
 #include "fm_spectrum.h"
 #include "spectrum.h"
+#include "fm_sweep.h"
 #include <math.h>
 
 LS_CASE(live_spectrum_tracks_tone_and_expires_after_stop_or_retune)
@@ -21,7 +22,7 @@ LS_CASE(live_spectrum_tracks_tone_and_expires_after_stop_or_retune)
     int peak = 0;
     for (int i = 1; i < FM_SPECTRUM_BINS; ++i)
         if (bins[i] > bins[peak]) peak = i;
-    LS_EQ_INT(144, peak);
+    LS_EQ_INT(288, peak);
     LS_CHECK(bins[peak] > 0.9f);
     uint32_t sequence = meta.sequence;
     fm_spectrum_feed(iq, sizeof(iq), 100000000, 256000, 1010);
@@ -68,12 +69,12 @@ LS_CASE(zoom_narrows_the_span_around_the_view_and_keeps_the_tone_where_it_is)
     LS_CHECK(fm_spectrum_read(bins, FM_SPECTRUM_BINS, 2000, &meta));
     LS_EQ_UINT(100040000, meta.center_hz);
     LS_EQ_UINT(16000, meta.span_hz);
-    /* 16 kHz over 256 bins is 62.5 Hz a bin; +3 kHz is 48 bins right of 128. */
+    /* 16 kHz over 512 bins is 31.25 Hz a bin; +3 kHz is 96 bins right of 256. */
     const int peak = peak_of(bins);
-    LS_CHECK(peak >= 175 && peak <= 177);
+    LS_EQ_INT(352, peak);
     LS_CHECK(bins[peak] > 0.75f);
     /* Sharp: a few bins away it has fallen a long way. */
-    LS_CHECK(bins[peak] - bins[peak + 8] > 0.25f);
+    LS_CHECK(bins[peak] - bins[peak + 8] > 0.35f);
     fm_spectrum_zoom(1, 0);
     fm_spectrum_enable(false);
 }
@@ -136,4 +137,80 @@ LS_CASE(zoom_reads_a_tone_at_the_edge_as_strong_as_at_the_centre)
     LS_CHECK_MSG(fabsf(centre - edge) < 0.6f, "centre %.2f dB, edge %.2f dB", centre, edge);
     fm_spectrum_zoom(1, 0);
     fm_spectrum_enable(false);
+}
+
+/* Every zoom, tones all over the view: the point is the one the frequency
+   says, and nothing 25 points away comes near it. */
+LS_CASE(every_zoom_puts_a_tone_in_its_own_point)
+{
+    float bins[FM_SPECTRUM_BINS];
+    fm_spectrum_snapshot_t meta;
+    unsigned t = 40000;
+    spectrum_init();
+    fm_spectrum_enable(true);
+    for (unsigned z = 1; z <= 32; z *= 2) {
+        const double per = 256000.0 / z / FM_SPECTRUM_BINS;
+        for (int want = 3; want < FM_SPECTRUM_BINS; want += 37) {
+            const double view = z == 1 ? 0 : 40000;
+            zoom_fill(view + (want - FM_SPECTRUM_BINS / 2) * per, 60, 0, 0);
+            LS_CHECK(fm_spectrum_zoom(z, z == 1 ? 0 : 100040000));
+            fm_spectrum_feed(s_zoom_iq, sizeof(s_zoom_iq), 100000000, 256000, t += 100);
+            LS_CHECK(fm_spectrum_read(bins, FM_SPECTRUM_BINS, t, &meta));
+            const int at = peak_of(bins);
+            LS_CHECK_MSG(at == want, "zoom %u: point %d, not %d", z, at, want);
+            for (int i = 0; i < FM_SPECTRUM_BINS; i++)
+                LS_CHECK_MSG(abs(i - at) < 25 || bins[at] - bins[i] > 0.38f, "zoom %u, tone %d: %.2f at %d", z, at, bins[i], i);
+        }
+    }
+    fm_spectrum_zoom(1, 0);
+    fm_spectrum_enable(false);
+}
+
+/* A sweep of the band 118 to 118 plus `span`, one carrier in it. */
+static float s_row[640];
+static int sweep_of(uint32_t lo, uint32_t span, int most, double hz, uint32_t *peak_hz)
+{
+    static uint8_t iq[SPEC_FFT_N * 2];
+    static float db[SPEC_FFT_N];
+    const uint32_t hi = lo + span;
+    const int points = fm_sweep_points(lo, hi, 256000, SPEC_FFT_N, most), tunes = fm_sweep_tunes(lo, hi);
+    float peak = 0;
+    uint32_t seed = 7;
+    for (int i = 0; i < 640; i++) s_row[i] = 0.9f;          /* what a sweep before it left */
+    for (int t = 0; t < tunes; t++) {
+        const double off = hz - fm_sweep_tune_hz(lo, t);
+        spectrum_reset();
+        for (int k = 0; k < 4; k++) {
+            for (int n = 0; n < SPEC_FFT_N; n++) {
+                seed = seed * 1664525u + 1013904223u;
+                const double a = 6.283185307179586 * off * n / 256000.0, amp = fabs(off) < 128000 ? 60 : 0;
+                iq[2 * n] = (uint8_t)lrint(131.5 + amp * cos(a) + (int)(seed >> 30));
+                iq[2 * n + 1] = (uint8_t)lrint(131.5 + amp * sin(a) + (int)(seed >> 28 & 3));
+            }
+            spectrum_accum(iq, sizeof(iq));
+        }
+        LS_CHECK(spectrum_read_db(db, SPEC_FFT_N));
+        fm_sweep_paint(s_row, points, lo, hi, t, db, SPEC_FFT_N, 256000, -90, 0, &peak, peak_hz);
+    }
+    return points;
+}
+
+LS_CASE(a_sweep_shows_every_channel_where_it_is_and_leaves_no_column_out)
+{
+    spectrum_init();
+    static const uint32_t spans[] = { 200000, 320000, 1000000, 2000000, 19000000 };
+    for (unsigned s = 0; s < sizeof(spans) / sizeof(*spans); s++) {
+        /* The channels, among them the middle of every tune. */
+        for (uint32_t off = 25000; off < spans[s]; off += spans[s] > 3000000 ? 1775000 : 25000) {
+            uint32_t peak_hz = 0;
+            const int n = sweep_of(118000000, spans[s], 640, 118000000.0 + off, &peak_hz);
+            int top = 0;
+            for (int i = 1; i < n; i++) if (s_row[i] > s_row[top]) top = i;
+            const int want = (int)((uint64_t)off * n / spans[s]);
+            LS_CHECK_MSG(abs(top - want) <= 1 && s_row[top] > 0.85f, "%u kHz wide, +%u kHz: point %d (%.2f), not %d of %d",
+                         spans[s] / 1000, off / 1000, top, s_row[top], want, n);
+            LS_CHECK_MSG(abs((int)(peak_hz - 118000000 - off)) <= 500, "peak said %u", peak_hz);
+            for (int i = 0; i < n; i++) LS_CHECK_MSG(s_row[i] > 0.02f, "point %d of %d is empty", i, n);
+        }
+    }
 }

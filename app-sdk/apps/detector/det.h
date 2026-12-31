@@ -208,6 +208,11 @@ void det_signal(det_t *d, const det_signal_t *s, int64_t now);
 /* Once per aircraft per second at most; stale ones the caller leaves out. */
 void det_air(det_t *d, const det_air_t *a, int64_t now);
 void det_test(det_t *d, int64_t now);
+/* What the cooldowns tell things apart by, and which of a rule's words is in
+   a text (-1 none). */
+uint64_t det_signal_key(const det_signal_t *s);
+uint64_t det_air_key(const det_air_t *a);
+int det_signal_word(const det_rule_t *r, const det_signal_t *s);
 
 /* Aircraft. */
 bool det_air_match(const det_rule_t *r, const det_air_t *a);

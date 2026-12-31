@@ -45,6 +45,7 @@ size_t lap_sig_ws_need(uint32_t pairs);
 
 enum {
     LAP_SIG_OK = 0,
+    LAP_SIG_MORE = 1,           /* lap_sig_estimate_step: not done yet, call again */
     LAP_SIG_EINVAL = -1,        /* bad argument */
     LAP_SIG_ESPACE = -2,        /* scratch or an output array is too small */
     LAP_SIG_ENOSIGNAL = -3,     /* nothing over the noise */
@@ -114,6 +115,15 @@ int lap_sig_estimate_floor(const int8_t *iq, uint32_t pairs, uint32_t rate_hz,
 int lap_sig_estimate_level(const int8_t *iq, uint32_t pairs, uint32_t rate_hz,
                            float floor_power, uint32_t noise_sq, lap_sig_ws_t *ws,
                            lap_sig_params_t *out);
+
+/* The same in slices, for a long capture on the screen task: begin once, then
+   step until it returns something other than LAP_SIG_MORE, which is what
+   lap_sig_estimate_level would have returned, with *out filled. A step is a
+   pass or two over the samples. The samples and the workspace have to stay
+   as they are in between; to give up, just stop calling. */
+int lap_sig_estimate_begin(const int8_t *iq, uint32_t pairs, uint32_t rate_hz,
+                           float floor_power, uint32_t noise_sq, lap_sig_ws_t *ws);
+int lap_sig_estimate_step(lap_sig_ws_t *ws, uint32_t pairs, lap_sig_params_t *out);
 
 /* ---- demodulation and slicing --------------------------------------------- */
 
@@ -234,7 +244,9 @@ typedef struct {
    data start, best match over the set, score >= 0.9 on 2+ messages).
    Messages are taken from m->bit as given (decode them first). Returns
    fields written (sorted by start), or an error. Addresses need several
-   senders and are left to lap_sig_find_addresses. */
+   senders and are left to lap_sig_find_addresses. The workspace is 1 KB at
+   least; with a byte for each bit of the shortest message the checksum
+   search is many times faster. */
 int lap_sig_find_fields(const lap_sig_msgs_t *m, lap_sig_ws_t *ws, lap_sig_field_t *out, int max);
 /* URH AddressEngine: source and destination with 2+ participants, told
    apart by level (participant[i] for each message, 0..n-1). */

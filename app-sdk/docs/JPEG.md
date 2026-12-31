@@ -18,6 +18,13 @@ if (lap_jpeg_info(file, size, &w, &h) == 0) {
 }
 ```
 
+For a large image that changes often, call `lap_cell_px(&cw, &ch)` and
+decode to `cols * cw` by `rows * ch` pixels for a rectangle of that many
+text cells. When the full rectangle fits on screen, the renderer can copy
+native rows directly or transpose short strips on a rotated display.
+Keep the RGB565 buffer valid until the next draw and change the
+`lap_image` serial whenever its pixels change.
+
 - Ask for the size you need. A 12 megapixel photo is over 4096 pixels wide or
   close to it and takes 24 MB while it is decoded, which the board may not have:
   `LAP_SYS_ELIMIT` says so. That room is not taken from the app's 4 MB.

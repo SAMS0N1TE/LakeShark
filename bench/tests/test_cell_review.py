@@ -450,7 +450,7 @@ int main(void){
             for part in ('REGION', 'europe'):
                 self.assertIn(part, options, name)
             rest = picker_pages(self.render, name+'-pages', {'CELL_REGION': '4', **env}, 'o')
-            for part in ('SURVEY REPORT', 'PLACE IN REPORT', 'LEFT OUT'):
+            for part in ('SURVEY REPORT', 'PLACE IN REPORT\tOFF'):
                 self.assertIn(part, rest, name)
 
     def test_survey_chart_floor_b28_overload_and_gain(self):

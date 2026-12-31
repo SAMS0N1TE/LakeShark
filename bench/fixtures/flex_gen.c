@@ -1,42 +1,21 @@
 #include "flex_gen.h"
 #include "ls_test.h"
 
+#include <stdbool.h>
 #include <string.h>
 
 #define DEMOD_RATE 32000
 #define BCH_POLY   0x769u
 
-/* Frame sync: A word (0xA6C6) followed by its complement (0x5939).  This is
-   the pattern the whole receiver hunts for; every FLEX frame starts with it
-   regardless of the payload rate/level. */
-const uint32_t FLEX_SYNC_A = 0xA6C65939u;
-
-/* Mode words - one per rate/level.  Each is B16 followed by ~B16, so a random
-   32-bit word has essentially no chance of matching any of them by accident.
-   The pairwise Hamming distances are all >= 14 out of 32, which is well clear
-   of the 4-bit tolerance the classifier will accept. */
-const uint32_t FLEX_MODE_WORDS[FLEX_MODE_COUNT] = {
-    0x870CF8F3u,     /* FLEX_MODE_1600_2  =  0x870C | ~0x870C */
-    0xB0684F97u,     /* FLEX_MODE_3200_2  =  0xB068 | ~0xB068 */
-    0x3D9CC263u,     /* FLEX_MODE_3200_4  =  0x3D9C | ~0x3D9C */
-    0x14D2EB2Du,     /* FLEX_MODE_6400_4  =  0x14D2 | ~0x14D2 */
-};
+/* The marker in the middle of the header, behind 16 bits that say the mode. */
+const uint32_t FLEX_SYNC_A = 0xA6C6AAAAu;
+const uint16_t FLEX_MODE_CODES[FLEX_MODE_COUNT] = { 0x870C, 0x7B18, 0xB068, 0xDEA0 };
 
 static int popcount32(uint32_t v)
 {
     int n = 0;
     while (v) { v &= v - 1; n++; }
     return n;
-}
-
-int flex_mode_of(uint32_t word, int tol)
-{
-    int best = -1, best_d = 33;
-    for (int m = 0; m < FLEX_MODE_COUNT; m++) {
-        int d = popcount32(word ^ FLEX_MODE_WORDS[m]);
-        if (d < best_d) { best_d = d; best = m; }
-    }
-    return (best_d <= tol) ? best : -1;
 }
 
 static const int MODE_BIT_RATE[FLEX_MODE_COUNT] = { 1600, 3200, 3200, 6400 };
@@ -99,217 +78,120 @@ void flex_deinterleave(const uint8_t *bits256, uint32_t *cw8)
             if (bits256[c * 8 + r]) cw8[r] |= (1u << (31 - c));
 }
 
-/* BIW: bit 20 = msg_type (0=alpha, 1=numeric), bits 19..13 = msg_len_cws. */
-static uint32_t encode_biw(int msg_type, int msg_len_cws)
+/* A word on the air: 21 bits lowest first, then BCH and parity. */
+static uint32_t word_of(uint32_t v)
 {
-    uint32_t data21 = ((uint32_t)(msg_type & 1) << 20) |
-                      (((uint32_t)msg_len_cws & 0x7Fu) << 13);
-    return flex_encode_cw(data21);
+    uint32_t r = 0;
+    for (int i = 0; i < 21; i++) r |= ((v >> i) & 1u) << (20 - i);
+    return flex_encode_cw(r);
 }
 
-/* Address: 21-bit RIC in the data field. */
-static uint32_t encode_addr(uint32_t ric)
+/* The 4-bit sum over the word's nibbles that makes 15. */
+static uint32_t checked(uint32_t v)
 {
-    return flex_encode_cw(ric & 0x1FFFFFu);
+    unsigned sum = 0;
+    for (int i = 0; i < 21; i += 4) sum += (v >> i) & 15u;
+    return v | (15u - sum % 16u);
 }
 
-/* Three 7-bit chars per codeword: c0 in bits 20..14, c1 in 13..7, c2 in 6..0. */
-static uint32_t encode_alpha_cw(int c0, int c1, int c2)
-{
-    uint32_t data21 = (((uint32_t)c0 & 0x7Fu) << 14) |
-                      (((uint32_t)c1 & 0x7Fu) << 7)  |
-                       ((uint32_t)c2 & 0x7Fu);
-    return flex_encode_cw(data21);
-}
+enum { WORDS = 88 };
 
-/* Five 4-bit digits per codeword: d0 first at bits 19..16, d4 last at 3..0.
-   Bit 20 unused for numeric. */
-static uint32_t encode_numeric_cw(int d0, int d1, int d2, int d3, int d4)
+/* The 88 words of the phase that carries the page: block information, the
+   address, its vector, the message, and idle words after it. */
+static void build_words(uint32_t *f, uint32_t address, flex_msg_type_t type, const char *text)
 {
-    uint32_t data21 = (((uint32_t)d0 & 0xFu) << 16) |
-                      (((uint32_t)d1 & 0xFu) << 12) |
-                      (((uint32_t)d2 & 0xFu) << 8)  |
-                      (((uint32_t)d3 & 0xFu) << 4)  |
-                       ((uint32_t)d4 & 0xFu);
-    return flex_encode_cw(data21);
-}
-
-/* FIW: cycle in bits 20..17, frame_no in 16..10.  Simplified content - the
-   demodulator does not use these values, but the codeword must BCH-decode. */
-static uint32_t encode_fiw(int cycle, int frame_no)
-{
-    uint32_t data21 = (((uint32_t)cycle & 0xFu) << 17) |
-                      (((uint32_t)frame_no & 0x7Fu) << 10);
-    return flex_encode_cw(data21);
-}
-
-static void push_word(uint8_t *bits, size_t *n, size_t cap, uint32_t w)
-{
-    for (int b = 31; b >= 0 && *n < cap; b--)
-        bits[(*n)++] = (uint8_t)((w >> b) & 1u);
-}
-
-/* Bit array for one FLEX frame:
-     preamble | sync A | mode word | FIW | 256-bit interleaved payload block */
-static size_t build_frame_bits(const flex_tx_cfg_t *cfg,
-                               uint32_t address, flex_msg_type_t msg_type,
-                               const char *text,
-                               uint8_t *bits, size_t bits_cap)
-{
-    size_t n = 0;
-
-    if (flex_mode_levels(cfg->mode) == 4) {
-        for (int i = 0; i < cfg->preamble_bits && n < bits_cap; i++) {
-            int phase = i & 3;
-            bits[n++] = (uint8_t)((phase == 2) ? 1 : 0);
-        }
+    for (int i = 0; i < WORDS; i++) f[i] = i & 1 ? 0u : 0xFFFFFFFFu;
+    const bool page = address != 0;
+    f[0] = word_of(checked(2u << 10 | (page ? 0u : 1u << 8)));
+    if (!page) return;
+    f[1] = word_of(address + 0x8000u);
+    uint32_t v[WORDS] = {0}, vector;
+    int n = 0;
+    if (!text || !*text) vector = 2u << 4 | 1u << 7;
+    else if (type == FLEX_MSG_NUMERIC) {
+        int at = 2;                                     /* two bits of check sum first */
+        for (const char *p = text; *p; p++)
+            for (int k = 0; k < 4; k++, at++) v[at / 21] |= (uint32_t)((*p - '0') >> k & 1) << (at % 21);
+        while (at % 21)                                 /* spaces to the end of the word */
+            for (int k = 0; k < 4 && at % 21; k++, at++) v[at / 21] |= (uint32_t)(12 >> k & 1) << (at % 21);
+        n = at / 21;
+        vector = 3u << 4 | 3u << 7 | (uint32_t)(n - 1) << 14;
     } else {
-        for (int i = 0; i < cfg->preamble_bits && n < bits_cap; i++)
-            bits[n++] = (uint8_t)(1 - (i & 1));
+        v[n++] = 3u << 11;                              /* the only fragment */
+        int slot = 1;                                   /* a signature stands in the first */
+        for (const char *p = text; *p; p++, slot++) v[1 + slot / 3] |= (uint32_t)(*p & 0x7F) << 7 * (slot % 3);
+        while (slot % 3) { v[1 + slot / 3] |= 3u << 7 * (slot % 3); slot++; }
+        n = 1 + slot / 3;
+        vector = 5u << 4 | 3u << 7 | (uint32_t)n << 14;
     }
-
-    push_word(bits, &n, bits_cap, FLEX_SYNC_A);
-    push_word(bits, &n, bits_cap, FLEX_MODE_WORDS[cfg->mode]);
-    push_word(bits, &n, bits_cap, encode_fiw(0, 0));
-
-    /* Six message codewords available - CW 0 is BIW, CW 1 is address. */
-    uint32_t msg_cws[6];
-    for (int i = 0; i < 6; i++) msg_cws[i] = flex_encode_cw(0);
-    int msg_len_cws = 0;
-
-    if (text && *text) {
-        if (msg_type == FLEX_MSG_ALPHA) {
-            int len = 0; while (text[len]) len++;
-            int idx = 0;
-            for (int i = 0; i < len && idx < 6; i += 3) {
-                int c0 = text[i] & 0x7F;
-                int c1 = (i + 1 < len) ? (text[i + 1] & 0x7F) : 0;
-                int c2 = (i + 2 < len) ? (text[i + 2] & 0x7F) : 0;
-                msg_cws[idx++] = encode_alpha_cw(c0, c1, c2);
-            }
-            msg_len_cws = idx;
-        } else {
-            int digits[64];
-            int nd = 0;
-            for (const char *p = text; *p && nd < 64; p++)
-                if (*p >= '0' && *p <= '9') digits[nd++] = *p - '0';
-            int idx = 0;
-            for (int i = 0; i < nd && idx < 6; i += 5) {
-                int d[5] = {0,0,0,0,0};
-                for (int k = 0; k < 5 && i + k < nd; k++) d[k] = digits[i + k];
-                msg_cws[idx++] = encode_numeric_cw(d[0], d[1], d[2], d[3], d[4]);
-            }
-            msg_len_cws = idx;
-        }
-    }
-
-    uint32_t cws[8];
-    cws[0] = encode_biw((int)msg_type, msg_len_cws);
-    cws[1] = encode_addr(address);
-    for (int i = 0; i < 6; i++) cws[2 + i] = msg_cws[i];
-
-    uint8_t block_bits[256];
-    flex_interleave(cws, block_bits);
-    for (int i = 0; i < 256 && n < bits_cap; i++) bits[n++] = block_bits[i];
-
-    /* Trailing dotting - a few extra bits so the receiver's timing loop
-       samples the last payload bit even after +/-500 ppm drift has moved
-       the frame boundary a couple of tenths of a bit off nominal. */
-    for (int i = 0; i < 16 && n < bits_cap; i++) bits[n++] = (uint8_t)(i & 1);
-
-    return n;
+    f[2] = word_of(checked(vector));
+    for (int i = 0; i < n && 3 + i < WORDS; i++) f[3 + i] = word_of(v[i]);
 }
 
-/* Render a bit stream as a 2-FSK discriminator waveform at DEMOD_RATE.  Each
-   bit becomes `sps` samples at (level or -level) + dc, with optional additive
-   noise.  Symbol rate = baud (2-FSK has one bit per symbol). */
-static size_t render_2fsk(const flex_tx_cfg_t *cfg, const uint8_t *bits,
-                          size_t n_bits, int baud, float *out, size_t out_cap)
-{
-    double sps = (double)DEMOD_RATE / ((double)baud *
-                                       (1.0 + cfg->baud_err_ppm * 1e-6));
-
-    if (!out) return (size_t)(sps * (double)n_bits) + 8;
-
+typedef struct {
+    const flex_tx_cfg_t *cfg;
     ls_rng_t rng;
-    ls_rng_seed(&rng, cfg->seed);
+    float *out;
+    size_t n, cap;
+    double t, end;
+} render_t;
 
-    size_t n = 0;
-    double t = 0.0;
-
-    for (size_t i = 0; i < n_bits && n < out_cap; i++) {
-        double end = (double)(i + 1) * sps;
-        int bit = bits[i] ? 1 : 0;
-        if (cfg->invert) bit ^= 1;
-        float lvl = (bit ? cfg->level : -cfg->level) + cfg->dc;
-
-        while (t < end && n < out_cap) {
-            float s = lvl;
-            if (cfg->noise > 0.0f) s += ls_rng_noise(&rng) * (cfg->noise / 0.29f);
-            out[n++] = s;
-            t += 1.0;
+static void put(render_t *r, int symbols, float level)
+{
+    r->end += (double)DEMOD_RATE / ((double)symbols * (1.0 + r->cfg->baud_err_ppm * 1e-6));
+    if (r->cfg->invert) level = -level;
+    while (r->t < r->end) {
+        if (r->out && r->n < r->cap) {
+            float s = level * r->cfg->level + r->cfg->dc;
+            if (r->cfg->noise > 0.0f) s += ls_rng_noise(&r->rng) * (r->cfg->noise / 0.29f);
+            r->out[r->n] = s;
         }
+        r->n++;
+        r->t += 1.0;
     }
-    return n;
 }
 
-/* Render a bit stream as a 4-FSK discriminator waveform.  Bits are grouped
-   into symbols of 2 (MSB first).  The mapping is Gray-coded so an adjacent
-   level slip corrupts only one bit:
-       00 -> +1     01 -> +1/3     11 -> -1/3     10 -> -1
-   Symbol rate = baud/2 (two bits per symbol at the same on-air rate). */
-static size_t render_4fsk(const flex_tx_cfg_t *cfg, const uint8_t *bits,
-                          size_t n_bits, int baud, float *out, size_t out_cap)
+static void put_bits(render_t *r, uint32_t w, int bits, float one)
 {
-    /* One symbol carries 2 bits. */
-    int sym_rate = baud / 2;
-    double sps = (double)DEMOD_RATE / ((double)sym_rate *
-                                       (1.0 + cfg->baud_err_ppm * 1e-6));
-
-    /* Pad up to an even number of bits with a repeated last bit. */
-    size_t n_sym = (n_bits + 1) / 2;
-
-    if (!out) return (size_t)(sps * (double)n_sym) + 8;
-
-    ls_rng_t rng;
-    ls_rng_seed(&rng, cfg->seed);
-
-    size_t n = 0;
-    double t = 0.0;
-    static const float LEVELS[4] = { 1.0f, 1.0f / 3.0f, -1.0f, -1.0f / 3.0f };
-    /*        LEVELS index 0=00 -> +1
-                            1=01 -> +1/3
-                            2=10 -> -1
-                            3=11 -> -1/3         (gray) */
-
-    for (size_t i = 0; i < n_sym && n < out_cap; i++) {
-        int msb = bits[2 * i]     ? 1 : 0;
-        int lsb = (2 * i + 1 < n_bits && bits[2 * i + 1]) ? 1 : 0;
-        if (cfg->invert) { msb ^= 1; lsb ^= 1; }
-        int sym = (msb << 1) | lsb;
-        float lvl = LEVELS[sym] * cfg->level + cfg->dc;
-
-        double end = (double)(i + 1) * sps;
-        while (t < end && n < out_cap) {
-            float s = lvl;
-            if (cfg->noise > 0.0f) s += ls_rng_noise(&rng) * (cfg->noise / 0.29f);
-            out[n++] = s;
-            t += 1.0;
-        }
-    }
-    return n;
+    for (int b = bits - 1; b >= 0; b--) put(r, 1600, (w >> b) & 1u ? one : -one);
 }
 
 size_t flex_tx_page(const flex_tx_cfg_t *cfg, uint32_t address,
                     flex_msg_type_t msg_type, const char *text,
                     float *out, size_t out_cap)
 {
-    static uint8_t bits[1024];
-    size_t nb = build_frame_bits(cfg, address, msg_type, text, bits, sizeof(bits));
-    int levels = flex_mode_levels(cfg->mode);
-    int baud   = flex_mode_bit_rate(cfg->mode);
-    if (levels == 4) return render_4fsk(cfg, bits, nb, baud, out, out_cap);
-    return render_2fsk(cfg, bits, nb, baud, out, out_cap);
+    static uint32_t page[WORDS], idle[WORDS];
+    render_t r = { .cfg = cfg, .out = out, .cap = out_cap };
+    ls_rng_seed(&r.rng, cfg->seed);
+    build_words(page, address, msg_type, text);
+    for (int i = 0; i < WORDS; i++) idle[i] = i & 1 ? 0u : 0xFFFFFFFFu;
+
+    /* The header goes out upside down: a one is the lower tone. */
+    for (int i = 0; i < cfg->preamble_bits; i++) put(&r, 1600, i & 1 ? 1.0f : -1.0f);
+    const uint32_t code = FLEX_MODE_CODES[cfg->mode];
+    put_bits(&r, code, 16, -1.0f);
+    put_bits(&r, FLEX_SYNC_A, 32, -1.0f);
+    put_bits(&r, ~code & 0xFFFFu, 16, -1.0f);
+    put_bits(&r, 0x5939u, 16, -1.0f);
+    put_bits(&r, word_of(checked(0x100)), 32, 1.0f);
+
+    /* 25 ms to settle at the mode's own speed, then eleven blocks. The page
+       sits in the last phase the mode has. */
+    const int symbols = flex_mode_sym_rate(cfg->mode), banks = symbols / 1600;
+    const bool four = flex_mode_levels(cfg->mode) == 4;
+    const int target = banks * (four ? 2 : 1) - 1;
+    for (int i = 0; i < symbols / 40; i++) put(&r, symbols, i & 1 ? -1.0f : 1.0f);
+    for (int pos = 0; pos < WORDS * 32; pos++) {
+        const int w = pos / 256 * 8 + pos % 8, b = 31 - pos / 8 % 32;
+        for (int bank = 0; bank < banks; bank++) {
+            const int p = bank * (four ? 2 : 1);
+            const float sign = (p == target ? page : idle)[w] >> b & 1u ? 1.0f : -1.0f;
+            const bool inner = four && ((p + 1 == target ? page : idle)[w] >> b & 1u);
+            put(&r, symbols, inner ? sign / 3 : sign);
+        }
+    }
+    for (int i = 0; i < 16; i++) put(&r, symbols, i & 1 ? -1.0f : 1.0f);
+    return out && r.n > out_cap ? out_cap : r.n;
 }
 
 size_t flex_tx_idle(const flex_tx_cfg_t *cfg, float *out, size_t out_cap)

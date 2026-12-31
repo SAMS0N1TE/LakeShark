@@ -362,6 +362,12 @@ static void entry_close(void)
     if (ls_picker_active()) ls_picker_close();
 }
 
+static int s_back_from = -1, s_back_to;
+static bool s_came_back;
+static bool s_back_now;                 /* nothing touched since: BACK skips the pages of that app */
+bool ls_tui_screen_came_back(void) { return s_came_back; }
+void ls_tui_screen_back_to(int from, int to) { s_back_from = from; s_back_to = to; s_back_now = true; }
+
 LS_COLD void ls_tui_screen_show(int index)
 {
     if (index < 0 || index >= s_count) return;
@@ -369,6 +375,8 @@ LS_COLD void ls_tui_screen_show(int index)
     /* A console switch must not release a radio during draw. */
     if (s_dispatch_cb && s_dispatch_cb(index)) return;
     if (index == s_current) return;
+    s_came_back = s_current == s_back_from && index == s_back_to;
+    if (index != s_back_from) s_back_from = -1;
     if (ls_tui_touch_px(NULL,NULL,NULL,NULL,NULL)) ls_tui_touch_changed();
     ls_tui_touch_tray(false);
     if (ls_rf_leave) ls_rf_leave();
@@ -1112,17 +1120,13 @@ void ls_tui_router_draw(tui_surface *sf)
 
     /* A live view must keep pumping even if an older options descriptor
        says it can skip its draw. */
-    const char *name=app && app->name ? app->name : "";
     /* Lay out the app and its overlays in the same unobstructed rectangle.
        Masking after draw can erase part of a label or its touch target. */
     if (has_hole) area = page_area(cols, rows);
     const bool panel=ls_picker_active() && !ls_tui_compact() && area.h>=14;
     tui_rect list=area;
     if (panel) {
-        int h=area.h/2;
-        if (h>15 && !ls_picker_has_form() &&
-            (!strcmp(name,"RECEIVER") || !strcmp(name,"FALLS") || !strcmp(name,"P25") ||
-             !strcmp(name,"DMR") || !strcmp(name,"ADSB"))) h=15;
+        const int h=(area.y+area.h)/2;   /* the lower half of the glass */
         list.y+=area.h-h;
         list.h=h;
         const int top=ls_picker_tray_top();
@@ -1224,6 +1228,13 @@ void ls_tui_pocket_set(bool on)
     s_pk_arm = 0;
     s_pk_last = pk_now();
     s_pk_since = on ? (s_pk_last ? s_pk_last : 1) : 0;
+}
+void ls_tui_pocket_say(void)
+{
+    if (!s_pocket) return;
+    s_pk_arm = 0;
+    s_pk_since = pk_now();
+    if (!s_pk_since) s_pk_since = 1;
 }
 void ls_tui_pocket_auto(uint32_t ms) { s_pk_auto = ms; s_pk_last = pk_now(); }
 
@@ -1353,6 +1364,8 @@ static void pocket_draw(tui_surface *sf, int cols, tui_rect area)
     }
 }
 
+const ls_tui_screen_t *ls_tui_screen_now(void) { return s_count ? s_screens[s_current] : NULL; }
+
 #if LS_HAS_SLIDES
 /* A key of the bottom sheet: the app's own deck key, answered by the app. */
 bool ls_tui_router_deck(int row)
@@ -1364,7 +1377,6 @@ bool ls_tui_router_deck(int row)
     if (took && s_tap_cb) s_tap_cb();
     return took;
 }
-const ls_tui_screen_t *ls_tui_screen_now(void) { return s_count ? s_screens[s_current] : NULL; }
 /* The screen on its own, with the chrome round it and nothing over it: what a
    page beside this one looks like (ls_home_peek). */
 void ls_tui_router_page(tui_surface *sf)
@@ -1493,6 +1505,7 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
     drawn_size(&cols, &rows);
     const tui_rect page = page_area(cols, rows);
     if (row >= page.y || row < 0) {
+        s_back_now = false;
         if (ls_numpad_active()) return ls_numpad_touch(col, row);
         if (ls_keyboard_active()) return ls_keyboard_touch(col, row);
         if (ls_picker_active() && ls_picker_touch(col, row)) return true;
@@ -1627,6 +1640,8 @@ LS_COLD bool ls_tui_router_key(ls_tk_t key, char ch)
        somebody typed a place name. */
     if (ls_picker_active() && ls_picker_key(key, ch)) return true;
 
+    if (key != LS_TK_ESC) s_back_now = false;
+    else if (s_globals && s_back_now && s_back_from == s_current) { ls_tui_screen_show(s_back_to); return true; }
     if (s && s->key && s->key(key, ch)) return true;
     /* In a desk window the desk owns these: nothing jumps HOME or switches
        tabs behind the window's back. */
@@ -1670,7 +1685,7 @@ LS_COLD bool ls_tui_router_key(ls_tk_t key, char ch)
            is the directory by registration order, and having one key that
            always lands somewhere known is what makes an unfamiliar screen
            safe to poke at. */
-        ls_tui_screen_show(0);
+        ls_tui_screen_show(s_back_from == s_current ? s_back_to : 0);
         return true;
     default:
         return false;

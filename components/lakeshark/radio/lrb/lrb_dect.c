@@ -11,7 +11,8 @@
    Same raw-stream trick as `lrb bt`: GFSK with sync length 0 and an 8-bit
    preamble detector streams demodulated bits; the S-field is found by
    sliding a 32-bit window (one bit error allowed) and the R-CRC confirms the
-   A-field. Handset bursts on a carrier mean a call or registration is live. */
+   A-field. Handset bursts on a carrier mean a call or registration is live.
+   The decoding is ls_dect.c, shared with the DECT app. */
 #include "lrb.h"
 
 #include <inttypes.h>
@@ -24,34 +25,15 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "ls_dect.h"
 #include "ls_lora.h"
 
 bool ls_mesh_radio_hold_bg(bool hold);
 
-#define DECT_BPS  1152000u
-#define DECT_DEV  288000u
+#define DECT_BPS  LS_DECT_BPS
+#define DECT_DEV  LS_DECT_DEV
 #define DECT_RXBW 8          /* 1538 kHz */
 #define DECT_LEN  4000u      /* bytes per raw frame: 27.8 ms */
-
-#define S_RFP 0xAAAAE98Au
-#define S_PP  0x55551675u
-
-/* US DECT 6.0: five carriers from 1921.536 MHz; EU: ten down from 1897.344. */
-static uint32_t carrier_hz(bool eu, int c)
-{
-    return eu ? 1897344000u - (uint32_t)c * 1728000u : 1921536000u + (uint32_t)c * 1728000u;
-}
-
-static uint16_t rcrc(uint64_t a48)
-{
-    uint16_t c = 0;
-    for (int i = 47; i >= 0; i--) {
-        const unsigned fb = ((c >> 15) & 1u) ^ (unsigned)((a48 >> i) & 1u);
-        c = (uint16_t)(c << 1);
-        if (fb) c ^= 0x0589u;
-    }
-    return c;
-}
 
 typedef struct {
     uint64_t rfpi;           /* 40 bits, 0 until an Nt tail is seen */
@@ -67,7 +49,7 @@ typedef struct {
 #define DECT_MAX 16
 static dect_base_t s_b[DECT_MAX];
 static int s_nb;
-static unsigned s_crc_plain, s_crc_inv, s_sync_rfp, s_sync_pp, s_unnamed, s_unnamed_bad;
+static unsigned s_crc_inv, s_sync_rfp, s_sync_pp, s_unnamed, s_unnamed_bad;
 
 /* Bases are keyed by RFPI, which only Nt bursts carry. A burst without an
    identity (Qt, Pt, Mt, a bad CRC) goes to the base that the same radio last
@@ -92,38 +74,26 @@ static dect_base_t *base_for(int carrier, uint64_t rfpi, int by)
     return b;
 }
 
-typedef struct {
-    uint32_t w;              /* last 32 bits, newest in bit 0 */
-    uint64_t a;              /* A-field being collected */
-    int need;                /* A-field bits still to come, 0 = searching */
-    bool pp;
-} dect_sr_t;
-
 static SemaphoreHandle_t s_mx;
 
-static void afield_locked(const dect_sr_t *s, int carrier, float rssi, uint32_t now, int by);
-static void afield(const dect_sr_t *s, int carrier, float rssi, uint32_t now, int by)
+static void afield_locked(const ls_dect_sr_t *s, int carrier, float rssi, uint32_t now, int by);
+static void afield(const ls_dect_sr_t *s, int carrier, float rssi, uint32_t now, int by)
 {
     xSemaphoreTake(s_mx, portMAX_DELAY);
     afield_locked(s, carrier, rssi, now, by);
     xSemaphoreGive(s_mx);
 }
 
-static void afield_locked(const dect_sr_t *s, int carrier, float rssi, uint32_t now, int by)
+static void afield_locked(const ls_dect_sr_t *s, int carrier, float rssi, uint32_t now, int by)
 {
     const uint64_t a = s->a;
-    const uint16_t got = (uint16_t)a, want = rcrc(a >> 16);
-    /* R-CRC with its last bit inverted (ETSI EN 300 175-3 6.2.5.2); the plain
-       form never matched on air (0 of 905). */
-    const bool plain = false, inv = got == (uint16_t)(want ^ 1u);
-    (void)want;
-    if (plain) s_crc_plain++;
-    if (inv) s_crc_inv++;
-    const unsigned ta = (unsigned)(a >> 61) & 7u;
-    const uint64_t tail = (a >> 16) & 0xFFFFFFFFFFull;
-    dect_base_t *b = base_for(carrier, (plain || inv) && !s->pp && ta == 3 ? tail : 0, by);
-    if (!b) { if (!plain && !inv) s_unnamed_bad++; else s_unnamed++; return; }
-    if (!plain && !inv) { b->crc_bad++; return; }
+    const bool ok = ls_dect_ok(a);
+    if (ok) s_crc_inv++;
+    const unsigned ta = ls_dect_ta(a);
+    const uint64_t tail = ls_dect_tail(a);
+    dect_base_t *b = base_for(carrier, ok && !s->pp && ta == LS_DECT_NT ? tail : 0, by);
+    if (!b) { if (!ok) s_unnamed_bad++; else s_unnamed++; return; }
+    if (!ok) { b->crc_bad++; return; }
     b->by |= (uint8_t)by;
     if (b->first_s == UINT32_MAX) b->first_s = now;
     b->last_s = now;
@@ -144,28 +114,12 @@ static void afield_locked(const dect_sr_t *s, int carrier, float rssi, uint32_t 
     }
 }
 
-static void feed(dect_sr_t *s, const uint8_t *d, size_t n, int carrier, float rssi, uint32_t now)
+typedef struct { int carrier; float rssi; uint32_t now; } feed_ctx_t;
+static void feed_got(void *p, const ls_dect_sr_t *s, size_t bits)
 {
-    for (size_t i = 0; i < n; i++) {
-        const unsigned byte = d[i];
-        for (int k = 7; k >= 0; k--) {          /* first air bit is bit 7 */
-            const unsigned bit = (byte >> k) & 1u;
-            if (s->need) {
-                s->a = (s->a << 1) | bit;
-                if (--s->need == 0) afield(s, carrier, rssi, now, 2);
-                continue;
-            }
-            s->w = (s->w << 1) | bit;
-            const int er = __builtin_popcount(s->w ^ S_RFP), ep = __builtin_popcount(s->w ^ S_PP);
-            if (er <= 1 || ep <= 1) {
-                s->pp = ep <= 1;
-                if (s->pp) s_sync_pp++; else s_sync_rfp++;
-                s->a = 0;
-                s->need = 64;
-                s->w = 0;
-            }
-        }
-    }
+    const feed_ctx_t *c = p;
+    (void)bits;
+    afield(s, c->carrier, c->rssi, c->now, 2);
 }
 
 static int setup(uint32_t hz)
@@ -195,7 +149,7 @@ static int setup(uint32_t hz)
     return e;
 }
 
-static int stream(int carrier, unsigned ms, dect_sr_t *sr, unsigned *bytes, float *rssi, int64_t t0)
+static int stream(int carrier, unsigned ms, ls_dect_sr_t *sr, unsigned *bytes, float *rssi, int64_t t0)
 {
     static uint8_t buf[1024];
     const uint8_t all[4] = { 0xFF, 0xFF, 0xFF, 0xFF }, cont[3] = { 0xFF, 0xFF, 0xFF };
@@ -224,7 +178,8 @@ static int stream(int carrier, unsigned ms, dect_sr_t *sr, unsigned *bytes, floa
         if (e) { err = e; break; }
         if (level) {
             *bytes += level;
-            feed(sr, buf, level, carrier, *rssi, (uint32_t)((esp_timer_get_time() - t0) / 1000000));
+            feed_ctx_t f = { carrier, *rssi, (uint32_t)((esp_timer_get_time() - t0) / 1000000) };
+            ls_dect_feed(sr, buf, level, feed_got, &f);
         }
         if (level < 256) vTaskDelay(1);
     }
@@ -258,7 +213,7 @@ static void a_task(void *arg)
     if (!held) a->why = "mesh holds radio A";
     else {
         const ls_fsk_cfg_t cfg = {
-            .freq_hz = carrier_hz(a->eu, 0), .bitrate = DECT_BPS, .deviation_hz = DECT_DEV,
+            .freq_hz = ls_dect_hz(a->eu, 0), .bitrate = DECT_BPS, .deviation_hz = DECT_DEV,
             .bandwidth_hz = ls_lora_fsk_bw_snap(DECT_BPS + 2 * DECT_DEV), .sync_word = 0xE98A0000u, .sync_bits = 16,
             .payload_bytes = 8, .preamble_bits = 16, .rssi_at_sync = true,
         };
@@ -280,7 +235,7 @@ static void a_task(void *arg)
         float rssi = NAN;
         const int n = ls_lora_fsk_poll(pkt, sizeof(pkt), &rssi);
         if (n == 8) {
-            dect_sr_t sr = { 0 };
+            ls_dect_sr_t sr = { 0 };
             for (int i = 0; i < 8; i++) sr.a = (sr.a << 8) | pkt[i];
             a->pkts++;
             afield(&sr, c, rssi, (uint32_t)((esp_timer_get_time() - a->t0) / 1000000), 1);
@@ -288,7 +243,7 @@ static void a_task(void *arg)
         }
         if (esp_timer_get_time() >= next) {
             c = (c + 1) % a->ncar;
-            if (ls_lora_fsk_retune(carrier_hz(a->eu, c)) != ESP_OK) { a->why = "retune failed"; break; }
+            if (ls_lora_fsk_retune(ls_dect_hz(a->eu, c)) != ESP_OK) { a->why = "retune failed"; break; }
             a->steps++;
             next = esp_timer_get_time() + 120000;
         }
@@ -324,7 +279,7 @@ static void print_table(uint32_t now, bool eu)
         char id[16];
         snprintf(id, sizeof(id), "%010" PRIX64, b->rfpi);
         printf("  %s RFPI %-11s c%d %.3f MHz  rssi %4.0f  base %u (Nt %u Qt %u Pt %u Mt %u Ct %u)  handset %u%s  bad %u%s\n",
-               b->by == 3 ? "AB" : b->by == 1 ? "A " : "B ", id, b->carrier, carrier_hz(eu, b->carrier) / 1e6, (double)b->rssi, b->rfp, b->nt, b->qt, b->pt,
+               b->by == 3 ? "AB" : b->by == 1 ? "A " : "B ", id, b->carrier, ls_dect_hz(eu, b->carrier) / 1e6, (double)b->rssi, b->rfp, b->nt, b->qt, b->pt,
                b->mt, b->ct, b->pp, b->pp && now - b->pp_last_s < 5 ? " CALL" : "", b->crc_bad,
                /* A 16-bit CRC passes about one junk A-field in 65536; radio A's
                   16-bit sync hands over thousands, so one sighting is not a base. */
@@ -360,7 +315,7 @@ int lrb_dect_command(int argc, char **argv)
         else if (!strcmp(argv[i], "dwell") && i + 1 < argc) dwell = (unsigned)atoi(argv[++i]);
         else if (atoi(argv[i]) > 0) secs = (unsigned)atoi(argv[i]);
     }
-    const int ncar = eu ? 10 : 5;
+    const int ncar = ls_dect_cars(eu);
     if (!lrb_ready()) { printf("lrb dect: radio B %s\n", lrb_status()); return 1; }
     if (lrb_uat_running()) { printf("lrb dect: radio B is receiving UAT for AIR; leave AIR first\n"); return 1; }
     if (only >= ncar || !dwell) { printf("usage: lrb dect [secs] [eu] [c 0..%d] [dwell S] [dual]\n", ncar - 1); return 1; }
@@ -369,7 +324,7 @@ int lrb_dect_command(int argc, char **argv)
     if (!s_mx) return 1;
     if (s_a.task) { printf("lrb dect: radio A still finishing; try again\n"); return 1; }
     s_nb = 0;
-    s_crc_plain = s_crc_inv = s_sync_rfp = s_sync_pp = s_unnamed = s_unnamed_bad = 0;
+    s_crc_inv = s_sync_rfp = s_sync_pp = s_unnamed = s_unnamed_bad = 0;
     memset(s_last, 0, sizeof(s_last));
     const lr2021_iq_rx saved = lrb_dev()->rx;
     const int64_t t0 = esp_timer_get_time();
@@ -393,13 +348,15 @@ int lrb_dect_command(int argc, char **argv)
     int c = only >= 0 ? only : 0, err = 0;
     unsigned bytes = 0;
     while (!err && esp_timer_get_time() - t0 < (int64_t)secs * 1000000) {
-        err = setup(carrier_hz(eu, c));
-        if (err) { printf("lrb dect: setup at %.3f MHz failed %d\n", carrier_hz(eu, c) / 1e6, err); break; }
-        dect_sr_t sr = { 0 };
+        err = setup(ls_dect_hz(eu, c));
+        if (err) { printf("lrb dect: setup at %.3f MHz failed %d\n", ls_dect_hz(eu, c) / 1e6, err); break; }
+        ls_dect_sr_t sr = { 0 };
         float rssi = -160.0f;
         const int64_t left = (int64_t)secs * 1000000 - (esp_timer_get_time() - t0);
         const unsigned slice = dwell * 1000u;
         err = stream(c, (unsigned)(left / 1000 < slice ? left / 1000 : slice), &sr, &bytes, &rssi, t0);
+        s_sync_rfp += sr.rfps;
+        s_sync_pp += sr.pps;
         if (esp_timer_get_time() >= next_print) {
             next_print += 10000000;
             print_table((uint32_t)((esp_timer_get_time() - t0) / 1000000), eu);

@@ -3,56 +3,6 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef struct {
-    morse_dec_t d;
-    morse_seg_t g;
-    uint32_t t;
-    ls_rng_t rng;
-    float mark, noise;
-    char out[256];
-    int nout;
-} rig_t;
-
-static void rig_init(rig_t *r, float mark, float noise, int thr, int snr, int fixed_wpm)
-{
-    memset(r, 0, sizeof(*r));
-    morse_dec_init(&r->d);
-    morse_dec_tune(&r->d, thr, snr, fixed_wpm);
-    morse_seg_reset(&r->g);
-    ls_rng_seed(&r->rng, 0x4D4F525345ull);
-    r->mark = mark;
-    r->noise = noise;
-    r->t = 1000;
-}
-
-static void feed(rig_t *r, int on, int ms)
-{
-    for (int i = 0; i < ms; i++) {
-        const float e = (on ? r->mark : 1.0f) + r->noise * ls_rng_noise(&r->rng);
-        const char c = morse_dec_ms(&r->d, e);
-        if (c) {
-            if (r->nout < (int)sizeof(r->out) - 1) { r->out[r->nout++] = c; r->out[r->nout] = 0; }
-            morse_seg_add(&r->g, c, r->t, morse_dec_wpm(&r->d), (int)morse_dec_snr_db(&r->d));
-        }
-        r->t++;
-    }
-}
-
-static void send(rig_t *r, const char *text, int wpm)
-{
-    const int dot = 1200 / wpm;
-    for (const char *p = text; *p; p++) {
-        if (*p == ' ') { feed(r, 0, 4 * dot); continue; }
-        const char *code = morse_code_of(*p);
-        LS_CHECK(code != NULL);
-        if (!code) continue;
-        for (const char *k = code; *k; k++) {
-            feed(r, 1, *k == '-' ? 3 * dot : dot);
-            feed(r, 0, k[1] ? dot : 3 * dot);
-        }
-    }
-}
-
 LS_CASE(every_letter_digit_and_sign_reads_back_from_its_own_code)
 {
     const char *all = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,?/=+-@:()'\"";
@@ -79,108 +29,55 @@ LS_CASE(the_tape_spells_a_message_in_code_with_slashes_between_words)
     LS_EQ_STR(tape, ". .");
 }
 
-LS_CASE(a_clean_call_at_20_wpm_decodes_and_holds_its_speed)
-{
-    rig_t r;
-    rig_init(&r, 20.0f, 0.1f, 55, 10, 0);
-    feed(&r, 0, 500);
-    send(&r, "CQ CQ DE W1AW", 20);
-    feed(&r, 0, 1000);
-    morse_msg_t m;
-    memset(&m, 0, sizeof(m));
-    LS_EQ_INT(morse_seg_take(&r.g, &m), 13);
-    LS_EQ_STR(m.text, "CQ CQ DE W1AW");
-    LS_EQ_INT(m.wpm, 20);
-    LS_CHECK_MSG(m.snr_db >= 18 && m.snr_db <= 32, "snr %d", m.snr_db);
-    LS_EQ_INT(morse_dec_wpm(&r.d), 20);
-}
-
-LS_CASE(the_decoder_follows_a_slower_fist_and_a_fixed_speed_stays_put)
-{
-    rig_t r;
-    rig_init(&r, 20.0f, 0.1f, 55, 10, 8);
-    feed(&r, 0, 500);
-    send(&r, "TEST TEST", 8);
-    feed(&r, 0, 2000);
-    morse_msg_t m;
-    LS_CHECK(morse_seg_take(&r.g, &m) > 0);
-    LS_EQ_STR(m.text, "TEST TEST");
-    LS_EQ_INT(morse_dec_wpm(&r.d), 8);
-    LS_EQ_INT(m.wpm, 8);
-
-    rig_init(&r, 20.0f, 0.1f, 55, 10, 0);
-    feed(&r, 0, 500);
-    send(&r, "PARIS PARIS PARIS", 12);
-    feed(&r, 0, 2000);
-    LS_CHECK(morse_seg_take(&r.g, &m) > 0);
-    LS_EQ_STR(m.text, "PARIS PARIS PARIS");
-    LS_CHECK_MSG(morse_dec_wpm(&r.d) >= 11 && morse_dec_wpm(&r.d) <= 13, "wpm %d", morse_dec_wpm(&r.d));
-}
-
-LS_CASE(min_snr_keeps_a_weak_carrier_out_until_it_is_lowered)
-{
-    rig_t r;
-    rig_init(&r, 2.0f, 0.05f, 55, 10, 0);
-    feed(&r, 0, 500);
-    send(&r, "SOS", 20);
-    feed(&r, 0, 1000);
-    LS_CHECK(morse_seg_empty(&r.g));
-    LS_CHECK(!r.d.key);
-
-    rig_init(&r, 2.0f, 0.05f, 55, 4, 0);
-    feed(&r, 0, 500);
-    send(&r, "SOS", 20);
-    feed(&r, 0, 1000);
-    morse_msg_t m;
-    LS_CHECK(morse_seg_take(&r.g, &m) > 0);
-    LS_EQ_STR(m.text, "SOS");
-}
-
-LS_CASE(a_run_of_dots_with_no_letter_is_heard_as_a_star)
-{
-    rig_t r;
-    rig_init(&r, 20.0f, 0.1f, 55, 10, 0);
-    feed(&r, 0, 500);
-    for (int i = 0; i < 8; i++) { feed(&r, 1, 60); feed(&r, 0, 60); }
-    feed(&r, 0, 600);
-    LS_CHECK(strchr(r.out, '*') != NULL);
-}
-
-LS_CASE(tune_sets_the_thresholds_and_a_fixed_dot)
-{
-    morse_dec_t d;
-    morse_dec_init(&d);
-    LS_NEAR(d.thr_on, 0.55, 1e-6);
-    LS_NEAR(d.thr_off, 0.40, 1e-6);
-    LS_NEAR(d.snr_min, 3.1623, 1e-3);
-    LS_NEAR(d.fixed_dot_ms, 0.0, 1e-9);
-    morse_dec_tune(&d, 5, 20, 12);
-    LS_NEAR(d.thr_on, 0.20, 1e-6);
-    LS_NEAR(d.thr_off, 0.05, 1e-6);
-    LS_NEAR(d.snr_min, 10.0, 1e-3);
-    LS_NEAR(d.fixed_dot_ms, 100.0, 1e-4);
-    LS_NEAR(d.dot_ms, 100.0, 1e-4);
-    LS_NEAR(morse_dec_snr_db(&d), 0.0, 1e-9);
-}
-
 LS_CASE(a_message_ends_only_after_the_gap_and_never_while_keyed)
 {
-    rig_t r;
-    rig_init(&r, 20.0f, 0.1f, 55, 10, 0);
-    feed(&r, 0, 500);
-    send(&r, "CQ", 20);
-    const uint32_t last = r.g.last_ms;
-    LS_CHECK(last > 0);
-    feed(&r, 0, 3000);
-    LS_CHECK(!morse_seg_due(&r.g, r.t, 4000, false));
-    feed(&r, 0, 1100);
-    LS_CHECK(r.t - last >= 4000);
-    LS_CHECK(morse_seg_due(&r.g, r.t, 4000, false));
-    LS_CHECK(!morse_seg_due(&r.g, r.t, 4000, true));
-
     morse_seg_t g;
     morse_seg_reset(&g);
     LS_CHECK(!morse_seg_due(&g, 999999, 1, false));
+    morse_seg_add(&g, 'C', 1000, 20, 20);
+    morse_seg_add(&g, 'Q', 1700, 20, 20);
+    LS_CHECK(!morse_seg_due(&g, 5600, 4000, false));
+    LS_CHECK(morse_seg_due(&g, 5700, 4000, false));
+    LS_CHECK(!morse_seg_due(&g, 5700, 4000, true));
+}
+
+static const char *call_of(const char *text)
+{
+    static char out[12];
+    morse_call(text, (int)strlen(text), out, sizeof(out));
+    return out;
+}
+
+/* No call sign in the world begins with Q: these belong to nobody. */
+LS_CASE(the_call_is_the_one_behind_de_or_one_that_came_twice)
+{
+    LS_EQ_STR(call_of("CQ CQ DE Q0XYZ Q0XYZ PSE K"), "Q0XYZ");
+    LS_EQ_STR(call_of("Q1ABC Q1ABC DE Q5DEF GM "), "Q5DEF");
+    LS_EQ_STR(call_of("Q1ABC Q1ABC K "), "Q1ABC");
+    LS_EQ_STR(call_of("DE Q7RPT/R "), "Q7RPT/R");
+    LS_EQ_STR(call_of("DE 2Q1XY/P K"), "2Q1XY/P");
+    LS_EQ_STR(call_of("Q1ABC GM UR RST 599 "), "");         /* once, and nothing says whose it is */
+    LS_EQ_STR(call_of("DE ANN 599 5NN TU E5 "), "");
+    LS_EQ_STR(call_of("CQ DE Q1AB"), "");                   /* more may follow */
+    LS_EQ_STR(call_of(""), "");
+}
+
+LS_CASE(a_doubtful_letter_makes_no_call_and_is_small_in_the_file)
+{
+    morse_seg_t g;
+    morse_seg_reset(&g);
+    for (const char *p = "DE Q1ABC DE Q5DEF"; *p; p++) morse_seg_add(&g, (char)(p[0] == 'F' ? *p | MORSE_DOUBT : *p), 10, 20, -3);
+    morse_msg_t m;
+    LS_EQ_INT(morse_seg_take(&g, &m), 17);
+    LS_EQ_STR(m.call, "Q1ABC");
+    LS_EQ_INT(m.sure, 92);                                  /* 13 of 14 */
+    LS_EQ_INT(m.snr_db, -3);
+    char line[128];
+    LS_CHECK(morse_csv_line(line, sizeof(line), &m) > 0);
+    LS_CHECK_MSG(strstr(line, "\"DE Q1ABC DE Q5DEf\",92,Q1ABC\n") != NULL, "%s", line);
+    char tape[128];
+    morse_tape(m.text + 16, 1, tape, sizeof(tape));
+    LS_EQ_STR(tape, "..-.");
 }
 
 LS_CASE(spaces_are_dropped_at_the_start_doubled_and_at_the_end)
@@ -262,6 +159,7 @@ static morse_msg_t sample(const char *text, uint64_t hz, int32_t tone)
     m.tone_hz = tone;
     m.wpm = 18;
     m.snr_db = 22;
+    m.sure = 100;
     snprintf(m.text, sizeof(m.text), "%s", text);
     m.len = (uint16_t)strlen(m.text);
     return m;
@@ -270,35 +168,35 @@ static morse_msg_t sample(const char *text, uint64_t hz, int32_t tone)
 LS_CASE(csv_lines_quote_the_text_and_double_its_quotes)
 {
     char line[512];
-    LS_EQ_INT(morse_csv_header(line, sizeof(line)), 37);
-    LS_EQ_STR(line, "time,freq_hz,tone_hz,wpm,snr_db,text\n");
+    LS_EQ_INT(morse_csv_header(line, sizeof(line)), 47);
+    LS_EQ_STR(line, "time,freq_hz,tone_hz,wpm,snr_db,text,sure,call\n");
     morse_msg_t m = sample("HI, \"OM\" 73", 7030700u, -700);
     const int n = morse_csv_line(line, sizeof(line), &m);
-    LS_EQ_STR(line, "2026-12-11 09:31:05,7030700,-700,18,22,\"HI, \"\"OM\"\" 73\"\n");
+    LS_EQ_STR(line, "2026-12-11 09:31:05,7030700,-700,18,22,\"HI, \"\"OM\"\" 73\",100,\n");
     LS_EQ_INT(n, (int)strlen(line));
     m = sample("CQ", 433920000u, 20000);
     morse_csv_line(line, sizeof(line), &m);
-    LS_EQ_STR(line, "2026-12-11 09:31:05,433920000,20000,18,22,\"CQ\"\n");
+    LS_EQ_STR(line, "2026-12-11 09:31:05,433920000,20000,18,22,\"CQ\",100,\n");
     m = sample("K", 500000u, 0);
     morse_csv_line(line, sizeof(line), &m);
-    LS_EQ_STR(line, "2026-12-11 09:31:05,500000,0,18,22,\"K\"\n");
+    LS_EQ_STR(line, "2026-12-11 09:31:05,500000,0,18,22,\"K\",100,\n");
     m = sample("K", 1000000u, 0);
     morse_csv_line(line, sizeof(line), &m);
-    LS_EQ_STR(line, "2026-12-11 09:31:05,1000000,0,18,22,\"K\"\n");
+    LS_EQ_STR(line, "2026-12-11 09:31:05,1000000,0,18,22,\"K\",100,\n");
     m = sample("K", 10368100000ull, 0);
     morse_csv_line(line, sizeof(line), &m);
-    LS_EQ_STR(line, "2026-12-11 09:31:05,10368100000,0,18,22,\"K\"\n");
+    LS_EQ_STR(line, "2026-12-11 09:31:05,10368100000,0,18,22,\"K\",100,\n");
 }
 
 LS_CASE(a_csv_line_that_does_not_fit_is_refused_whole)
 {
     char line[64];
-    morse_msg_t m = sample("CQ CQ CQ DE W1AW W1AW W1AW K", 7030700u, 700);
+    morse_msg_t m = sample("CQ CQ CQ DE Q1AW Q1AW Q1AW K", 7030700u, 700);
     LS_EQ_INT(morse_csv_line(line, 20, &m), -1);
     LS_EQ_INT(morse_csv_line(line, 60, &m), -1);
     morse_msg_t q = sample("\"\"\"\"\"\"\"\"\"\"", 7030700u, 700);
     LS_EQ_INT(morse_csv_line(line, 60, &q), -1);
-    char big[MORSE_MSG_MAX * 2 + 96];
+    char big[MORSE_MSG_MAX * 2 + 128];
     memset(q.text, '"', MORSE_MSG_MAX);
     q.text[MORSE_MSG_MAX] = 0;
     q.len = MORSE_MSG_MAX;
@@ -319,7 +217,7 @@ LS_CASE(file_names_carry_the_date_and_minute_or_second)
 LS_CASE(wrap_breaks_at_spaces_and_splits_a_word_too_long_for_a_line)
 {
     int st[8], ct[8];
-    const char *a = "CQ CQ DE W1AW K";
+    const char *a = "CQ CQ DE Q1AW K";
     LS_EQ_INT(morse_wrap(a, (int)strlen(a), 8, st, ct, 8), 2);
     LS_EQ_INT(st[0], 0); LS_EQ_INT(ct[0], 8);
     LS_EQ_INT(st[1], 9); LS_EQ_INT(ct[1], 6);

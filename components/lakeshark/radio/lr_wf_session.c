@@ -31,8 +31,12 @@
 #define WIDE_CHUNK_PAIRS 256u
 /* lr_ddc_out_max(512 pairs at 576k) is 113; leave room. */
 #define WIDE_OUT_PAIRS   260u  /* also holds a 250k block after /2 */
-/* Two check batches behind still counts as keeping up (narrow allows one block). */
+/* Two check batches behind still counts as keeping up. */
 #define WIDE_SPARE_SLOTS 8u
+/* 31 ms of the narrow queue's 327. The owner shares core 0 with the capture
+   and Bluetooth, so a few blocks waiting is ordinary; with one allowed, 34 a
+   second were called late, and each restarted FM's squelch. */
+#define NARROW_SPARE_SLOTS 12u
 #define WIDE_RATE_HZ     576000u
 #define WIDE_STATS_PAIRS WIDE_RATE_HZ  /* publish cycle averages about once a second */
 _Static_assert((WIDE_SLOTS & (WIDE_SLOTS - 1)) == 0, "ring index wraps by mask");
@@ -70,7 +74,7 @@ typedef struct {
     bool run_wide, run_chip, chip_plus, broadcast;
     /* Chip wide: the radio decimates (lr20xx_chip_ddc_live) and the capture
        task only widens its int8 pairs into the narrow queue's IQ16 blocks. */
-    uint8_t chip_stage[1024];
+    uint8_t chip_stage[1024] __attribute__((aligned(4)));
     size_t chip_n;
     uint64_t chip_first;
     lr20xx_chip_ddc_result_t chip_result;
@@ -185,6 +189,27 @@ static inline void tap_out(uint32_t hz, const uint8_t *d, size_t bytes)
 {
     const lr_wf_capture_tap_t t = atomic_load_explicit(&s_capture_tap, memory_order_acquire);
     if (t) t(hz, d, bytes);
+}
+void lr_wf_capture_narrow(uint32_t hz, const int16_t *pairs, int n)
+{
+    enum { UP = 4, IN = 64 };
+    static EXT_RAM_BSS_ATTR int16_t out[IN * UP * 2];
+    static int last[2];
+    static bool running;
+    if (!atomic_load_explicit(&s_capture_tap, memory_order_acquire)) { running = false; return; }
+    if (!pairs || n <= 0) { if (running) tap_out(hz, NULL, 0); running = false; return; }
+    if (!running) { last[0] = pairs[0]; last[1] = pairs[1]; running = true; }
+    for (int at = 0; at < n;) {
+        int k = 0;
+        for (; k < IN && at < n; ++k, ++at)
+            for (int c = 0; c < 2; ++c) {
+                const int next = pairs[2 * at + c];
+                for (int u = 0; u < UP; ++u)
+                    out[2 * (UP * k + u) + c] = (int16_t)(last[c] + (next - last[c]) * (u + 1) / UP);
+                last[c] = next;
+            }
+        tap_out(hz, (const uint8_t *)out, (size_t)k * UP * 4);
+    }
 }
 static atomic_int wide_offset = LR_WF_WIDE_DEFAULT_HZ;
 _Static_assert(LR_WF_WIDE_DEFAULT_HZ * 4 == WIDE_RATE_HZ, "default offset is lr_ddc's in/4 path");
@@ -389,15 +414,12 @@ static int pump_narrow(session_t *s, bool *confirmed)
             s->error = ESP_ERR_INVALID_RESPONSE; return RUN_FAIL;
         }
         if (!*confirmed) confirm(s, confirmed);
-        /* Chip wide hands blocks over in short bursts after a host stall:
-           two waiting is still keeping up (wide allows WIDE_SPARE_SLOTS). */
-        bool spare = atomic_load(&s->queue.write_index) - atomic_load(&s->queue.read_index) <= (s->run_chip ? 2u : 1u);
+        const bool spare = atomic_load(&s->queue.write_index) - atomic_load(&s->queue.read_index) <= NARROW_SPARE_SLOTS;
         if (s->consume) s->consume(s->ctx, b->data, b->bytes, spare);
         tap_block(b->data, b->bytes, s->hz);
         tap_out(s->hz, b->data, b->bytes);
         lr_spec_feed(b->data, b->bytes, b->first_pair, b->generation,
-                     (uint32_t)(esp_timer_get_time() / 1000),
-                     atomic_load(&s->queue.write_index) - atomic_load(&s->queue.read_index) <= 1);
+                     (uint32_t)(esp_timer_get_time() / 1000), spare);
         expected += b->bytes / 4;
         lr2021_iq_queue_release(&s->queue);
         deadline = esp_timer_get_time() + 1000000;
@@ -658,6 +680,109 @@ restore:
     session_put(s);
     vTaskDelete(NULL);
 }
+/* The SX1262: its own receiver task fills a ring at the same 125k IQ16, so
+   this one only hands blocks on. ls_sx_wide_open saves the LoRa setup and
+   ls_sx_voice_close puts it back. */
+enum { SX_BEHIND_PAIRS = LR_DDC_OUT_HZ / 20 };   /* 50 ms, of the 131 the ring holds */
+/* Core 1 has no time left while the signs are read, so the waterfall's
+   transforms run on core 0 where nothing waits for them, on a PSRAM stack
+   (nothing here writes flash). Without the memory they stay with the owner. */
+typedef struct { TaskHandle_t task; atomic_bool stop, parked; } rows_t;
+static void rows_task(void *arg)
+{
+    rows_t *r = arg;
+    while (!atomic_load(&r->stop)) if (!lr_spec_help()) vTaskDelay(pdMS_TO_TICKS(10));
+    atomic_store(&r->parked, true);
+    vTaskSuspend(NULL);
+}
+static rows_t *rows_begin(void)
+{
+    rows_t *r = heap_caps_calloc(1, sizeof(*r) + LR_SPEC_QUEUE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!r) return NULL;
+    lr_spec_queue(r + 1);
+    if (xTaskCreatePinnedToCoreWithCaps(rows_task, "wf_rows", 4096, r, 2, &r->task, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) return r;
+    lr_spec_queue(NULL); heap_caps_free(r);
+    return NULL;
+}
+static void rows_end(rows_t *r)
+{
+    if (!r) return;
+    atomic_store(&r->stop, true);
+    /* What it still reads is never freed. */
+    while (!atomic_load(&r->parked) || eTaskGetState(r->task) != eSuspended) vTaskDelay(1);
+    vTaskDeleteWithCaps(r->task);
+    lr_spec_queue(NULL); heap_caps_free(r);
+}
+static void owner_sx(void *arg)
+{
+    unsigned full = 0;
+    session_t *s = arg;
+    int16_t *pairs = (int16_t *)s->chip_stage;
+    const int cap = sizeof(s->chip_stage) / 4;
+    bool confirmed = false;
+    uint64_t first = 0;
+    uint32_t generation = 1;
+    s->error = ls_sx_wide_open(s->hz);
+    atomic_store(&st.wide, false); atomic_store(&st.chip, false);
+    atomic_store(&st.channel_hz, s->hz); atomic_store(&st.lo_hz, s->hz);
+    atomic_store(&st.rate_hz, LR_DDC_OUT_HZ);
+    atomic_store(&st.active, s->error == ESP_OK);
+    rows_t *rows = s->error == ESP_OK ? rows_begin() : NULL;
+    int64_t deadline = esp_timer_get_time() + 1000000;
+    while (s->error == ESP_OK && !atomic_load(&s->stop)) {
+        const uint32_t hop = atomic_exchange(&s->retune_hz, 0);
+        if (hop) {
+            ls_sx_voice_close();
+            if (s->consume) s->consume(s->ctx, NULL, 0, false);
+            tap_out(s->hz, NULL, 0);
+            if (confirmed) { lr_spec_end(); confirmed = false; }
+            s->retune_from = s->retune_t0;
+            s->hz = hop; first = 0; generation = 1;
+            atomic_store(&st.channel_hz, hop); atomic_store(&st.lo_hz, hop);
+            atomic_fetch_add(&st.retunes, 1);
+            s->error = ls_sx_wide_open(hop);
+            deadline = esp_timer_get_time() + 1000000;
+            continue;
+        }
+        bool gap;
+        const int n = ls_sx_voice_read(pairs, cap, &gap);
+        if (n < 0) { s->error = ESP_ERR_INVALID_STATE; break; }
+        if (!n) {
+            if (esp_timer_get_time() > deadline) { s->error = ESP_ERR_TIMEOUT; break; }
+            vTaskDelay(1); continue;
+        }
+        if (!confirmed) confirm(s, &confirmed);
+        else if (gap) {
+            atomic_fetch_add(&s->gaps, 1);
+            if (s->consume) s->consume(s->ctx, NULL, 0, false);
+            tap_out(s->hz, NULL, 0);
+            first = 0; ++generation;
+        }
+        const uint8_t *data = s->chip_stage;
+        const size_t bytes = (size_t)n * 4;
+        /* The pairs come in batches, so full blocks are the rule. Only a long
+           run of them means this task is behind the radio. */
+        full = n == cap ? full + (unsigned)n : 0;
+        const bool spare = full < SX_BEHIND_PAIRS;
+        if (s->consume) s->consume(s->ctx, data, bytes, spare);
+        tap_block(data, bytes, s->hz);
+        tap_out(s->hz, data, bytes);
+        lr_spec_feed(data, bytes, first, generation, (uint32_t)(esp_timer_get_time() / 1000), spare);
+        first += (unsigned)n;
+        deadline = esp_timer_get_time() + 1000000;
+    }
+    ls_sx_voice_close();
+    rows_end(rows);
+    atomic_store(&st.active, false);
+    if (!atomic_load(&s->orphaned) && s->consume) s->consume(s->ctx, NULL, 0, false);
+    tap_out(s->hz, NULL, 0);
+    if (confirmed) lr_spec_end();
+    if (s->error != ESP_OK && !atomic_load(&s->gaps)) atomic_fetch_add(&s->gaps, 1);
+    atomic_store_explicit(&s->done, true, memory_order_release);
+    session_put(s);
+    vTaskDelete(NULL);
+}
 /* start, stop and the stats readers run on different tasks (RF LAB, the
    waterfall, FM, native apps): one lock keeps a session from being freed
    while another task reads or replaces it. A flag and a 1-tick sleep, not a
@@ -675,7 +800,7 @@ static void session_unlock(void) { atomic_store_explicit(&s_session_busy, false,
 esp_err_t lr_wf_retune(uint32_t hz)
 {
     if (!hz || !ls_lora_packet_rx_hz_ok(ls_lora_caps(), hz)) return ESP_ERR_INVALID_ARG;
-    if (wide_want() &&
+    if (wide_want() && !lr_wf_sx() &&
         !ls_lora_packet_rx_hz_ok(ls_lora_caps(), hz - (uint32_t)atomic_load(&wide_offset)))
         return ESP_ERR_INVALID_ARG;
     /* Under the session lock, so a stop cannot free the session mid-write. */
@@ -771,11 +896,14 @@ static esp_err_t start_locked(uint32_t hz, lr_wf_consumer_t consume, void *ctx, 
     if (session) return atomic_load_explicit(&session->done, memory_order_acquire)
                          ? session->error : ESP_OK;
     if (!ls_lora_packet_rx_hz_ok(ls_lora_caps(), hz)) return ESP_ERR_INVALID_ARG;
-    if (wide_want() &&
+    const bool sx = lr_wf_sx();
+    if (sx && broadcast) return ESP_ERR_NOT_SUPPORTED;
+    if (sx && (hz < 150000000u || hz > 960000000u)) return ESP_ERR_INVALID_ARG;
+    if (wide_want() && !sx &&
         !ls_lora_packet_rx_hz_ok(ls_lora_caps(), hz - (uint32_t)atomic_load(&wide_offset)))
         return ESP_ERR_INVALID_ARG;
-    if (ls_lora_chip() != LS_LORA_CHIP_LR20XX) return ESP_ERR_NOT_SUPPORTED;
-    if (lr20xx_stream_source2_active() || ls_lora_fsk_active() || ls_lora_scanning() ||
+    if (!lr_wf_available()) return ESP_ERR_NOT_SUPPORTED;
+    if ((sx && ls_sx_voice_active()) || lr20xx_stream_source2_active() || ls_lora_fsk_active() || ls_lora_scanning() ||
         atomic_load(&s_orphans))
         return ESP_ERR_INVALID_STATE;
     session_t *s = heap_caps_calloc(1, sizeof(*s), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -786,7 +914,7 @@ static esp_err_t start_locked(uint32_t hz, lr_wf_consumer_t consume, void *ctx, 
     s->broadcast = broadcast; s->hz = hz; s->consume = consume; s->ctx = ctx;
     atomic_init(&s->lost_pairs, 0); atomic_init(&s->gaps, 0); atomic_init(&s->retune_hz, 0);
     if (!lr2021_iq_queue_init(&s->queue) ||
-        xTaskCreatePinnedToCore(owner, "wf_iq", 6144, s, 10, NULL, 1) != pdPASS) {
+        xTaskCreatePinnedToCore(sx ? owner_sx : owner, "wf_iq", 6144, s, 10, NULL, sx ? 1 : 0) != pdPASS) {
         heap_caps_free(s); return ESP_ERR_NO_MEM;
     }
     session = s;

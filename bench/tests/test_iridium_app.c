@@ -1,130 +1,225 @@
-/* IRIDIUM BURSTS as the SD app builds it (app-sdk/apps/iridium): a radio
-   at 125 kHz that hears 8 ms bursts every 90 ms on one simplex channel,
-   which moves two channels over after fifteen seconds, as a pass's Doppler
-   shift would carry it. The hop plan, blocks from the last channel passed
-   over, burst counting per channel, and the frequency trace. */
+/* IRIDIUM as the SD app builds it (app-sdk/apps/iridium): made-up satellites
+   that call in 2.56 ms of carrier and 6 ms of data, in noise, with a birdie and
+   a keyed carrier beside them. It has to find the calls, tell two satellites
+   apart, and say when each is nearest before it is. */
 
 #include "ls_test.h"
-#include "irid.h"   /* app-sdk/apps/iridium, with ../burst/burst_det.h */
+#include "irid.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #define PI 3.14159265358979323846
-#define RATE 125000u
-static int16_t iq[2 * 2048];
+static irid_t R;
 static ls_rng_t rng;
+static float noise[65536];
+static int16_t iq[2 * 8192];
 
-static double gauss(void)
+typedef struct { lap_pass_t p; bool space; double node, t0; float amp; } sat_t;
+
+/* A satellite in space, with none of the app's own sums: a circle 780 km up,
+   tilted 86.4 degrees, over an earth that turns under it, seen from 28 north. */
+static double space_km(const sat_t *v, double t, double *up)
 {
-    double u1 = ((ls_rng_u32(&rng) >> 8) + 1.0) / 16777217.0;
-    double u2 = (ls_rng_u32(&rng) >> 8) / 16777216.0;
-    return sqrt(-2.0 * log(u1)) * cos(2 * PI * u2);
+    const double re = 6371, r = re + 780, w = sqrt(398600.4418 / (r * r * r)), lat = 28 / 57.29578, in = 86.4 / 57.29578;
+    const double u = w * (t - v->t0) + lat / sin(in), a = 7.2921e-5 * (t - v->t0);
+    const double x = r * (cos(u) * cos(v->node) - sin(u) * cos(in) * sin(v->node)) - re * cos(lat) * cos(a);
+    const double y = r * (cos(u) * sin(v->node) + sin(u) * cos(in) * cos(v->node)) - re * cos(lat) * sin(a);
+    const double z = r * sin(u) * sin(in) - re * sin(lat), d = sqrt(x * x + y * y + z * z);
+    if (up) *up = asin((x * cos(lat) * cos(a) + y * cos(lat) * sin(a) + z * sin(lat)) / d) * 57.29578;
+    return d;
+}
+static void where(const sat_t *v, double t, float *km, float *deg, float *hz)
+{
+    if (!v->space) { lap_pass_at(&v->p, (float)t, km, deg, hz); return; }
+    double up;
+    *km = (float)space_km(v, t, &up);
+    *deg = (float)up;
+    *hz = (float)(-(double)IRID_RING_HZ * (space_km(v, t + 0.05, NULL) - space_km(v, t - 0.05, NULL)) / 0.1 / 299792.458);
 }
 
-static uint32_t s_sat_a, s_sat_b;
-static uint64_t s_switch;           /* sample number the satellite moves at */
-
-/* A block at sample `first` heard by a radio tuned to `center`: the
-   satellite's tone where it falls in the passband, in noise at -60 dBFS. */
-static void air(uint64_t first, uint32_t center)
+static double uniform(void) { return (ls_rng_u32(&rng) >> 8) / 16777216.0; }
+static void make_noise(void)
 {
-    const double sigma = sqrt(pow(10.0, -60 / 10.0) / 2.0);
-    for (int k = 0; k < 2048; k++) {
-        const uint64_t t = first + (uint64_t)k;
-        const uint32_t sat = t < s_switch ? s_sat_a : s_sat_b;
-        const bool on = (t * 1000000u / RATE) % 90000 < 8000;
-        const double f = (double)sat - (double)center, ph = 2 * PI * f * (double)t / RATE;
-        /* The radio's own filter keeps what is outside its rate out. */
-        const double a = on && fabs(f) < RATE / 2 ? 0.03 : 0.0;
-        iq[2 * k] = (int16_t)lrint((a * cos(ph) + sigma * gauss()) * 32768.0);
-        iq[2 * k + 1] = (int16_t)lrint((a * sin(ph) + sigma * gauss()) * 32768.0);
-    }
+    for (int i = 0; i < 65536; i++) noise[i] = (float)(sqrt(-2.0 * log(uniform() + 1e-9)) * cos(2 * PI * uniform()));
+}
+static sat_t satellite(float t0, float side, float amp)
+{
+    return (sat_t){ .p = { .carrier_hz = IRID_RING_HZ, .alt_km = 780, .t0 = t0, .side = side }, .amp = amp };
 }
 
-static const char *find_line(char (*out)[IRID_LINE], int n, const char *want)
+/* n pairs from time t: noise at -50 dBFS, a birdie, a keyed carrier, and at
+   `burst` (seconds into the block, below 0 for none) a call hz off the channel. */
+static void air(uint32_t rate, double t, int n, double burst, double hz, double amp, double tune_off)
 {
-    for (int i = 0; i < n; i++) if (strstr(out[i], want)) return out[i];
-    return NULL;
-}
-
-LS_CASE(iridium_before_a_run_says_its_plan)
-{
-    static char out[4][IRID_LINE];
-    LS_EQ_INT(irid_idle_lines(0, 90, 8, out, 4), 2);
-    LS_EQ_STR(out[0], "SIMPLEX 1626.0-1626.5 MHz in 12 channels");
-    LS_EQ_STR(out[1], "90 ms on each, bursts +8 dB over the floor");
-}
-
-LS_CASE(iridium_hops_the_simplex_channels_and_traces_the_strongest)
-{
-    static irid_t e;
-    ls_rng_seed(&rng, 21);
-    irid_start(&e, 0, 90, 8, RATE);
-    /* Channel 6 is the ring alert channel, 1626.270833 MHz; the satellite
-       drifts to channel 8 after fifteen seconds. */
-    s_sat_a = 1626000000u + 41666u / 2 + 41666u * 6;
-    s_sat_b = 1626000000u + 41666u / 2 + 41666u * 8;
-    s_switch = (uint64_t)RATE * 15;
-    uint32_t center = irid_ch_hz(&e, 0);
-    LS_EQ_UINT(center, 1626020833u);
-    int stale = 0;
-    for (uint64_t first = 0; first < (uint64_t)RATE * 21; first += 2048) {
-        air(first, center);
-        if (irid_feed(&e, iq, 2048, first, center, false)) {
-            /* The radio takes a block to retune: the next is still the old
-               channel's, and is passed over. */
-            const uint32_t next = irid_hop(&e);
-            first += 2048;
-            air(first, center);
-            LS_CHECK(!irid_feed(&e, iq, 2048, first, center, false));
-            stale++;
-            center = next;
+    uint32_t k = ls_rng_u32(&rng);
+    int sym = 0;
+    double ph = 0;
+    for (int i = 0; i < n; i++) {
+        const double s = i / (double)rate, at = t + s;
+        double re = 100 * noise[(k += 7) & 65535], im = 100 * noise[(k += 7) & 65535];
+        re += 60 * cos(2 * PI * (tune_off - 21000.0) * at); im += 60 * sin(2 * PI * (tune_off - 21000.0) * at);
+        if (fmod(at, 0.4) < 0.12) { re += 200 * cos(2 * PI * (tune_off + 33000.0) * at); im += 200 * sin(2 * PI * (tune_off + 33000.0) * at); }
+        const double b = s - burst;
+        if (burst >= 0 && b >= 0 && b < 0.0086) {
+            if (b >= 0.00256) {                 /* data: a new quarter turn 25000 times a second */
+                const int q = (int)((b - 0.00256) * 25000);
+                if (q != sym) { sym = q; ph = (ls_rng_u32(&rng) >> 9 & 3) * PI / 2; }
+            }
+            const double w = 2 * PI * (hz + tune_off) * b + ph;
+            re += amp * cos(w); im += amp * sin(w);
         }
-    }
-    LS_CHECK(e.hops > 150);
-    LS_EQ_INT((int)e.hops, stale);
-    static char out[IRID_LINES][IRID_LINE];
-    const int n = irid_lines(&e, out, IRID_LINES);
-    for (int i = 0; i < n; i++) printf("  | %s\n", out[i]);   /* the readout, for the log */
-    for (int i = 0; i < n; i++) LS_CHECK_MSG(strlen(out[i]) <= 48, "line %d too long: %s", i, out[i]);
-    LS_EQ_STR(out[0], "SIMPLEX 1626.0-1626.5 MHz, 12 x 41.7 kHz");
-    LS_CHECK(strstr(out[1], "DWELL 90 ms  CYCLE ") == out[1]);
-    LS_CHECK(strstr(out[1], "+8 dB") != NULL);
-    LS_CHECK(strstr(out[2], "BURSTS ") == out[2]);
-    LS_CHECK(strstr(out[2], "PEAK -30 dBFS") != NULL);
-    const char *best = find_line(out, n, "BEST ");
-    LS_CHECK(best && (strstr(best, "1626.271") || strstr(best, "1626.354")));
-    /* Every burst on the two channels the satellite used, none elsewhere. */
-    const char *ch = find_line(out, n, "CH [");
-    LS_CHECK(ch != NULL);
-    if (ch) {
-        for (int c = 0; c < 12; c++) {
-            const char mark = ch[4 + c];
-            if (c == 6 || c == 8) LS_CHECK_MSG(mark != ' ' && mark != '.', "channel %d: '%c'", c, mark);
-            else LS_CHECK_MSG(mark == ' ', "channel %d: '%c'", c, mark);
-        }
-    }
-    LS_CHECK(find_line(out, n, "LEN ~") != NULL);
-    /* The newest trace rows are on channel 8, older ones on channel 6. */
-    int head = -1;
-    for (int i = 0; i < n; i++) if (strstr(out[i], "TRACE") == out[i]) head = i;
-    LS_CHECK(head >= 0 && head + 1 < n);
-    if (head >= 0 && head + 1 < n) {
-        LS_CHECK(strstr(out[head + 1], "1626.354") != NULL);
-        LS_CHECK(strstr(out[head + 1], "........*...") != NULL);
-        LS_CHECK(find_line(out, n, "......*.....") != NULL);   /* before the drift */
+        iq[2 * i] = (int16_t)lrint(re); iq[2 * i + 1] = (int16_t)lrint(im);
     }
 }
 
-LS_CASE(iridium_whole_band_plan_is_21_channels_of_500_khz)
+/* Runs from a to b with these satellites; only the 24 ms around each call are
+   made, the rest of the time is skipped. */
+static int calls, told;
+static double told_at;
+static void run(uint32_t rate, uint32_t center, double a, double b, const sat_t *s, int ns, double offset)
 {
-    static irid_t e;
-    irid_start(&e, 1, 180, 8, RATE);
-    LS_EQ_UINT(irid_ch_hz(&e, 0), 1616250000u);
-    static char out[4][IRID_LINE];
-    irid_lines(&e, out, 4);
-    LS_EQ_STR(out[0], "WHOLE BAND 1616.0-1626.5 MHz, 21 x 500.0 kHz");
-    LS_CHECK(strstr(out[1], "DWELL 180 ms  CYCLE 3.8 s") == out[1]);
+    const double step = 0.35, off = (double)IRID_RING_HZ - center;
+    const int n = (int)(0.024 * rate);
+    for (int k = 0; a + k * step < b; k++) {
+        const double t = a + k * step;
+        const sat_t *v = &s[k % ns];
+        float km, deg, hz;
+        where(v, t, &km, &deg, &hz);
+        const bool up = deg > 8 && uniform() < 0.6;
+        air(rate, t, n, up ? 0.008 : -1, hz + offset, v->amp * 780 / km, off);
+        calls += up;
+        irid_feed(&R, iq, n, t, true);
+        for (int e; (e = irid_tick(&R, (float)t)) != IRID_NONE;) if (e == IRID_NEAREST) { told++; told_at = t; }
+    }
+}
+static void settle(uint32_t rate, uint32_t center)
+{
+    irid_clear(&R);
+    LS_CHECK(irid_start(&R, rate, center, 14));
+    for (int k = 0; k < 40; k++) { air(rate, k * 0.016, (int)(0.016 * rate), -1, 0, 0, (double)IRID_RING_HZ - center); irid_feed(&R, iq, (int)(0.016 * rate), k * 0.016, false); }
+}
+
+LS_CASE(one_pass_is_read_before_it_is_nearest)
+{
+    static const struct { uint32_t rate, center; } RADIO[] = { { 125000, IRID_RING_HZ }, { 250000, IRID_RING_HZ + 62000 } };
+    for (int k = 0; k < 2; k++) {
+        ls_rng_seed(&rng, 11 + k); make_noise();
+        settle(RADIO[k].rate, RADIO[k].center);
+        LS_EQ_INT(R.bursts, 0);
+        const sat_t s = satellite(400, 0.10f, 1500);
+        calls = told = 0;
+        run(RADIO[k].rate, RADIO[k].center, 100, 330, &s, 1, 3200);
+        ls_note("%u Hz: %u of %d calls, %u carriers left alone", (unsigned)RADIO[k].rate, (unsigned)R.bursts, calls, (unsigned)R.steady);
+        LS_CHECK((int)R.bursts > calls * 8 / 10);
+        const irid_sat_t *b = irid_best(&R, 330);
+        LS_CHECK(b && b->fitted);
+        if (!b) return;
+        ls_note("70 s ahead: nearest at %.0f +-%.0f s, %.0f +-%.0f km, %.0f deg", b->fit.t0, b->fit.t0_err, b->fit.near_km, b->fit.near_err, b->fit.top_deg);
+        LS_CHECK(fabsf(b->fit.t0 - 400) < 12);
+        run(RADIO[k].rate, RADIO[k].center, 330, 700, &s, 1, 3200);
+        LS_EQ_INT(told, 1);
+        LS_CHECK(fabs(told_at - 400) < 6);
+        float km;
+        lap_pass_at(&s.p, 400, &km, NULL, NULL);
+        b = irid_best(&R, 700);
+        LS_CHECK(b && fabsf(b->fit.near_km - km) < 0.05f * km);
+        LS_CHECK(b && fabsf(b->fit.offset_hz - 3200) < 300);
+        LS_CHECK((int)R.bursts < calls * 11 / 10);
+        const sat_t none = satellite(9000, 0, 0);
+        run(RADIO[k].rate, RADIO[k].center, 700, 900, &none, 1, 0);
+        LS_CHECK(R.over_now.sure && R.over_now.bursts > 100 && fabsf(R.over_now.t0 - 400) < 6);
+        LS_CHECK(R.offset_known && fabsf(R.next_t - 947) < 8 && R.next_err > 0);
+        LS_CHECK(!irid_best(&R, 900));
+    }
+}
+
+/* From the raw samples to miles, against an orbit worked out in space. What the
+   page writes behind +- has to hold the truth. */
+LS_CASE(an_orbit_in_space_is_read_within_its_error)
+{
+    static const double NODE[4] = { -0.02, 0.10, -0.24, 0.33 };
+    for (int k = 0; k < 4; k++) {
+        ls_rng_seed(&rng, 21 + k); make_noise();
+        settle(125000, IRID_RING_HZ);
+        const sat_t s = { .space = true, .node = NODE[k], .t0 = 400, .amp = 1500 };
+        double km = 1e9, at = 0, top = 0, up;
+        for (double t = 100; t < 800; t += 0.25) { const double d = space_km(&s, t, &up); if (d < km) { km = d; at = t; top = up; } }
+        calls = told = 0;
+        run(125000, IRID_RING_HZ, 30, at - 45, &s, 1, 2400);
+        const irid_sat_t *b = irid_best(&R, (float)at - 45);
+        LS_CHECK(b && b->fitted);
+        if (b) {
+            const lap_pass_t p = b->fit;
+            ls_note("45 s before: true %.0f km, %.0f deg; read %.0f +-%.0f km, %.0f +-%.0f deg, %.1f s off, +-%.0f", km, top, p.near_km, p.near_err, p.top_deg, p.top_err, p.t0 - at, p.t0_err);
+            LS_CHECK(fabs(p.near_km - km) <= p.near_err && fabs(p.t0 - at) <= 2 * p.t0_err + 1);
+        }
+        run(125000, IRID_RING_HZ, at - 45, at + 200, &s, 1, 2400);
+        b = irid_best(&R, (float)at + 200);
+        LS_CHECK(b && fabs(b->fit.near_km - km) <= b->fit.near_err && fabs(b->fit.t0 - at) <= b->fit.t0_err + 1 && fabs(b->fit.top_deg - top) <= b->fit.top_err + 1);
+        if (b) ls_note("afterwards:  read %.0f +-%.0f km, %.0f +-%.0f deg, %.1f s off", b->fit.near_km, b->fit.near_err, b->fit.top_deg, b->fit.top_err, b->fit.t0 - at);
+    }
+}
+
+LS_CASE(two_satellites_stay_apart)
+{
+    ls_rng_seed(&rng, 5); make_noise();
+    settle(125000, IRID_RING_HZ);
+    const sat_t s[2] = { satellite(300, 0.05f, 1500), satellite(520, 0.2f, 1800) };
+    calls = told = 0;
+    run(125000, IRID_RING_HZ, 60, 460, s, 2, -2500);
+    int known = 0;
+    for (int i = 0; i < IRID_SATS; i++) {
+        const irid_sat_t *v = &R.sat[i];
+        if (!v->id || !v->fitted) continue;
+        const int k = fabsf(v->fit.t0 - 300) < fabsf(v->fit.t0 - 520);
+        ls_note("satellite %d: nearest %.0f +-%.0f s, %.0f +-%.0f km, %d calls", v->id, v->fit.t0, v->fit.t0_err, v->fit.near_km, v->fit.near_err, v->bursts);
+        known |= 1 << k;
+        LS_CHECK(fabsf(v->fit.t0 - (k ? 300 : 520)) < 15);
+    }
+    LS_EQ_INT(known, 3);
+}
+
+/* A pass kept with a later clock than now: no age, instead of one that wrapped round. */
+LS_CASE(a_pass_later_than_the_clock_has_no_age)
+{
+    irid_pass_t v = {.when = 1000000};
+    uint32_t s = 77;
+    LS_CHECK(!irid_since(&v, 999999, &s) && s == 77);
+    LS_CHECK(!irid_since(&v, 0, &s) && s == 77);
+    LS_CHECK(irid_since(&v, 1000000, &s) && s == 0);
+    LS_CHECK(irid_since(&v, 1086400, &s) && s == 86400);
+    v.when = 0;
+    LS_CHECK(!irid_since(&v, 1000000, &s));
+}
+
+LS_CASE(nothing_there_stays_nothing)
+{
+    ls_rng_seed(&rng, 3); make_noise();
+    settle(125000, IRID_RING_HZ);
+    calls = told = 0;
+    const sat_t none = satellite(9000, 0, 0);
+    run(125000, IRID_RING_HZ, 1, 900, &none, 1, 0);
+    ls_note("%u false calls in %u looks", (unsigned)R.bursts, (unsigned)R.blocks);
+    LS_CHECK(R.bursts <= 2);
+    LS_EQ_INT(told, 0);
+    LS_CHECK(!irid_best(&R, 900));
+    LS_CHECK(!irid_start(&R, 48000, IRID_RING_HZ, 14));
+}
+
+/* Calls without a satellite's curve, as a strong transmitter's leftovers would be. */
+LS_CASE(a_steady_ticker_is_never_a_pass)
+{
+    ls_rng_seed(&rng, 8);
+    irid_clear(&R);
+    LS_CHECK(irid_start(&R, 125000, IRID_RING_HZ, 14));
+    for (int i = 0; i < 300; i++) {
+        irid_burst(&R, (float)i * 2, (float)(5000 + 40 * uniform()), 20);
+        while (irid_tick(&R, (float)i * 2) != IRID_NONE) {}
+    }
+    const irid_sat_t *b = irid_best(&R, 600);
+    LS_CHECK(b != NULL);
+    if (b) ls_note("%d calls, nearest %.0f +-%.0f, %.0f km +-%.0f, rms %.0f", b->bursts, b->fit.t0, b->fit.t0_err, b->fit.near_km, b->fit.near_err, b->fit.rms_hz);
+    LS_CHECK(b && !b->fitted && irid_ready(b) < 1);
 }

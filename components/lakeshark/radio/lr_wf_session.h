@@ -1,6 +1,8 @@
 #ifndef LR_WF_SESSION_H
 #define LR_WF_SESSION_H
 #include "esp_err.h"
+#include "ls_lora.h"
+#include "ls_sx_slope.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -10,6 +12,13 @@ extern "C" {
 /* UI holds the radio until stop returns. Owner confirms each tune by receiving
  * checked blocks; center remains zero until then. start is nonblocking. */
 esp_err_t lr_wf_start(uint32_t hz);
+/* The chip in the socket can run this session: an LR2021, or the T-Display's
+ * SX1262 through its sign I/Q (ls_sx_slope.h), 150 to 960 MHz. The SX1262
+ * hands out the same 125k IQ16 with the level rebuilt from its signs
+ * (sx_sign_wide.h): relative to the noise, and never over about 18 dB of it.
+ * No wide or broadcast mode there; those settings are ignored or refused. */
+static inline bool lr_wf_sx(void) { return LS_BOARD_DEVIATION && ls_lora_fitted() == LS_LORA_CHIP_SX126X; }
+static inline bool lr_wf_available(void) { return ls_lora_chip() == LS_LORA_CHIP_LR20XX || lr_wf_sx(); }
 /* Single owner invokes consumer before releasing each checked block. Never
  * block here. NULL/0 signals a discontinuity and requires a full DSP reset.
  * Consumer registration is immutable until stop returns. */
@@ -109,6 +118,11 @@ void lr_wf_set_tap(lr_wf_tap_t tap);
    own discontinuity. It must copy and return. NULL removes it. */
 typedef void (*lr_wf_capture_tap_t)(uint32_t hz, const uint8_t *iq16, size_t bytes);
 void lr_wf_set_capture_tap(lr_wf_capture_tap_t tap);
+/* The same tap for RECEIVER and P25 on the SX1262, which read the chip's
+   31250 pairs a second themselves: four times as many go out, on the line
+   between two of them, so a clip is the 125k one its decoders know. One
+   caller at a time. NULL or 0 is a discontinuity. */
+void lr_wf_capture_narrow(uint32_t hz, const int16_t *pairs, int n);
 #ifdef __cplusplus
 }
 #endif

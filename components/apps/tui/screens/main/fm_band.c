@@ -1,9 +1,11 @@
 #include "fm_band.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "apps/fm/fm_hf.h"
 #include "apps/fm/fm_spectrum.h"
+#include "lr_iq_spectrum.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "../../ls_braille.h"
@@ -72,14 +74,19 @@ void fm_band_span_for(int rx)
 }
 
 /* The newest reading, from the radio in use. The SDR's zoom is computed from
-   the IQ, so a narrow span has finer bins; the LR2021's is a crop. */
+   the IQ, so a narrow span has finer bins, and the LR2021's too. */
 static bool read_row(const fm_band_rx_t *rx, uint32_t now, uint32_t *centre, uint32_t *span, uint32_t *seq)
 {
     if (rx->lr) {
         ls_wf_source_select(LS_WF_SRC_FM);
+        const uint32_t at = scope.offset ? 0 : rx->dial_hz;
+        if (lr_spec_zoom_factor() != s_div || (s_div > 1 && s_asked_hz != at)) {
+            (void)lr_spec_zoom(s_div, at);
+            s_asked_hz = at;
+        }
         ls_wf_source_pump();
         if (!ls_wf_newest(s_read, BINS, centre, span, seq)) return false;
-        s_src_span = *span;
+        s_src_span = *span > 125000 ? *span : 125000;   /* the wide tap has no closer look */
         return true;
     }
     fm_spectrum_enable(true);
@@ -139,7 +146,11 @@ static void take(const fm_band_rx_t *rx)
     if (s_filled < ROWS) s_filled++;
     s_total++;
     s_row[s_head].centre = centre; s_row[s_head].span = span;
-    for (int i = 0; i < BINS; i++) { s_row[s_head].v[i] = (uint8_t)(s_max[i] * 255.0f); s_max[i] = 0; }
+    for (int i = 0; i < BINS; i++) {
+        const uint8_t v = (uint8_t)(s_max[i] * 255.0f);
+        s_row[s_head].v[i] = v ? v : 1;      /* 0 is a place nobody listened to */
+        s_max[i] = 0;
+    }
 }
 
 /* ------------------------------------------------------------- the picture -- */
@@ -158,9 +169,11 @@ static void row_as_seen(uint8_t *out, int r)
         const float a = (float)((lo + i * wide) / per), b = (float)((lo + (i + 1) * wide) / per);
         if (b <= 0 || a >= BINS) { out[i] = 0; continue; }
         if (b - a > 1.01f) {
+            /* Up to b, not with the bin after it: that one is the next
+               column's, and every carrier stood a column too wide. */
             int n0 = a < 0 ? 0 : (int)a, n1 = (int)b;
             uint8_t top = 0;
-            for (; n0 <= n1 && n0 < BINS; n0++) if (v[n0] > top) top = v[n0];
+            do { if (v[n0] > top) top = v[n0]; } while (++n0 < n1 && n0 < BINS);
             out[i] = top;
         } else {
             const float m = (a + b) * 0.5f - 0.5f;
@@ -310,7 +323,7 @@ static void draw_scale(tui_surface *sf, tui_rect r, int y, const fm_band_rx_t *r
     for (uint32_t hz = first; hz < s_view + s_span / 2; hz += step) {
         char t[16];
         if (khz) snprintf(t, sizeof(t), step < 1000 ? "%.1f" : "%.0f", hz / 1e3);
-        else snprintf(t, sizeof(t), step < 10000 ? "%.3f" : step < 100000 ? "%.2f" : "%.1f", hz / 1e6);
+        else snprintf(t, sizeof(t), step < 1000 ? "%.4f" : step < 10000 ? "%.3f" : step < 100000 ? "%.2f" : "%.1f", hz / 1e6);
         const int c = col_of(hz), n = (int)strlen(t);
         if (c - n / 2 < r.x || c - n / 2 + n > r.x + r.w) continue;
         tui_put_str(sf, r, c - n / 2, y, t, hz / step * step == rx->dial_hz ? B(TUI_WHITE) : A(TUI_CYAN));
@@ -353,7 +366,7 @@ void fm_band_draw(tui_surface *sf, tui_rect r, const fm_band_rx_t *rx)
     if (e0 < r.x + 2) e0 = r.x + (rx->grip_lo ? 2 : 0);
     if (e1 > r.x + r.w - 3) e1 = r.x + r.w - 1 - (rx->grip_hi ? 2 : 0);
     if (s_have) draw_hills(sf, tui_rect_make(r.x, r.y, r.w, hh), rx, e0, e1);
-    else tui_put_str(sf, r, r.x + 1, r.y + hh / 2, ls_tr(rx->lr ? "Waiting for the LR2021" : "Waiting for the radio"), LS_ATTR_DIM);
+    else tui_put_str(sf, r, r.x + 1, r.y + hh / 2, ls_tr(rx->lr ? "Waiting for the LoRa radio" : "Waiting for the radio"), LS_ATTR_DIM);
     draw_filter(sf, r, r.y + hh, rx, e0, e1);
     draw_scale(sf, r, r.y + hh + 1, rx);
     if (s_have) scope_lines(sf, s_hills, scope.dial,s_view,s_span,
@@ -364,6 +377,42 @@ void fm_band_draw(tui_surface *sf, tui_rect r, const fm_band_rx_t *rx)
 }
 
 /* ------------------------------------------------------------- the history -- */
+
+#ifndef ESP_PLATFORM
+/* What the strip shows, for the host's tone test: columns of the picture, and
+   dots of the hills scaled to them. */
+bool ls_wf_probe_band(ls_wf_probe_t *o)
+{
+    if (!s_have || s_plot.h < 1 || !s_pic.img || !s_pic.filled) return false;
+    *o = (ls_wf_probe_t){ .box = { s_fall.x, s_fall.y, s_fall.w, s_fall.h }, .px = s_pic.w, .bins = BINS,
+                          .left = (double)s_view - s_span / 2.0, .width = s_span, .trace = -1, .fall = -1,
+                          .dial = scope_col(scope.dial, s_view, s_span, s_pic.w), .dial_hz = scope.dial,
+                          .mark = scope_col(scope.mark, s_view, s_span, s_pic.w), .mark_hz = scope.mark };
+    float top = -1;
+    int from = 0, to = 0;
+    for (int i = 0; i < BINS; i++) {
+        const double x = ((double)s_centre - s_full / 2.0 + (i + 0.5) * s_full / BINS - o->left) / s_span * s_pic.w;
+        if (x < 0 || x >= s_pic.w) continue;
+        if (s_live[i] > top) { top = s_live[i]; from = to = (int)x; }
+        else if (s_live[i] == top) to = (int)x;
+    }
+    o->trace = (from + to) / 2; o->peak_db = (top - s_lo) / (s_hi - s_lo) * 100;
+    o->noise = (int)(s_lo * 100);
+    for (int k = 0; k < s_pic.filled && k < s_pic.h; k++) {
+        const uint8_t *line = s_pic.hist + (size_t)((s_pic.head - k + s_pic.lines) % s_pic.lines) * s_pic.bins;
+        int best = -1, a = 0, b = 0;
+        for (int x = 0; x < s_pic.w; x++) {
+            const int v = line[(int64_t)x * s_pic.bins / s_pic.w];
+            if (!k && !v) o->gaps++;
+            if (v > best) { best = v; a = b = x; } else if (v == best && b == x - 1) b = x;
+        }
+        if (!k) o->fall = (a + b) / 2;
+        o->lines++;
+        if (abs((a + b) / 2 - o->fall) > 2 + 2 * s_pic.w / BINS) o->stray++;
+    }
+    return true;
+}
+#endif
 
 static uint32_t s_slot;          /* the slot now being filled, counted from boot */
 void fm_band_level(float v, bool valid)
@@ -526,6 +575,7 @@ void fm_band_release(void)
     ls_pwf_release(&s_pic);
     ls_pwf_free(&s_pic);
     if (fm_spectrum_zoom_factor() != 1) fm_spectrum_zoom(1, 0);
+    if (lr_spec_zoom_factor() != 1) lr_spec_zoom(1, 0);
     s_asked_div = 0;
     s_have = false;
 }

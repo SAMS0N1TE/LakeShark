@@ -396,6 +396,22 @@ static void body_bytes(const uint8_t *bits, int at, int nb, int inv, uint8_t *ou
     *nbytes = k;
 }
 
+size_t fsk_pkt_on_air(const fsk_pkt_t *p, uint8_t *out, size_t cap)
+{
+    const size_t word = p->sync_bits / 8u, times = p->sync_repeats ? p->sync_repeats : 1u;
+    const size_t crc = p->crc_kind == FSK_CRC_NONE ? 0 : 2, n = word * times + p->len + crc;
+    if (!word || p->sync_bits % 8u || word > 4 || n > cap) return 0;
+    size_t k = 0;
+    for (size_t r = 0; r < times; r++)
+        for (size_t i = word; i-- > 0;) out[k++] = (uint8_t)(p->sync >> (8 * i));
+    uint8_t *body = out + k;
+    memcpy(body, p->data, p->len);
+    if (crc) { body[p->len] = (uint8_t)(p->crc >> 8); body[p->len + 1] = (uint8_t)p->crc; }
+    if (p->whitened) fsk_pkt_pn9(body, p->len + crc);
+    if (p->inverted) for (k = 0; k < n; k++) out[k] ^= 0xFF;
+    return n;
+}
+
 /* One packet from a bit row that starts on the preamble. */
 static bool parse_row(const uint8_t *bits, int nb, int pre_bits, fsk_pkt_t *p)
 {

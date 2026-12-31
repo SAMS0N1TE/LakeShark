@@ -151,6 +151,13 @@ LS_CASE(everything_that_keeps_an_observation_carries_a_position)
             LS_CHECK(strstr(r->doc->record_note,"no location") != NULL);
             continue;
         }
+        /* LEARN keeps what a T-Beam 1W somewhere else heard. This board's own
+           fix would be the wrong place, and the 1W's lines carry none. */
+        if (!strcmp(r->id,"learn")) {
+            LS_CHECK(r->doc->gps == LS_APP_GPS_UNUSED);
+            LS_CHECK(strstr(r->doc->record_note,"no location") != NULL);
+            continue;
+        }
         LS_CHECK_MSG(r->doc->gps != LS_APP_GPS_UNUSED, r->id);
     }
 }

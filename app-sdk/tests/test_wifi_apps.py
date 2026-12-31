@@ -314,17 +314,17 @@ class WifiApps(unittest.TestCase):
     def test_watch_options_persist(self):
         with tempfile.TemporaryDirectory(dir=BUILD) as d:
             # MORE > ALERT OPTIONS (o), LORA MESH > SEND TO > CH0 PUBLIC
-            lora = '~3,19:63,~3'
-            text, _ = self.run_watch(d, '0:mesh;200:key=o', watch_capture(), taps=lora + ',19:63,~3,31:63,~3')
+            lora = '~3,5:67,~3'
+            text, _ = self.run_watch(d, '0:mesh;200:key=o', watch_capture(), taps=lora + ',31:63,~3,31:63,~3')
             self.assertIn('WIFI WATCH > LORA MESH', text)
-            self.assertRegex(text, r'\| +SEND TO +\|\|[^\n]*\n *\d+ \| +\|\|CH0 PUBLIC +\|')
+            self.assertRegex(text, r'\|\| +SEND TO +\|\|[^\n]*\n *\d+ \|[^|]*\|\| *CH0 PUBLIC *\|')
             cfg = Path(d) / 'sdcard' / 'apps_data' / 'wifi_watch' / 'alerts.cfg'
             self.assertTrue(cfg.exists())
             self.assertEqual(cfg.read_bytes()[8], 1)                   # mesh_to: MESH_CH0
             # a new session reads it back, and sends there
             text, sent = self.run_watch(d, '0:mesh;200:key=o', watch_capture(), taps=lora)
             self.assertIn('WIFI WATCH > LORA MESH', text)
-            self.assertRegex(text, r'\| +SEND TO +\|\|[^\n]*\n *\d+ \| +\|\|CH0 PUBLIC +\|')
+            self.assertRegex(text, r'\|\| +SEND TO +\|\|[^\n]*\n *\d+ \|[^|]*\|\| *CH0 PUBLIC *\|')
             self.assertTrue(sent and all(dest == 'CH0 public' for dest, _ in sent), sent)
 
     def test_watch_test_alert_runs_each_output(self):

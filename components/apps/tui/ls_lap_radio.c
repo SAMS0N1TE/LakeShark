@@ -646,9 +646,9 @@ static void open_now(void) {
     const lap_rx_config_t cfg = p4_mail.cfg;
     unsigned slots = SLOTS;
     /* The touch task can own the display through a drag and its settle.
-       Keep about a second of LR I/Q until the app draws again. */
+       Keep about a second of LoRa chip I/Q until the app draws again. */
     if (cfg.rate_hz == 125000 && !(cfg.flags & LAP_RX_SPECTRUM_ONLY) &&
-        radio >= 0 && radio < atomic_load(&radio_count) && radios[radio].kind == LAP_RADIO_KIND_LR2021)
+        radio >= 0 && radio < atomic_load(&radio_count) && (radios[radio].kind == LAP_RADIO_KIND_LR2021 || radios[radio].kind == LAP_RADIO_KIND_SX1262))
         slots = LR_SLOTS;
     ulk();
     lr211_route_reset();

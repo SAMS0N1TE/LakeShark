@@ -366,6 +366,29 @@ LS_CASE(rssi_and_spectrum_reject_absent_or_failed_radio_responses)
     LS_EQ_INT(ls_lora_scan_end(),ESP_OK);ls_lora_stop();
 }
 
+/* As measured on the board: 300 us at 500 kHz, through 125 kHz and less twice
+   what the plan says, for hops and for full starts. */
+extern uint32_t ls_shim_delay_longest_us;
+LS_CASE(a_narrow_sweep_waits_until_the_level_is_true)
+{
+    bring_up(0x22,0x14,0x24);
+    ls_lora_cfg_t cfg;ls_lora_cfg_default(&cfg);
+    LS_EQ_INT(ls_lora_configure(&cfg),ESP_OK);LS_EQ_INT(ls_lora_receive(),ESP_OK);
+    ls_shim_spi_on_transfer(respond_rssi,&s_part);rssi_status=0x54;
+    static const struct { uint32_t step, us; } T[] = { { 400000, 300 }, { 100000, 2400 }, { 25000, 9600 } };
+    float bins[21];bool done;
+    for (unsigned i = 0; i < 3; i++) for (unsigned hop = 0; hop < 2; hop++) {
+        ls_lora_sx_hop(hop ? 300 : 0, 4000000);
+        LS_EQ_INT(ls_lora_scan_begin(910000000, 910000000 + 20 * T[i].step), ESP_OK);
+        LS_EQ_INT(ls_lora_scan_pass(bins, 21, &done), 21);
+        ls_shim_delay_longest_us = 0;
+        LS_EQ_INT(ls_lora_scan_pass(bins, 21, &done), 21);
+        LS_EQ_UINT(ls_shim_delay_longest_us, T[i].us);
+        LS_EQ_INT(ls_lora_scan_end(), ESP_OK);
+    }
+    ls_lora_sx_hop(300, 4000000);ls_lora_stop();
+}
+
 /* A scanner's step: standby on the crystal, image calibration only when the
    step leaves the window the last one covered, the new frequency and receive
    again; nothing that would reconfigure the part. */
@@ -439,6 +462,11 @@ LS_CASE(fsk_receive_preserves_lora_and_has_no_packet_restart)
     LS_EQ_INT(ls_lora_fsk_poll(packet, 64, &rssi), 64);
     LS_EQ_INT(fsk_rx_starts, 1); LS_EQ_INT(fsk_txs, 0);
     LS_EQ_INT(ls_lora_fsk_end(), ESP_OK);
+    cfg.rssi_at_sync = true;                     /* the level at the sync word, not the average */
+    LS_EQ_INT(ls_lora_fsk_begin(&cfg), ESP_OK);
+    LS_EQ_INT(ls_lora_fsk_poll(packet, 64, &rssi), 64); LS_NEAR(rssi, -90, 0.01);
+    LS_EQ_INT(ls_lora_fsk_end(), ESP_OK);
+    cfg.rssi_at_sync = false;
     LS_CHECK(!ls_lora_fsk_active());
     LS_CHECK(ls_lora_is_receiving());
     LS_EQ_UINT(ls_lora_cfg()->freq_hz, saved.freq_hz);
@@ -658,16 +686,6 @@ LS_CASE(sx1262_refuses_the_lr20xx_preamble_detector_and_stream_requests)
     uint8_t buf[300]; bool restarted = true;
     LS_EQ_INT(ls_lora_fsk_stream_read(buf, sizeof(buf), &restarted), -1);
     LS_CHECK(!restarted);
-}
-
-LS_CASE(sx1262_refuses_the_lr20xx_sync_rssi_request)
-{
-    bring_up(0x22, 0x14, 0x24);
-    ls_fsk_cfg_t cfg = {.freq_hz = 929000000, .bitrate = 1200,
-        .deviation_hz = 4500, .bandwidth_hz = 19500, .sync_word = 0x7cd215d8,
-        .payload_bytes = 64, .rssi_at_sync = true};
-    LS_EQ_INT(ls_lora_fsk_begin(&cfg), ESP_ERR_NOT_SUPPORTED);
-    LS_CHECK(!ls_lora_fsk_active());
 }
 
 /* LR backend is linked even when this fake identifies an SX1262. */

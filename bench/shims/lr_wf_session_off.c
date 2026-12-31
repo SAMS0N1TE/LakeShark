@@ -15,3 +15,4 @@ esp_err_t lr_wf_start_consumer(uint32_t hz, lr_wf_consumer_t consume, void *ctx)
 }
 void lr_wf_get_stats(lr_wf_stats *out) { memset(out, 0, sizeof(*out)); }
 void lr_wf_stop_stats(lr_wf_stats *out) { if (out) memset(out, 0, sizeof(*out)); }
+void lr_wf_capture_narrow(uint32_t hz, const int16_t *pairs, int n) { (void)hz; (void)pairs; (void)n; }

@@ -755,6 +755,7 @@ void ls_lap_system_frame(void) {
             ls_picker_add("USE THIS FOLDER",(s->picker.flags&LAP_FILE_FOLDER)?
                 ((s->picker.flags&LAP_FILE_WRITE)?"GRANT READ + WRITE":"GRANT READ ONLY"):"folders: open to browse");
             ls_picker_add(s->picker.next?"NEXT PAGE":"FIRST PAGE",NULL);
+            for (int i=0;i<4;i++) ls_picker_kind(i,LS_PICK_DO,false);
             for (int i=0;i<s->picker.count;i++) ls_picker_add(s->picker.entries[i].name,s->picker.entries[i].dir?"FOLDER":
                 (s->picker.flags&LAP_FILE_WRITE)?"READ + WRITE":"READ ONLY");
             s->picker.shown=true;

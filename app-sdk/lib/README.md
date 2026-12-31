@@ -332,6 +332,12 @@ its channels, narrower than Wi-Fi, or on none of its channels. A signal's sides 
 sender keeps its width. `lap_wide_again` keeps those that come again. DRONES reads the 2.4 GHz band with it: on the test
 bench, with made-up signals, it found 10 and 20 MHz video links from -25 to -75 dBm, and none at -85.
 
+`lap_ofdm.h` finds OFDM with 15 kHz between carriers in raw looks of the C6 and says how wide it is and where. Every
+symbol begins with a copy of its end, and that copy shows how long the symbol is; Wi-Fi's are 5 to 20 times shorter. LTE
+and 5G cells use 15 kHz too, so look where there are none. One look proves nothing, 16 at one place do. DRONES looks for
+digital video links at 2.4 GHz with it. On the test bench it found a made-up 10 MHz link in 4 of 10 trials at -9 dB,
+8 of 10 at -6 dB and all from -3 dB up, over the noise of a 16 MS/s look. Test: `bench/tests/test_drone_video.c`.
+
 `lap_room.h` tells whether something is in this room or behind the wall: the levels heard
 outside held against the levels heard inside. It compares the middle of the readings and
 says "not sure" where the difference is no larger than their spread. SWEEP's ROOM CHECK

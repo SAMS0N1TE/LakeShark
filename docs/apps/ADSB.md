@@ -65,9 +65,9 @@ O opens the list. BACK goes up one level.
 - **RECEIVER**: GAIN on an SDR (0 to 49.6 dB on the RTL-SDR, 0 is automatic; 0 to 113 on the HackRF). On the LR2021: GAIN STEP, BOOST, RX BANDWIDTH, DETECTION (AUTO or FIXED) and DETECT LEVEL.
 - **VOICE**: NEW AIRCRAFT, LOST AIRCRAFT and POSITION, each OFF, TONE or SPOKEN, plus VOICE, VOICE LEVEL, SPEAKER and TEST.
 - **DISPLAY**: VIEW (LIST + MAP, MAP ONLY or FROM THE SIDE), FOLLOW and MAP ZOOM.
-- **FILTER**: KIND (helicopters, light aircraft and gliders, airliners), HEIGHT, WITHIN (distance from your place), HEARD ON (1090 MHz, 978 MHz, or ACARS and VDL2), ONLY FLYING, ONLY WITH A PLACE, and SHOW ALL. The table still tracks every aircraft; the filter only decides which ones the page shows. The selected aircraft and any in an emergency always show, and the page says how many are hidden. The filter is empty again after a restart.
+- **FILTER**: KIND (helicopters, light aircraft and gliders, airliners), HEIGHT, WITHIN (distance from your place), HEARD ON (1090 MHz, 978 MHz, or ACARS and VDL2), ONLY FLYING, WITH PLACE, and SHOW ALL. The table still tracks every aircraft; the filter only decides which ones the page shows. The selected aircraft and any in an emergency always show, and the page says how many are hidden. The filter is empty again after a restart.
 - **AIR LOG**: RECORD and PLAY A LOG, see below.
-- **QUALITY**: STATUS, SOURCE, RATES and VERDICTS for the receiver, and RESET QUALITY.
+- **QUALITY**: STATUS, SOURCE, PER SECOND and GOOD / BAD for the receiver, and RESET QUALITY.
 
 ### AIR LOG
 

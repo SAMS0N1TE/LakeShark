@@ -5,7 +5,7 @@ Listens for drones: those that broadcast Remote ID over Bluetooth or Wi-Fi, and 
 | | |
 |---|---|
 | HOME group | RADIO |
-| Radios | LoRa radio at 900 MHz and 2.4 GHz, HackRF at 5.8 GHz, the ESP32-C6 for Bluetooth and Wi-Fi Remote ID. Receive only |
+| Radios | LoRa radio at 900 MHz and 2.4 GHz, HackRF at 5.8 GHz, the ESP32-C6 for Bluetooth and Wi-Fi Remote ID and for digital video at 2.4 GHz. Receive only |
 
 ## Pages
 
@@ -36,8 +36,15 @@ Every key has a touch button, and entries can be tapped.
 ## The groups in WATCH
 
 - **IDENTIFIED** is a drone that sends its number. The sender supplies that number without proof. A location alone stays in UNKNOWN until a Basic ID arrives.
-- **PROBABLE** is a signal that behaves like a drone link, or a Wi-Fi address that belongs to a drone maker (a drone, its controller or a camera).
+- **PROBABLE** is a signal that behaves like a drone link (a control link, an analog picture, or a digital video link by the length of its symbols), or a Wi-Fi address that belongs to a drone maker (a drone, its controller or a camera).
 - **UNKNOWN** is a 2.4 GHz signal that may be a drone or something else: LoRa calls that Wi-Fi can pass for, or a wide signal of a shape Wi-Fi does not have. It never gives an alert.
+
+## Digital video at 2.4 GHz
+
+Many drones send their picture as OFDM with 15 kHz between carriers, 10 or 20 MHz wide. Wi-Fi uses 312.5 or 78.125 kHz, and Bluetooth and Zigbee have no such pattern, so the C6's raw samples tell them apart. DRONES lists a signal as PROBABLE once it has found it in two separate turns, with its width and how many bursts it saw. It reads the kind of signal and none of its content, so it cannot name the drone or its maker.
+
+- **OPTIONS > SOURCES > 2.4 VIDEO** switches it. As delivered it is off while the board is on a Wi-Fi network and on otherwise: for up to 4 seconds in every 10 it takes the C6 away from Wi-Fi and Bluetooth, and the board loses its network each time.
+- It runs only while DRONES is open, and needs a C6 with the I/Q firmware.
 
 ## Wi-Fi Remote ID
 
@@ -53,7 +60,8 @@ Some drones send Remote ID over Wi-Fi, in beacons or Wi-Fi Aware frames, usually
 - Range and true bearing need your own GPS fix. Signal strength is no distance.
 - IDs, positions and signatures are shown as sent and are not verified.
 - Wi-Fi Remote ID in the French format of 2019 is not read.
-- A digital video link on 2.4 GHz is shown when it is 10 MHz wide, or 20 MHz wide and beside Wi-Fi's channels. On a Wi-Fi channel or among many networks it is missed.
+- With **2.4 VIDEO** off, a digital video link on 2.4 GHz shows as UNKNOWN when it is 10 MHz wide, or 20 MHz wide and beside Wi-Fi's channels. On a Wi-Fi channel or among many networks it is missed.
+- Video links that use Wi-Fi's own signal look like Wi-Fi, and those at 5.8 GHz are out of the C6's range.
 - 5.8 GHz analog video needs a HackRF.
 
 ## More guides

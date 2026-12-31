@@ -69,6 +69,78 @@ LS_CASE(lr_gap_reset_matches_fresh_receiver)
     LS_CHECK(!memcmp(&fm,&clean_fm,sizeof(fm)));
     LS_CHECK(!fm.squelch_is_open); LS_CHECK(fm.squelch_settle_samples>0);
 }
+/* The SX1262's sign I/Q as sx126x_sign_iq.inc makes it: signs at 250 kS/s
+   with the carrier a sixteenth of that off centre, twenty votes each, mixed
+   down, third-order CIC to 31250. Any level but the sign is gone. */
+static double gauss(void)
+{
+    double s=0; for(int k=0;k<12;k++) s+=(uint16_t)noise()/65536.0;
+    return s-6;
+}
+static struct { int32_t sum[2][3],comb[2][3]; unsigned at; double carrier; } sx;
+static void sx_pair(double amp,double dphase,uint8_t *out)
+{
+    for(int k=0;k<8;k++,sx.at++) {
+        sx.carrier += dphase/8 + 2*PI/16;
+        const int i=amp*cos(sx.carrier)+gauss()>0?20:-20, q=amp*sin(sx.carrier)+gauss()>0?20:-20;
+        const int c=(int)lround(256*cos(2*PI*(sx.at%16)/16)), s=(int)lround(256*sin(2*PI*(sx.at%16)/16));
+        const int mixed[2]={i*c+q*s,q*c-i*s};
+        for(int a=0;a<2;a++) { sx.sum[a][0]+=mixed[a]; sx.sum[a][1]+=sx.sum[a][0]; sx.sum[a][2]+=sx.sum[a][1]; }
+    }
+    int16_t v[2];
+    for(int a=0;a<2;a++) {
+        int32_t x=sx.sum[a][2];
+        for(int j=0;j<3;j++) { const int32_t old=sx.comb[a][j]; sx.comb[a][j]=x; x=(int32_t)((uint32_t)x-(uint32_t)old); }
+        v[a]=(int16_t)(x>>7);
+    }
+    pack(out,v[0],v[1]);
+}
+/* 80 pairs in, a 1 kHz tone at 3 kHz deviation, amp over the noise in 250 kHz. */
+static int sx_run(double amp,int16_t *pcm,int *open)
+{
+    uint8_t iq[320]; float demod[84];
+    for(int n=0;n<80;n++,samples++) sx_pair(amp,2*PI*3000/31250*sin(2*PI*1000*samples/31250.0),iq+4*n);
+    const int nd=fm_lr_demod(&lr,&fm,iq,sizeof(iq),demod,84);
+    *open=fm_nfm_squelch(&fm,30,nd);
+    return fm_demod_to_audio(&fm,demod,nd,pcm,44);
+}
+LS_CASE(sx_sign_iq_carries_nfm_and_its_squelch)
+{
+    for(unsigned channel=12500;channel<=25000;channel*=2) {
+        const double amps[]={10,1};          /* loud, then equal to the noise in 250 kHz */
+        for(int a=0;a<2;a++) {
+            memset(&sx,0,sizeof(sx)); fm_sx_init(&lr,channel); fm_dsp_init(&fm); samples=0;
+            double ss=0,cc=0,power=0; int used=0,total=0,open=0;
+            for(int b=0;b<800;b++) {
+                int16_t pcm[44]; const int n=sx_run(amps[a],pcm,&open);
+                for(int k=0;k<n;k++,total++) if(total>=8000 && used<16000) {
+                    const double w=2*PI*1000*used/16000;
+                    ss+=pcm[k]*sin(w); cc+=pcm[k]*cos(w); power+=(double)pcm[k]*pcm[k]; used++;
+                }
+            }
+            const double signal=2*(ss*ss+cc*cc)/used, snr=10*log10(signal/(power-signal));
+            printf("SX %u amp %.0f: tone SNR %.1f dB noise %.3f open %d\n",channel,amps[a],snr,fm.demod_noise,open);
+            LS_CHECK(abs(total-32768)<=1); LS_CHECK(open); LS_CHECK(snr>(a?10:20));
+            for(int b=0;b<500;b++) { int16_t pcm[44]; sx_run(0,pcm,&open); }
+            printf("SX %u dead air: noise %.3f open %d\n",channel,fm.demod_noise,open);
+            LS_CHECK(!open); LS_CHECK(fm.demod_noise>0.8f && fm.demod_noise<1.2f);
+        }
+    }
+}
+LS_CASE(sx_range_and_modes)
+{
+    LS_CHECK(!fm_sx_supported(149999999,FM_MODE_LISTEN));
+    LS_CHECK(fm_sx_supported(150000000,FM_MODE_LISTEN));
+    LS_CHECK(fm_sx_supported(960000000,FM_MODE_FLEX));
+    LS_CHECK(!fm_sx_supported(960000001,FM_MODE_LISTEN));
+    LS_CHECK(fm_sx_supported(162550000,FM_MODE_SAME));
+    LS_CHECK(fm_sx_supported(152600000,FM_MODE_POCSAG));
+    LS_CHECK(!fm_sx_supported(144390000,FM_MODE_APRS));     /* below the chip */
+    LS_CHECK(fm_sx_supported(162000000,FM_MODE_AIS));
+    LS_CHECK(!fm_sx_supported(460000000,FM_MODE_AM));       /* signs carry no envelope */
+    LS_CHECK(!fm_sx_supported(460000000,FM_MODE_ACARS));
+    LS_CHECK(!fm_sx_supported(460000000,FM_MODE_WFM));
+}
 LS_CASE(lr_range_and_modes)
 {
     /* The receiver path needs a lock, not just an accepted tune command. */
@@ -82,7 +154,7 @@ LS_CASE(lr_range_and_modes)
     LS_CHECK(fm_lr_supported(152600000,FM_MODE_POCSAG));   /* pagers ride the I/Q too */
     LS_CHECK(fm_lr_supported(131550000,FM_MODE_ACARS));
     LS_CHECK(fm_lr_supported(127500000,FM_MODE_AM));
-    LS_CHECK(!fm_lr_supported(162550000,FM_MODE_AIS));      /* AIS needs SDR-rate I/Q */
+    LS_CHECK(fm_lr_supported(162000000,FM_MODE_AIS));       /* both channels fit 125 kS/s */
     LS_CHECK(!fm_lr_supported(2740000001u,FM_MODE_LISTEN));
     LS_CHECK(!fm_lr_supported(84000000,FM_MODE_LISTEN));
     LS_CHECK(!fm_lr_supported(84600000,FM_MODE_AM));

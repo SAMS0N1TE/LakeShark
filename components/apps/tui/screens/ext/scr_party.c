@@ -1825,7 +1825,7 @@ static void act_test(const ls_opt_t *o) { (void)o; party_vibe_play(o->arg); }
 static void show_motor(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%s", party_io_vibe_present() ? "MOTOR OK" : "NO MOTOR"); }
 
 #define CLASS_ROWS(base, kind_, names_, n_) \
-    {.label = "MARK", .kind = kind_, .arg = base + 0, .names = names_, .n = n_, .get = o_get, .set = o_set}, \
+    {.label = "MARKS", .kind = kind_, .arg = base + 0, .names = names_, .n = n_, .get = o_get, .set = o_set}, \
     {.label = "ALPR / FLOCK", .kind = kind_, .arg = base + 1, .names = names_, .n = n_, .get = o_get, .set = o_set}, \
     {.label = "CAMERA", .kind = kind_, .arg = base + 2, .names = names_, .n = n_, .get = o_get, .set = o_set}, \
     {.label = "BODYCAM", .kind = kind_, .arg = base + 3, .names = names_, .n = n_, .get = o_get, .set = o_set}, \
@@ -1843,16 +1843,16 @@ static void show_motor(const ls_opt_t *o, char *out, size_t n) { (void)o; snprin
     {.label = "HELP", .kind = kind_, .arg = base + 15, .names = names_, .n = n_, .get = o_get, .set = o_set}
 
 static const ls_opt_t O_SENDS[] = {
-    {.label = "ONLY STRONGER THAN", .kind = LS_OPT_CYCLE, .arg = O_RSSI, .names = RSSI_N, .n = 4, .get = o_get, .set = o_set},
+    {.label = "MIN SIGNAL", .kind = LS_OPT_CYCLE, .arg = O_RSSI, .names = RSSI_N, .n = 4, .get = o_get, .set = o_set},
     CLASS_ROWS(O_SEND, LS_OPT_TOGGLE, NULL, 0),
 };
 static const ls_opt_t O_RECVS[] = {
-    {.label = "ONLY WITHIN", .kind = LS_OPT_CYCLE, .arg = O_NEAR, .names = NEAR_N, .n = 4, .get = o_get, .set = o_set},
+    {.label = "WITHIN", .kind = LS_OPT_CYCLE, .arg = O_NEAR, .names = NEAR_N, .n = 4, .get = o_get, .set = o_set},
     CLASS_ROWS(O_RECV, LS_OPT_TOGGLE, NULL, 0),
 };
 static const ls_opt_t O_STYLES[] = { CLASS_ROWS(O_STYLE, LS_OPT_CYCLE, STYLE_N, PARTY_STYLES) };
 static const ls_opt_t O_VIBES[] = {
-    {.label = "MOTOR", .kind = LS_OPT_ACTION, .arg = 0, .act = act_test, .show = show_motor},
+    {.label = "TEST MOTOR", .kind = LS_OPT_ACTION, .arg = 0, .act = act_test, .show = show_motor},
     CLASS_ROWS(O_VIBE, LS_OPT_CYCLE, VIBE_N, PARTY_VIBES),
 };
 static const ls_opt_t O_KWS[] = {
@@ -1900,7 +1900,7 @@ static void show_profile(const ls_opt_t *o, char *out, size_t n)
     snprintf(out, n, "%s", p ? p->name : "NONE");
 }
 static const ls_opt_t O_ROOT[] = {
-    {.label = "PROFILE", .kind = LS_OPT_ACTION, .act = act_profile, .show = show_profile, .why_not = why_running},
+    {.label = "PROFILE", .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .act = act_profile, .show = show_profile, .why_not = why_running},
     {.label = "PROFILE NAME", .kind = LS_OPT_TEXT, .arg = X_NAME, .text = o_text, .set_text = o_set_text, .max = 15},
     {.label = "PARTY NAME", .kind = LS_OPT_TEXT, .arg = X_PARTY, .text = o_text, .set_text = o_set_text, .max = 15},
     {.label = "PARTY CODE", .kind = LS_OPT_TEXT, .arg = X_CODE, .text = o_text, .set_text = o_set_text, .max = 23},
@@ -1917,13 +1917,13 @@ static const ls_opt_t O_ROOT[] = {
     {.label = "QUIET HOURS", .kind = LS_OPT_MENU, .sub = &C_QUIET},
     {.label = "RADIO", .kind = LS_OPT_MENU, .sub = &C_RADIO},
     {.label = "RADAR NORTH UP", .kind = LS_OPT_TOGGLE, .arg = O_NORTH, .get = o_get, .set = o_set},
-    {.label = "POCKET LOCK", .kind = LS_OPT_ACTION, .act = act_pocket},
+    {.label = "POCKET LOCK", .kind = LS_OPT_ACTION, .page_key = 'l', .act = act_pocket},
     {.label = "AUTO POCKET LOCK", .kind = LS_OPT_CYCLE, .arg = O_POCKET, .names = POCKET_N, .n = 4, .get = o_get, .set = o_set},
     {.label = "GUIDED SETUP", .kind = LS_OPT_ACTION, .act = act_guide, .leaves = true, .why_not = why_running},
     {.label = "NEW PROFILE", .kind = LS_OPT_ACTION, .act = act_new, .leaves = true, .why_not = why_running},
-    {.label = "DELETE PROFILE", .kind = LS_OPT_ACTION, .act = act_delete, .why_not = why_running},
+    {.label = "DELETE PROFILE", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = act_delete, .why_not = why_running},
 };
-static const ls_opt_ctx_t CTX = {.name = "PARTY", .job = -1, .radio = LS_RSEL_NONE, .back_to_screen = true, LS_OPT_ROWS(O_ROOT)};
+static const ls_opt_ctx_t CTX = {.name = "PARTY", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(O_ROOT)};
 
 /* ------------------------------------------------------------ MARK and FIND */
 
@@ -1951,6 +1951,7 @@ static void open_mark(void)
     ls_picker_open("MARK FOR THE PARTY", on_mark);
     if (s_snap.help) ls_picker_add("CLEAR HELP", "tell the party you are fine");
     for (int i = 0; i < NMARKS; i++) ls_picker_add(MARKS[i].label, party_class_name(MARKS[i].cls));
+    for (int i = 0; i < NMARKS + s_snap.help; i++) ls_picker_kind(i, LS_PICK_DO, false);
     ls_picker_note("Pings everyone with where you are now.");
 }
 
@@ -1971,7 +1972,7 @@ static void open_find(void)
     if (!party_running()) { say("START THE PARTY FIRST"); return; }
     ls_picker_open("FIND: HOME ON", on_find);
     int n = 0;
-    if (s_snap.find_kind) { ls_picker_add("STOP FINDING", NULL); s_find_map[n++] = 0; }
+    if (s_snap.find_kind) { ls_picker_add("STOP FINDING", NULL); ls_picker_kind(0, LS_PICK_DO, false); s_find_map[n++] = 0; }
     for (int i = 0; i < PARTY_MEMBERS; i++) {
         const party_member_t *m = &s_snap.member[i];
         if (!m->used || !m->pos) continue;

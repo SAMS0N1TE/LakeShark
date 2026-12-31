@@ -41,6 +41,7 @@
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "ls_tmach.h"
+#include "lr_wf_session.h"
 #include "ls_textpack.h"
 
 #define INK(c)  ls_ink_hue(TUI_ATTR((c), TUI_BLACK))
@@ -80,7 +81,7 @@ static const char *const MEM_NAMES[] = { "1 MB", "2 MB", "4 MB", "8 MB", "16 MB"
 static const uint16_t MEM_KB[] = { 1024, 2048, 4096, 8192, 16384 };
 static const char *const SAVE_NAMES[] = { "10 s", "20 s", "30 s", "60 s", "120 s" };
 static const uint16_t SAVE_S[] = { 10, 20, 30, 60, 120 };
-static const char *const SRC_NAMES[] = { "AUTO", "SDR", "LR2021" };
+static const char *SRC_NAMES[] = { "AUTO", "SDR", "LR2021" };
 
 static int nearest_u32(const uint32_t *t, int n, uint32_t v)
 {
@@ -131,8 +132,8 @@ static const ls_opt_t CAPTURE[] = {
 };
 static const ls_opt_ctx_t CAPTURE_CTX = { .name = "CAPTURE", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(CAPTURE) };
 static const ls_opt_t CLIPS[] = {
-    { .label = "WHAT WAS THAT SAVES", .kind = LS_OPT_CYCLE, .arg = 3, .names = SAVE_NAMES, .n = 5, .get = opt_get, .set = opt_set },
-    { .label = "CLIP EVERY EVENT", .kind = LS_OPT_TOGGLE, .arg = 5, .get = opt_get, .set = opt_set },
+    { .label = "CLIP TIME", .kind = LS_OPT_CYCLE, .arg = 3, .names = SAVE_NAMES, .n = 5, .get = opt_get, .set = opt_set },
+    { .label = "SAVE CLIPS", .kind = LS_OPT_TOGGLE, .arg = 5, .get = opt_get, .set = opt_set },
 };
 static const ls_opt_ctx_t CLIPS_CTX = { .name = "CLIPS", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(CLIPS) };
 static const ls_opt_t ROOT[] = {
@@ -140,8 +141,7 @@ static const ls_opt_t ROOT[] = {
     { .label = "CAPTURE", .kind = LS_OPT_MENU, .sub = &CAPTURE_CTX },
     { .label = "CLIPS", .kind = LS_OPT_MENU, .sub = &CLIPS_CTX },
 };
-static const ls_opt_ctx_t OPT = { .name = "TIME MACHINE", .job = -1, .radio = LS_RSEL_NONE,
-                                  .back_to_screen = true, LS_OPT_ROWS(ROOT) };
+static const ls_opt_ctx_t OPT = { .name = "TIME MACHINE", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(ROOT) };
 
 /* ------------------------------------------------------------ helpers -- */
 
@@ -179,7 +179,7 @@ static uint8_t kind_hue(uint16_t kind)
 static const char *radio_short(unsigned r)
 {
     return r == LS_TM_RADIO_RTL ? "RTL" : r == LS_TM_RADIO_HACKRF ? "HackRF" :
-           r == LS_TM_RADIO_LR2021 ? "LR2021" : r == LS_TM_RADIO_FILE ? "FILE" : "";
+           r == LS_TM_RADIO_LR2021 ? SRC_NAMES[2] : r == LS_TM_RADIO_FILE ? "FILE" : "";
 }
 
 static void age_text(char *out, size_t n, int64_t age_us)
@@ -1296,7 +1296,11 @@ static bool touch(int col, int row)
     return false;
 }
 
-static void enter(void) { s_tick_count = UINT32_MAX; s_ev_version = UINT32_MAX; }
+static void enter(void)
+{
+    SRC_NAMES[2] = lr_wf_sx() ? "SX1262" : "LR2021";
+    s_tick_count = UINT32_MAX; s_ev_version = UINT32_MAX;
+}
 
 const ls_tui_screen_t ls_scr_tmach = {
     .name = "TIME MACHINE",

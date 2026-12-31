@@ -1,182 +1,262 @@
 /* See irid.h. */
 #include "irid.h"
+#include <math.h>
+#include <string.h>
 
-/* An Iridium burst is at most a slot long; a level held for longer is
-   something else, and becomes the floor. */
-#define BURST_MAX_US 100000
-/* An Iridium TDMA burst fills most of an 8.28 ms slot; anything well
-   outside that is a spur or a carrier, counted apart and never shown as a
-   satellite. */
-#define SLOT_MIN_US  4000u
-#define SLOT_MAX_US 12000u
-
-const irid_plan_t IRID_PLAN[IRID_PLAN_N] = {
-    { "SIMPLEX", 1626000000u, 1626500000u, 12 },
-    { "WHOLE BAND", 1616000000u, 1626500000u, 21 },
-};
-
-uint32_t irid_ch_hz(const irid_t *e, int ch)
+void irid_clear(irid_t *r) { memset(r, 0, sizeof(*r)); }
+bool irid_start(irid_t *r, uint32_t rate_hz, uint32_t center_hz, float over_db)
 {
-    return e->plan.lo_hz + e->spacing / 2 + e->spacing * (uint32_t)ch;
+    r->held = r->run = 0;
+    r->blocks = 0;
+    r->synced = false;
+    memset(r->floor, 0, sizeof(r->floor));
+    memset(r->seen, 0, sizeof(r->seen));
+    /* Two milliseconds a look: the plain start of a burst lasts 2.56. */
+    for (r->n = 64; r->n < LAP_FFT_MAX && (float)r->n * 1.5f < (float)rate_hz * 0.002f; r->n *= 2) {}
+    r->hop = r->n / 2;
+    r->rate = (float)rate_hz;
+    r->bin_hz = r->rate / (float)r->n;
+    r->zero = (float)r->n / 2 + (float)((int32_t)(IRID_RING_HZ - center_hz)) / r->bin_hz;
+    r->lo = (int)(r->zero - IRID_REACH_HZ / r->bin_hz);
+    r->hi = (int)(r->zero + IRID_REACH_HZ / r->bin_hz);
+    if (r->lo < 4) r->lo = 4;
+    if (r->hi > r->n - 5) r->hi = r->n - 5;
+    r->over = powf(10, over_db / 10);
+    return rate_hz >= 60000 && r->hi - r->lo > 40 && lap_fft_init(&r->fft, r->n);
 }
 
-void irid_start(irid_t *e, int plan, int dwell_ms, int thresh_db, uint32_t rate)
+static void ended(irid_t *r)
 {
-    memset(e, 0, sizeof(*e));
-    if (plan < 0 || plan >= IRID_PLAN_N) plan = 0;
-    e->plan = IRID_PLAN[plan];
-    e->spacing = (e->plan.hi_hz - e->plan.lo_hz) / (uint32_t)e->plan.ch;
-    e->rate = rate ? rate : 1;
-    e->settle_us = burst_settle_us(e->spacing);
-    e->dwell_ms = dwell_ms;
-    e->thresh_db = thresh_db;
-    burst_level_init(&e->lvl, e->rate, e->spacing, IRID_READING_US);
-    for (int c = 0; c < e->plan.ch; c++) {
-        burst_det_init(&e->det[c], (float)thresh_db);
-        e->det[c].max_len_us = BURST_MAX_US;
-        e->ch_peak[c] = -200.0f;
-    }
-    burst_log_reset(&e->log);
-    e->cyc_ch = -1;
+    /* One to four looks long: the start of a burst. Longer is a carrier. */
+    if (r->run >= 1 && r->run <= 4) irid_burst(r, r->run_t, r->run_hz, r->run_snr);
+    else if (r->run > 4) r->steady++;
+    r->run = 0;
 }
-
-static void note_burst(irid_t *e, int ch, const burst_t *b)
+static void look(irid_t *r)
 {
-    if (b->len_us < SLOT_MIN_US || b->len_us > SLOT_MAX_US) { e->spurs++; return; }
-    burst_log_add(&e->log, b);
-    e->ch_count[ch]++;
-    if (b->peak_db > e->ch_peak[ch]) e->ch_peak[ch] = b->peak_db;
-    if (e->cyc_ch < 0 || b->peak_db > e->cyc_db) { e->cyc_ch = ch; e->cyc_db = b->peak_db; }
-    const uint32_t s = (uint32_t)((e->t_now - e->t_start) / 1000000);
-    if (e->sec_at[s % 60] != s) { e->sec_at[s % 60] = s; e->sec_n[s % 60] = 0; }
-    e->sec_n[s % 60]++;
-}
-
-static void end_cycle(irid_t *e)
-{
-    e->cycles++;
-    if (e->cyc_ch >= 0) {
-        irid_trace_t *t = &e->trace[e->trace_head];
-        t->t_s = (uint32_t)((e->t_now - e->t_start) / 1000000);
-        t->ch = e->cyc_ch;
-        t->db = e->cyc_db;
-        e->trace_head = (e->trace_head + 1) % IRID_TRACE_N;
-        if (e->trace_n < IRID_TRACE_N) e->trace_n++;
-    }
-    e->cyc_ch = -1;
-}
-
-bool irid_feed(irid_t *e, const int16_t *iq, int n, uint64_t first, uint64_t center_hz, bool gap)
-{
-    const uint64_t want = irid_ch_hz(e, e->ch);
-    const uint64_t off = center_hz > want ? center_hz - want : want - center_hz;
-    if (off * 2 >= e->spacing) return false;               /* still the last channel */
-    if (gap) {
-        e->gaps++;
-        burst_level_restart(&e->lvl);
-    }
-    if (!e->listening) {
-        e->listening = true;
-        e->listen_from = first + (uint64_t)e->settle_us * e->rate / 1000000u;
-        e->listen_until = e->listen_from + (uint64_t)e->dwell_ms * e->rate / 1000u;
-        burst_level_restart(&e->lvl);
-    }
-    if (n > 2048) n = 2048;
-    /* Only the pairs inside the listening window. */
-    int a = 0, b = n;
-    if (first < e->listen_from) a = e->listen_from - first >= (uint64_t)n ? n : (int)(e->listen_from - first);
-    if (first + (uint64_t)n > e->listen_until)
-        b = e->listen_until <= first ? 0 : (int)(e->listen_until - first);
-    if (b > a) {
-        e->listen_pairs += (uint64_t)(b - a);
-        const int got = burst_level_feed(&e->lvl, iq + 2 * a, b - a, first + (uint64_t)a, e->tt, e->db, 2048);
-        for (int k = 0; k < got; k++) {
-            if (!e->started) { e->started = true; e->t_start = e->tt[k]; }
-            e->t_now = e->tt[k];
-            e->reads++;
-            burst_t x;
-            if (burst_det_feed(&e->det[e->ch], e->tt[k], e->db[k], &x)) note_burst(e, e->ch, &x);
+    lap_fft_power(&r->fft, r->iq, r->p);
+    const float *p = r->p;
+    r->blocks++;
+    const int settle = 200;                     /* looks that only learn the noise */
+    int top = 0;
+    float best = 0;
+    for (int k = r->lo; k <= r->hi; k++) {
+        float *f = &r->floor[k];
+        if (r->blocks <= (uint32_t)settle) *f += (p[k] - *f) / (float)r->blocks;
+        else {
+            const float q = p[k] / (*f + 1e-20f);
+            if (q > best) { best = q; top = k; }
+            *f += ((q > 4 ? 4 * *f : p[k]) - *f) / 500;      /* a burst moves it little, a carrier that stays is taken in */
         }
+        r->seen[k] = p[k] > r->seen[k] ? p[k] : r->seen[k] * 0.994f + *f * 0.006f;
     }
-    return first + (uint64_t)n >= e->listen_until;
+    if (r->blocks <= (uint32_t)settle) return;
+    bool tone = best > r->over;
+    if (tone) {                                 /* all in one place: data is spread over fifty times that */
+        float in = 0, all = 0;
+        for (int k = top - 10; k <= top + 10; k++) {
+            if (k < 0 || k >= r->n) continue;
+            const float e = fmaxf(0, p[k] - r->floor[k >= r->lo && k <= r->hi ? k : top]);
+            all += e;
+            if (k >= top - 2 && k <= top + 2) in += e;
+        }
+        tone = in > 0.8f * all;
+    }
+    if (r->run && (!tone || (top - r->run_at > 1 || r->run_at - top > 1))) ended(r);
+    if (!tone) return;
+    if (!r->run++) { r->run_p = 0; r->run_t = (float)r->t; }
+    r->run_at = top;
+    if (p[top] > r->run_p) {
+        r->run_p = p[top];
+        r->run_hz = (lap_fft_top(p, r->n, top) - r->zero) * r->bin_hz;
+        r->run_snr = lap_fft_db(best);
+    }
+}
+void irid_feed(irid_t *r, const int16_t *iq, int pairs, double seconds, bool gap)
+{
+    if (!r->fft.n) return;
+    if (gap || !r->synced) { r->held = 0; r->synced = true; }
+    for (int i = 0; i < pairs;) {
+        int m = r->n - r->held;
+        if (m > pairs - i) m = pairs - i;
+        memcpy(r->iq + 2 * r->held, iq + 2 * i, (size_t)m * 4);
+        r->held += m; i += m;
+        if (r->held < r->n) break;
+        r->t = seconds + (double)((float)i / r->rate);
+        look(r);
+        memmove(r->iq, r->iq + 2 * r->hop, (size_t)(r->n - r->hop) * 4);
+        r->held = r->n - r->hop;
+    }
 }
 
-uint32_t irid_hop(irid_t *e)
+const irid_burst_t *irid_ago(const irid_t *r, int back)
 {
-    burst_t b;
-    if (burst_det_flush(&e->det[e->ch], &b)) note_burst(e, e->ch, &b);
-    e->ch = (e->ch + 1) % e->plan.ch;
-    if (e->ch == 0) end_cycle(e);
-    e->hops++;
-    e->listening = false;
-    return irid_ch_hz(e, e->ch);
+    if (back < 0 || back >= IRID_LOG || (uint32_t)back >= r->bursts) return NULL;
+    return &r->log[(r->bursts - 1 - (uint32_t)back) % IRID_LOG];
 }
-
-int irid_idle_lines(int plan, int dwell_ms, int thresh_db, char (*out)[IRID_LINE], int max)
+int irid_rate(const irid_t *r, float now, float seconds)
 {
-    if (plan < 0 || plan >= IRID_PLAN_N) plan = 0;
-    const irid_plan_t *p = &IRID_PLAN[plan];
     int n = 0;
-    if (n < max) snprintf(out[n++], IRID_LINE, "%s %.1f-%.1f MHz in %d channels", p->name,
-                          p->lo_hz / 1e6, p->hi_hz / 1e6, p->ch);
-    if (n < max) snprintf(out[n++], IRID_LINE, "%d ms on each, bursts +%d dB over the floor", dwell_ms, thresh_db);
+    for (const irid_burst_t *b; (b = irid_ago(r, n)) && b->t > now - seconds;) n++;
     return n;
 }
-
-int irid_lines(const irid_t *e, char (*out)[IRID_LINE], int max)
+float irid_floor_db(const irid_t *r)
 {
-    static char t[IRID_LINES][IRID_LINE];
-    int n = 0;
-    const int nch = e->plan.ch;
-    snprintf(t[n++], IRID_LINE, "%s %.1f-%.1f MHz, %d x %.1f kHz", e->plan.name,
-             e->plan.lo_hz / 1e6, e->plan.hi_hz / 1e6, nch, e->spacing / 1e3);
-    /* The cycle as it is, retunes and all, once there has been one. */
-    const double listened = (double)e->listen_pairs / e->rate;
-    const double cycle = e->cycles ? (e->t_now - e->t_start) / 1e6 / e->cycles : nch * e->dwell_ms / 1000.0;
-    snprintf(t[n++], IRID_LINE, "DWELL %d ms  CYCLE %.1f s  +%d dB  %.1fk/s",
-             e->dwell_ms, cycle, e->thresh_db, listened > 0 ? e->reads / listened / 1e3 : 0.0);
-    const uint32_t s_now = (uint32_t)((e->t_now - e->t_start) / 1000000);
-    uint32_t minute = 0;
-    for (int i = 0; i < 60; i++)
-        if (e->sec_at[i] + 60 > s_now && e->sec_at[i] <= s_now) minute += e->sec_n[i];
-    if (e->log.count)
-        snprintf(t[n++], IRID_LINE, "BURSTS %lu  LAST MIN %lu  PEAK %.0f dBFS",
-                 (unsigned long)e->log.count, (unsigned long)minute, (double)e->log.peak_db);
-    else snprintf(t[n++], IRID_LINE, "BURSTS 0 in %lu cycles  gaps %lu",
-                  (unsigned long)e->cycles, (unsigned long)e->gaps);
-    if (e->spurs)
-        snprintf(t[n++], IRID_LINE, "SPURS %lu (not slot length, not counted)", (unsigned long)e->spurs);
-    int best = -1;
-    uint32_t most = 0;
-    for (int c = 0; c < nch; c++) if (e->ch_count[c] > most) { most = e->ch_count[c]; best = c; }
-    if (best >= 0)
-        snprintf(t[n++], IRID_LINE, "BEST %.3f MHz  %lu bursts  %.0f dBFS",
-                 irid_ch_hz(e, best) / 1e6, (unsigned long)most, (double)e->ch_peak[best]);
-    /* Bursts per channel, darker to brighter. */
-    static const char LEVEL[] = " .:-=+*#%@";
-    char bar[IRID_CH_MAX + 1];
-    for (int c = 0; c < nch; c++)
-        bar[c] = most ? LEVEL[(e->ch_count[c] * 9 + most - 1) / most] : '.';
-    bar[nch] = 0;
-    char floor_s[8] = "--";
-    if (e->det[e->ch].seeded) snprintf(floor_s, sizeof(floor_s), "%.0f", (double)e->det[e->ch].floor_db);
-    snprintf(t[n++], IRID_LINE, "CH [%s] floor %s", bar, floor_s);
-    char len_s[12];
-    burst_rhythm_t r;
-    burst_rhythm(&e->log, &r);
-    burst_fmt_us(r.median_len_us, len_s, sizeof(len_s));
-    if (e->log.count) snprintf(t[n++], IRID_LINE, "LEN ~%s  (Iridium slots are ~8 ms)", len_s);
-    snprintf(t[n++], IRID_LINE, "TRACE  time       MHz  dBFS  channel");
-    for (int k = 0; k < e->trace_n && n < IRID_LINES; k++) {
-        const irid_trace_t *x = &e->trace[(e->trace_head - 1 - k + 2 * IRID_TRACE_N) % IRID_TRACE_N];
-        char clock[12], where[IRID_CH_MAX + 1];
-        burst_fmt_clock(x->t_s, clock, sizeof(clock));
-        for (int c = 0; c < nch; c++) where[c] = c == x->ch ? '*' : '.';
-        where[nch] = 0;
-        snprintf(t[n++], IRID_LINE, "%6s %9.3f %5.0f  %s", clock, irid_ch_hz(e, x->ch) / 1e6, (double)x->db, where);
+    float s = 0;
+    for (int k = r->lo; k <= r->hi; k++) s += r->floor[k];
+    return lap_fft_db(s / (float)(r->hi - r->lo + 1));
+}
+
+/* Where this satellite should be heard at t, and how far off that may be. */
+static float expect(const irid_sat_t *s, float t, float *give)
+{
+    if (s->fitted) {
+        float f;
+        lap_pass_at(&s->fit, t, NULL, NULL, &f);
+        *give = 500 + 25 * (t - s->last);
+        return f + s->fit.offset_hz;
     }
-    if (!e->trace_n && n < IRID_LINES) snprintf(t[n++], IRID_LINE, "  no burst yet");
-    if (n > max) n = max;
-    memcpy(out, t, (size_t)n * IRID_LINE);
-    return n;
+    /* Falling, by 400 Hz a second at the very most. */
+    const float dt = t - s->last;
+    float slope = -60;
+    int k = s->n - 1;
+    while (k > 0 && s->last - s->o[k].t < 15) k--;
+    if (k >= 0 && s->last - s->o[k].t > 5) slope = (s->last_hz - s->o[k].hz) / (s->last - s->o[k].t);
+    if (slope > 0) slope = 0;
+    if (slope < -400) slope = -400;
+    *give = 400 + 60 * dt;
+    return s->last_hz + slope * dt;
+}
+void irid_burst(irid_t *r, float t, float hz, float snr)
+{
+    irid_sat_t *own = NULL, *spare = NULL;
+    float best = 1e9f;
+    for (int i = 0; i < IRID_SATS; i++) {
+        irid_sat_t *s = &r->sat[i];
+        if (!s->id) { if (!spare) spare = s; continue; }
+        float give;
+        const float off = fabsf(hz - expect(s, t, &give));
+        if (t - s->last < 100 && off < give && off < best) { best = off; own = s; }
+    }
+    if (!own && spare) {
+        own = spare;
+        memset(own, 0, sizeof(*own));
+        own->id = -1 - (int)(r->bursts & 0xffff);       /* no number until it called four times */
+        own->first = t;
+        own->gap = 1;
+    }
+    r->log[r->bursts++ % IRID_LOG] = (irid_burst_t){ t, hz, snr, own ? own->id : 0 };
+    if (!own) return;
+    if (++own->bursts == 4) {
+        const int was = own->id;
+        own->id = ++r->ids;
+        for (int i = 0; i < IRID_LOG; i++) if (r->log[i].sat == was) r->log[i].sat = own->id;
+    }
+    own->last = t;
+    own->last_hz = hz;
+    if (snr > own->best) own->best = snr;
+    if (own->n && t - own->o[own->n - 1].t < own->gap) return;
+    if (own->n == IRID_OBS) {                   /* full: every other one goes */
+        for (int i = 0; i < IRID_OBS / 2; i++) own->o[i] = own->o[2 * i];
+        own->n = IRID_OBS / 2;
+        own->gap *= 2;
+    }
+    own->o[own->n++] = (lap_pass_obs_t){ t, hz };
+}
+
+float irid_ready(const irid_sat_t *s)
+{
+    if (s->fitted) return 1;
+    const float a = (float)s->bursts / 12, b = (s->last - s->first) / 90;
+    const float f = a < b ? a : b;
+    return f > 0.95f ? 0.95f : f;
+}
+static void fit(irid_t *r, irid_sat_t *s, float now)
+{
+    s->tried = now;
+    s->tried_n = s->n;
+    static lap_pass_obs_t o[IRID_OBS];
+    const float known = r->offset_known ? r->offset : 0;
+    for (int i = 0; i < s->n; i++) o[i] = (lap_pass_obs_t){ s->o[i].t, s->o[i].hz - known };
+    lap_pass_t p;
+    /* A radio whose error is known from an earlier pass may drift by 1 kHz. */
+    if (!lap_pass_fit(o, s->n, IRID_RING_HZ, LAP_PASS_IRIDIUM_KM, r->offset_known ? 1000 : 18000, &p)) return;
+    p.offset_hz += known;
+    const bool good = p.sure && s->bursts >= 8 && p.used * 5 >= (s->n < LAP_PASS_READINGS ? s->n : LAP_PASS_READINGS) * 4;
+    if (good || !s->fitted) s->fit = p;
+    if (good) s->fitted = true;
+}
+static void finish(irid_t *r, irid_sat_t *s)
+{
+    irid_pass_t *v = &r->over_now;
+    memset(v, 0, sizeof(*v));
+    v->bursts = (uint16_t)s->bursts;
+    v->best = (uint8_t)s->best;
+    v->seconds = (uint16_t)(s->last - s->first);
+    /* Lost long before it was nearest: that would be a guess. */
+    v->sure = s->fitted && s->fit.t0 < s->last + 60;
+    v->t0 = v->sure ? s->fit.t0 : (s->first + s->last) / 2;
+    if (!v->sure) return;
+    v->km = (uint16_t)s->fit.near_km; v->km_err = (uint16_t)s->fit.near_err;
+    v->top = (uint8_t)s->fit.top_deg; v->top_err = (uint8_t)s->fit.top_err;
+    /* Heard on both sides of its nearest: the middle is this radio's error. */
+    if (s->first < s->fit.t0 - 30 && s->last > s->fit.t0 + 30) {
+        r->offset = r->offset_known ? (r->offset + s->fit.offset_hz) / 2 : s->fit.offset_hz;
+        r->offset_known = true;
+    }
+}
+int irid_tick(irid_t *r, float now)
+{
+    int work = -1;
+    float oldest = 1e9f;
+    for (int i = 0; i < IRID_SATS; i++) {
+        irid_sat_t *s = &r->sat[i];
+        if (!s->id) continue;
+        if (s->fitted && !s->told && now >= s->fit.t0) {
+            s->told = true;
+            /* Did the one that was foretold come? */
+            if (r->next_err > 0 && fabsf(s->fit.t0 - r->next_t) < 90) r->spacing = IRID_FOLLOW_S + s->fit.t0 - r->next_t;
+            if (now - s->fit.t0 < 20) {
+                r->next_t = s->fit.t0 + (r->spacing > 0 ? r->spacing : IRID_FOLLOW_S);
+                r->next_err = 20 + s->fit.t0_err;
+                r->nearest = s->id;
+                return IRID_NEAREST;
+            }
+        }
+        const float quiet = now - s->last;
+        if (quiet > 100 || (s->bursts < 4 && quiet > 30)) {
+            const bool real = s->fitted || (s->bursts >= 8 && s->last - s->first > 30);
+            if (s->fitted && s->fit.t0 <= now && s->fit.t0 < s->last + 60) { r->next_t = s->fit.t0 + (r->spacing > 0 ? r->spacing : IRID_FOLLOW_S); r->next_err = 20 + s->fit.t0_err; }
+            if (real) finish(r, s);
+            s->id = 0;
+            if (real) return IRID_OVER;
+            continue;
+        }
+        if (s->n >= 6 && s->last - s->first >= 20 && s->n != s->tried_n && now - s->tried > 3 && s->tried < oldest) { oldest = s->tried; work = i; }
+    }
+    if (r->next_err > 0 && now > r->next_t + 120) {     /* it was not heard: the one after it, less surely */
+        r->next_t += r->spacing > 0 ? r->spacing : IRID_FOLLOW_S;
+        r->next_err += 40;
+        if (r->next_err > 150) r->next_err = 0;
+    }
+    if (work >= 0) fit(r, &r->sat[work], now);
+    return IRID_NONE;
+}
+bool irid_since(const irid_pass_t *v, uint32_t now, uint32_t *seconds)
+{
+    if (!v->when || v->when > now) return false;
+    *seconds = now - v->when;
+    return true;
+}
+const irid_sat_t *irid_best(const irid_t *r, float now)
+{
+    const irid_sat_t *b = NULL;
+    float score = 1e9f;
+    for (int i = 0; i < IRID_SATS; i++) {
+        const irid_sat_t *s = &r->sat[i];
+        if (s->id <= 0) continue;
+        const float to = s->fit.t0 - now, q = s->fitted ? (to < 0 ? -4 * to : to) : 5000 - (float)s->bursts;
+        if (q < score) { score = q; b = s; }
+    }
+    return b;
 }

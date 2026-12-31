@@ -377,21 +377,21 @@ static void insert_done(int i)
 static void open_insert(void)
 {
     ls_picker_open("INSERT AT CURSOR", insert_done);
-    ls_picker_add("Time", "now");
-    ls_picker_add("GPS position", LS_TEXT(t_scr_notes_fix_altitude_accuracy, "fix, altitude, accuracy"));
-    ls_picker_add("Heading", LS_TEXT(t_scr_notes_compass_magnetic_and_true, "compass, magnetic and true"));
-    ls_picker_add("Map picture", LS_TEXT(t_scr_notes_saved_beside_the_note, "saved beside the note as PNG"));
-    ls_picker_add("Sensors", LS_TEXT(t_scr_notes_motion_magnetic_field_temperature, "motion, magnetic field, temperature"));
-    ls_picker_add("Checklist item", LS_TEXT(t_scr_notes_tap_it_in_the, "- [ ] tap it in the reader to tick"));
-    ls_picker_add("Heading line", "## a section title");
-    ls_picker_add("Divider", "---");
+    ls_picker_add("Time", "now"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("GPS position", LS_TEXT(t_scr_notes_fix_altitude_accuracy, "fix, altitude, accuracy")); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("Heading", LS_TEXT(t_scr_notes_compass_magnetic_and_true, "compass, magnetic and true")); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("Map picture", LS_TEXT(t_scr_notes_saved_beside_the_note, "saved beside the note as PNG")); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("Sensors", LS_TEXT(t_scr_notes_motion_magnetic_field_temperature, "motion, magnetic field, temperature")); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("Checklist item", LS_TEXT(t_scr_notes_tap_it_in_the, "- [ ] tap it in the reader to tick")); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("Heading line", "## a section title"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("Divider", "---"); ls_picker_as(LS_PICK_DO);
     const char *labels[6];
     s_radio_n = ls_note_radio_groups(s_radio_group, labels, 6);
     for (int k = 0; k < s_radio_n; k++) {
         char label[32]; snprintf(label, sizeof(label), "Radio: %s", labels[k]);
-        ls_picker_add(label, LS_TEXT(t_scr_notes_what_that_radio_is, "what that radio is reporting now"));
+        ls_picker_add(label, LS_TEXT(t_scr_notes_what_that_radio_is, "what that radio is reporting now")); ls_picker_as(LS_PICK_DO);
     }
-    if (!s_radio_n) ls_picker_add("Radio", LS_TEXT(t_scr_notes_no_radio_is_reporting, "no radio is reporting yet"));
+    if (!s_radio_n) { ls_picker_add("Radio", LS_TEXT(t_scr_notes_no_radio_is_reporting, "no radio is reporting yet")); ls_picker_as(LS_PICK_DO); }
 }
 
 static void save_map_picture(void)
@@ -1835,8 +1835,8 @@ static void options_done(int i)
 static void options_open(void)
 {
     ls_picker_open("OPTIONS", options_done);
-    ls_picker_add("COMPASS", "Open the compass");
-    ls_picker_add("KEPT ACTIONS", "Record, edit, export");
+    ls_picker_add("COMPASS", "Open the compass"); ls_picker_as(LS_PICK_OPEN);
+    ls_picker_add("KEPT ACTIONS", "Record, edit, export"); ls_picker_as(LS_PICK_OPEN);
     if (s_kept) ls_picker_select(1);
 }
 

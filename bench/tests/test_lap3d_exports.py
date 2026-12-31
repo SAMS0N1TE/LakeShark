@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import re
+import sys
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
 class Lap3dExports(unittest.TestCase):
@@ -27,6 +28,24 @@ class Lap3dExports(unittest.TestCase):
         self.assertEqual(sorted(mod['syms']), sorted(n for n in exports if n.startswith('l3_')))
         sources = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT/'components/apps/tui/lap3d').glob('*.c'))
         self.assertEqual(sorted(mod['srcs']), sources)
+    def test_lapkit_names(self):
+        """lapkit brings the lap_ calls its sources define: the firmware's own table leaves out
+        exactly those, and what is left still holds every other name an app may import."""
+        sys.path.insert(0, str(ROOT/'components/apps/modules'))
+        import build_modules
+        spec = json.loads((ROOT/'components/apps/modules/modules.json').read_text())
+        mod = next(m for m in spec['modules'] if m['id'] == 'lapkit')
+        table = (ROOT/'components/apps/tui/ls_lap_exports.inc').read_text()
+        names = re.findall(r'EXPORT\("([^"]+)",\s*(\w+)\)', table)
+        self.assertEqual(len(mod['syms']), len(set(mod['syms'])))
+        brought = {n for n, _ in names if n in mod['syms']}
+        self.assertTrue(all(n.startswith('lap_') and dict(names)[n] == n for n in brought))
+        text = '\n'.join((ROOT/f).read_text(encoding='utf-8') for f in mod['srcs'])
+        for n in mod['syms']:
+            self.assertRegex(text, r'(?m)^[a-z][\w \*]*\b%s\(' % n)
+        left = re.findall(r'EXPORT\("([^"]+)",\s*\w+\)', build_modules.app_exports(table, set(mod['syms'])))
+        self.assertEqual(left, [n for n, _ in names if n not in brought])
+        self.assertGreater(len(brought), 100)
     def test_api_version(self):
         minor = re.search(r'LAP_API_MINOR\s+(\d+)\b', (ROOT/'app-sdk/include/lakeshark_app.h').read_text())
         self.assertIsNotNone(minor)

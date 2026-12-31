@@ -30,6 +30,9 @@ int rtl_adapter_port_attached(void);
 int rtl_adapter_hf_path(void);
 /* Whether the dongle reported itself as an RTL-SDR Blog V4. */
 bool rtl_adapter_blog_v4(void);
+/* While on, a retune leaves the stream running and only drops what has come so
+   far: 16 KB more are still from the old tune. Off again when the stream stops. */
+void rtl_adapter_hop_mode(bool on);
 
 #ifdef __cplusplus
 }

@@ -9,6 +9,7 @@
 #include <string.h>
 
 #define DS_CHUNK_PAIRS 8192u
+#define DS_SLICE_MS 25u          /* measuring stops for the screen once it has taken this long */
 #define DS_MEMORY_LIMIT (3584u * 1024u)   /* of the 4 MiB app cap: I/Q + one 1 MB lap_sig workspace + bits, 512 KB spare */
 #define DS_FILES "/sdcard/apps_data/dissect/files"
 #define DS_CAPDIR DS_FILES "/caps"
@@ -196,9 +197,15 @@ static void release(void *ptr, size_t n)
     }
 }
 
+/* The measurement under way: it takes several frames on a long capture and
+   lives in the workspace, so anything else that uses that ends it (it then
+   starts over). */
+static struct { const int8_t *iq; uint32_t id, took, slices, longest; } measuring;
+
 static void release_iq(ds_cap_t *c)
 {
     if (!c->iq) return;
+    if (measuring.iq == c->iq) measuring.iq = NULL;
     iq_bytes -= 2u * c->pairs;
     release(c->iq, 2u * c->pairs);
     c->iq = NULL;
@@ -302,6 +309,7 @@ static void scratch_free(void)
 
 static bool scratch(size_t bytes, const capture_t *protect)
 {
+    measuring.iq = NULL;
     if (ws.size >= bytes) return true;
     scratch_free();
     ws_block = allocate(bytes + 8u, protect);
@@ -878,12 +886,9 @@ static float trigger_floor(const lap_burst_meta_t *m)
     return 16384.0f * powf(10.0f, (float)floor / 100.0f);
 }
 
-static void estimate(capture_t *e)
+static int begin_estimate(capture_t *e)
 {
     ds_cap_t *c = &e->cap;
-    release_bits(c);
-    memset(&c->sig, 0, sizeof(c->sig));
-    if (!scratch(lap_sig_ws_need(c->pairs), e)) { fail_capture(c, DS_ENOMEM); return; }
     float floor = e->live ? trigger_floor(&c->meta) : 0.0f;
     /* A burst only a few dB over the floor (the LR2021's levelled route)
        sits under the estimator's own threshold, the loudest noise sample it
@@ -892,14 +897,42 @@ static void estimate(capture_t *e)
     uint32_t threshold = 0;
     if (floor > 0.0f && e->level >= 2.0f * floor && e->level < 16.0f * floor)
         threshold = (uint32_t)sqrtf(floor * (float)e->level);
-    int r = lap_sig_estimate_level(c->iq, c->pairs, c->meta.rate_hz, floor, threshold, &ws, &c->sig);
+    return lap_sig_estimate_begin(c->iq, c->pairs, c->meta.rate_hz, floor, threshold, &ws);
+}
+
+static void estimate(capture_t *e)
+{
+    ds_cap_t *c = &e->cap;
+    const uint32_t began = lap_millis();
+    int r = LAP_SIG_OK;
+    if (measuring.iq != c->iq || measuring.id != c->id) {
+        if (!scratch(lap_sig_ws_need(c->pairs), e)) { release_bits(c); fail_capture(c, DS_ENOMEM); return; }
+        r = begin_estimate(e);
+        measuring.iq = c->iq;
+        measuring.id = c->id;
+        measuring.took = measuring.slices = measuring.longest = 0;
+    }
+    /* A frame's worth at a time: the screen waits for this. */
+    lap_sig_params_t sig = {0};
+    if (r == LAP_SIG_OK)
+        do r = lap_sig_estimate_step(&ws, c->pairs, &sig);
+        while (r == LAP_SIG_MORE && lap_millis() - began < DS_SLICE_MS);
+    const uint32_t slice = lap_millis() - began;
+    measuring.took += slice;
+    ++measuring.slices;
+    if (slice > measuring.longest) measuring.longest = slice;
+    if (r == LAP_SIG_MORE) return;
+    measuring.iq = NULL;
+    release_bits(c);
+    c->sig = sig;
     lap_log("dissect est id %lu pairs %lu trig %lu floor %d peak %d flags %lx r %d mod %u baud %d"
-            " dev %d segs %u noise %lu snr %d level %lu",
+            " dev %d segs %u noise %lu snr %d level %lu ms %lu in %lu longest %lu",
             (unsigned long)c->id, (unsigned long)c->pairs, (unsigned long)c->meta.trigger_pair,
             (int)c->meta.floor_tenths_dbfs, (int)c->meta.peak_tenths_dbfs,
             (unsigned long)c->meta.flags, r, (unsigned)c->sig.mod, (int)c->sig.baud,
             (int)c->sig.deviation_hz, (unsigned)c->sig.segments, (unsigned long)c->sig.noise_sq,
-            (int)c->sig.snr_db, (unsigned long)e->level);
+            (int)c->sig.snr_db, (unsigned long)e->level, (unsigned long)measuring.took,
+            (unsigned long)measuring.slices, (unsigned long)measuring.longest);
     apply_override(c);
     unsigned needed = LAP_SIG_HAVE_MOD | LAP_SIG_HAVE_SPS;
     c->err = (int16_t)r;
@@ -918,9 +951,10 @@ static void demodulate(capture_t *e)
     ds_cap_t *c = &e->cap;
     if (!scratch(lap_sig_ws_need(c->pairs), e)) { fail_capture(c, DS_ENOMEM); return; }
     lap_sig_msgs_t m = {c->msg, 0, DS_MSG_MAX, raw_tmp, 0, DS_BIT_MAX, pair_tmp};
+    const uint32_t began = lap_millis();
     int r = lap_sig_demod(c->iq, c->pairs, c->meta.rate_hz, &c->sig, &ws, &m);
-    lap_log("dissect demod id %lu r %d msgs %lu bits %lu", (unsigned long)c->id, r,
-            (unsigned long)m.nmsg, (unsigned long)m.nbit);
+    lap_log("dissect demod id %lu r %d msgs %lu bits %lu ms %lu", (unsigned long)c->id, r,
+            (unsigned long)m.nmsg, (unsigned long)m.nbit, (unsigned long)(lap_millis() - began));
     if (!m.nmsg) { fail_capture(c, r < 0 ? r : LAP_SIG_ENOSIGNAL); return; }
     c->nraw = m.nbit;
     c->raw = allocate(m.nbit, e);
@@ -1237,13 +1271,15 @@ static void refresh_fields(int p, bool find)
             if (c->proto == p && c->stage == DS_ST_DONE) nbits += c->ndec;
         }
         const size_t row_bytes = (size_t)rows * sizeof(lap_sig_msg_t);
-        const size_t hist_bytes = 256 * sizeof(uint32_t);
+        /* a byte a bit of the longest message keeps the checksum search quick */
+        const size_t hist_bytes = nbits <= 256 * sizeof(uint32_t) ? 256 * sizeof(uint32_t) : DS_BIT_MAX;
         /* Finding fields is optional under memory pressure. The scratch
            allocation must not evict members while building this table. */
         size_t need = hist_bytes + row_bytes + nbits;
         if (ws.size < need && heap_bytes - ws.size + need <= DS_MEMORY_LIMIT)
             scratch(need, NULL);
         if (nbits && ws.size >= need) {
+            measuring.iq = NULL;
             lap_sig_msg_t *msgs = (lap_sig_msg_t *)((uint8_t *)ws.buf + hist_bytes);
             uint8_t *bits = (uint8_t *)msgs + row_bytes;
             uint32_t first = 0, row = 0;

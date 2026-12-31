@@ -90,7 +90,9 @@ def check_shape(exe, flags, name, folder):
         route = "+;,=260"
         first = run(app, page, route, "first")
         assert first.tray and first.tray[-3] >= 2, (name, app, "one-row tray")
-        assert first.named_key("VOLUME", {"tray"}), (name, app, "volume off first page")
+        # FALLS is a picture first: HOLD and ZOOM come before the receiver's own keys.
+        early = "HOLD" if app == "falls" else "VOLUME"
+        assert first.named_key(early, {"tray"}), (name, app, early + " off first page")
         assert any(key["kind"] == "gain" for key in first.keys), (name, app, "gain off first page")
         if app == "radio":
             continue
@@ -103,28 +105,27 @@ def check_shape(exe, flags, name, folder):
             if name == "m5":
                 assert re.search(r"RECEIVER / \S+", closed.rows[0]), "radio name missing from M5 title"
 
+        # FALLS has every setting in its tray; what still opens a list there is the front end.
+        opens = "FRONT END" if app == "falls" else "OPTIONS"
         current = first
         for index in range(1, first.tray[-1]):
             route += "," + current.next_page() + ",=260"
             current = run(app, page, route, f"page-{index + 1}")
             assert current.tray[-2] == index, (name, app, "swipe stayed on page")
-            tap = current.named_key("OPTIONS", {"tray"})
+            tap = current.named_key(opens, {"tray"})
             if tap:
                 break
         else:
             route, current = "+;,=260", first
-            tap = current.named_key("OPTIONS", {"tray"})
+            tap = current.named_key(opens, {"tray"})
         assert tap, (name, app, "OPTIONS missing")
 
         options_route = route + "," + tap + ",=260"
         options = run(app, page, options_route, "options")
         assert options.options, (name, app, "OPTIONS touch")
         back = run(app, page, options_route + ",@esc", "back")
-        assert back.tray == current.tray and not back.options, (name, app, "OPTIONS return")
-        picker_back = options.named_key("BACK", {"navigation", "sheet"})
-        assert picker_back, (name, app, "picker BACK missing")
-        via_touch = run(app, page, options_route + "," + picker_back, "touch-back")
-        assert via_touch.tray == current.tray and not via_touch.options, (name, app, "touch BACK")
+        assert not back.tray and not back.options, (name, app, "OPTIONS closes to the page")
+        assert not options.named_key("BACK", {"navigation", "sheet"}), (name, app, "BACK on the first list")
 
         dismiss = options.tap(options.ox + 4 * options.cw, options.tray[1] - 2 * options.ch)
         other_picker = "+;,=260,+r,=260"

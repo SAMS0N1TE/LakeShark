@@ -14,6 +14,7 @@
 #include "apps/rec/rec_catch.h"
 #include "ls_mixrf.h"
 #include "ls_lora.h"
+#include "lr_wf_session.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -419,7 +420,7 @@ static bool capture_running(void)
 }
 
 static bool lr_raw(void)
-{ return rec_watch_source()==REC_SOURCE_SX1262 && ls_lora_chip()==LS_LORA_CHIP_LR20XX; }
+{ return rec_watch_source()==REC_SOURCE_SX1262 && lr_wf_available(); }
 static char iq_notice[112];
 static void capture_toggle(void)
 {
@@ -881,7 +882,7 @@ void ls_rec_tools_draw(tui_surface *sf,tui_rect a)
     LS_SNPRINTF(t_scr_rec_4f_mhz_iq16le_125, freq,sizeof(freq),"%.4f MHz / IQ16LE / 125 kS/s / AGC",rec_get_freq()/1e6);
     /* a decoded packet says more than the file name it was saved under */
     if(!busy && !iq_notice[0] && rec_watch_iq_packet(packet+4,sizeof(packet)-4)) {memcpy(packet,"FSK ",4);snprintf(result,sizeof(result),"%s",packet);}
-    ls_panel_notice(sf,a,"LR2021 RAW I/Q",freq,iq_notice[0]?iq_notice:result[0]?result:"ARM: waits for signal, saves up to 262 ms to SD");
+    ls_panel_notice(sf,a,"RAW I/Q",freq,iq_notice[0]?iq_notice:result[0]?result:"ARM: waits for signal, saves up to 262 ms to SD");
     draw_button(sf,tui_rect_make(a.x,a.y+a.h-REC_BTN_H,a.w,REC_BTN_H),busy);
 }
 bool ls_rec_tools_key(ls_tk_t k,char c){return key(k,c);}

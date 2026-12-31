@@ -33,8 +33,8 @@ for state in ("GOOD", "DISTURBED", "UNCALIBRATED"):
 env = {k: v for k, v in os.environ.items() if not k.startswith("LSSIM_")}
 tray = subprocess.check_output([exe, "compass", "-d", "-k", "o", "-o", str(out / "clear.bmp")],
                                env=env, text=True)
-for name, word in (("UNLOCK", "No lock to clear"), ("NO TARGET", "No target to clear"),
-                   ("CLEAR LIST", "No saved bearings to clear"), ("RESET FIND", "No FIND correction")):
+for name, word in (("DROP TARGET", "No target to clear"),
+                   ("CLEAR LIST", "No saved bearings to clear"), ("RESET ", "No FIND correction")):
     line = next(line for line in tray.splitlines() if line[:3].strip().isdigit() and name in line)
     tap = f"{line[4:].index(name)+len(name)//2}:{int(line[:3])}"
     grid = subprocess.check_output([exe, "compass", "-d", "-A", "100", "-f", "6", "-k", "o", "-x",

@@ -9,7 +9,7 @@ import unittest
 SDK=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(SDK))
 import lsdk
-BUILD=SDK.parent/'bench/build'
+BUILD=Path(os.environ.get('LS_BENCH_BUILD') or SDK.parent/'bench/build')
 BAD=re.compile(r'simulator contract:.*(?:EINVAL|permission denied|flush failed)',re.I)
 class RadioIO(unittest.TestCase):
     def run_app(self,app,script,missing=False,nfc=False):

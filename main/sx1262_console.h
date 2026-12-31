@@ -1,4 +1,7 @@
 #pragma once
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* `lora pocsag` and `lora fsk` - receive. */
 int sx1262_receive_command(int argc, char **argv);
@@ -13,3 +16,6 @@ int sx1262_transmit_command(int argc, char **argv);
    receiver filed: list them, put one back on air, or write one out as a
    Flipper `.sub` with a custom 2-FSK preset. */
 int sx1262_capture_command(int argc, char **argv);
+#ifdef __cplusplus
+}
+#endif

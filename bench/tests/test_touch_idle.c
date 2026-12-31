@@ -3,6 +3,7 @@
 #include "ls_i2c.h"
 #include "ls_profile.h"
 #include "ls_board_hw.h"
+#include "esp_timer.h"
 #include <string.h>
 
 static const ls_panel_desc_t amoled = { .kind = LS_PANEL_KIND_RM69A10, .w = 568, .h = 1232,
@@ -12,6 +13,12 @@ esp_err_t ls_board_hw_touch_reset(void) { return ESP_OK; }
 static uint8_t report[90];
 static unsigned reads, bytes, acks;
 static bool fail_read, fail_ack;
+static unsigned radio_samples;
+bool ls_lora_is_transmitting(void) { ++radio_samples; return false; }
+bool ls_lora_is_receiving(void) { return true; }
+bool ls_lora_fsk_active(void) { return false; }
+bool ls_nvs_active(void) { return true; }
+bool esp_libusb_streaming(void) { return true; }
 static void sum(uint8_t *p, unsigned n)
 {
     unsigned total = 0;
@@ -117,4 +124,37 @@ LS_CASE(pair_is_atomic_and_lifts)
     report[2]=0; sum(report,8);
     LS_CHECK(ls_touch_read(&x,&y,&down)); LS_EQ_UINT(live,0);
     reads=bytes=acks=0;
+}
+
+LS_CASE(i2c_episode_samples_activity_once_and_idle_rearms_it)
+{
+    LS_EQ_INT(ls_touch_init(), ESP_OK);
+    ls_shim_time_set(10000000);
+    uint16_t x = 0, y = 0;
+    bool down = false;
+    const unsigned before = ls_touch_bus_errors();
+    const unsigned samples = radio_samples;
+    report[0] = 0;
+    fail_read = true;
+    for (unsigned i = 0; i < 30; ++i) {
+        LS_CHECK(!ls_touch_read(&x, &y, &down));
+        ls_shim_time_advance(100000);
+    }
+    LS_EQ_UINT(ls_touch_bus_errors() - before, 30);
+    LS_EQ_UINT(radio_samples - samples, 1);
+    fail_read = false;
+    LS_CHECK(!ls_touch_read(&x, &y, &down));
+    LS_EQ_UINT(radio_samples - samples, 1);
+
+    report[0] = 0x80;
+    report[2] = 0;
+    sum(report, 8);
+    fail_ack = true;
+    LS_CHECK(!ls_touch_read(&x, &y, &down));
+    LS_EQ_UINT(radio_samples - samples, 2);
+    ls_shim_time_advance(100000);
+    fail_ack = false;
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_EQ_UINT(ls_touch_bus_errors() - before, 31);
+    reads = bytes = acks = 0;
 }

@@ -8,6 +8,7 @@
 #include "fm_dsp.h"
 #include "fm_lr_dsp.h"
 #include "lr_wf_session.h"
+#include "ls_sx_slope.h"
 #include "lr_iq_spectrum.h"
 #include "ls_lora.h"
 /* Declared, not included (meshcore is not a dependency here); app_p25.c
@@ -29,6 +30,7 @@ bool ls_mesh_radio_wanted(void);
 #include "ls_rx_front.h"
 #include "acars.h"
 #include "fm_spectrum.h"
+#include "fm_sweep.h"
 #define FM_PAN_WORKER 1
 #include "fm_pan.h"
 #include "fm_wfm.h"
@@ -75,7 +77,8 @@ static const char *TAG = "fm";
 #define FM_SCAN_SETTLE      2
 /**/ /* FM_SCAN_DWELL retired - see FM_SPEC_AVG. */
 
-fm_state_t FM;
+static EXT_RAM_BSS_ATTR float s_scan_db[FM_SCAN_BINS_MAX];
+fm_state_t FM = { .scan_db = s_scan_db };
 
 static uint32_t s_mode_freq[FM_MODE_COUNT];
 static bool     s_frequency_locked;
@@ -522,11 +525,11 @@ static fm_rotor_t pan_rotor;
 bool fm_pan_request(uint32_t dial, int offset, bool moving)
 {
     if (!dial || dial != FM.freq_hz || (FM.mode != FM_MODE_LISTEN &&
-        FM.mode != FM_MODE_WFM && FM.mode != FM_MODE_AM) || fm_fast_hopping()) return false;
+        FM.mode != FM_MODE_WFM && FM.mode != FM_MODE_AM) || fm_fast_hopping() || FM.lr_sx) return false;
     uint32_t now = esp_timer_get_time()/1000;
     if (moving && now-pan_last < (FM.lr_iq_active ? 210u : 85u)) return true;
     int64_t hz = (int64_t)dial + offset;
-    uint32_t low = FM.lr_iq_active ? 84000000u :
+    uint32_t low = FM.lr_iq_active ? 85000000u :
                    dial < LS_RTL_TUNER_MIN_HZ ? LS_HF_MIN_HZ : LS_RTL_TUNER_MIN_HZ;
     const bool broadcast = FM.lr_iq_active && FM.mode == FM_MODE_WFM;
     if (broadcast) low = 87500000u;
@@ -570,12 +573,17 @@ LS_COLD static void fm_tune_hw(uint32_t hz)
         ESP_LOGW(TAG, "retune failed: %s", ls_radio_err_name(error));
 }
 
+/* "fm ais MHZ" listens for our own test ships away from the marine band, where
+   nothing may be sent. Not saved: a restart is back on 162.000. */
+static uint32_t s_ais_hz = AIS_CENTER_HZ;
+LS_COLD void lakeshark_fm_ais_bench(uint32_t hz) { s_ais_hz = hz ? hz : AIS_CENTER_HZ; }
+
 static uint32_t fm_mode_default_freq(fm_mode_t m)
 {
     switch (m) {
         case FM_MODE_SAME:   return 162550000UL;
         case FM_MODE_APRS:   return aprs_frequency();
-        case FM_MODE_AIS:    return AIS_CENTER_HZ;
+        case FM_MODE_AIS:    return s_ais_hz;
         case FM_MODE_WFM:    return FM_FREQ_WFM;
         case FM_MODE_AM:     return 127500000UL;
         case FM_MODE_POCSAG: return FM_FREQ_POCSAG;
@@ -590,8 +598,8 @@ static uint32_t fm_mode_landing_freq(uint32_t explicit_hz, uint32_t scan_tune)
 {
     if (explicit_hz && FM.mode != FM_MODE_SCAN) s_mode_freq[FM.mode] = explicit_hz;
     const uint32_t f = s_frequency_locked ? s_frequency_lock_hz
-                                          : (FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : FM.mode == FM_MODE_APRS ? aprs_frequency() : scan_tune ? scan_tune : s_mode_freq[FM.mode]);
-    return FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : f >= LS_HF_MIN_HZ ? f : fm_mode_default_freq(FM.mode);
+                                          : (FM.mode == FM_MODE_AIS ? s_ais_hz : FM.mode == FM_MODE_APRS ? aprs_frequency() : scan_tune ? scan_tune : s_mode_freq[FM.mode]);
+    return FM.mode == FM_MODE_AIS ? s_ais_hz : f >= LS_HF_MIN_HZ ? f : fm_mode_default_freq(FM.mode);
 }
 
 static void fm_load_tone(uint32_t hz)
@@ -619,30 +627,14 @@ static void fm_apply_freq(uint32_t hz)
 /**/
 /* THE SWEEP IS AN FFT NOW, NOT A POWER METER ON A LADDER. */
 
-#define FM_SPEC_USABLE_HZ   200000u
 /* Buffers folded into each tune position before the spectrum is read. */
 #define FM_SPEC_AVG         4
-/* Bins either side of centre discarded as the DC/LO spike. */
-#define FM_SPEC_DC_GUARD    3
 /* Display normalises against FM_SCAN_FLOOR_DB; below it everything reads as
    floor. moved it to fm_state.h, where the readers can see it. */
 
 EXT_RAM_BSS_ATTR static float s_spec_db[SPEC_FFT_N];
 
-static int scan_tune_count(void)
-{
-    uint32_t span = (FM.scan_stop_hz > FM.scan_start_hz)
-                  ? (FM.scan_stop_hz - FM.scan_start_hz) : 0;
-    if (span == 0) return 1;
-    int n = (int)((span + FM_SPEC_USABLE_HZ - 1) / FM_SPEC_USABLE_HZ);
-    return n < 1 ? 1 : n;
-}
-
-static uint32_t scan_tune_center(int i)
-{
-    return FM.scan_start_hz + FM_SPEC_USABLE_HZ / 2
-         + (uint32_t)i * FM_SPEC_USABLE_HZ;
-}
+static uint32_t scan_tune_center(int i) { return fm_sweep_tune_hz(FM.scan_start_hz, i); }
 
 /* How long a sweep takes, published for the waterfall. */
 
@@ -660,21 +652,8 @@ static uint32_t scan_sweep_estimate_ms(void)
 
 LS_COLD static void scan_begin(bool reset_pos)
 {
-    uint32_t span = (FM.scan_stop_hz > FM.scan_start_hz)
-                  ? (FM.scan_stop_hz - FM.scan_start_hz) : 0;
-
-    FM.scan_tunes = scan_tune_count();
-
-    int bins = FM_SCAN_BINS_MAX;
-    if (span > 0) {
-        uint32_t res = (uint32_t)FM_RTL_RATE / SPEC_FFT_N;
-        if (res < 1) res = 1;
-        int max_useful = (int)(span / res);
-        if (max_useful < 1) max_useful = 1;
-        if (bins > max_useful) bins = max_useful;
-    }
-    if (bins < 1) bins = 1;
-    FM.scan_bins = bins;
+    FM.scan_tunes = fm_sweep_tunes(FM.scan_start_hz, FM.scan_stop_hz);
+    FM.scan_bins = fm_sweep_points(FM.scan_start_hz, FM.scan_stop_hz, FM_RTL_RATE, SPEC_FFT_N, FM_SCAN_BINS_MAX);
 
     if (reset_pos) {
         FM.scan_idx = 0;
@@ -689,51 +668,6 @@ LS_COLD static void scan_begin(bool reset_pos)
     s_sweep_whole = (FM.scan_idx == 0);
     spectrum_reset();
     fm_tune_hw(scan_tune_center(FM.scan_idx));
-}
-
-/* Paint one tune's spectrum into the display bins it actually covers. */
-static void scan_paint(uint32_t center)
-{
-    uint32_t span = (FM.scan_stop_hz > FM.scan_start_hz)
-                  ? (FM.scan_stop_hz - FM.scan_start_hz) : 0;
-    if (span == 0 || FM.scan_bins < 1) return;
-
-    const int N    = SPEC_FFT_N;
-    const int32_t half = (int32_t)(FM_SPEC_USABLE_HZ / 2);
-
-    /* Clear only the bins this tune is about to own. Without this the array
-       is a running maximum that never decays, so a burst leaves a permanent
-       spike and the display slowly fills in with history. */
-    int64_t lo_f = (int64_t)center - half;
-    int64_t hi_f = (int64_t)center + half;
-    for (int b = 0; b < FM.scan_bins; b++) {
-        int64_t f = (int64_t)FM.scan_start_hz + ((int64_t)b * span) / FM.scan_bins;
-        if (f >= lo_f && f <= hi_f) FM.scan_db[b] = 0.0f;
-    }
-
-    for (int j = 0; j < N; j++) {
-        if (j >= N / 2 - FM_SPEC_DC_GUARD && j <= N / 2 + FM_SPEC_DC_GUARD)
-            continue;
-        int32_t off = (int32_t)(((int64_t)(j - N / 2) * FM_RTL_RATE) / N);
-        if (off < -half || off > half) continue;
-
-        int64_t f = (int64_t)center + off;
-        if (f < (int64_t)FM.scan_start_hz || f > (int64_t)FM.scan_stop_hz) continue;
-
-        int b = (int)(((f - (int64_t)FM.scan_start_hz) * FM.scan_bins) / span);
-        if (b < 0 || b >= FM.scan_bins) continue;
-
-        float lin = (s_spec_db[j] - FM_SCAN_FLOOR_DB)
-                  / (FM_SCAN_TOP_DB - FM_SCAN_FLOOR_DB);
-        if (lin < 0.0f) lin = 0.0f;
-        if (lin > 1.0f) lin = 1.0f;
-
-        if (lin > FM.scan_db[b]) FM.scan_db[b] = lin;
-        if (lin > FM.scan_peak_db) {
-            FM.scan_peak_db = lin;
-            FM.scan_peak_hz = (uint32_t)f;
-        }
-    }
 }
 
 static void scan_step(const uint8_t *iq, int len)
@@ -751,7 +685,9 @@ static void scan_step(const uint8_t *iq, int len)
     if (++s_scan_count < FM_SPEC_AVG) return;
 
     if (spectrum_read_db(s_spec_db, SPEC_FFT_N))
-        scan_paint(scan_tune_center(FM.scan_idx));
+        fm_sweep_paint(FM.scan_db, FM.scan_bins, FM.scan_start_hz, FM.scan_stop_hz, FM.scan_idx,
+                       s_spec_db, SPEC_FFT_N, FM_RTL_RATE, FM_SCAN_FLOOR_DB, FM_SCAN_TOP_DB,
+                       &FM.scan_peak_db, &FM.scan_peak_hz);
 
     FM.scan_idx++;
     s_scan_phase = 0; s_scan_count = 0;
@@ -902,6 +838,15 @@ static bool fm_lr_keeps_late(int mode, bool spare)
     return (fm_head_data(mode) || fm_sstv_wanted() || digi_sink_wanted()) &&
            ++s_lr_late_run <= FM_LR_LATE_KEEP;
 }
+/* No front ran on the block (AIS, VDL2): its level comes from the pairs. */
+static float fm_s16_rms(const uint8_t *data, size_t bytes)
+{
+    const int16_t *x = (const int16_t *)data;
+    const int n = (int)(bytes / 2);
+    float ss = 0.0f;
+    for (int i = 0; i < n; ++i) ss += (float)x[i] * x[i];
+    return n ? sqrtf(ss / n) / 32768.0f : 0.0f;
+}
 static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spare)
 {
     (void)ctx;
@@ -913,6 +858,7 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
         s_lr_dc_pending = true;
         return;
     }
+    if (s_lr_dc_pending && FM.lr_sx) s_lr_dc_pending = false;   /* its LO is half the span away */
     if (s_lr_dc_pending) {
         lr_wf_wide_status w; lr_wf_wide_get(&w);
         s_lr_feed_hz = w.channel_hz;
@@ -925,12 +871,12 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
        tuning request to samples still queued at the old centre. */
     const int mode = FM.mode;
     const bool broadcast = mode == FM_MODE_WFM;
-    const unsigned rate = broadcast ? 250000u : 125000u;
+    const unsigned rate = FM.lr_sx ? FM_SX_RATE : broadcast ? 250000u : 125000u;
     const uint32_t dial = FM.freq_hz;
     const uint32_t actual = broadcast ? s_lr_feed_hz : s_lr_hz;
     if (broadcast && (!actual || (actual != dial && (fm_band_busy() || actual != pan_target())))) return;
     const int64_t diff = dial && actual ? (int64_t)dial - actual : 0;
-    if (!fm_in_band(diff,rate) || bytes > sizeof(translated)) {
+    if (!fm_in_band(diff,rate) || (FM.lr_sx && diff) || bytes > sizeof(translated)) {
         fm_gate(false);
         FM.audio_level = 0;
         return;
@@ -980,9 +926,11 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
         }
         ls_rx_front_lr(&s_front, &s_head, data, bytes, now);
         FM.hf_active = false;
-        FM.iq_level = s_dsp.iq_block_peak;
         FM.audio_level = s_front.rms;
         fm_head_noise();
+        /* Signs have no amplitude: the SX1262's level is its quieting. */
+        FM.iq_level = FM.lr_sx ? fmaxf(0, 1 - FM.noise)
+                    : s_head.stream.front == LS_RX_FRONT_NONE ? fm_s16_rms(data, bytes) : s_dsp.iq_block_peak;
         fm_head_taps(mode);
         ls_iq_control_set_streaming(&s_radio_control, true, LS_RADIO_OK);
         ls_iq_control_note_tune_result(&s_radio_control, s_lr_hz, LS_RADIO_OK, s_lr_hz);
@@ -1051,15 +999,63 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
 static bool s_lr_lease;   /* this task is a background holder of the mesh radio */
 static void fm_lr_release(void)
 {
-    if (s_lr_lease && rx_lr_bind) rx_lr_bind(RX_FM, false);
-    FM.lr_iq_active = false;
+    if (s_lr_lease && rx_lr_bind && !FM.lr_sx) rx_lr_bind(RX_FM, false);
+    FM.lr_iq_active = FM.lr_sx = false;
     if (s_lr_lease) { ls_mesh_radio_hold_bg(false); s_lr_lease = false; }
+}
+/* The SX1262's sign I/Q in the LR2021's place. This task drains it: 80
+   pairs are the 2.56 ms the LR2021 sends in 320. */
+enum { FM_SX_PAIRS = 80, FM_SX_LOOK = 512 };
+static uint32_t s_sx_gaps;
+static bool s_sx_heard;
+static void fm_lr_stats(lr_wf_stats *st)
+{
+    if (!FM.lr_sx) { lr_wf_get_stats(st); return; }
+    memset(st, 0, sizeof(*st));
+    st->gaps = s_sx_gaps;
+    st->done = !ls_sx_voice_active();
+}
+static void fm_sx_look(const int16_t *pairs, int n)
+{
+    static EXT_RAM_BSS_ATTR uint8_t look[FM_SX_LOOK * 2];
+    static int have;
+    if (!pairs) { have = 0; return; }
+    for (int i = 0; i < n; ++i) {
+        look[2 * have] = (uint8_t)((pairs[2 * i] >> 8) + 128);
+        look[2 * have + 1] = (uint8_t)((pairs[2 * i + 1] >> 8) + 128);
+        if (++have < FM_SX_LOOK) continue;
+        have = 0;
+        fm_spectrum_feed(look, sizeof(look), s_lr_hz, FM_SX_RATE,
+                         (uint32_t)(esp_timer_get_time() / 1000));
+    }
+}
+static void fm_sx_pump(void)
+{
+    int16_t pairs[FM_SX_PAIRS * 2];
+    bool gap;
+    int n;
+    for (int k = 0; k < 16 && (n = ls_sx_voice_read(pairs, FM_SX_PAIRS, &gap)) > 0; ++k) {
+        if (gap) {
+            if (s_sx_heard) s_sx_gaps++;
+            fm_lr_consume(NULL, NULL, 0, false);
+            fm_sx_look(NULL, 0);
+            lr_wf_capture_narrow(s_lr_hz, NULL, 0);
+        }
+        s_sx_heard = true;
+        fm_sx_look(pairs, n);
+        fm_lr_consume(NULL, (const uint8_t *)pairs, (size_t)n * 4, true);
+        lr_wf_capture_narrow(s_lr_hz, pairs, n);
+    }
 }
 static void fm_lr_stop_capture(bool retune)
 {
     if (s_lr_session) {
         lr_wf_stats st;
-        lr_wf_stop_stats(&st);
+        if (FM.lr_sx) {
+            fm_lr_stats(&st); ls_sx_voice_close(); fm_spectrum_invalidate();
+            lr_wf_capture_narrow(s_lr_hz, NULL, 0);
+        }
+        else lr_wf_stop_stats(&st);
         FM.lr_lost_pairs = s_lr_lost + st.lost_pairs;
         FM.lr_gaps = s_lr_gaps + st.gaps;
         s_lr_session = false;
@@ -1069,13 +1065,15 @@ static void fm_lr_stop_capture(bool retune)
     if (!retune) fm_lr_release();
 }
 static void fm_lr_stop(void) { fm_lr_stop_capture(false); }
+static bool fm_sx_fitted(void) { return LS_BOARD_DEVIATION && ls_lora_fitted() == LS_LORA_CHIP_SX126X; }
 static bool fm_lr_wanted(void)
 {
     const ls_rsel_job_t job = fm_radio_job();
     /* The whole AM family included: plain AM on fm_lr_demod_am, the rest on
        hf_demod (fm_lr_hf_demod). */
-    return fm_lr_supported(FM.freq_hz, FM.mode) &&
-        ls_lora_chip() == LS_LORA_CHIP_LR20XX &&
+    if (!(fm_sx_fitted() ? fm_sx_supported(FM.freq_hz, FM.mode) :
+          ls_lora_chip() == LS_LORA_CHIP_LR20XX && fm_lr_supported(FM.freq_hz, FM.mode))) return false;
+    return
         ((FM.mode == FM_MODE_WFM && fm_wfm_lr_preferred()) ||
          ls_rsel_saved(job) == LS_RSEL_LORA || !ls_rsel_sdr_endpoint(job));
 }
@@ -1093,10 +1091,11 @@ static void fm_lr_step(void)
     if (FM.mode == FM_MODE_AM && !fm_lr_hf_wanted())
         channel = fm_rx_filter_hz(FM_RX_AM) <= 6000 ? 12500 : 25000;
     if (FM.mode == FM_MODE_WFM) channel = 192000;
-    const uint32_t pan = pan_target();
+    const bool sx = fm_sx_fitted() && !fm_sx_wide(FM.mode);
+    const uint32_t pan = sx || FM.mode == FM_MODE_AIS ? 0 : pan_target();
     const uint32_t center = pan ? pan : FM.freq_hz;
     if (s_lr_session) {
-        lr_wf_stats st; lr_wf_get_stats(&st);
+        lr_wf_stats st; fm_lr_stats(&st);
         FM.lr_lost_pairs = s_lr_lost + st.lost_pairs;
         FM.lr_gaps = s_lr_gaps + st.gaps;
         /* Reuse the checked queue and the waterfall filter between
@@ -1105,7 +1104,7 @@ static void fm_lr_step(void)
         if (FM.mode == FM_MODE_WFM && !st.done && s_lr_channel == channel &&
             s_lr_hz != target && !ls_mesh_radio_wanted() && lr_wf_retune(target) == ESP_OK)
             s_lr_hz = target;
-        if (st.done || s_lr_hz != center || s_lr_channel != channel || ls_mesh_radio_wanted()) {
+        if (st.done || s_lr_hz != center || s_lr_channel != channel || FM.lr_sx != sx || ls_mesh_radio_wanted()) {
             fm_lr_stop_capture(!st.done && !ls_mesh_radio_wanted());
             if (st.done) { FM.read_errors++; vTaskDelay(pdMS_TO_TICKS(100)); }
         }
@@ -1125,15 +1124,18 @@ static void fm_lr_step(void)
         s_lr_hz = center; s_lr_channel = channel;
         s_lr_bytes = 0; s_lr_stats_us = esp_timer_get_time();
         s_lr_lost = FM.lr_lost_pairs; s_lr_gaps = FM.lr_gaps;
-        fm_lr_init(&s_lr_dsp, s_lr_channel);
+        if (sx) fm_sx_init(&s_lr_dsp, s_lr_channel);
+        else fm_lr_init(&s_lr_dsp, s_lr_channel);
+        FM.lr_sx = sx;
+        s_sx_gaps = 0; s_sx_heard = false;
         s_lr_dc_pending = true;
         fm_head_sync(true);
         fm_lr_reset_chain();
         /* Mark ownership before launch so the waterfall never creates a second capture. */
-        if (rx_lr_bind) rx_lr_bind(RX_FM, true);
+        if (rx_lr_bind && !sx) rx_lr_bind(RX_FM, true);
         FM.lr_iq_active = true;
         if (FM.mode == FM_MODE_WFM) fm_wfm_reset();
-        esp_err_t started = FM.mode == FM_MODE_WFM ?
+        esp_err_t started = sx ? ls_sx_voice_open(s_lr_hz) : FM.mode == FM_MODE_WFM ?
             lr_wf_start_broadcast(s_lr_hz, fm_lr_consume) :
             lr_wf_start_consumer(s_lr_hz, fm_lr_consume, NULL);
         if (started != ESP_OK) {
@@ -1142,6 +1144,7 @@ static void fm_lr_step(void)
         }
         s_lr_session = true;
     }
+    if (FM.lr_sx) fm_sx_pump();
     ls_iq_control_request_t request;
     (void)ls_iq_control_take(&s_radio_control, &request);
     vTaskDelay(1);
@@ -1732,7 +1735,7 @@ static void fm_defaults_once(void)
     if (saved < FM_MODE_COUNT && saved != 6 && saved != FM_MODE_SCAN) {
         FM.mode = (fm_mode_t)saved;
         s_mode_freq[FM.mode] = settings_get_freq_mode(&FM_APP, FM.mode, fm_mode_default_freq(FM.mode));
-        FM.freq_hz = FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : FM.mode == FM_MODE_APRS ? aprs_frequency() : s_mode_freq[FM.mode];
+        FM.freq_hz = FM.mode == FM_MODE_AIS ? s_ais_hz : FM.mode == FM_MODE_APRS ? aprs_frequency() : s_mode_freq[FM.mode];
     }
     s_sql_target = sql_family(FM.mode);
     fm_apply_squelch();
@@ -1795,7 +1798,7 @@ LS_COLD static void fm_on_enter(void)
         FM.freq_hz = entry_explicit_hz;
     }
     if (FM.mode == FM_MODE_APRS) FM.freq_hz = aprs_frequency();
-    if (FM.mode == FM_MODE_AIS) FM.freq_hz = AIS_CENTER_HZ;
+    if (FM.mode == FM_MODE_AIS) FM.freq_hz = s_ais_hz;
     fm_load_tone(FM.freq_hz);
     ls_iq_control_reset(&s_radio_control);
     /* Preserve before the session's initial configuration: POCSAG
@@ -1925,7 +1928,7 @@ LS_COLD bool lakeshark_fm_set_freq(uint32_t hz)
        the receive task has left AIS, and refusing that tune left the lock
        holding 162.000, so ACARS landed there. */
     if (fm_mode_handoff_landing_mode(&s_mode_handoff, FM.mode) == FM_MODE_AIS &&
-        hz != AIS_CENTER_HZ) {fm_rx_plan_publish_end();return false;}
+        hz != s_ais_hz) {fm_rx_plan_publish_end();return false;}
     if (hz < LS_HF_MIN_HZ) {fm_rx_plan_publish_end();return false;}
     /* This one used to drag the lock along to wherever it was told to go,
        which is the same as not having one. Tuning somewhere else is a

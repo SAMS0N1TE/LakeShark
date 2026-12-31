@@ -1,1 +1,6 @@
-{ "category": "radio","group":"radio", "description": "Morse (CW) decoder on I/Q: keys on the tone's envelope and decodes the letters, keeps a history of messages with time, frequency and speed, saves them to the card as CSV, and plays an optional sidetone. Threshold, speed and message gap are set in OPTIONS and kept between runs." }
+{
+  "category": "radio",
+  "group": "radio",
+  "version": "2.1.4",
+  "description": "Every Morse signal in the band at the same time. MORSE listens to up to 250 kHz with any radio the board has (LR2021, RTL-SDR, HackRF), finds the keyed carriers by itself and reads up to eight of them, each from its first letter on. BAND shows a tape of every station with the letters under their own dots and dashes, and the newest letters of the one on the key large with a KEY DOWN lamp. STATION shows one of them large, with its messages so far, its exact speed and tone, and the hand that sends: the lengths of its dots, dashes and gaps against 1, 3 and 7. A letter that could be another one is yellow, and nothing is filled in from a word list. Steady carriers and other keying are named as that and give no letters. Call signs are picked out of the text, HISTORY keeps the messages with time, frequency, speed and call, and LOG and EXPORT write them to the card as CSV. The picked station can be heard as a clean tone. Receive only."
+}

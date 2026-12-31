@@ -26,6 +26,8 @@ class MorseSim(unittest.TestCase):
         self.assertNotIn('simulator contract:', result.stderr)
         return result.stdout
 
+    PLACE = '~6,@down,@down,@enter,~3'
+
     def test_presets_and_direct_entry(self):
         # Rejecting an oversized cycle used to leave the entire options tray closed.
         for args in ((), ('-l',), ('--corep4x',)):
@@ -34,26 +36,23 @@ class MorseSim(unittest.TestCase):
                 self.assertIn('PLACE', text)
                 self.assertIn('FREQUENCY', text)
                 self.assertIn('MORSE OPTIONS', text)
-                if '--corep4x' not in args:
-                    self.assertIn('BACK', text)
+                self.assertNotIn('BACK', text)              # nothing is above the first sheet
+                under = self.render(*args, '-x', self.PLACE)
+                self.assertIn('MORSE > PLACE', under)
+                self.assertRegex(under, r'\| +BACK +\|')
                 closed = self.render(*args, '-x', '~6,@esc,~4')
                 self.assertNotIn('MORSE OPTIONS', closed)
                 self.assertIn('BAND', closed)
 
-    def test_place_pages_and_selection(self):
-        last = self.render('-x', '~6,@enter,~3' + ',@down' * 7 + ',~3')
-        self.assertIn('MORSE > PLACE', last)
-        first = self.render('-x', '~6,@enter,~3')
+    def test_every_place_is_there_and_can_be_chosen(self):
+        first = self.render('-x', self.PLACE)
         self.assertIn('MORSE > PLACE', first)
-        self.assertIn('1/2', first)
-        self.assertIn('2/2', last)
-        for screen, indices in ((first, range(7)), (last, [7])):
-            frame = screen.rsplit('layout-frame ', 1)[1]
-            self.assertEqual([int(s.split()[1]) for s in frame.splitlines() if s.startswith('layout-hit ')],
-                             list(indices))
-        self.assertRegex(last, r'\| +BACK +\|\| +433\.9 +\|')
-        chosen = self.render('-x', '~6,@enter,~3,@down,@enter,~3')
-        self.assertIn('14.0600 MHz', chosen)
+        frame = first.rsplit('layout-frame ', 1)[1]
+        self.assertEqual([int(s.split()[1]) for s in frame.splitlines() if s.startswith('layout-hit ')], list(range(8)))
+        for name in ('40 M', '20 M', '15 M', '10 M', '6 M', '2 M', '70 CM', r'433\.9'):
+            self.assertRegex(first, r'\| +' + name + r' +\|')
+        for down, where in ((0, '7.0300 MHz'), (1, '14.0600 MHz'), (7, '433.9000 MHz')):
+            self.assertIn(where, self.render('-x', self.PLACE + ',@down' * down + ',@enter,~3'))
 
 
 if __name__ == '__main__':

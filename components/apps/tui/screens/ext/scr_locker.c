@@ -234,16 +234,16 @@ static void more_done(int i)
         snprintf(L.del_name, sizeof(L.del_name), "%s", f.name);
         ls_picker_open("DELETE FROM THE LOCKER?", del_done);
         ls_picker_back(more_open);
-        ls_picker_add("DELETE", f.name);
-        ls_picker_add("CANCEL", "keep it");
+        ls_picker_add("DELETE", f.name); ls_picker_as(LS_PICK_ERASE);
+        ls_picker_add("CANCEL", "keep it"); ls_picker_as(LS_PICK_DO);
         ls_picker_select(1);
         break;
     case 2: ls_locker_list(); break;
     case 3:
         ls_picker_open("UNLINK COMPUTERS?", unlink_done);
         ls_picker_back(more_open);
-        ls_picker_add("UNLINK COMPUTERS", "end every website/desktop session");
-        ls_picker_add("CANCEL", "keep them");
+        ls_picker_add("UNLINK COMPUTERS", "end every website/desktop session"); ls_picker_as(LS_PICK_ERASE);
+        ls_picker_add("CANCEL", "keep them"); ls_picker_as(LS_PICK_DO);
         ls_picker_select(1);
         break;
     case 4: ls_locker_pair(); break;
@@ -257,11 +257,11 @@ static void more_open(void)
     const bool have = picked(&f);
     ls_picker_open("LOCKER", more_done);
     ls_picker_back(s_options);
-    ls_picker_add("GET ALL NEW", "website files -> /sdcard/inbox");
-    ls_picker_add("DELETE", have ? f.name : "pick a file first");
-    ls_picker_add("REFRESH", "ask terminalbay.com again");
-    ls_picker_add("UNLINK COMPUTERS", "end every website/desktop session");
-    ls_picker_add("LINK COMPUTER", "Get a pairing code");
+    ls_picker_add("GET ALL NEW", "website files -> /sdcard/inbox"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("DELETE", have ? f.name : "pick a file first"); ls_picker_as(LS_PICK_ERASE);
+    ls_picker_add("REFRESH", "ask terminalbay.com again"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("UNLINK COMPUTERS", "end every website/desktop session"); ls_picker_as(LS_PICK_ERASE);
+    ls_picker_add("LINK COMPUTER", "Get a pairing code"); ls_picker_as(LS_PICK_DO);
 }
 
 /* ------------------------------------------------------------ action -- */

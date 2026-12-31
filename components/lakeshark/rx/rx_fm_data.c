@@ -147,7 +147,7 @@ const ls_rx_plugin_t rx_same = {
     .process = same_process_fn,
 };
 
-/* ---- AIS: both channels from the SDR's own I/Q ------------------------------ */
+/* ---- AIS: both channels from an SDR's I/Q or a LoRa chip's ------------------ */
 
 static void *ais_attach(struct ls_rx_head *h, const ls_rx_stream_t *s, char *why, size_t n)
 {
@@ -158,16 +158,17 @@ static void ais_detach_fn(void *st) { ais_destroy(st); }
 static void ais_reset_fn(void *st, ls_rx_reset_t why) { (void)why; ais_reset(st); }
 static void ais_process_fn(void *st, const ls_rx_block_t *b)
 {
-    ais_process(st, b->data, (size_t)b->n * 2u);
+    if (b->input == LS_RX_IQ_S16) ais_process_s16(st, b->data, b->n);
+    else ais_process(st, b->data, (size_t)b->n * 2u);
 }
 
 const ls_rx_plugin_t rx_ais = {
     .abi = LS_RX_ABI, .id = "ais", .name = "AIS", .sub = "ships, 161.975/162.025 MHz",
     .maturity = LS_RX_WORKS,
-    .needs = { .inputs = LS_RX_IQ_U8, .front = LS_RX_FRONT_NONE, .channel_bw_hz = 100000,
-               .min_rate_hz = 256000, .rsel_job = -1, .cpu_permille = 150,
+    .needs = { .inputs = LS_RX_IQ_U8 | LS_RX_IQ_S16, .front = LS_RX_FRONT_NONE, .channel_bw_hz = 100000,
+               .min_rate_hz = 125000, .rsel_job = -1, .cpu_permille = 150,
                .flags = LS_RX_F_EXCLUSIVE },
-    .doc = "AIS ships, both channels, from SDR I/Q into VESSELS and the MAP. Test: MODE AIS.",
+    .doc = "AIS ships, both channels, from I/Q into VESSELS and the MAP. Test: MODE AIS.",
     .attach = ais_attach, .detach = ais_detach_fn, .reset = ais_reset_fn,
     .process = ais_process_fn,
 };

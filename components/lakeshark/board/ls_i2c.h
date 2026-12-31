@@ -26,6 +26,17 @@ esp_err_t ls_i2c_bus(ls_i2c_bus_id_t id, i2c_master_bus_handle_t *out);
 /* True when the board declares pins for this bus at all. */
 bool ls_i2c_bus_present(ls_i2c_bus_id_t id);
 
+/* T-Display primary bus clients share a priority-inheriting mutex. */
+#if defined(ESP_PLATFORM) && defined(CONFIG_LS_BOARD_T_DISPLAY_P4)
+esp_err_t ls_i2c_primary_read(i2c_master_dev_handle_t dev, const uint8_t *reg, size_t nreg,
+                              uint8_t *data, size_t n, int timeout_ms);
+esp_err_t ls_i2c_primary_write(i2c_master_dev_handle_t dev, const uint8_t *data,
+                               size_t n, int timeout_ms);
+#else
+#define ls_i2c_primary_read i2c_master_transmit_receive
+#define ls_i2c_primary_write i2c_master_transmit
+#endif
+
 /* One address, one ACK check.  timeout_ms is per probe. */
 esp_err_t ls_i2c_probe(ls_i2c_bus_id_t id, uint8_t addr, int timeout_ms);
 

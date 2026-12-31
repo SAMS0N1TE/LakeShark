@@ -450,6 +450,26 @@
     "reason": "Queue/count/log behavior only; no speaker, receiver PCM or haptic hardware; host drains immediately."
   },
   {
+    "name": "lap_band_row",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_band_start",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_band_stop",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_band_tune",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
     "name": "lap_battery",
     "status": "faked",
     "reason": "Host snapshots or scripted synthetic input; no hardware acquisition."

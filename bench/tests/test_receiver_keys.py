@@ -3,7 +3,8 @@
 The reference file comes from lssim built at 0a9ec949d. Each case starts
 a fresh app. Read the cell grid only, excluding the simulator's diagnostics
 and its diagnostic inventory of hidden keys. Visit the FM tray where it draws
-controls that the reference saw on the face.
+controls that the reference saw on the face. FALLS has its own four keys since
+3.7.1, everything else the reference had there is in its tray.
 """
 import json
 import os
@@ -52,10 +53,14 @@ UP DOWN CLOSER WIDER LAST LOCKOUT NAME AIRBAND STATION FIND CHANNEL SPEAKER STRO
 CLOCK SHOW NEWER OLDER KEEP FILES ALL FM TODAY TG NEWEST LIVE PACKS GPS LANES VOICE SIDE DONE
 NFM WFM AM SAM USB LSB CW DSB
 """.split() + ["INSTALL MY AREA", "FULL MAP", "SET HOME", "MAP ONLY", "HIDE KEYS", "SHOW KEYS",
-               "GO TO", "GOTO GPS", "MAP FILES", "OPEN AT", "ZOOM+", "ZOOM-",
+               "GO TO", "GOTO GPS", "FREQ", "VIEW", "FRONT END", "CAPTURE", "AVERAGE", "MAP FILES", "OPEN AT", "ZOOM+", "ZOOM-",
                "<<", ">>", "<", ">", "+", "-"]
 WORDS = sorted(set(CAPTIONS) | set(ALIASES), key=len, reverse=True)
 MATCH = re.compile(r"(?<![A-Z0-9<>+\-])(" + "|".join(map(re.escape, WORDS)) + r")(?![A-Z0-9<>+\-])")
+FALLS_PAGE = re.compile(r"\bRADIO\b.*\bFREQ\b.*\bVIEW\b.*\bRANGE\b")
+# BAND is RANGE, DISPLAY is these single keys, OPTIONS is FRONT END.
+FALLS_TRAY = {"COLOR", "CONTRAST", "DETAIL", "SPEED", "PEAK", "SPLIT", "HOLD", "ZOOM", "REF", "AVERAGE",
+              "SAVE", "TUNE", "CAPTURE", "FRONT END"}
 TUNING_ORDER = ("GAIN", "SQUELCH", "VOLUME", "DOWN", "UP", "SEEK DOWN", "SEEK UP",
                 "STEP", "KEYPAD", "MODE", "SAVE", "LOCK", "AUTO")
 TUNING_CAPTION = re.compile(r"\b(?:" + "|".join(sorted(TUNING_ORDER, key=len, reverse=True)) + r")\b")
@@ -116,7 +121,16 @@ def main():
             if tall and board == "m5":
                 continue
             for case in CASES:
-                actual = keys(render(exe, temp, board, case))
+                rows = render(exe, temp, board, case)
+                if case.startswith("falls/"):
+                    if sum(bool(FALLS_PAGE.search(row)) for row in rows) != 1:
+                        errors.append((board, case, "no RADIO FREQ VIEW RANGE row"))
+                    tray = keys(render(exe, temp, board, case, extra="+;,#dump" + ",@right,#dump" * 24))
+                    missing = FALLS_TRAY | ({"MODE", "GAIN"} if case == "falls/receiver" else set())
+                    if missing - tray:
+                        errors.append((board, case, "missing tray controls", sorted(missing - tray)))
+                    continue
+                actual = keys(rows)
                 expected = set(reference[case][board].split("|")) - {""}
                 if board != "m5" and case in ("fm/spectrum", "fm/wfm"):
                     # The old DISPLAY group is now individual tray keys, and

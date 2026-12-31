@@ -65,6 +65,7 @@ static inline tui_rect ls_tray_slot(tui_rect pane, ls_tray_grid_t g, int slot, i
     return tui_rect_make(pane.x+x,pane.y+g.head+slot/g.cols*g.key,end-x,g.key);
 }
 
+/* The - and + of a level: full blocks, no frame and no black behind the sign. */
 static inline void ls_tray_end(tui_surface *sf,tui_rect block,uint8_t hue,char glyph,int cw)
 {
     const int middle=(block.w-1)/2;

@@ -1689,6 +1689,10 @@ static int put_command(int argc, char **argv) {
         put_drop();
         const int m = argc >= 3 ? mod_index(argv[2]) : -1;
         if (m < 0) { printf("mod: put: unknown module\n"); return 1; }
+        if (mods[m].fetching && mods[m].bg) {   /* nobody waits for that one, and it may wait for hours */
+            ls_fetch_cancel(mods[m].fetch_id);
+            for (int i = 0; i < 50 && mods[m].fetching; i++) vTaskDelay(pdMS_TO_TICKS(100));
+        }
         if (mods[m].fetching || mods[m].state == M_LOADED || mods[m].state == M_LINKED ||
             mods[m].state == M_LEAVING) {
             printf("mod: put: %s is %s; reboot first\n", argv[2], mods[m].fetching ? "downloading" : "loaded");

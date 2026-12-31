@@ -33,21 +33,43 @@ static unsigned s_reads;
 
 uint32_t ls_lora_caps(void)
 {
+    if (getenv("LSSIM_LR_FALLS") || getenv("LSSIM_LR_CHIP")) return LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_RSSI_INST | LS_LORA_CAP_RX_WIDE | LS_LORA_CAP_BAND_1G5_2G5 | LS_LORA_CAP_RX_EXT;
     /* With signals in the air it is an LR2021, which hears past 960 MHz. */
     AIR(return LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_RSSI_INST | LS_LORA_CAP_MODES_RX | LS_LORA_CAP_FSK_STREAM | LS_LORA_CAP_RX_WIDE | LS_LORA_CAP_WIDE_RX_BW | LS_LORA_CAP_OOK_RX);
     return LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_RSSI_INST | LS_LORA_CAP_MODES_RX | LS_LORA_CAP_FSK_STREAM |
            (getenv("LSSIM_LORA_ROM") ? LS_LORA_CAP_CHIP_PROGRAMS : 0);
 }
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz) { return hz; }
-esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg) { (void)cfg; s_fsk = true; AIR(air_fsk_begin(cfg)); return ESP_OK; }
+static int s_fsk_bytes;
+esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg) { s_fsk_bytes = cfg->payload_bytes; s_fsk = true; AIR(air_fsk_begin(cfg)); return ESP_OK; }
 esp_err_t ls_lora_fsk_end(void) { s_fsk = false; AIR(air_end()); return ESP_OK; }
 esp_err_t ls_lora_fsk_receive(void) { return s_fsk ? ESP_OK : ESP_ERR_INVALID_STATE; }
 esp_err_t ls_lora_fsk_retune(uint32_t hz) { (void)hz; AIR(air_fsk_retune(hz)); return s_fsk ? ESP_OK : ESP_ERR_INVALID_STATE; }
+/* LSSIM_FSK="-763:0e443a...;-801:...": what arrives after sync, a frame a
+   poll, each with its level in tenths of a dBm. Like the chips, the session
+   hands over its fixed length whatever was sent. */
+static int scripted(uint8_t *buf, size_t size, float *rssi_dbm)
+{
+    static const char *at;
+    static bool asked;
+    if (!asked) { asked = true; at = getenv("LSSIM_FSK"); }
+    if (!at || !*at || !s_fsk || (size_t)s_fsk_bytes > size) return 0;
+    char *hex;
+    *rssi_dbm = (float)strtol(at, &hex, 10) / 10;
+    memset(buf, 0, (size_t)s_fsk_bytes);
+    if (*hex == ':') hex++;
+    for (int i = 0; *hex && *hex != ';'; i++) {
+        char two[3] = { hex[0], hex[1], 0 };
+        if (i < s_fsk_bytes) buf[i] = (uint8_t)strtoul(two, NULL, 16);
+        hex += hex[1] ? 2 : 1;
+    }
+    at = *hex ? hex + 1 : hex;
+    return s_fsk_bytes;
+}
 int ls_lora_fsk_poll(uint8_t *buf, size_t size, float *rssi_dbm)
 {
-    (void)buf; (void)size; (void)rssi_dbm;
     AIR(return air_fsk_poll(buf, size, rssi_dbm));
-    return 0;
+    return scripted(buf, size, rssi_dbm);
 }
 
 /* LR433's OOK sessions open and hear nothing. */

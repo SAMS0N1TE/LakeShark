@@ -122,7 +122,7 @@ static int start(const lap_c6_plan_t *p,int owner)
     ls_radio_requirements_t q={.required_caps=LS_RADIO_RX_IQ_LOOKS,.sample_rate_hz=p->rate_hz};
     ls_radio_iq_config_t cfg={.center_hz=p->center_hz,.sample_rate_hz=p->rate_hz,
         .gain_mode=p->gain<0?LS_RADIO_GAIN_AUTO:LS_RADIO_GAIN_MANUAL,.gain_tenths_db=p->gain*10},actual;
-    if(ls_radio_acquire(owner==C6_FALLS?"FALLS":owner==C6_SWEEP?"SWEEP":"lap",&q,&session)!=LS_RADIO_OK)
+    if(ls_radio_acquire(owner==C6_FALLS?"FALLS":owner==C6_SWEEP?"SWEEP":owner==C6_DRONES?"DRONES":"lap",&q,&session)!=LS_RADIO_OK)
         return LAP_RX_EBUSY;
     if(ls_radio_iq_configure(session,&cfg,&actual)!=LS_RADIO_OK ||
        ls_radio_iq_sweep(session,p->center_hz,p->step_hz,p->steps)!=LS_RADIO_OK ||

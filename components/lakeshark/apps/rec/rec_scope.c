@@ -99,4 +99,10 @@ int32_t rec_scope_age_ms(void)
 float rec_scope_now_db(void) { return s_now_over; }
 float rec_scope_floor_db(void) { return s_floor; }
 bool  rec_scope_dbm(void) { return s_dbm; }
-void  rec_scope_set_dbm(bool dbm) { s_dbm = dbm; }
+/* dBm and dB of sample size are different scales: a floor of -127 dBm left
+   by the packet receiver read as +127 dB in the next one for minutes. */
+void  rec_scope_set_dbm(bool dbm)
+{
+    if (dbm != s_dbm) { s_floor_set = false; s_peak_db = -1000.0f; s_us = 0; }
+    s_dbm = dbm;
+}

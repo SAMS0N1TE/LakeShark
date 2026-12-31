@@ -33,12 +33,22 @@ class Panel:
         assert len(self.fb) == n * cw * ch
 
     def check_ground(self):
-        """Every glass pixel outside the glyph and one-pixel halo must be terrain."""
+        """Check terrain under text and the closed tray drawn over the bottom edge."""
         assert self.count and not self.ring
         x0, y0, w, h = self.rect
         sw, sh = self.src
         cw, ch = self.cell
         image = memoryview(self.data)[self.start : self.masks].cast('H')
+        # The shell paints its handle last. Check the entire handle, including
+        # cells without a label, before checking the terrain between its bars.
+        height = len(self.fb) // self.stride
+        handle = (y0 + h) * ch == height
+        if handle:
+            for dy in range(8):
+                ink = self.palette[7 if dy < 2 else 8]
+                for left in range(0, self.stride, cw):
+                    start = (height - 8 + dy) * self.stride + left
+                    assert all(self.fb[start + x] == ink for x in range(2, cw - 2)), (left, dy)
         checked = 0
         for k in range(self.count):
             off = self.masks + k * (5 + cw * ch)
@@ -57,7 +67,10 @@ class Panel:
                     sx = ((col - x0) * cw + x) * sw // (w * cw)
                     sy = ((row - y0) * ch + y) * sh // (h * ch)
                     pixel = (row * ch + y) * self.stride + col * cw + x
-                    assert self.fb[pixel] == image[sy * sw + sx], (col, row, glyph, x, y)
+                    expected = image[sy * sw + sx]
+                    if handle and row * ch + y >= height - 8 and 2 <= x < cw - 2:
+                        expected = self.palette[7 if row * ch + y < height - 6 else 8]
+                    assert self.fb[pixel] == expected, (col, row, glyph, x, y)
                     checked += 1
         return checked
 
@@ -146,7 +159,10 @@ def pulse():
         ('map', dict(LSSIM_NYC='1', LSSIM_WX='3')),
     ]:
         for ms in (0, 480, 960):
-            p = render(app, f'={ms}', **flags)
+            # FIT ALL selects z7 for this fleet. The Midtown archive starts
+            # at z8. Use ZOOM+ once so the pulse runs over actual map tiles.
+            zoom = '~5,++,~10,' if 'LSSIM_NYC_ADSB' in flags else ''
+            p = render(app, f'{zoom}={ms}', **flags)
             if 'LSSIM_SWEEP_NO_GPS' in flags:
                 assert re.search(r'[?#]HOME', p.log)
             else:

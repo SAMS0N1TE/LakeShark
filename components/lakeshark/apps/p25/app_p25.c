@@ -1428,7 +1428,7 @@ static void dsd_decoder_task(void *arg)
                     if (tg != call_tg || now_grant - call_last_us > 2000000) {
                         ls_decoded_t ev = { .kind = LS_DECODED_P25, .address = tg, .at_us = now_grant,
                             .freq_hz = tune_status.effective_center_known ? (uint32_t)tune_status.effective_center_hz : 0,
-                            .radio = P25.lr_iq_active ? LS_TM_RADIO_LR2021 : LS_TM_RADIO_NONE };
+                            .radio = P25.lora_rx ? LS_TM_RADIO_LR2021 : LS_TM_RADIO_NONE };
                         snprintf(ev.from, sizeof(ev.from), "TG %lu", (unsigned long)tg);
                         if (s_dsd_state.lastsrc) snprintf(ev.text, sizeof(ev.text), "unit %lu", (unsigned long)s_dsd_state.lastsrc);
                         ls_decoded_publish(&ev);

@@ -20,9 +20,10 @@ void ls_anim_start(int icon, const char *name, uint8_t hue);
 /* True while an opening is still owed frames. */
 bool ls_anim_active(void);
 
-/* Draw the phase due now. Call from the router, before the screen draws, and
-   skip the screen while it returns true. The phase advances one per PRESENTED
-   frame during normal playback. After 250 ms the real screen takes over,
+/* Draw the phase due now on the body cleared by tui_frame_begin(). Call from
+   the router before the screen draws and skip the screen while it returns true.
+   The phase advances one per presented frame during normal playback.
+   After 250 ms the real screen takes over,
    even if slow presentation left decorative phases unshown. */
 bool ls_anim_draw(tui_surface *sf, tui_rect area);
 

@@ -14,8 +14,8 @@ groups. Under each name is the reason it is there.
   what the sender says; nothing proves it. A drone that sends it over Bluetooth
   and over Wi-Fi is listed once.
 - **PROBABLE**: a signal that behaves like a drone link (ExpressLRS at 900 MHz
-  or 2.4 GHz, another 900 MHz hopper, analog video at 5.8 GHz), or a Wi-Fi
-  address that belongs to a drone maker. That address can also be a controller
+  or 2.4 GHz, another 900 MHz hopper, analog video at 5.8 GHz, digital video at
+  2.4 GHz), or a Wi-Fi address that belongs to a drone maker. That address can also be a controller
   or a camera of the same maker.
 - **UNKNOWN**: a 2.4 GHz signal that may be a drone or something else: calls
   that a control link or Wi-Fi can make, or a wide signal of a shape Wi-Fi
@@ -25,7 +25,13 @@ Each entry shows its strength, how the strength changed, and whether it comes
 closer. The strength is no distance.
 
 With nothing heard, the page says which bands were listened to. A quiet page
-with three of six sources listening is worth less than one with all six.
+with three of seven sources listening is worth less than one with all seven.
+
+**OPTIONS > SOURCES > 2.4 VIDEO** listens for digital video links with the
+C6 and tells them from Wi-Fi by the length of their symbols. It takes the C6
+away from Wi-Fi and Bluetooth for up to 4 seconds in every 10, and the board
+loses its network each time, so it is off while you are on a Wi-Fi network
+until you switch it on.
 
 ## BANDS
 

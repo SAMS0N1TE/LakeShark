@@ -268,11 +268,11 @@ LS_CASE(clock_stamps_and_file_names_come_from_the_civil_date)
 LS_CASE(csv_lines_for_the_trace_and_the_peak_table)
 {
     char b[SP_CSV_ROW];
-    LS_EQ_INT(sp_csv_trace_row(b, sizeof(b), 433920500u, -71.26f, -65.0f), 22);
-    LS_EQ_STR(b, "433920500,-71.3,-65.0\n");
-    sp_csv_trace_row(b, sizeof(b), 5960000123ull, -5.0f, 3.04f);
-    LS_EQ_STR(b, "5960000123,-5.0,3.0\n");
-    LS_EQ_INT(sp_csv_trace_row(b, 8, 433920500u, -71.26f, -65.0f), 7);
+    LS_EQ_INT(sp_csv_trace_row(b, sizeof(b), 433920500u, -71.26f, -65.0f, -80.0f, 0.0312f), 33);
+    LS_EQ_STR(b, "433920500,-71.3,-65.0,-80.0,3.12\n");
+    sp_csv_trace_row(b, sizeof(b), 5960000123ull, -5.0f, 3.04f, NAN, -1.0f);
+    LS_EQ_STR(b, "5960000123,-5.0,3.0,,\n");
+    LS_EQ_INT(sp_csv_trace_row(b, 8, 433920500u, -71.26f, -65.0f, -80.0f, 0.5f), 7);
     LS_EQ_STR(b, "4339205");
 
     const int64_t t = sp_local_secs(2026, 12, 11, 10, 22, 33);
@@ -287,11 +287,11 @@ LS_CASE(csv_lines_for_the_trace_and_the_peak_table)
     LS_CHECK(strstr(head, "# span_hz,1024000\n") != NULL);
     LS_CHECK(strstr(head, "# bins,1024\n") != NULL);
     LS_CHECK(strstr(head, "# floor_db,-97.3\n") != NULL);
-    const char *cols = "freq_hz,db,hold_db\n";
+    const char *cols = "freq_hz,db,hold_db,usual_db,there_pct\n";
     LS_CHECK(n >= (int)strlen(cols) && !strcmp(head + n - (int)strlen(cols), cols));
 
     sp_csv_peaks_head(b, sizeof(b));
-    LS_EQ_STR(b, "time,rank,freq_hz,now_db,hold_db,over_floor_db,floor_db,first_seen,last_seen,sweeps_up,up_now\n");
+    LS_EQ_STR(b, "time,rank,freq_hz,now_db,hold_db,over_floor_db,floor_db,first_seen,last_seen,sweeps_up,up_now,times,on_ms,listened_ms,width_hz\n");
     sp_peak_t p;
     memset(&p, 0, sizeof(p));
     p.hz = 433920500u;
@@ -302,10 +302,14 @@ LS_CASE(csv_lines_for_the_trace_and_the_peak_table)
     p.last_ms = 66000u;
     p.sweeps_up = 123u;
     p.up = p.in_span = true;
+    p.times = 4u;
+    p.on_ms = 2500u;
+    p.span_ms = 64000u;
+    p.width_hz = 12000u;
     sp_csv_peak_row(b, sizeof(b), t, 66000u, 1, &p, -97.3f);
-    LS_EQ_STR(b, "2026-12-11 10:22:33,1,433920500,-45.2,-41.0,52.1,-97.3,2026-12-11 10:21:28,2026-12-11 10:22:33,123,1\n");
+    LS_EQ_STR(b, "2026-12-11 10:22:33,1,433920500,-45.2,-41.0,52.1,-97.3,2026-12-11 10:21:28,2026-12-11 10:22:33,123,1,4,2500,64000,12000\n");
     p.up = p.in_span = false;
     p.last_ms = 6000u;
     sp_csv_peak_row(b, sizeof(b), t, 66000u, 2, &p, -97.3f);
-    LS_EQ_STR(b, "2026-12-11 10:22:33,2,433920500,,-41.0,,-97.3,2026-12-11 10:21:28,2026-12-11 10:21:33,123,0\n");
+    LS_EQ_STR(b, "2026-12-11 10:22:33,2,433920500,,-41.0,,-97.3,2026-12-11 10:21:28,2026-12-11 10:21:33,123,0,4,2500,64000,12000\n");
 }

@@ -33,7 +33,7 @@ def rows(trace):
 
 def labeled_keys(trace):
     for line, next_line in zip(trace.splitlines(), trace.splitlines()[1:]):
-        if line.startswith("layout-value ") and next_line.startswith("layout-key "):
+        if line.startswith("layout-cell ") and next_line.startswith("layout-key "):
             yield line.split("\t")[1], json.loads(next_line[11:])
 
 

@@ -189,7 +189,8 @@ void    ls_shim_time_live(int on)     { s_time_live = on ? 1 : 0; }
 /* The ROM busy-wait. Real on the board, nothing on the host: the
    bench has no synthesiser to wait for and a test that actually slept would
    spend its time proving the host can sleep. */
-void esp_rom_delay_us(uint32_t us) { (void)us; }
+uint32_t ls_shim_delay_longest_us;           /* since a test set it to 0 */
+void esp_rom_delay_us(uint32_t us) { if (us > ls_shim_delay_longest_us) ls_shim_delay_longest_us = us; }
 
 void esp_fill_random(void *buffer, size_t bytes)
 {

@@ -5,6 +5,7 @@
  * the global SM defaults after a pairing. */
 #include "ble_client_host_fake.h"
 #include "ls_lap_net_audio.h"
+#include "ls_node_lines.h"
 #include <assert.h>
 #include <stdio.h>
 static unsigned checks;
@@ -95,7 +96,8 @@ int ble_gattc_write_long(uint16_t c, uint16_t h, uint16_t off, struct os_mbuf *o
     return 0;
 }
 int ble_gattc_write_no_rsp_flat(uint16_t c, uint16_t h, const void *p, uint16_t n) {
-    (void)c; (void)p;
+    (void)c;
+    if (n <= sizeof(mbuf.data)) memcpy(mbuf.data, p, n);
     nr_attr = h;
     nr_len = n;
     return 0;
@@ -296,6 +298,68 @@ static void write_no_response(int h) {
     CHECK(!nr_len && next() == 1 && ev.kind == LAP_GATT_WRITTEN && ev.error == LAP_IO_ELIMIT);
     CHECK(lap_gatt_write_cmd(h, 0, data, 1) == LAP_IO_EINVAL);
 }
+/* A LakeShark node's JSON lines go to LEARN and never to the app, whole or in
+   pieces; the app's own lines pass, and LEARN's writes are not told to it. */
+static void node_says(int h, const char *text) {
+    lap_ble_event_t e = {.connection = h, .kind = LAP_GATT_NOTIFY, .attribute = 0x31};
+    ls_lap_ble_event(&e, text, strlen(text));
+}
+static void learn_lines(int h) {
+    char line[LS_NODE_LINE];
+    uint8_t uuid[16] = {0x68, 0x53, 0x65, 0x6b, 0x61, 0x4c, 0, 0x80, 0x45, 0x44, 0x4f, 0x4e, 2, 0, 0x73, 0x6c};
+    CHECK(!ls_node_linked() && !ls_node_say("learn db 0 16"));
+    node_says(h, "{\"before\":1}\n"); /* not known to be a node yet: the app's */
+    CHECK(next() == 1 && ev.payload_size == 13 && !ls_node_lines_waiting());
+    for (int k = 2; k <= 3; k++) {
+        lap_ble_event_t e = {.connection = h, .kind = LAP_GATT_CHARACTERISTIC, .attribute = (uint16_t)(0x30 + k - 2)};
+        uuid[12] = (uint8_t)k;
+        e.uuid.length = 16;
+        memcpy(e.uuid.bytes, uuid, 16);
+        ls_lap_ble_event(&e, NULL, 0);
+        CHECK(next() == 1 && ev.kind == LAP_GATT_CHARACTERISTIC);
+    }
+    CHECK(!ls_node_say("learn db 0 16")); /* the node has not spoken */
+    node_says(h, "HI node=tbeam1w2\n");
+    CHECK(next() == 1 && ev.payload_size == 17 && ls_node_linked());
+    node_says(h, "{\"v\":1,");
+    node_says(h, "\"t\":\"end\"}\n");
+    CHECK(next() == LAP_IO_EAGAIN && ls_node_lines_waiting());
+    CHECK(ls_node_lines_next(line, sizeof(line)) == 17 && !strcmp(line, "{\"v\":1,\"t\":\"end\"}"));
+    CHECK(!ls_node_lines_waiting() && !ls_node_lines_next(line, sizeof(line)));
+    node_says(h, "{\"a\":1}\n{\"b\":2}\nST up=4\n"); /* both kinds in one notification */
+    CHECK(next() == 1 && ev.payload_size == 8 && !memcmp(big, "ST up=4\n", 8));
+    CHECK(ls_node_lines_next(line, sizeof(line)) == 7 && ls_node_lines_next(line, sizeof(line)) == 7);
+    node_says(h, "ST long li"); /* the app's line cut before a brace stays the app's */
+    node_says(h, "{ne\n");
+    CHECK(next() == 1 && next() == 1 && ev.payload_size == 4 && !ls_node_lines_waiting());
+    const uint32_t lost = ls_node_lines_lost();
+    for (int i = 0; i < 30; i++) node_says(h, "{23456789012345678"); /* no end in sight: dropped whole */
+    node_says(h, "}\n{\"c\":3}\n");
+    CHECK(next() == LAP_IO_EAGAIN && ls_node_lines_lost() == lost + 1);
+    CHECK(ls_node_lines_next(line, sizeof(line)) == 7 && !strcmp(line, "{\"c\":3}"));
+    for (int i = 0; i < 2000; i++) node_says(h, "{\"d\":4}\n"); /* nobody reads: the first ones stay */
+    CHECK(ls_node_lines_lost() == lost + 1 + 2000 - 1024);
+    int got = 0;
+    while (ls_node_lines_next(line, sizeof(line))) got++;
+    CHECK(got == 1024);
+    /* The other way: one write, unseen by the app, which can write at once. */
+    CHECK(ls_node_say("learn ack 9f31c0aa") && !ls_node_say("learn db 0 16"));
+    ls_lap_ble_service();
+    CHECK(lap_gatt_write_cmd(h, 0x30, "stat", 4) == LAP_IO_EBUSY);
+    ls_lap_ble_host_pump();
+    CHECK(nr_attr == 0x30 && nr_len == 18 && !memcmp(mbuf.data, "learn ack 9f31c0aa", 18));
+    CHECK(next() == LAP_IO_EAGAIN);
+    const int op = lap_gatt_write_cmd(h, 0x30, "stat", 4);
+    CHECK(op > 0 && ls_node_say("learn db 0 16"));
+    ls_lap_ble_service(); /* the app's write goes first */
+    ls_lap_ble_host_pump();
+    CHECK(nr_len == 4 && next() == 1 && ev.kind == LAP_GATT_WRITTEN && ev.operation == op);
+    ls_lap_ble_service();
+    ls_lap_ble_host_pump();
+    CHECK(nr_len == 13 && next() == LAP_IO_EAGAIN);
+    node_says(h, "ST up=5\n");
+    CHECK(next() == 1 && ev.payload_size == 8);
+}
 static void pairing(int h) {
     /* A read refused for missing authentication says EAUTH. */
     CHECK(lap_gatt_read(h, 0x20) > 0);
@@ -434,6 +498,7 @@ int main(void) {
     int h = connect_wide();
     long_values(h);
     write_no_response(h);
+    learn_lines(h);
     pairing(h);
     security_request(h);
     forget(h);

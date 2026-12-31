@@ -444,7 +444,7 @@ static const lap_opt_t OPT_ROWS[] = {
     { .label = "ONE MESSAGE", .kind = LAP_OPT_NUMBER, .id = O_JOIN, .lo = 1, .hi = 2000,
       .unit = "ms of quiet end it" },
     { .label = "WHEN CLOSED", .kind = LAP_OPT_CYCLE, .id = O_CLOSED, .names = CLOSED_NAME, .n = 2 },
-    { .label = "RADIO", .kind = LAP_OPT_ACTION, .id = O_RADIO },
+    { .label = "RADIO", .kind = LAP_OPT_ACTION, .id = O_RADIO, .step = LAP_OPT_OPENS },
 };
 static const lap_opt_list_t OPTIONS = { "BURST", OPT_ROWS, 7, opt_get, opt_set };
 

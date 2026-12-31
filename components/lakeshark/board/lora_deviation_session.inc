@@ -2,6 +2,7 @@
    writes and cleanup. Both radios refill one packet while it transmits, so the
    carrier never drops inside a transmission. */
 #include "ls_deviation_timing.h"
+#include "ls_freq_tx.h"
 
 typedef struct {
     esp_err_t (*begin)(uint32_t hz, int dbm);
@@ -75,4 +76,37 @@ void ls_deviation_tx_abort(void)
 {
     if (ls_lora_hw_locked_by_me() && s_deviation.radio)
         (void)deviation_cleanup(ESP_OK);
+}
+
+/* ls_freq_tx.h */
+esp_err_t ls_freq_tx_send(uint32_t hz, int dbm, const int16_t *values, size_t n)
+{
+    if (!values || !n || n > LS_FREQ_TX_MAX_VALUES) return ESP_ERR_INVALID_ARG;
+    if (hz < 150000000u + 62500u || hz > 960000000u - 62500u ||
+        dbm < LS_DEVIATION_POWER_DBM || dbm > LS_DEVIATION_POWER_MAX_DBM) return ESP_ERR_INVALID_ARG;
+    for (size_t i = 0; i < n; i++)
+        if (values[i] > LS_FREQ_TX_MAX || values[i] < -LS_FREQ_TX_MAX) return ESP_ERR_INVALID_ARG;
+    const UBaseType_t prio = uxTaskPriorityGet(NULL);       /* before the lock can lend one */
+    ls_lora_hw_lock();
+    esp_err_t err = !bound_locked() || s_chip != LS_LORA_CHIP_SX126X ? ESP_ERR_NOT_SUPPORTED :
+        s_deviation.radio ? ESP_ERR_INVALID_STATE : ESP_OK;
+    if (err == ESP_OK) {
+        tx_route_settle();
+        err = sx_freq_begin(hz, dbm);
+        if (err == ESP_OK) {
+            const int64_t end = esp_timer_get_time() + n * (1000000u / LS_FREQ_TX_RATE) + 500000;
+            err = ls_tx_protect(LS_TX_SOCKET, dbm, false, (uint32_t)(n * (1000000u / LS_FREQ_TX_RATE)), (uint64_t)esp_timer_get_time()) ?
+                ESP_ERR_INVALID_STATE : ls_board_hw_antenna_tx_begin();
+            /* 32 ms of values in store, topped up every 5: too little for a
+               task behind the screen and the mesh, the carrier broke at 100 ms.
+               It keeps this until the carrier is off, which came 200 ms late. */
+            vTaskPrioritySet(NULL, configMAX_PRIORITIES - 2);
+            if (err == ESP_OK) err = sx_freq_send(values, n, end);
+            const esp_err_t stopped = sx_deviation_end();
+            vTaskPrioritySet(NULL, prio);
+            if (err == ESP_OK) err = stopped;
+        }
+    }
+    ls_lora_hw_unlock();
+    return err;
 }

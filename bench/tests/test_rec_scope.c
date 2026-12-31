@@ -102,3 +102,13 @@ LS_CASE(rssi_noise_with_dips_is_not_signal_and_a_burst_still_is)
     for (int i = 0; i < n; i++) LS_CHECK(col[i] & REC_SCOPE_HOT);
     rec_scope_set_dbm(false);
 }
+
+/* The packet receiver's last reading can land after the reset. */
+LS_CASE(a_dbm_floor_does_not_carry_over_to_samples)
+{
+    rec_scope_reset(); rec_scope_set_dbm(true);
+    for (int i = 0; i < 50; i++) rec_scope_level(-127.0f, REC_SCOPE_BUCKET_US);
+    rec_scope_set_dbm(false);
+    rec_scope_level(3.0f, REC_SCOPE_BUCKET_US);
+    LS_NEAR(rec_scope_now_db(), 0.0f, 0.5f); LS_NEAR(rec_scope_floor_db(), 3.0f, 0.5f);
+}

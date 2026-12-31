@@ -17,14 +17,20 @@ static void say(const char *m)
     ls_notify_post_quiet(&note);
 }
 
-static void o_arm(const ls_opt_t *o)
+static int o_armed(const ls_opt_t *o)
 {
     (void)o;
     ls_bridge_status_t b;
     ls_bridge_status(&b);
-    if (b.armed) { ls_bridge_arm(false); say("BRIDGE off"); return; }
+    return b.armed;
+}
+
+static void o_arm(const ls_opt_t *o, int on)
+{
+    (void)o;
+    if (!on) { ls_bridge_arm(false); say("BRIDGE off"); return; }
     const char *why = ls_bridge_arm(true);
-    say(why ? why : "BRIDGE armed until restart");
+    say(why ? why : "BRIDGE on until restart");
 }
 
 static void o_page(const ls_opt_t *o) { (void)o; ls_app_open_id("bridge"); }
@@ -34,14 +40,6 @@ static void o_page_show(const ls_opt_t *o, char *out, size_t n)
     ls_bridge_status_t b;
     ls_bridge_status(&b);
     snprintf(out, n, "%lu ACROSS", (unsigned long)(b.relayed[0] + b.relayed[1]));
-}
-
-static void o_arm_show(const ls_opt_t *o, char *out, size_t n)
-{
-    (void)o;
-    ls_bridge_status_t b;
-    ls_bridge_status(&b);
-    snprintf(out, n, "%s", b.armed ? "ARMED" : "OFF");
 }
 
 static double o_num(const ls_opt_t *o) { return o->arg ? s_mc : s_mt; }
@@ -59,22 +57,19 @@ static bool paired(const ls_bridge_status_t *b)
     return false;
 }
 
-static void o_pair(const ls_opt_t *o)
+static int o_paired(const ls_opt_t *o)
 {
     (void)o;
     ls_bridge_status_t b;
     ls_bridge_status(&b);
-    const bool was = paired(&b);
-    if (!ls_bridge_pair(s_mt, s_mc, !was)) say("each channel crosses once: unpair its other pair first");
-    else say(was ? "unpaired" : "paired: now arm BRIDGE");
+    return paired(&b);
 }
 
-static void o_pair_show(const ls_opt_t *o, char *out, size_t n)
+static void o_pair(const ls_opt_t *o, int on)
 {
     (void)o;
-    ls_bridge_status_t b;
-    ls_bridge_status(&b);
-    snprintf(out, n, "%s", paired(&b) ? "PAIRED" : "not paired");
+    if (!ls_bridge_pair(s_mt, s_mc, on)) say("each channel crosses once: unpair its other pair first");
+    else say(on ? "paired: now turn BRIDGE on" : "unpaired");
 }
 
 static void o_count_show(const ls_opt_t *o, char *out, size_t n)
@@ -99,16 +94,16 @@ static void o_count(const ls_opt_t *o)
 
 #define COUNT(l, i) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_count, .show = o_count_show }
 static const ls_opt_t OPT[] = {
-    { .label = "BRIDGE", .kind = LS_OPT_ACTION, .act = o_arm, .show = o_arm_show },
-    { .label = "LINES AND AIR TIME", .kind = LS_OPT_ACTION, .act = o_page, .show = o_page_show },
-    { .label = "MESHTASTIC CHANNEL", .kind = LS_OPT_LEVEL, .arg = 0, .num = o_num, .set_num = o_set_num,
-      .lo = 0, .hi = 7, .step = 1 },
-    { .label = "MESHCORE CHANNEL", .kind = LS_OPT_LEVEL, .arg = 1, .num = o_num, .set_num = o_set_num,
-      .lo = 0, .hi = LS_MESH_MAX_CHANNELS - 1, .step = 1 },
-    { .label = "PAIR", .kind = LS_OPT_ACTION, .act = o_pair, .show = o_pair_show },
-    COUNT("REL MC>MT", 0), COUNT("REL MT>MC", 1),
-    COUNT("DROP MC>MT", 2), COUNT("DROP MT>MC", 3),
-    COUNT("LIM MC>MT", 4), COUNT("LIM MT>MC", 5),
+    { .label = "BRIDGE", .kind = LS_OPT_TOGGLE, .get = o_armed, .set = o_arm },
+    { .label = "LOG", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .act = o_page, .show = o_page_show },
+    { .label = "MESHTASTIC", .kind = LS_OPT_LEVEL, .arg = 0, .num = o_num, .set_num = o_set_num,
+      .lo = 0, .hi = 7, .step = 1, .unit = "channel" },
+    { .label = "MESHCORE", .kind = LS_OPT_LEVEL, .arg = 1, .num = o_num, .set_num = o_set_num,
+      .lo = 0, .hi = LS_MESH_MAX_CHANNELS - 1, .step = 1, .unit = "channel" },
+    { .label = "PAIR THEM", .kind = LS_OPT_TOGGLE, .get = o_paired, .set = o_pair },
+    COUNT("SENT MC>MT", 0), COUNT("SENT MT>MC", 1),
+    COUNT("SKIP MC>MT", 2), COUNT("SKIP MT>MC", 3),
+    COUNT("HELD MC>MT", 4), COUNT("HELD MT>MC", 5),
 };
 #undef COUNT
 static const ls_opt_ctx_t CTX = { .name = "BRIDGE", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT) };

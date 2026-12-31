@@ -14,6 +14,8 @@ static int pages, tunes;
 static bool available;
 static int16_t block[4096];
 
+/* the sentence for the status line is lap_rxwhy.c's, tested on its own */
+const char *lap_rx_why(char *out,size_t n,int err,int radio) { snprintf(out,n,"error %d on %d",err,radio); return out; }
 uint32_t lap_millis(void) { return now; }
 int lap_radio_list(lap_radio_info_t *r,int n)
 {
@@ -48,7 +50,7 @@ int lap_rx_read(int h,int16_t *out,int max,lap_iq_meta_t *m)
     samples += 2048;
     return 2048;
 }
-void pager_history_add(const pager_page_t *page,uint32_t hz,unsigned flags)
+void pager_history_add(const lap_pager_page_t *page,uint32_t hz,unsigned flags)
 {
     assert(hz == FIRST && flags == 0 && page->address == 123456 && !strcmp(page->text,"TABLE READY"));
     ++pages;

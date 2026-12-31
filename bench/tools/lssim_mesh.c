@@ -404,15 +404,16 @@ uint32_t ls_lora_airtime_ms(int len)
    chip for a radio that is not fitted, dim, saying so when tapped. Faking a
    working sweep here would mean the one layout nobody could check on the
    board is the one the simulator never renders. */
-bool ls_mesh_radio_hold(bool on) { (void)on; return true; }
-bool ls_mesh_radio_held(void) { return true; }
+static bool s_mesh_hold;
+bool ls_mesh_radio_hold(bool on) { s_mesh_hold = on; return true; }
+bool ls_mesh_radio_held(void) { return s_mesh_hold; }
 bool ls_mesh_radio_hold_bg(bool on) { (void)on; return true; }
 bool ls_mesh_radio_wanted(void) { return false; }
 bool ls_mesh_radio_bg(void) { return false; }
 void ls_mesh_radio_block(bool on) { (void)on; }
 bool ls_mesh_radio_blocked(void) { return false; }
 
-bool ls_lora_present(void) { return getenv("LSSIM_LRIQ") != NULL; }   /* the sim's LR I/Q stand-in */
+bool ls_lora_present(void) { return getenv("LSSIM_LRIQ") != NULL || getenv("LSSIM_LR_FALLS") != NULL; }   /* the sim's LR I/Q stand-in */
 #include "ls_lora_lr20xx.h"
 /* What is in the socket: an LR2021, or nothing with LSSIM_NO_LORA=1. */
 ls_lora_chip_t ls_lora_fitted(void) { return getenv("LSSIM_NO_LORA") ? LS_LORA_CHIP_NONE : LS_LORA_CHIP_LR20XX; }
@@ -428,12 +429,106 @@ bool ls_lora_fsk_active(void) { return false; }
 #include "lssim_exp_air.h"     /* LSSIM_AIR: something for the experiments to hear */
 static bool s_scanning;
 bool ls_lora_scanning(void) { return s_scanning; }
+/* LSSIM_LR_FALLS: a made-up band in front of the LR2021 (lr_air.h), swept
+   and transformed with the driver's own arithmetic. */
+#include "lr_air.h"
+#include "lr_fine.h"
+#include "esp_timer.h"
+static lra_t s_lra = { .tx = LRA_WORLD, .n = LRA_WORLD_N, .own_marks = true, .seed = 7 };
+extern int lssim_tones(double hz[8]);
+/* LSSIM_WF_TONE: those carriers and nothing else in front of the chip. */
+static void lra_tones(void)
+{
+    static lra_tx_t cw[8];
+    double hz[8];
+    const int n = lssim_tones(hz);
+    if (!n) return;
+    for (int i = 0; i < n; i++) cw[i] = (lra_tx_t){ .hz = hz[i], .dbm = -80, .kind = LRA_CW };
+    s_lra.tx = cw; s_lra.n = n;
+}
+static bool lrf_on(void) { return getenv("LSSIM_LR_FALLS") || getenv("LSSIM_LR_CHIP"); }
+static uint32_t s_lrf_lo, s_lrf_hi; static bool s_lrf_wide; static int s_lrf_asked, s_lrf_at;
+static lr_wide_run_t s_lrf;
+static lr_fine_run_t s_lrf_fine;
+static bool s_lrf_one;
+static bool lrf_plan(uint32_t lo, uint32_t hi, int n)
+{
+    s_lrf_one = lr_fine_plan(&s_lrf_fine, lo, hi, n);
+    if (s_lrf_one) { s_lrf.p = s_lrf_fine.p; lr_fine_start(&s_lrf_fine); }
+    return s_lrf_one || lr_wide_plan(&s_lrf.p, lo, hi, n);
+}
+void lr20xx_scan_wide(int cols) { s_lrf_asked = cols; }
+bool lr20xx_scan_fft_ok(void) { return lrf_on() && !getenv("LSSIM_LR_NOFFT"); }
+int lr20xx_scan_wide_cols(void) { return s_lrf_wide ? s_lrf.p.cols : 0; }
+int lr20xx_scan_wide_points(void) { return lr_wide_points(&s_lrf.p); }
+int lr20xx_scan_wide_at(void) { return lr_wide_ready(&s_lrf); }
+bool lr20xx_scan_is_wide(void) { return s_lrf_wide; }
+uint32_t lr20xx_scan_wide_passes(void) { return s_lrf.passes; }
+uint32_t lr20xx_scan_wide_gap_ms(void) { return 12; }
+static int lrf_pass(float *d, int n, bool *done)
+{
+    const double t = esp_timer_get_time() / 1e6;
+    *done = false;
+    if (!s_lrf_wide) {
+        const double each = (double)(s_lrf_hi - s_lrf_lo) / (n - 1);
+        const struct { int looks; uint32_t settle_us; } p = { each <= 3076923 ? 1 : (int)ceil(each / 3076923), 300 };
+        const struct { double hz; } bw = { each < 200e3 ? 200e3 : each > 3076923 ? 3076923 : each };
+        for (int us = 0; us < 20000; us += p.settle_us + 150) {
+            const int i = s_lrf_at / p.looks, k = s_lrf_at % p.looks;
+            const float v = lra_rssi(&s_lra, t + us / 1e6, s_lrf_lo + (double)(s_lrf_hi - s_lrf_lo) * (2.0 * s_lrf_at - p.looks + 1) / (2.0 * p.looks * (n - 1)), bw.hz);
+            if (!k || v > d[i]) d[i] = v;
+            if (++s_lrf_at == n * p.looks) { s_lrf_at = 0; *done = true; break; }
+        }
+        ls_shim_time_advance(20000);
+        return n;
+    }
+    if (n != s_lrf.p.cols) { lrf_plan(s_lrf_lo, s_lrf_hi, n); lr_wide_start(&s_lrf); }
+    static int64_t t0;
+    if (s_lrf_one) {
+        static int8_t iq[2 * LR_FINE_SAMPLES];
+        static unsigned shot;
+        if (!s_lrf_fine.shots) t0 = esp_timer_get_time();
+        lra_shot(&s_lra, t, lr_fine_hz(&s_lrf_fine, shot), s_lrf.p.rate, s_lrf.p.code, iq, LR_FINE_SAMPLES);
+        ls_shim_time_advance(6500 + (int)(LR_FINE_SAMPLES * 1e6 / s_lrf.p.rate));
+        lr_fine_add(&s_lrf_fine, shot++, iq);
+        s_lrf.passes = s_lrf_fine.shots;
+        if (s_lrf_fine.shots < 2 || esp_timer_get_time() - t0 < 85000) return n;
+        lr_fine_dbm(&s_lrf_fine, -119.7f + 10 * log10f(s_lrf.p.rate / 3330000.0f), d);
+        lr_fine_row(&s_lrf_fine);
+        *done = true;
+        return n;
+    }
+    for (int us = 0; us < 4000 && !*done; ) {
+        const int look = 2200 + (int)(256e6 / s_lrf.p.rate), k = lr_wide_look(&s_lrf);
+        if (!s_lrf.at) t0 = esp_timer_get_time();
+        uint8_t b[256];
+        lra_look(&s_lra, esp_timer_get_time() / 1e6, lr_wide_look_hz(&s_lrf.p, k), s_lrf.p.rate, s_lrf.p.code, b);
+        ls_shim_time_advance(look);
+        us += look;
+        *done = lr_wide_feed(&s_lrf, b, esp_timer_get_time() - t0 >= 85000);
+    }
+    lr_wide_dbm(&s_lrf, -178.5f, d);
+    return n;
+}
 esp_err_t ls_lora_scan_begin(uint32_t a, uint32_t b)
-{ if (!air_on()) return -1; air_scan_begin(a, b); s_scanning = true; return 0; }
+{ if (lrf_on()) {
+    const bool same = a == s_lrf_lo && b == s_lrf_hi && s_scanning;
+    s_lrf_lo = a; s_lrf_hi = b; s_scanning = true;
+    lra_tones();
+    if (same) return 0;
+    if (getenv("LSSIM_LR_CHIP")) printf("lssim: LR chip center %u\n", (unsigned)(a + (b - a) / 2));
+    /* LSSIM_LR_CHIP_CRC=N: the first N starts fail. */
+    static int failed;
+    if (getenv("LSSIM_LR_CHIP_CRC") && failed < atoi(getenv("LSSIM_LR_CHIP_CRC"))) { failed++; s_scanning = false; return -1; }
+    s_lrf_at = 0;
+    s_lrf_wide = s_lrf_asked && a >= 104000000 && lr20xx_scan_fft_ok() && lrf_plan(a, b, s_lrf_asked);
+    lr_wide_start(&s_lrf); return 0; }
+  if (!air_on()) return -1; air_scan_begin(a, b); s_scanning = true; return 0; }
 int ls_lora_scan_sweep(float *d, int n) { return s_scanning ? air_scan(d, n) : 0; }
 /* The waterfall sweeps a pass at a time now. Nothing here either. */
 int ls_lora_scan_pass(float *d, int n, bool *done)
-{ const int got = s_scanning ? air_scan(d, n) : 0; if (done) *done = got > 0; return got; }
+{ if (lrf_on() && s_scanning) return lrf_pass(d, n, done);
+  const int got = s_scanning ? air_scan(d, n) : 0; if (done) *done = got > 0; return got; }
 esp_err_t ls_lora_scan_end(void) { s_scanning = false; return 0; }
 
 /* Host inspector uses the production bookkeeping; no RF is involved. */

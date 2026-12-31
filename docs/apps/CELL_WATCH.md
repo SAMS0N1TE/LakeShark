@@ -99,7 +99,7 @@ O opens CELL OPTIONS. BACK goes up one level.
 - PLACE IN REPORT: LEFT OUT or IN IT. It is LEFT OUT after every start. The cell numbers in a report are in public lists, so a report without the position can still tell roughly where it was made.
 - WHAT EACH RADIO READS: what the LR2021, the RTL-SDR and the HackRF can tell of a cell, and how many cells here have a name.
 - LOG IN WARDRIVE opens WARDRIVE, which logs cells along a drive.
-- ALL CHECKED clears every CHECK mark. CLEAR CELLS empties the list, the saved one too.
+- CHECK ALL clears every CHECK mark. CLEAR CELLS empties the list, the saved one too.
 - LOAD BASELINE and SITE: the survey.
 - RTL GAIN: 7.7, 14.4, 19.7, 25.4, 29.7 (the usual) or 37.2 dB, for the survey and the RTL-SDR's search. The LR2021 sets its own gain. A baseline is compared only at the gain it was learned at, so LEARN again after changing it.
 - LTE SCAN: GATED looks at the channels that carry power and the usual ones. FULL tries every 100 kHz.

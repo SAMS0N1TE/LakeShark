@@ -67,6 +67,7 @@ void ls_picker_open(const char *title, ls_picker_done_t done) { (void)title; con
 bool ls_picker_add(const char *label, const char *detail)
 { (void)detail; if (added < 2) snprintf(labels[added++], 32, "%s", label); return true; }
 void ls_picker_select(int index) { focus = index; }
+void ls_picker_as(ls_pick_kind_t kind) { (void)kind; }
 void ls_picker_back(void (*back)(void)){(void)back;}
 
 static bool locate(tui_cell *grid, int w, int h, const char *text, int *x, int *y)
@@ -126,7 +127,6 @@ static const ls_opt_t *calls_opt(const char *label)
 }
 LS_CASE(options_use_shared_toggles_and_both_way_levels)
 {
-    LS_CHECK(ls_calls_options.back_to_screen);
     const ls_opt_t *utc = calls_opt("Local UTC offset"), *p25 = calls_opt("Record P25"),
                    *fm = calls_opt("Record FM"), *dmr = calls_opt("Record DMR"),
                    *min = calls_opt("Minimum call (ms)"), *days = calls_opt("Keep newest days");

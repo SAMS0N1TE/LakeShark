@@ -19,13 +19,14 @@ does not run are failures. `python app-sdk/tests/test_libraries.py --write` puts
 | [lap_air_pairs](../lib/lap_air_pairs.h) | Check the first 16 bit pairs in an LR2021 1090 MHz reply | - | none |
 | [lap_air_rx](../lib/lap_air_rx.h) | Read FANET, ADS-L and PFLAA aircraft reports | 2.14 | `lap_air_rx_t` 144 B |
 | [lap_air_window](../lib/lap_air_window.h) | Count CRC-accepted frames and distinct aircraft in a [timed window](AIR_WINDOW.md) | - | `lap_air_window_t` 536 B |
+| [lap_echo](../lib/lap_echo.h) | Estimate motion from Doppler shifts in one LTE channel ([usage](#lap_echo)) | - | `lap_echo_bytes()` 145 KB |
 | [lap_c6_envelope](../lib/lap_c6_envelope.h) | Measure a burst envelope in a C6 sample buffer | - | caller's samples |
 | [lap_c6_panel](../lib/lap_c6_panel.h) | Draw and operate the C6 burst controls | 2.24 | 65,520 bytes for samples |
 | [lap_steer](../lib/lap_steer.h) | Use finger position to steer a ship and assist aiming | - | none |
 | [lap_rate](../lib/lap_rate.h) | Select a supported sample rate across gaps in the radio's ranges | 2.4 | none |
 | [lap_cell_csv](../lib/lap_cell_csv.h) | Format a cell record without coordinates ([example](CELLS.md#csv-rows-for-an-app-log)). The record type needs API 2.16. | - | none |
 | [lap_lte](../lib/lap_lte.h) | Check repeated LTE sync and broadcast data in a CU8 recording ([build notes](#short-lte-recordings)) | - | 249236 bytes of workspace |
-| [lap_meter](../lib/lap_meter.h) | Check [wireless M-Bus](METER_RX.md) frames and report the manufacturer, device type and encryption status | - | `lap_meter_metadata_t` 12 B plus the caller's packet |
+| [lap_meter](../lib/lap_meter.h) | Check [wireless M-Bus](METER_RX.md) frames and report metadata with optional address grouping and ID masking | - | 12 B metadata, optional 8 B address, caller's packet |
 | [lap_last](../lib/lap_last.h) | Keep the previous results for up to eight settings on the card | 2.3 | `lap_last_t` 3.9 KB |
 | [lap_letters](../lib/lap_letters.h) | Draw call signs with distinct letters and digits | 1.0 | none |
 | [lap_pack](../lib/lap_pack.h) | Pack fields into a caller-supplied byte buffer | - | `lap_pack_t` 16 B |
@@ -40,6 +41,7 @@ does not run are failures. `python app-sdk/tests/test_libraries.py --write` puts
 | [lap_due](../lib/lap_due.h) | Who sends again and again, how often, and when each is due next ([example](#lap_due)) | - | `lap_due_t` 13 KB |
 | [lap_beat](../lib/lap_beat.h) | Whether something comes and goes in a given beat, 60 times a second or once | - | `lap_beat_t` 32 B |
 | [lap_wide](../lib/lap_wide.h) | Wide signals out of slow level sweeps, and how their widths compare to a Wi-Fi channel ([example](#lap_wide)) | - | `lap_wide_t` 4.5 KB |
+| [lap_ofdm](../lib/lap_ofdm.h) | OFDM with 15 kHz between carriers in raw C6 looks, how wide and where: digital video links, LTE | - | `lap_ofdm_work_t` 27 KB + `lap_ofdm_visit_t` 984 B |
 | [lap_ab](../lib/lap_ab.h) | Whether antenna B is better than A, and whether the difference is real | - | `lap_ab_t` 148 B |
 | [lap_room](../lib/lap_room.h) | Whether a sender is in this room or next door ([example](#lap_room)) | - | `lap_room_t` 164 B |
 | [lap_tape](../lib/lap_tape.h) | Records an RTL-SDR's raw 1.92 MS/s to the card and plays it back | 1.1 | `lap_tape_t` 328 B |
@@ -67,7 +69,7 @@ does not run are failures. `python app-sdk/tests/test_libraries.py --write` puts
 | Library | What it does | API | Memory |
 |---|---|---|---|
 | [lap_sky](../lib/lap_sky.h) | Which way and how high to look for a drone or plane, and how near it will pass ([example](#lap_sky)) | - | none |
-| [lap_sgp4](../lib/lap_sgp4.h) | Predict [near-Earth satellite passes](SGP4.md) over an observing site | - | `lap_sgp4_t` 272 B per orbit and `lap_sgp4_scan_t` 160 B per search |
+| [lap_sgp4](../lib/lap_sgp4.h) | Predict [near-Earth and deep-space satellite passes](SGP4.md) over an observing site | - | `lap_sgp4_t` 688 B per orbit and `lap_sgp4_scan_t` 184 B per search |
 | [lap_stars](../lib/lap_stars.h) | Sun, moon and stars over a place at any time, sunrise and sunset | - | `lap_star_t` 20 B a star |
 | [lap_spot](../lib/lap_spot.h) | Where a sender stands, from how loud it was along a drive or a walk ([example](#lap_spot)) | - | 4 KB to work in |
 | [lap_cross](../lib/lap_cross.h) | Where bearings from several places meet, and how far off that may be | - | none |
@@ -250,6 +252,39 @@ static void draw(void)
 ```
 
 **Shows** `it is in here: 23 dB louder`
+
+### lap_echo
+
+Allocate `lap_echo_bytes()` bytes on an eight-byte boundary and call
+`lap_echo_start` with the cell ID and centre frequency in Hz. Feed fixed-gain
+I/Q at 1.92 MS/s with `lap_echo_feed`. Pass the original sample index for
+each block so gaps stay on the same timeline.
+
+Read Doppler lines with `lap_echo_line` and run `lap_echo_work` with a bounded
+curve budget on each frame. A fitted speed is valid only when
+`lap_echo_pass` reports a single mover. Use `app-sdk/tests/test_echo.py` to
+check the library on a synthetic capture.
+
+```c
+#include "lap_echo.h"
+static void draw(void)
+{
+    static const char *message;
+    if (!message) {
+        lap_echo_t *echo = malloc(lap_echo_bytes());
+        message = "Echo setup failed";
+        if (echo && lap_echo_start(echo, 42, 1900000000) == 0) {
+            lap_echo_status_t status;
+            lap_echo_status(echo, &status);
+            if (status.state == LAP_ECHO_SEEKING) message = "Waiting for samples";
+        }
+        free(echo);
+    }
+    lap_put_str(2, 3, message, LAP_UI_TEXT);
+}
+```
+
+**Shows** `Waiting for samples`
 
 ### Short LTE recordings
 

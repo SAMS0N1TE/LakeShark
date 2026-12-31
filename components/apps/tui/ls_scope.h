@@ -94,7 +94,8 @@ static inline int scope_follow(ls_scope_t *s, tui_rect plot, uint32_t dial, uint
             if (off < -limit) off = -limit;
             if (off > limit) off = limit;
             if (off < 500000LL-dial) off = 500000LL-dial;
-            if (off > 1766000000LL-dial) off = 1766000000LL-dial;
+            /* The dongle's end; a dial above it is a 2.4 GHz radio's. */
+            if (dial <= 1766000000 && off > 1766000000LL-dial) off = 1766000000LL-dial;
             s->offset = (int)off;
         }
     }

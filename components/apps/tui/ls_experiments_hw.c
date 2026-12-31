@@ -15,7 +15,14 @@
 
 const char *ls_exp_hw_radio_busy(void)
 {
-    if (!ls_lora_present()) return "No LoRa chip answered in the socket";
+    /* Parking drops the binding but retains the fitted capabilities. The
+       experiment worker can wake that chip before checking its owners. */
+    if (!ls_lora_present()) {
+        if (!(ls_lora_fitted_caps() & LS_LORA_CAP_LORA))
+            return "No LoRa chip answered in the socket";
+        if (ls_lora_start() != ESP_OK || !ls_lora_present())
+            return "LoRa radio did not wake";
+    }
     if (ls_field_owned()) return "LoRa Labs owns the radio; turn DIRECT off first";
     /* P25 or ADS-B left listening on the chip gives it up to the take below. */
     const bool bg = ls_mesh_radio_bg();

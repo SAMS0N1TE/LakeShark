@@ -54,7 +54,7 @@ positions it reports, when you have a GPS fix.
 
 - **CATEGORIES / MUTE**: each of CAMERA, BODYCAM, DRONE and TRACKER can be OFF,
   SOUND or MUTED. ATTACK is opt in.
-- **PRIVACY / LOGGING**: LOG ALERTS TO SD is off by default. When on, it writes
+- **PRIVACY / LOGGING**: SD LOG is off by default. When on, it writes
   uptime, address, category and signal to `/sdcard/sweep/alerts.csv`, with no
   location and no broadcast payload.
 - **DISPLAY / FILTER**: show ALL or one category.

@@ -96,14 +96,23 @@ int  lap_ui_key_find(char ch);
    Tables are copied when opened (up to 6 lists and 48 rows in all, 8 names
    a row); the values are asked for through get while the list is up. */
 enum {
-    LAP_OPT_CYCLE = 0,          /* steps through names[0..n-1], wrapping */
+    LAP_OPT_CYCLE = 0,          /* one of names[0..n-1]: two flip, more open a list */
     LAP_OPT_TOGGLE,             /* off/on; names = the two words, or NULL */
     LAP_OPT_NUMBER,             /* typed on the keypad, lo..hi, unit under the title */
     LAP_OPT_ACTION,             /* does something: set(id, 0) */
     LAP_OPT_MENU,               /* opens sub */
-    LAP_OPT_LEVEL,              /* < and > move it by step, lo..hi; tapping it types one */
+    LAP_OPT_LEVEL,              /* - and + move it by step, lo..hi; tapping it types one */
     LAP_OPT_DISPLAY,            /* opens the shared waterfall's own display settings */
 };
+/* What an ACTION row does goes in its `step`. 0 does something now and is
+   yellow. LAP_OPT_ERASES erases or resets something and is red. LAP_OPT_OPENS
+   opens a list of the app's own and is magenta. LAP_OPT_SETS picks a value the
+   app's own way and is cyan. `unit` on an ACTION row is what it shows under
+   its name: the value now, or how many are inside. Older firmware shows the
+   name alone. */
+#define LAP_OPT_ERASES 1
+#define LAP_OPT_OPENS  2
+#define LAP_OPT_SETS   3
 typedef struct lap_opt_list lap_opt_list_t;
 typedef struct {
     const char *label;
@@ -111,8 +120,8 @@ typedef struct {
     int id;                     /* the app's number for the row, handed to get and set */
     const char *const *names;   /* CYCLE, TOGGLE */
     int n;                      /* CYCLE: how many names */
-    double lo, hi, step;        /* NUMBER, LEVEL */
-    const char *unit;           /* NUMBER, LEVEL */
+    double lo, hi, step;        /* NUMBER, LEVEL; ACTION: what it does */
+    const char *unit;           /* NUMBER, LEVEL; ACTION: the second line */
     const lap_opt_list_t *sub;  /* MENU */
 } lap_opt_t;
 struct lap_opt_list {
@@ -224,7 +233,7 @@ void lap_ui_history(int x, int y, int w, int h, const float *v, int n, float lo,
 /* The board's waterfall instrument: the same history, palettes, contrast,
    speed and pixel rendering FM, P25 and REC show, with its own display
    settings (LAP_OPT_DISPLAY in OPTIONS opens them). Push a spectrum line
-   (dB, low frequency first, up to 256 bins) whenever there is a new one;
+   (dB, low frequency first, up to 256 bins, 640 since API 2.25) whenever there is a new one;
    draw it where it goes. Pushing claims the instrument for the app while
    its screen is open; closing the screen gives it back. */
 typedef struct {

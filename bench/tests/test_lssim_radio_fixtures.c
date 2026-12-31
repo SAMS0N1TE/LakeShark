@@ -120,11 +120,12 @@ LS_CASE(labs_options_step_frequency_and_fsk_send_stays_on_the_screen)
         LS_CHECK(strstr(output, "GFSK OPTIONS"));
         LS_CHECK(strstr(output, "INVERT IQ") == NULL);
         if (!wide) {
-            LS_CHECK(strstr(output, "1/3"));
+            LS_CHECK(strstr(output, "1/2"));
+            LS_CHECK(strstr(output, "SYNC WORD"));
             run("labs", "-k 2o -x \"S45:66>8:66\"", wide, "13");
-            LS_CHECK(strstr(output, "2/3"));
-        }
-        LS_CHECK(strstr(output, "SYNC WORD"));
+            LS_CHECK(strstr(output, "2/2"));
+            LS_CHECK(strstr(output, "SAVE FREQ"));
+        } else LS_CHECK(strstr(output, "SYNC WORD"));
         LS_CHECK(strstr(output, "INVERT IQ") == NULL);
     }
 }

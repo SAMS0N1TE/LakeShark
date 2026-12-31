@@ -14,12 +14,12 @@
 #include "ls_radio_select.h"
 #include "ls_slide.h"
 #include "ls_i18n.h"
+#include "ls_tui_ui.h"
 
 /* The context the list was opened on, and which table row each list row is.
    The tables are the apps' and const; this is only where the list is. */
 static const ls_opt_ctx_t *s_ctx;
 static EXT_RAM_BSS_ATTR const ls_opt_t *s_row_opt[LS_PICKER_MAX];
-static bool s_flat;
 static int s_rows;
 /* Settings are telemetry, not a frame clock. Edits still update immediately. */
 static int64_t s_values_us;
@@ -38,6 +38,7 @@ static const ls_opt_ctx_t *s_up[DEPTH];
 static int s_up_row[DEPTH];
 static int s_depth;
 static void (*s_root_back)(void);
+static const char *s_root_from;   /* the list s_root_back goes to */
 static void (*s_root_tray)(void);
 
 /* ------------------------------------------------------------ the rows -- */
@@ -49,9 +50,29 @@ ls_rsel_radio_t ls_opt_radio(const ls_opt_ctx_t *ctx)
     return ctx->radio;
 }
 
-static bool row_for(const ls_opt_t *o, ls_rsel_radio_t radio)
+/* The rows the page had a key for when the sheet opened. A keypad over the
+   page takes the keys away for a moment, and the list must not grow then. */
+#define PAGE_ROWS 24
+EXT_RAM_BSS_ATTR static const ls_opt_t *s_paged[PAGE_ROWS];
+static int s_npaged;
+static bool on_page(const ls_opt_ctx_t *ctx, const ls_opt_t *o)
+{
+    return (o->page_key && ls_btn_key_visible(o->page_key)) || (ctx->page_has && ctx->page_has(o));
+}
+static void note_page(const ls_opt_ctx_t *ctx, int deep)
+{
+    for (int i = 0; ctx && i < ctx->n; i++) {
+        if (s_npaged < PAGE_ROWS && on_page(ctx, &ctx->opt[i])) s_paged[s_npaged++] = &ctx->opt[i];
+        if (ctx->opt[i].kind == LS_OPT_MENU && deep < DEPTH) note_page(ctx->opt[i].sub, deep + 1);
+    }
+}
+
+static bool row_for(const ls_opt_ctx_t *ctx, const ls_opt_t *o, ls_rsel_radio_t radio)
 {
     if (o->kind == LS_OPT_MENU && ls_opt_count(o->sub) <= 0) return false;
+    if (s_ctx) {
+        for (int i = 0; i < s_npaged; i++) if (s_paged[i] == o) return false;
+    } else if (on_page(ctx, o)) return false;
     if (!o->radios) return true;
     return radio < LS_RSEL_RADIOS && (o->radios & LS_OPT_RADIO(radio));
 }
@@ -59,7 +80,7 @@ static bool row_for(const ls_opt_t *o, ls_rsel_radio_t radio)
 bool ls_opt_applies(const ls_opt_ctx_t *ctx, int i)
 {
     if (!ctx || !ctx->opt || i < 0 || i >= ctx->n) return false;
-    return row_for(&ctx->opt[i], ls_opt_radio(ctx));
+    return row_for(ctx, &ctx->opt[i], ls_opt_radio(ctx));
 }
 
 int ls_opt_count(const ls_opt_ctx_t *ctx)
@@ -68,7 +89,7 @@ int ls_opt_count(const ls_opt_ctx_t *ctx)
     const ls_rsel_radio_t radio = ls_opt_radio(ctx);
     int n = 0;
     for (int i = 0; i < ctx->n; i++)
-        if (row_for(&ctx->opt[i], radio)) n++;
+        if (row_for(ctx, &ctx->opt[i], radio)) n++;
     return n;
 }
 
@@ -103,16 +124,16 @@ void ls_opt_value(const ls_opt_t *o, char *out, size_t n)
         break;
     }
     case LS_OPT_MENU:
-        snprintf(out, n, ">");
+        /* A red one leads to its question. */
+        if (o->mark != LS_OPT_ERASES) snprintf(out, n, "%d >", ls_opt_count(o->sub));
         break;
     case LS_OPT_TEXT: {
         const char *t = o->text ? o->text(o) : NULL;
-        /* Empty is still a row that opens an editor: show the chevron the
-           submenu rows show, not a blank. */
-        snprintf(out, n, "%s", t && t[0] ? t : ">");
+        snprintf(out, n, "%s", t && t[0] ? t : "none");
         break;
     }
     case LS_OPT_ACTION:
+        if (o->mark == LS_OPT_OPENS) snprintf(out, n, ">");
         break;
     }
 }
@@ -132,7 +153,31 @@ static void detail(const ls_opt_t *o, char *out, size_t n)
         if (*u && !strchr("0123456789-", *u))
             snprintf(out + at, n - at, " %.*s", (int)strcspn(u, " (:,;"), u);
     }
-    if (!out[0] && o->kind == LS_OPT_ACTION && ls_tui_is_square()) snprintf(out, n, ">");      /* it does something */
+}
+
+/* Choices that open as a list. Without words to list, a setting steps. */
+static bool listed(const ls_opt_t *o)
+{
+    return o->kind == LS_OPT_CYCLE && o->names && o->n >= 3 && o->n <= LS_PICKER_MAX;
+}
+
+static bool level(const ls_opt_t *o)
+{
+    return o->kind == LS_OPT_LEVEL || (o->kind == LS_OPT_NUMBER && o->step > 0) ||
+           (o->kind == LS_OPT_CYCLE && o->n > 2 && !listed(o));
+}
+
+ls_pick_kind_t ls_opt_face(const ls_opt_t *o)
+{
+    static const uint8_t MARK[] = { 0, LS_PICK_ERASE, LS_PICK_OPEN, LS_PICK_SET, LS_PICK_SWITCH };
+    static const uint8_t KIND[] = {
+        [LS_OPT_CYCLE] = LS_PICK_SET, [LS_OPT_TOGGLE] = LS_PICK_SWITCH, [LS_OPT_NUMBER] = LS_PICK_SET,
+        [LS_OPT_TEXT] = LS_PICK_SET, [LS_OPT_ACTION] = LS_PICK_DO, [LS_OPT_MENU] = LS_PICK_OPEN,
+        [LS_OPT_LEVEL] = LS_PICK_SET,
+    };
+    if (o->mark) return (ls_pick_kind_t)MARK[o->mark];
+    if (o->kind == LS_OPT_ACTION && !o->act) return LS_PICK_INFO;
+    return (ls_pick_kind_t)KIND[o->kind];
 }
 
 /* ------------------------------------------------------------ the list -- */
@@ -148,52 +193,61 @@ static void navigate(int row,int dir);
 static void option_state(int row, const ls_opt_t *o)
 {
     const bool off = o->why_not && o->why_not(o);
-    ls_picker_off(row, off);
-    ls_picker_option(row, o->kind == LS_OPT_MENU,
-                     o->kind == LS_OPT_CYCLE && o->names && o->n <= LS_PICKER_MAX,
-                     !off && o->kind == LS_OPT_TOGGLE && o->get && o->get(o));
+    const ls_pick_kind_t face = ls_opt_face(o);
+    ls_picker_off(row, off || face == LS_PICK_INFO);
+    ls_picker_kind(row, face, !off && face == LS_PICK_SWITCH && o->get && o->get(o));
 }
 
-/* Put nested categories beside their parent. Keep the original option
-   pointers, so callbacks retain their context and each child uses its own
-   radio mask. Preserve the hierarchy if the root would overflow. */
-static int tray_rows(const ls_opt_ctx_t *ctx, int depth, int n)
+/* Levels take two columns, so they come before everything else. */
+static int place(const ls_opt_t *o)
+{
+    return level(o) && !o->mark ? 0 : 1 + (int)ls_opt_face(o);
+}
+
+/* The rows for the radio in use, by what they do. A desk window keeps the
+   table's order: its dialog has categories of its own. So does a tray with
+   keys of its own (ls_voice_tray.c), which picks the rows by number. */
+static void tray_rows(const ls_opt_ctx_t *ctx)
 {
     const ls_rsel_radio_t radio = ls_opt_radio(ctx);
-    for (int i=0; i<ctx->n; ++i) {
-        const ls_opt_t *o=&ctx->opt[i];
-        if (!row_for(o,radio)) continue;
-        if (depth && o->kind!=LS_OPT_MENU) continue;
-        if (!depth && s_flat && s_depth && o->kind==LS_OPT_MENU) continue;
-        if (n==LS_PICKER_MAX) return n+1;
-        s_row_opt[n++]=o;
+    const bool sort = !ls_tui_compact() && (s_depth || !s_root_tray);
+    s_rows = 0;
+    for (int i = 0; i < ctx->n && s_rows < LS_PICKER_MAX; i++) {
+        const ls_opt_t *o = &ctx->opt[i];
+        if (!row_for(ctx, o, radio)) continue;
+        int at = s_rows++;
+        for (; sort && at && place(s_row_opt[at - 1]) > place(o); at--)
+            s_row_opt[at] = s_row_opt[at - 1];
+        s_row_opt[at] = o;
     }
-    if (s_flat && !s_depth && depth<DEPTH) {
-        for (int i=0; i<ctx->n; ++i) {
-            const ls_opt_t *o=&ctx->opt[i];
-            if (o->kind!=LS_OPT_MENU || !row_for(o,radio)) continue;
-            n=tray_rows(o->sub,depth+1,n);
-            if (n>LS_PICKER_MAX) break;
-        }
-    }
-    return n;
 }
 
 #ifdef LSSIM_AIR
 /* Inspect tables only. Do not enter a submenu or invoke a setter to
    measure a path. Dynamic action pickers report their own frames. */
+void ls_picker_trace_key(const char *name, const char *value, int kind, bool wide);
 static void trace_options(const ls_opt_ctx_t *ctx, int depth)
 {
     if (!ctx || depth>DEPTH) return;
     const ls_rsel_radio_t radio=ls_opt_radio(ctx);
     for (int i=0;i<ctx->n;++i) {
         const ls_opt_t *o=&ctx->opt[i];
-        if (!row_for(o,radio)) continue;
-        int choices=o->kind==LS_OPT_CYCLE && o->names ? o->n : 0;
-        const bool picker=choices>=5;
-        int taps=depth+1+picker;
-        if (s_flat) taps=o->kind==LS_OPT_MENU ? 1 : 1+!!depth+picker;
-        printf("layout-option %d %d %d\t%s\n",taps,o->kind,choices,o->label);
+        if (!row_for(ctx,o,radio)) continue;
+        const int choices=o->kind==LS_OPT_CYCLE && o->names ? o->n : 0;
+        printf("layout-option %d %d %d %d %d\t%s\n",depth+1+listed(o),o->kind,choices,
+               ls_opt_face(o),level(o),o->label);
+        char d[LS_PICKER_DETAIL], l[LS_PICKER_TEXT];
+        detail(o,d,sizeof(d));
+        const char *name=ls_tr(o->label), *cut=o->unit && ls_tui_is_square() ? strchr(name,',') : NULL;
+        snprintf(l,sizeof(l),"%.*s",(int)(cut?cut-name:(int)strlen(name)),name);
+        ls_picker_trace_key(l,d,ls_opt_face(o),level(o));
+        /* Every choice as the key's value, and as a key of its own list. */
+        if (choices) printf("layout-choices %d\n",choices);
+        for (int c=0;c<choices;++c) if (o->names[c]) {
+            const char *choice=ls_tr(o->names[c]);
+            ls_picker_trace_key(l,choice,ls_opt_face(o),false);
+            if (choices>2) ls_picker_trace_key(choice,"",LS_PICK_SET,false);
+        }
         if (o->kind==LS_OPT_MENU) trace_options(o->sub,depth+1);
     }
 }
@@ -204,8 +258,8 @@ static void fill(const ls_opt_ctx_t *ctx)
     char title[LS_PICKER_DETAIL];
     const ls_rsel_radio_t radio = ls_opt_radio(ctx);
     const char *rname = radio < LS_RSEL_RADIOS && !(ls_tui_is_square() && ls_rsel_absent(radio)) ? ls_rsel_name(radio) : NULL;
-    if (s_depth > 0) {
-        const char *parent = ls_tr(s_up[s_depth - 1]->name);
+    if (s_depth > 0 || s_root_back) {
+        const char *parent = ls_tr(s_depth > 0 ? s_up[s_depth - 1]->name : s_root_from);
         const char *name = ls_tr(ctx->name);
         if (rname && strlen(parent) + strlen(name) + strlen(rname) + 6 < sizeof(title))
             snprintf(title, sizeof(title), "%s > %s / %s", parent, name, rname);
@@ -222,17 +276,11 @@ static void fill(const ls_opt_ctx_t *ctx)
     ls_picker_header(root->draw_header);
     ls_picker_preview(ctx->preview ? ctx->preview : root->preview);
     if (ctx->fixed_rows) ls_picker_fixed_rows();
-    if (s_depth > 0 || s_root_back || (ctx->back_to_screen && !ls_tui_is_square())) ls_picker_back(go_up);
+    if (s_depth > 0 || s_root_back) ls_picker_back(go_up);
     s_ctx = ctx;
     s_values_us = esp_timer_get_time();
     if(ctx->menu_arrows) ls_picker_navigation(navigate);
-    if (!s_depth) s_flat=!ls_tui_compact();
-    s_rows=tray_rows(ctx,0,0);
-    if (s_rows>LS_PICKER_MAX || !s_rows) {
-        s_flat=false;
-        s_rows=tray_rows(ctx,0,0);
-        if (s_rows>LS_PICKER_MAX) s_rows=LS_PICKER_MAX;
-    }
+    tray_rows(ctx);
     char d[LS_PICKER_DETAIL];
     for (int row=0; row<s_rows; ++row) {
         const ls_opt_t *o=s_row_opt[row];
@@ -243,12 +291,8 @@ static void fill(const ls_opt_ctx_t *ctx)
         if (cut) snprintf(l, sizeof(l), "%.*s", (int)(cut - ls_tr(o->label)), ls_tr(o->label));
         ls_picker_add(cut ? l : o->label, d);
         option_state(row, o);
-        if (o->kind==LS_OPT_CYCLE && o->step>0) {
-            if (o->names) ls_picker_stepper_words(row,stepped);
-            else ls_picker_stepper(row,stepped);
-        } else if (o->kind==LS_OPT_LEVEL || (o->kind==LS_OPT_NUMBER && o->step>0)) {
-            ls_picker_stepper(row,stepped);
-        }
+        if (level(o)) ls_picker_stepper(row, stepped);
+        else if (o->kind == LS_OPT_CYCLE) ls_picker_stepper_words(row, stepped);
     }
     if (!s_depth && s_root_tray && !ls_tui_compact()) s_root_tray();
     dlg_form_on();                       /* a desk window: the standard dialog over the list */
@@ -351,6 +395,17 @@ static bool overlay_up(void)
     return ls_picker_active() || ls_numpad_active() || ls_keyboard_active();
 }
 
+/* A setting may open a keypad, a list or a question of its own. The list
+   waits for it, and BACK in a list is the way to it: ls_opt_poll brings
+   it back once nothing is over it. */
+static void left(void) { }
+static void done(int row)
+{
+    if (!overlay_up()) { reopen(row, NULL); return; }
+    s_back = row;
+    if (ls_picker_active() && !ls_picker_has_back()) ls_picker_back(left);
+}
+
 /* BACK returns to the parent. Dismissing the whole tray can leave it closed
    without triggering the reopen used by an editor or a separate list. */
 static void choice_done(int value)
@@ -360,7 +415,7 @@ static void choice_done(int value)
     const ls_opt_t *o = row_opt(row);
     if (o && value >= 0 && value < o->n && o->set && !(o->why_not && o->why_not(o)))
         o->set(o, value);
-    if (row>=0) reopen(row,NULL);
+    if (row>=0) done(row);
 }
 
 static void choice_back(void) { choice_done(-1); }
@@ -381,7 +436,7 @@ static void picked(int row)
     case LS_OPT_CYCLE:
         if (o->set && o->n > 0) {
             const int v = o->get ? o->get(o) : -1;
-            if (ls_picker_tapped() && o->names && o->n>=5 && o->n<=LS_PICKER_MAX) {
+            if (listed(o)) {
                 char title[LS_PICKER_DETAIL];
                 snprintf(title,sizeof(title),"%s > %s",ls_tr(s_ctx->name),ls_tr(o->label));
                 s_choice=row;
@@ -394,11 +449,11 @@ static void picked(int row)
             }
             o->set(o, v >= 0 && v + 1 < o->n ? v + 1 : 0);
         }
-        reopen(row, NULL);
+        done(row);
         return;
     case LS_OPT_TOGGLE:
         if (o->set) o->set(o, o->get && o->get(o) ? 0 : 1);
-        reopen(row, NULL);
+        done(row);
         return;
     case LS_OPT_NUMBER:
     case LS_OPT_LEVEL:
@@ -427,9 +482,7 @@ static void picked(int row)
     case LS_OPT_ACTION:
         if (o->act) o->act(o);
         if (o->leaves) { s_back = -1; return; }
-        /* A list or keypad of the app's own: the list waits for it. */
-        if (overlay_up()) { s_back = row; return; }
-        reopen(row, NULL);
+        done(row);
         return;
     }
 }
@@ -438,18 +491,23 @@ void ls_opt_open(const ls_opt_ctx_t *ctx) { ls_opt_open_tray(ctx, NULL); }
 
 void ls_opt_open_tray(const ls_opt_ctx_t *ctx, void (*tray)(void))
 {
-    if (ls_opt_count(ctx) <= 0) return;
+    const ls_opt_ctx_t *was = s_ctx;
+    s_ctx = NULL;                        /* the count asks the page, not the last sheet */
+    if (ls_opt_count(ctx) <= 0) { s_ctx = was; return; }
     s_root_tray = tray;
     s_back = -1;
     s_edit = -1;
     s_choice = -1;
     s_depth = 0;s_root_back=NULL;
     s_screen = ls_tui_screen_current();
+    s_npaged = 0;
+    note_page(ctx, 0);
+    s_ctx = ctx;
     fill(ctx);
     if (ls_tui_compact()) dlg_begin(ctx);
 }
 
-void ls_opt_back(void (*on_back)(void)) { s_root_back=on_back;if(s_ctx) fill(s_ctx); }
+void ls_opt_back(const char *from, void (*on_back)(void)) { s_root_from=from;s_root_back=on_back;if(s_ctx) fill(s_ctx); }
 
 bool ls_opt_key(const ls_opt_ctx_t *ctx, char ch)
 {
@@ -559,7 +617,7 @@ static void snap_ctx(const ls_opt_ctx_t *ctx, int depth)
     const ls_rsel_radio_t radio = ls_opt_radio(ctx);
     for (int i = 0; i < ctx->n; i++) {
         const ls_opt_t *o = &ctx->opt[i];
-        if (!row_for(o, radio)) continue;
+        if (!row_for(ctx, o, radio)) continue;
         if (o->kind == LS_OPT_MENU) { snap_ctx(o->sub, depth + 1); continue; }
         const bool has = ((o->kind == LS_OPT_CYCLE || o->kind == LS_OPT_TOGGLE) && o->get && o->set)
                       || ((o->kind == LS_OPT_LEVEL || o->kind == LS_OPT_NUMBER) && o->num && o->set_num);
@@ -596,11 +654,11 @@ static int dlg_cats(const char **name, int *row)
     const ls_rsel_radio_t radio = ls_opt_radio(root);
     int n = 0, pr = 0, own = 0;
     for (int i = 0; i < root->n; i++)
-        if (row_for(&root->opt[i], radio) && root->opt[i].kind != LS_OPT_MENU) own++;
+        if (row_for(root, &root->opt[i], radio) && root->opt[i].kind != LS_OPT_MENU) own++;
     if (own) { if (name) name[n] = "General"; if (row) row[n] = -1; n++; }
     for (int i = 0; i < root->n && n < DLG_CATS; i++) {
         const ls_opt_t *o = &root->opt[i];
-        if (!row_for(o, radio)) continue;
+        if (!row_for(root, o, radio)) continue;
         if (o->kind == LS_OPT_MENU) { if (name) name[n] = o->label; if (row) row[n] = pr; n++; }
         pr++;
     }

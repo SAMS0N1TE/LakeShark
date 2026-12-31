@@ -58,9 +58,10 @@ typedef enum {
    tracks a retune continuously from 84 to 2740 MHz. SetRfFrequency stops at
    100 MHz, so below it the driver writes the synthesiser itself and checks
    its lock (LR20XX_ROM_TUNE_MIN_HZ); 50 of 50 cold starts locked at 84.0 MHz
-   and none of 10 at 83.5. Above about 2750 MHz it does not lock either. The LF input serves everything below 1500 MHz (it beats the HF input
+   and none of 10 at 83.5, but on 12-31 the same board only did from 84.8, so
+   the offer starts at 85. Above about 2750 MHz it does not lock either. The LF input serves everything below 1500 MHz (it beats the HF input
    from 960 to 1440 MHz), the HF input the rest. Receive only. */
-#define LS_LORA_RX_EXT_MIN_HZ   84000000u
+#define LS_LORA_RX_EXT_MIN_HZ   85000000u
 #define LS_LORA_RX_EXT_LF_MAX_HZ 1499999999u
 #define LS_LORA_RX_EXT_MAX_HZ   2740000000u
 
@@ -182,9 +183,9 @@ typedef struct {
        preamble instead puts whatever follows the preamble - which includes
        the real sync word - into the buffer where it can be read. */
     uint8_t sync_bits;
-    /* LR20xx: poll returns the packet status RSSI latched at sync rather
-       than its average packet RSSI. Other backends return NOT_SUPPORTED
-       when this receive diagnostic is requested. */
+    /* Poll returns the RSSI latched at the sync word rather than the average
+       over the packet, which a fixed length longer than the frame pulls down
+       to the noise behind it. */
     bool rssi_at_sync;
     /* The receiver's preamble detector, in BITS: 0 (off, and what a zeroed
        struct means), 8, 16, 24 or 32. Receive only: a transmit inside the
@@ -555,6 +556,9 @@ uint32_t ls_lora_scan_bin_hz(uint32_t min_hz, uint32_t max_hz, int n, int i);
    measured 300 us at 500 kHz, held for the same number of filter samples as
    the filter narrows, and no shorter for a wider one. Pure. */
 uint32_t ls_lora_scan_settle_us(uint32_t bw_hz);
+/* SX1262 sweeps: settling after a step taken without leaving receive (0 turns
+   those steps off), and how far from the last full start they may go. */
+void ls_lora_sx_hop(uint32_t us, uint32_t span_hz);
 
 /* How a band is swept: which filter, how long to wait before the
    RSSI is believed, and how many readings each bin is the peak of. Pure, and

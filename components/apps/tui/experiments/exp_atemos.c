@@ -1,4 +1,5 @@
 #include "../ls_experiments.h"
+#include "exp_own.h"
 #include "../ls_extnodes.h"
 #include "atemos_decode.h"
 #include "exp_views.h"
@@ -25,6 +26,7 @@ typedef struct {
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static view_t s_v;
 static int s_pick;
+static uint32_t s_own_hz;       /* our own test signal instead of the channels; 0 none */
 /* Every collar heard, with the way it went. Under s_lock. */
 static EXT_RAM_BSS_ATTR exp_dog_t s_dog[EXP_DOGS];
 static EXT_RAM_BSS_ATTR exp_dogs_view_t s_see;
@@ -36,7 +38,7 @@ static void listen(int ch)
     if (s_on) ls_lora_fsk_end();
     const uint32_t caps = ls_lora_caps();
     const ls_fsk_cfg_t c = {
-        .freq_hz = atemos_channels[ch], .bitrate = 2500, .deviation_hz = 1116,
+        .freq_hz = s_own_hz ? s_own_hz : atemos_channels[ch], .bitrate = 2500, .deviation_hz = 1116,
         .bandwidth_hz = ls_lora_fsk_bw_snap(12000), .sync_word = ATEMOS_SYNC, .sync_bits = 16,
         .payload_bytes = ATEMOS_BODY, .pulse_shape = (caps & LS_LORA_CAP_RX_EXT) ? 0x05 : 0,
     };
@@ -182,8 +184,11 @@ void exp_dogs_channel(int pick) { set_pick(pick); }
 
 static bool configure(int argc, char **argv, char *why, size_t n)
 {
+    const uint32_t own = argc == 1 ? exp_own_hz(argv[0]) : 0;
+    if (own) { s_own_hz = own; set_pick(1); return true; }
     const int v = argc == 1 ? (strcmp(argv[0], "auto") ? atoi(argv[0]) : 0) : -1;
     if (v < 0 || v > ATEMOS_NCH || (v == 0 && strcmp(argv[0], "auto"))) { snprintf(why, n, "channel 1-5 or auto"); return false; }
+    s_own_hz = 0;
     set_pick(v);
     return true;
 }

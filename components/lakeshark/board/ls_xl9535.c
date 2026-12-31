@@ -73,7 +73,7 @@ static esp_err_t reg_write(uint8_t reg, uint8_t val)
 {
     const uint8_t buf[2] = { reg, val };
     for (int attempt = 0;; attempt++) {
-        const esp_err_t err = i2c_master_transmit(s_dev, buf, sizeof(buf),
+        const esp_err_t err = ls_i2c_primary_write(s_dev, buf, sizeof(buf),
                                                   I2C_TIMEOUT);
         if (err == ESP_OK) {
             if (attempt) ESP_LOGW(TAG, "write reg 0x%02x recovered on "
@@ -87,7 +87,7 @@ static esp_err_t reg_write(uint8_t reg, uint8_t val)
 static esp_err_t reg_read(uint8_t reg, uint8_t *val)
 {
     for (int attempt = 0;; attempt++) {
-        const esp_err_t err = i2c_master_transmit_receive(s_dev, &reg, 1,
+        const esp_err_t err = ls_i2c_primary_read(s_dev, &reg, 1,
                                                           val, 1, I2C_TIMEOUT);
         if (err == ESP_OK) {
             if (attempt) ESP_LOGW(TAG, "read reg 0x%02x recovered on "

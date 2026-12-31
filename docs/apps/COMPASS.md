@@ -100,7 +100,7 @@ On DIAL, GO TO and LEVEL:
 - **Style**: 3D (the lit, tilting instrument) or simple (a flat ASCII ring).
 - **Calibrate**: the six-position and figure-eight guide, in LORA LABS.
 - **Clear the lock**, **Clear the target**, **Clear saved bearings**.
-- **Calibrate FIND** and **Clear FIND correction**.
+- **Calibrate antenna** and **Reset antenna**.
 - **Route**: off-route distance, arrival radius, haptics, guidance, reverse and clear.
 
 On FIND, the FIND settings come first, then the rows above:
@@ -121,7 +121,7 @@ Each row steps to its next choice: signal fill inside the card (full, light, edg
 FIND can correct its bearings against a known transmitter, the Flipper's LakeShark DF Beacon.
 
 1. Start the beacon on the Flipper and set it down 5 to 10 m away, in the open.
-2. Choose **Calibrate FIND** in OPTIONS, or a FLIPPER BEACON row in RADIO.
+2. Choose **Calibrate antenna** in OPTIONS, or a FLIPPER BEACON row in RADIO.
 3. Aim the board's top at the beacon and press MARK BEACON.
 4. Turn steady circles. Keep under 30 degrees a second.
 5. After three circles that agree, press SAVE CAL. CANCEL CAL stops without saving.

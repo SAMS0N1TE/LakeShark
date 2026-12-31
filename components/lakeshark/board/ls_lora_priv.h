@@ -194,6 +194,8 @@ int  ls_lora_hw_busy_level(void);
 #if LS_BOARD_DEVIATION
 bool ls_lora_hw_slope_shared(void);
 esp_err_t sx_deviation_begin(uint32_t hz, int dbm);
+esp_err_t sx_freq_begin(uint32_t hz, int dbm);              /* ls_freq_tx.h; cleans up after itself when it fails */
+esp_err_t sx_freq_send(const int16_t *values, size_t n, int64_t end_us);
 esp_err_t sx_deviation_feed(const uint8_t *data, size_t len, int64_t end_us);
 esp_err_t sx_deviation_finish(int64_t end_us);
 esp_err_t sx_deviation_status(bool *done);

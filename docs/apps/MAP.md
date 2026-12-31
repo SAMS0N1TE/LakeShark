@@ -90,7 +90,7 @@ reverses the current or last walk recorded by GPS. A route needs a fresh GPS
 fix for guidance. Routes that are invalid or too large are refused.
 
 OPTIONS > Guidance sets Off-route distance (5 to 500 m), Arrival radius (1 to
-100 m) and Haptics. The route options also offer Reverse route and Clear route.
+100 m) and Haptics. The route options also offer Reverse and Clear route.
 
 ## What the screen shows
 

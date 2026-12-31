@@ -1,9 +1,13 @@
-/* Vaisala RS41 reception on the LR2021 GFSK stream, with no transmit path. */
+/* Vaisala RS41 reception with no transmit path: the LR2021's GFSK stream, or
+   the SX1262's I/Q through dsp/fsk_bits.h, which hears both polarities at once. */
 #include "../ls_experiments.h"
 #include "rs41_stream.h"
 #include "rs41_store.h"
 #include "exp_views.h"
+#include "exp_own.h"
 #include "ls_lora.h"
+#include "ls_sx_slope.h"
+#include "fsk_bits.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -20,16 +24,38 @@ static bool s_inverted, s_listening, s_pol_locked;
 static int64_t s_tune_us, s_good_us, s_progress_us;
 static EXT_RAM_BSS_ATTR rs41_decoder_t s_decoder;
 static EXT_RAM_BSS_ATTR rs41_stream_t s_stream;
-static EXT_RAM_BSS_ATTR uint8_t s_rx[256];
+static EXT_RAM_BSS_ATTR uint8_t s_rx[256] __attribute__((aligned(4)));
 typedef struct { unsigned good, fixed, bad, encrypted; exp_rate_t rate; } stats_t;
 static EXT_RAM_BSS_ATTR stats_t s_stats;
+static EXT_RAM_BSS_ATTR fsk_bits_t s_bits;
+static bool s_sx;
 static uint32_t frequency(void)
 {
     portENTER_CRITICAL(&s_lock); uint32_t hz = s_hz; portEXIT_CRITICAL(&s_lock); return hz;
 }
+static void frame(const rs41_report_t *r, void *arg);
+static void sx_byte(void *ctx, uint8_t byte, bool restarted, bool inverted)
+{
+    (void)ctx;
+    if (restarted) { rs41_stream_reset(&s_stream,true); s_inverted = inverted; }
+    rs41_stream_feed(&s_stream,&s_decoder,&byte,1,inverted,frame,NULL);
+    if (s_stream.collecting) s_progress_us = esp_timer_get_time();
+}
+static void unlisten(void)
+{
+    if (s_listening) { if (s_sx) ls_sx_voice_close(); else ls_lora_fsk_end(); }
+    s_listening = false;
+}
 static esp_err_t listen(bool inverted)
 {
-    if (s_listening) { ls_lora_fsk_end(); s_listening = false; }
+    unlisten();
+    s_progress_us = 0; s_tune_us = esp_timer_get_time(); rs41_stream_reset(&s_stream,false);
+    if (s_sx) {
+        (void)fsk_bits_init(&s_bits,LS_SX_VOICE_RATE,4800,2400,0x4469481fu,sx_byte,NULL);
+        const esp_err_t err = ls_sx_voice_open(s_run_hz);
+        s_listening = err == ESP_OK;
+        return err;
+    }
     const ls_fsk_cfg_t c = {
         .freq_hz = s_run_hz, .bitrate = 4800, .deviation_hz = 2400,
         .bandwidth_hz = ls_lora_fsk_bw_snap(24000), .pulse_shape = 0x05,
@@ -38,19 +64,19 @@ static esp_err_t listen(bool inverted)
     };
     esp_err_t err = ls_lora_fsk_begin(&c);
     s_listening = err == ESP_OK; s_inverted = inverted;
-    s_progress_us = 0; s_tune_us = esp_timer_get_time(); rs41_stream_reset(&s_stream,false);
     return err;
 }
 static bool start(char *why, size_t n)
 {
-    if (!(ls_lora_caps() & LS_LORA_CAP_FSK_STREAM)) { LS_SNPUTS(t_exp_rs41_needs_lr2021_fsk_streaming, why, n, "Needs LR2021 FSK streaming"); return false; }
+    s_sx = LS_BOARD_DEVIATION && ls_lora_fitted() == LS_LORA_CHIP_SX126X;
+    if (!s_sx && !(ls_lora_caps() & LS_LORA_CAP_FSK_STREAM)) { LS_SNPUTS(t_exp_rs41_needs_lr2021_fsk_streaming, why, n, "This LoRa chip gives no stream here"); return false; }
     rs41_init(&s_decoder); s_run_hz = frequency(); s_good_us = 0; s_pol_locked = false;
     portENTER_CRITICAL(&s_lock); memset(&s_stats,0,sizeof(s_stats)); portEXIT_CRITICAL(&s_lock);
     esp_err_t err = listen(false);
     if (err != ESP_OK) { snprintf(why,n,"RS41 RX: %s",esp_err_to_name(err)); return false; }
     return true;
 }
-static void stop(void) { if (s_listening) ls_lora_fsk_end(); s_listening = false; }
+static void stop(void) { unlisten(); }
 static void frame(const rs41_report_t *r, void *arg)
 {
     (void)arg; s_good_us = esp_timer_get_time(); s_pol_locked = true;
@@ -69,6 +95,17 @@ static void poll(void)
     /* 518 bytes at 4800 bps take 864 ms; allow FIFO/poll margin before expiring stalled collection. */
     if (s_stream.collecting && now-s_progress_us >= 1500000) {
         rs41_stream_reset(&s_stream,false); s_progress_us = 0;
+    }
+    if (s_sx) {
+        /* The ring holds 131 ms; a session the driver gave up on is opened again. */
+        bool gap;
+        int n = 0;
+        for (int k = 0; k < 64 && (n = ls_sx_voice_read((int16_t *)s_rx,sizeof(s_rx)/4,&gap)) > 0; ++k) {
+            if (gap) { fsk_bits_reset(&s_bits); rs41_stream_reset(&s_stream,false); }
+            fsk_bits_feed(&s_bits,(const int16_t *)s_rx,n);
+        }
+        if (n < 0 && now-s_tune_us > 1000000) (void)listen(false);
+        return;
     }
     bool restarted = false;
     int got = ls_lora_fsk_stream_read(s_rx,sizeof(s_rx),&restarted);
@@ -95,7 +132,7 @@ static int lines(char (*out)[LS_EXP_LINE], int max)
     int n = 0;
 #define LINE(...) do { if (n < max) snprintf(out[n++],LS_EXP_LINE,__VA_ARGS__); } while (0)
     LINE("RX %.3f MHz ONLY / 4800 GFSK, no scan",frequency()/1e6);
-    LINE("SYNC %s",s_pol_locked ? (s_inverted ? "locked, inverted" : "locked") : "searching polarity");
+    LINE("SYNC %s",s_pol_locked ? (s_inverted ? "locked, inverted" : "locked") : s_sx ? "listening, both polarities" : "searching polarity");
     LINE("FRAMES %u / ECC %u symbols / CRC %u bad",v.good,v.fixed,v.bad);
     if (v.encrypted) LINE("RS41-SGM ENCRYPTED / %u frames",v.encrypted);
     LINE("SONDES: list, profile and recovery");
@@ -106,14 +143,14 @@ static int lines(char (*out)[LS_EXP_LINE], int max)
 void exp_rs41_tune(double mhz)
 {
     if (!isfinite(mhz)) return;
-    uint32_t hz = (uint32_t)(fmax(400,fmin(406,mhz))*100+0.5)*10000;
+    uint32_t hz = (uint32_t)((exp_own_band(mhz) ? mhz : fmax(400,fmin(406,mhz)))*100+0.5)*10000;
     portENTER_CRITICAL(&s_lock); s_hz = hz; portEXIT_CRITICAL(&s_lock);
     if (ls_exp_running() == &exp_rs41) ls_exp_start(&exp_rs41);
 }
 static bool configure(int argc, char **argv, char *why, size_t n)
 {
     char *end = NULL; double v = argc == 1 ? strtod(argv[0],&end) : 0;
-    if (argc != 1 || end == argv[0] || *end || !isfinite(v) || v < 400 || v > 406) {
+    if (argc != 1 || end == argv[0] || *end || !isfinite(v) || ((v < 400 || v > 406) && !exp_own_band(v))) {
         LS_SNPUTS(t_exp_rs41_frequency_400_000_406, why, n, "frequency 400.000-406.000 MHz"); return false;
     }
     exp_rs41_tune(v); return true;
@@ -148,7 +185,7 @@ static const ls_opt_t RADIO[] = {
 };
 static const ls_opt_t TRACKS[] = {
     { .label="KEEP HOURS", .kind=LS_OPT_LEVEL, .num=o_keep, .set_num=o_set_keep, .lo=1, .hi=24, .step=1, .unit="hours", .show=o_show_keep },
-    { .label="SHOW ON MAP", .kind=LS_OPT_TOGGLE, .get=o_map, .set=o_set_map },
+    { .label="ON MAP", .kind=LS_OPT_TOGGLE, .get=o_map, .set=o_set_map },
 };
 static const ls_opt_ctx_t RADIO_CTX = { .name="RECEIVER", .radio=LS_RSEL_LORA, .job=-1, LS_OPT_ROWS(RADIO) };
 static const ls_opt_ctx_t TRACK_CTX = { .name="TRACKS", .radio=LS_RSEL_LORA, .job=-1, LS_OPT_ROWS(TRACKS) };
@@ -158,7 +195,7 @@ static const ls_opt_t OPTS[] = {
 };
 const ls_experiment_t exp_rs41 = {
     .id="rs41", .name="RS41 SONDES", .sub="Vaisala balloons, 400-406 MHz, RX only",
-    .maturity=LS_EXP_TRYING, .lr2021_only=true,
+    .maturity=LS_EXP_TRYING,
     .start=start, .stop=stop, .poll=poll, .lines=lines, .configure=configure,
     .opts=OPTS, .n_opts=2,
 };

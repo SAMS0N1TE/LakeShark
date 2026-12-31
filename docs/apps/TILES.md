@@ -36,13 +36,13 @@ TILES uses Wi-Fi. Connect to a network in LINK first. It has no RADIO picker.
 
 OPTIONS holds:
 
-- **SELECTED REGION**: OPEN SELECTED MAP, SHOW REGION LOCATION (centres MAP on
-  the region), DOWNLOAD / RE-DOWNLOAD, VERIFY (checks the SHA256), DELETE
+- **SELECTED REGION**: OPEN MAP, SHOW ON MAP (centres MAP on
+  the region), DOWNLOAD, VERIFY (checks the SHA256), DELETE
   (asks first) and INFO.
 - **REFRESH CATALOG**: read the list of regions available to download.
 - **RECEIVE FROM LAPTOP**: accept one `.ctile` file over Wi-Fi.
 - **SEARCH PLACES**: open place search.
-- **DOWNLOAD PROGRESS**: show the cell map download queue.
+- **PROGRESS**: show the cell map download queue.
 
 In a list, Esc or BACK goes up one level.
 

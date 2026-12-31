@@ -27,7 +27,7 @@ void pane_glass(int x, int y, int w, int h);
 /* True when col, row is on the glass's waterfall or spectrum. */
 bool pane_glass_live_hit(int col, int row);
 
-typedef struct { ds_box_t rows; int top; lap_scroll_t drag; } pane_list_t;
+typedef struct { ds_box_t rows, shape; int top; lap_scroll_t drag; } pane_list_t;   /* shape: the picked burst, when it fits */
 /* The captures, newest first, in a box titled CAPTURES n drawn in frame. */
 void pane_captures(pane_list_t *L, int x, int y, int w, int h, uint8_t frame);
 /* The capture under col, row; -1 an empty row of the list, -2 not the list. */
@@ -40,24 +40,45 @@ void sig_window(const ds_cap_t *c, uint32_t *first, uint32_t *last);
 /* ZOOM: whole capture, the message, a quarter of it, a sixteenth, whole. */
 void sig_zoom_step(void);
 void sig_zoom_to(uint32_t first, uint32_t last);
-/* The wheel: in (dir < 0) or out around sample pair, which stays put. */
-void sig_zoom_wheel(uint32_t pair, int dir);
+/* In (more than 1) or out around sample pair, which stays put. */
+void sig_zoom_at(uint32_t pair, float in);
+void sig_zoom_wheel(uint32_t pair, int dir);    /* dir < 0 in, else out */
+void sig_zoom_mid(float in);            /* around the middle of the window */
+void sig_zoom_all(void);
+void sig_zoom_bits(int width);          /* two cells a bit in a trace width cells wide */
+bool sig_zoom_deepest(void);
+void sig_zoom_text(char *out, size_t cap);      /* "all", "x3.5", "x120" */
 /* Move the window by cells of a trace width cells wide. */
 void sig_pan(int cells, int width);
 
 typedef struct { ds_box_t trace, bar; } pane_trace_t;
 /* The trace (trace_rows), its bits under it, and where the window sits in
-   the whole capture: trace_rows + 2 rows. */
-void pane_trace(pane_trace_t *T, int x, int y, int w, int trace_rows);
+   the whole capture. map_rows 1: a row of marks, trace_rows + 2 rows in
+   all. More: a time ruler and the capture itself small, the window between
+   two posts, trace_rows + 2 + map_rows rows. */
+void pane_trace(pane_trace_t *T, int x, int y, int w, int trace_rows, int map_rows);
+/* A finger (or the mouse) on it, in pixels of cw x ch cells. On the trace:
+   sideways moves the window with it, up zooms in about the spot and down
+   zooms out. On the map: moves the window, or sweeps one out when all of it
+   shows. sig_grab false: not on either. sig_drag false: it is not for the
+   trace after all (a swipe). sig_drop when it lifts, true when it moved
+   anything; a flick glides on. */
+bool sig_grab(const pane_trace_t *T, int px, int py, int cw, int ch);
+bool sig_drag(int px, int py);
+bool sig_moved(void);
+bool sig_drop(void);
+void sig_glide(void);
 uint32_t pane_trace_pair(const pane_trace_t *T, int col);
 int  pane_trace_msg(const pane_trace_t *T, int col);    /* message under col, -1 */
-/* Sample pair the window bar's column stands for. */
-uint32_t pane_bar_pair(const pane_trace_t *T, int col);
 const char *pane_trace_title(void);     /* "ENVELOPE  0 .. 12.4ms" */
 /* "#7 garage 433.9200 OOK 2400  64 bits 3 msg" on one row. */
 void pane_signal_title(int x, int y, int w);
 /* What was measured; grid: aligned columns, else it flows. Rows used. */
 int  pane_estimate(const ds_cap_t *c, int x, int y, int w, int h, bool grid);
+
+/* The widths of its pulses, heaped: h rows, title included. False when there
+   is nothing to say (no bits, too small). */
+bool pane_pulses(const ds_cap_t *c, int x, int y, int w, int h);
 
 typedef struct {
     ds_box_t rows;
@@ -95,6 +116,13 @@ int  pane_row_fields_hit(int col, int row);     /* field, -1 */
 /* The picked row as a hex dump: offset, bytes in their field's colour, and
    the text they spell. Rows used. */
 int  pane_row_bytes(int x, int y, int w, int h);
+/* Which bits change from row to row, a bar a bit over the fields: h rows,
+   title included. False with fewer than two rows. */
+bool pane_moves(int x, int y, int w, int h);
+/* The picked row as it was received, its bits under it: h rows. */
+bool pane_row_signal(int x, int y, int w, int h);
+/* Selects the picked row's capture and message, the trace's window on it. */
+void ui_show_row(void);
 /* A click on the table: its row and aligned bit (-1 off the bits). */
 bool pane_table_hit(const pane_table_t *T, int col, int row, int *r, int32_t *bit);
 /* A click on the band: the field, -1 none there, -2 not the band. */

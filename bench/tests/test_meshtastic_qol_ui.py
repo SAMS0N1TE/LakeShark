@@ -91,13 +91,13 @@ def quick(name, keys):
 
 
 def quick_page(g, page, phrase):
-    assert re.search(rf"(?m)^ *\d+ +QUICK REPLY \(SENT IN SPANISH\) +{page + 1}/6 *$", g), g
+    assert re.search(rf"(?m)^ *\d+ +QUICK REPLY \(SENT IN SPANISH\) +{page + 1}/3 *$", g), g
     assert phrase in g, g
     hits = [int(i) for i in re.findall(r"(?m)^layout-hit (\d+)$", g)]
-    assert hits == list(range(page * 8, page * 8 + 8)), g
+    assert hits == list(range(page * 16, page * 16 + 16)), g
 
 
-arm = "44:66,~3,6:63,~3,19:64,~3,5:63,~3"
+arm = "44:66,~3,6:55,~3,6:63,~3,10:61,~3"      # MORE, OPTIONS, TRANSMIT, then its heading closes it
 g = quick("quick-armed", arm + ",+q,~3")
 assert "TX ARMED" in g, g
 quick_page(g, 0, "Thanks")
@@ -105,10 +105,10 @@ print("PASS QUICK lists its phrases")
 
 # Both entry points expose all 48 phrases with TRANSMIT off.
 for entry, keys in (("key", "+q,~3"), ("tap", "20:66,~3")):
-    for page, phrase in enumerate(("Thanks", "Copy that", "On my way", "Wait for me", "Back online", "Emergency!")):
+    for page, phrase in enumerate(("Thanks", "On my way", "Back online")):
         g = quick(f"quick-{entry}-{page}", keys + ",@pgdn" * page + ",~3")
         quick_page(g, page, phrase)
         assert "RX ONLY" in g and "TX ARMED" not in g, g
-g = quick("quick-refused", "+q,~3,44:64,~3")
+g = quick("quick-refused", "+q,~3,44:55,~3")
 assert "RX ONLY" in g and "TRANSMIT is off" in g and "TX ARMED" not in g and "MESSAGE TO EVERYONE" not in g, g
 print("PASS QUICK opens with TRANSMIT off and sends nothing")

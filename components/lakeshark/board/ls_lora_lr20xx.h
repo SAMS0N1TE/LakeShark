@@ -464,13 +464,18 @@ typedef struct {
 } lr20xx_chip_sweep_cfg_t;
 /* RSSI in dBm for every point into dbm[]; out->frames is the points done. */
 esp_err_t lr20xx_chip_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20xx_chip_result_t *out);
-/* The next ls_lora_scan_begin draws its band from the chip's own FFT, 8 MHz at
-   a look (lr_wide.h), instead of sweeping RSSI point by point: a view for
-   bands of 5 to 88 MHz, for a caller that shows levels over the noise and not
-   in dBm (they are about right only). Anything else is swept as before, and so
-   is the rest of the boot once the chip refuses. Off again after use. */
-void lr20xx_scan_wide(bool on);
+/* The next ls_lora_scan_begin draws its band from the chip's own FFT in `cols`
+   columns (lr_wide.h) instead of sweeping RSSI point by point: any width, the
+   dBm about right only. Its passes are then asked for with that many bins,
+   and hand over the columns so far while a slow row fills. From 104 MHz up;
+   below, and for the rest of the boot once the chip refuses, it is swept.
+   0 again after use. */
+void lr20xx_scan_wide(int cols);
 bool lr20xx_scan_is_wide(void);
+int  lr20xx_scan_wide_cols(void);       /* columns of the running view, 0 without */
+int  lr20xx_scan_wide_points(void);     /* true points across it */
+int  lr20xx_scan_wide_at(void);         /* column the row has reached */
+bool lr20xx_scan_fft_ok(void);          /* this part and its ROM can, as far as known */
 /* How long a frequency goes unheard between two looks, lately: what is
    shorter on the air can be missed. */
 uint32_t lr20xx_scan_wide_passes(void); /* complete passes in this row, read at row_done */
@@ -490,6 +495,7 @@ typedef struct {
     uint8_t channel, len; bool crc_ok;
     float rssi_dbm, snr_db; const uint8_t *data;
     int32_t fei_hz;     /* the packet's carrier offset from the channel: a transmitter's crystal, its fingerprint */
+    bool no_crc, no_fei; /* ls_lora_hop.h's SX1262: sent without a check sum; fei_hz not measured */
 } lr20xx_chip_packet_t;
 /* NULL packet: an idle tick, return false to end. Radio locked: copy and return. */
 typedef bool (*lr20xx_chip_scan_sink_t)(void *ctx, const lr20xx_chip_packet_t *pkt);

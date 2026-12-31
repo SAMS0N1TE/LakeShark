@@ -3990,8 +3990,8 @@ static int lr_scan_pass(float *dbm, int n, bool *row_done)
         lr.scan_plan_n = 0;
     }
     /* A bin count the plan was not made for is planned again, once. The wide
-       view has no plan in it: any count up to 256 only starts a new row. */
-    if (n != lr.scan_plan_n && lr20xx_scan_is_wide() && n <= 256) { lr.scan_plan_n = n; lr.scan_bin = 0; }
+       view is as many columns as were asked for and nothing else. */
+    if (lr20xx_scan_is_wide() && n == lr20xx_scan_wide_cols()) lr.scan_plan_n = n;
     if (n != lr.scan_plan_n && scan_configure(n) != ESP_OK) return 0;
     if (!lr.scan_plan_n) return 0;       /* the wide view was refused just now */
     /* Turned off mid-sweep (lora lrchip scan off): the reset, then a host plan. */
@@ -6859,7 +6859,11 @@ esp_err_t lr20xx_chip_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20
     if (out) { memset(out, 0, sizeof(*out)); out->error = ESP_ERR_NOT_SUPPORTED; }
     return ESP_ERR_NOT_SUPPORTED;
 }
-void lr20xx_scan_wide(bool on) { (void)on; }
+void lr20xx_scan_wide(int cols) { (void)cols; }
+bool lr20xx_scan_fft_ok(void) { return false; }
+int lr20xx_scan_wide_cols(void) { return 0; }
+int lr20xx_scan_wide_points(void) { return 0; }
+int lr20xx_scan_wide_at(void) { return 0; }
 bool lr20xx_scan_is_wide(void) { return false; }
 uint32_t lr20xx_scan_wide_passes(void) { return 0; }
 uint32_t lr20xx_scan_wide_gap_ms(void) { return 0; }

@@ -74,9 +74,10 @@ assert re.search(r"DIST STEP[^\n]*\n[^\n]*\|\s*32\.8 ft\s*\|", options), options
 assert re.search(r"TIME STEP[^\n]*\n[^\n]*\|\s*30 s\s*\|", options), options
 share = has(grid("-x", cell(rows, "SHARE"), **WALK), "28.51795, -81.37248", "QR CODE", "TO NOTES", "SEND MESH")
 assert re.search(r"SEND MESH[^\n]*\n[^\n]*\|\s*TX is off\s*\|", share), share
-qr = grid("-k", "s", "-x", "@enter,~3", **WALK)
+code = cell(grid("-k", "s", **WALK), "QR CODE")
+qr = grid("-k", "s", "-x", code, **WALK)
 has(qr, "geo:28.517947,-81.372484", "DONE")
-closed = has(grid("-k", "s", "-x", "@enter,~3," + cell(qr, "DONE"), **WALK), "YOU ARE HERE")
+closed = has(grid("-k", "s", "-x", code + "," + cell(qr, "DONE"), **WALK), "YOU ARE HERE")
 assert "geo:28.517947,-81.372484" not in closed, closed
 print("PASS tabs, OPTIONS, SHARE and the code by touch")
 

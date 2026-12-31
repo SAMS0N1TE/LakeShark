@@ -172,6 +172,8 @@ static inline void ls_key_paint_frame(tui_surface *sf, tui_rect r, const char *l
         cell->attr=TUI_ATTR(hue,offset);
         if ((face&TUI_TEXT)!=TUI_TEXT) {
             if (tray || thin) face|=TUI_KEY_VALUE; /* on a non-glyph cell, a continuous frame */
+            /* A plain lit cell without it is the full block of - and +. */
+            if (lit && !(face&(TUI_LEFT|TUI_RIGHT|TUI_TEXT))) face|=TUI_KEY_VALUE;
             if (square && (!j || j==r.h-1) && (face&(TUI_LEFT|TUI_RIGHT))) cell->ch='=';
         }
         cell->face=face;
@@ -187,6 +189,16 @@ static inline void ls_key_paint(tui_surface *sf, tui_rect r, const char *label,
                                const char *value, uint8_t hue, bool lit, const char *kind, int split)
 {
     ls_key_paint_frame(sf,r,label,value,hue,lit,kind,split,false);
+}
+
+/* The second line of a name is the name too, so it takes the same ink. */
+static inline void ls_key_one_ink(tui_surface *sf, tui_rect r)
+{
+    r=tui_rect_intersect(r,tui_surface_rect(sf));
+    for (int y=r.y;y<r.y+r.h;y++) for (int x=r.x;x<r.x+r.w;x++) {
+        tui_cell *cell=&sf->back[y*sf->w+x];
+        if ((cell->face&TUI_TEXT)==TUI_TEXT) cell->face&=~TUI_KEY_VALUE;
+    }
 }
 
 static inline void ls_key_face(tui_surface *sf, tui_rect r, const char *label,

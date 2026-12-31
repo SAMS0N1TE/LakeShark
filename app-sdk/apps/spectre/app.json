@@ -1,1 +1,9 @@
-{ "category": "radio","group":"radio", "description": "A spectrum analyser on any radio the board has (RTL-SDR, HackRF, LR2021): a braille peak-hold trace over the shared waterfall with a movable marker, a delta marker and marker to peak / next peak. A PEAKS page tracks the strongest signals in the span (level now, held level, dB over the noise floor, first and last seen, sweeps up, a level history) and tunes or marks the one you pick. SAVE writes the trace and the peak table as CSV to /sdcard/lakeshark/spectre; LOG appends the table every few seconds. One layered OPTIONS list (SPECTRUM, RADIO, MARKERS, PEAKS, LOG, DISPLAY), and the settings are kept." }
+{
+  "schema": 2,
+  "id": "spectre",
+  "category": "radio",
+  "group": "radio",
+  "version": "3.1.1",
+  "description": "Shows what a piece of spectrum does now and over time. LIVE has the running spectrum with its held peaks and the shaded waterfall under it, with HOLD, PEAK and a marker. CLOUD draws every level heard at every frequency, coloured by how often it was there: a steady carrier is white, and a signal that came once stays as a magenta trace. Below it is how much of the time each frequency was used. SITTING puts everything since the start on one page, however long that gets, and a tap on it says when, where and how strong. SIGNALS has the level of each one now, held and over the noise, counts how many times it came, how long it stayed, when it was last there, how wide it is and what it looked like at its strongest, with the rarest on top. Works on any radio the board has (RTL-SDR, HackRF, LR2021), up to 20 MHz at once where the radio can do that. OPTIONS has a CSV of the trace and the signals, and a log. Receive only.",
+  "license": "GPL-3.0-or-later"
+}

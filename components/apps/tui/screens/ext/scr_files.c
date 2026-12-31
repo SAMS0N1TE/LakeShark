@@ -675,9 +675,11 @@ static char s_menu[12];
 static int s_menu_n;
 static void actions_open(void);
 static void more_open(void);
-static void menu_add(char id, const char *label, const char *detail)
+static void menu_add(char id, ls_pick_kind_t kind, const char *label, const char *detail)
 {
-    if (s_menu_n < (int)sizeof(s_menu) && ls_picker_add(label, detail)) s_menu[s_menu_n++] = id;
+    if (s_menu_n >= (int)sizeof(s_menu) || !ls_picker_add(label, detail)) return;
+    ls_picker_as(kind);
+    s_menu[s_menu_n++] = id;
 }
 static void actions_done(int i)
 {
@@ -703,8 +705,8 @@ static void actions_done(int i)
         char title[48];
         snprintf(title, sizeof(title), "DELETE %s?", open_name());
         ls_picker_open(title, delete_done);
-        ls_picker_add("DELETE", LS_TEXT(t_scr_files_it_cannot_be_brought, "It cannot be brought back"));
-        ls_picker_add("CANCEL", LS_TEXT(t_scr_files_leave_it_on_the, "Leave it on the card"));
+        ls_picker_add("DELETE", LS_TEXT(t_scr_files_it_cannot_be_brought, "It cannot be brought back")); ls_picker_as(LS_PICK_ERASE);
+        ls_picker_add("CANCEL", LS_TEXT(t_scr_files_leave_it_on_the, "Leave it on the card")); ls_picker_as(LS_PICK_DO);
         ls_picker_select(1);
         break;
     }
@@ -728,31 +730,31 @@ static void actions_open(void)
     s_menu_n = 0;
     ls_picker_open(title, actions_done);
     if (sub) {
-        menu_add('F', "SEND TO FLIPPER", LS_TEXT(t_scr_files_copy_where_the_flipper, "Copy for the Flipper app"));
-        if (s_view == VIEW_LIST) menu_add('O', LS_TEXT(t_scr_files_open_capture_replay, "OPEN CAPTURE / REPLAY"), LS_TEXT(t_scr_files_load_and_validate_before, "Check, then replay"));
+        menu_add('F', LS_PICK_DO, "SEND TO FLIPPER", LS_TEXT(t_scr_files_copy_where_the_flipper, "Copy for the Flipper app"));
+        if (s_view == VIEW_LIST) menu_add('O', LS_PICK_DO, LS_TEXT(t_scr_files_open_capture_replay, "OPEN CAPTURE / REPLAY"), LS_TEXT(t_scr_files_load_and_validate_before, "Check, then replay"));
         if (s_view == VIEW_SUB && (subghz_file_is_iq(&s_sub) || subghz_file_is_fsk(&s_sub) ||
                                    subghz_file_is_cc_fsk(&s_sub) || subghz_file_is_ook(&s_sub)))
-            menu_add('R', "OPEN CAPTURE / REPLAY", "SUB-GHZ capture card");
+            menu_add('R', LS_PICK_DO, "OPEN CAPTURE / REPLAY", "SUB-GHZ capture card");
         else if (s_view == VIEW_SUB) {
             const char *why = subghz_tx_refusal(s_sub.freq_hz, 0,
                 (size_t)s_sub.edges_total, s_sub.span_us);
-            menu_add('.', why ? "REPLAY REFUSED" : "REPLAY UNAVAILABLE",
+            menu_add('.', LS_PICK_INFO, why ? "REPLAY REFUSED" : "REPLAY UNAVAILABLE",
                      why ? why : "Incomplete or unsupported RAW/modulation");
         }
     }
     if (!dir && is_audio(open_name())) {
-        menu_add('P', "PLAY", LS_TEXT(t_scr_files_open_it_in_music, "Open it in MUSIC, from here"));
+        menu_add('P', LS_PICK_DO, "PLAY", LS_TEXT(t_scr_files_open_it_in_music, "Open it in MUSIC, from here"));
         if (!in_music()) {
-            menu_add('C', "COPY TO MUSIC", LS_TEXT(t_scr_files_a_copy_in_the, "A copy in the MUSIC list"));
-            menu_add('M', "MOVE TO MUSIC", LS_TEXT(t_scr_files_take_it_out_of, "Out of here, into MUSIC"));
+            menu_add('C', LS_PICK_DO, "COPY TO MUSIC", LS_TEXT(t_scr_files_a_copy_in_the, "A copy in the MUSIC list"));
+            menu_add('M', LS_PICK_DO, "MOVE TO MUSIC", LS_TEXT(t_scr_files_take_it_out_of, "Out of here, into MUSIC"));
         }
     }
-    if (!dir && is_map(open_name())) menu_add('A', "OPEN IN MAP", "Show this map in MAP");
-    if (!dir && is_text(open_name()) && s_view != VIEW_TEXT) menu_add('T', "VIEW AS TEXT", "The file as written");
-    if (!dir) menu_add('L', "SEND TO LOCKER", "Over Wi-Fi to your locker");
-    menu_add('I', "INFO", LS_TEXT(t_scr_files_size_date_where_it, "Size, date, where it is"));
-    menu_add('N', "RENAME", "Type a new name");
-    menu_add('D', "DELETE", dir ? "Only if the folder is empty" : "Remove it from the card");
+    if (!dir && is_map(open_name())) menu_add('A', LS_PICK_DO, "OPEN IN MAP", "Show this map in MAP");
+    if (!dir && is_text(open_name()) && s_view != VIEW_TEXT) menu_add('T', LS_PICK_DO, "VIEW AS TEXT", "The file as written");
+    if (!dir) menu_add('L', LS_PICK_DO, "SEND TO LOCKER", "Over Wi-Fi to your locker");
+    menu_add('I', LS_PICK_OPEN, "INFO", LS_TEXT(t_scr_files_size_date_where_it, "Size, date, where it is"));
+    menu_add('N', LS_PICK_DO, "RENAME", "Type a new name");
+    menu_add('D', LS_PICK_ERASE, "DELETE", dir ? "Only if the folder is empty" : "Remove it from the card");
 }
 
 static void sort_done(int i)
@@ -769,13 +771,18 @@ static void sort_done(int i)
     } else reload_keep(keep);
     snprintf(s_feedback, sizeof(s_feedback), "Sorted by %s", SORT_NAME_TEXT[i]);
 }
+/* A sort or filter chosen from OPTIONS goes back there, on the same key. */
+static bool s_from_more;
+static void sort_picked(int i) { sort_done(i); if (s_from_more) more_open(); }
 static void sort_open(void)
 {
     static const char *const WHY[SORT__COUNT] = {"A to Z", "Most recent at the top",
         "Oldest at the top", "Biggest at the top", "Grouped by extension"};
-    ls_picker_open("SORT", sort_done);
+    ls_picker_open("SORT", sort_picked);
     for (int i = 0; i < SORT__COUNT; i++)
         ls_picker_add(SORT_NAME_TEXT[i], i == (int)s_sort ? "in use" : WHY[i]);
+    ls_picker_select(s_sort);
+    s_from_more = false;
 }
 static void filter_done(int i)
 {
@@ -783,6 +790,7 @@ static void filter_done(int i)
     s_filter = (filter_t)i;
     reload_keep(selected_name());
 }
+static void filter_picked(int i) { filter_done(i); more_open(); ls_picker_select(s_menu_n - 4); }
 static void goto_path(const char *path)
 {
     snprintf(s_path, sizeof(s_path), "%s", path);
@@ -812,15 +820,16 @@ static void more_done(int i)
         return;
     }
     if (id != 'C') set_page(FILE_BROWSE);
-    if (id == 'S') { sort_open(); ls_picker_back(more_open); return; }   /* BACK to OPTIONS only when it came from there */
+    if (id == 'S') { sort_open(); s_from_more = true; ls_picker_back(more_open); return; }
     if (id >= '0' && id <= '4') { goto_path(GOTO_PATH[id - '0']); return; }
     if (id == 'F') {
-        ls_picker_open("SHOW", filter_done);
+        ls_picker_open("SHOW", filter_picked);
         ls_picker_back(more_open);
         static const char *const WHY[FILTER__COUNT] = {"Everything", "Sub-GHz captures",
             "Image files (no preview)", "Notes, logs, tracks"};
         for (int k = 0; k < FILTER__COUNT; k++)
             ls_picker_add(FILTER_LABEL[k], k == (int)s_filter ? "in use" : WHY[k]);
+        ls_picker_select(s_filter);
         return;
     }
     if (id == 'R') {
@@ -851,17 +860,19 @@ static void more_open(void)
     s_menu_n = 0;
     ls_picker_open("OPTIONS", more_done);
     ls_picker_options(0, true);
-    menu_add('S', "SORT", SORT_NAME_TEXT[s_sort]);
-    ls_picker_stepper_words(0, option_step);
-    menu_add('1', "CAPTURES", LS_TEXT(t_scr_files_rec_recordings_what_the, "REC recordings, Flipper format"));
-    menu_add('2', "SUB-GHZ", LS_TEXT(t_scr_files_watch_exports_and_archives, "Watch exports and archives"));
-    menu_add('3', "JOURNAL", LS_TEXT(t_scr_files_field_notes_and_tracks, "Field notes and tracks"));
-    menu_add('0', "CARD ROOT", NULL);
-    menu_add('F', "SHOW", FILTER_LABEL[s_filter]);
+    if (!ls_btn_key_visible('s')) {
+        menu_add('S', LS_PICK_SET, "SORT", SORT_NAME_TEXT[s_sort]);
+        ls_picker_stepper_words(0, option_step);
+    }
+    menu_add('1', LS_PICK_DO, "CAPTURES", LS_TEXT(t_scr_files_rec_recordings_what_the, "REC recordings, Flipper format"));
+    menu_add('2', LS_PICK_DO, "SUB-GHZ", LS_TEXT(t_scr_files_watch_exports_and_archives, "Watch exports and archives"));
+    menu_add('3', LS_PICK_DO, "JOURNAL", LS_TEXT(t_scr_files_field_notes_and_tracks, "Field notes and tracks"));
+    menu_add('0', LS_PICK_DO, "CARD ROOT", NULL);
+    menu_add('F', LS_PICK_SET, "SHOW", FILTER_LABEL[s_filter]);
     ls_picker_stepper_words(s_menu_n - 1, option_step);
-    menu_add('R', "REFRESH", LS_TEXT(t_scr_files_read_the_folder_again, "Read the folder again"));
-    menu_add('C', "CARD SPACE", "How full it is");
-    menu_add('L', "LOCKER", "Link, refresh, or delete");
+    menu_add('R', LS_PICK_DO, "REFRESH", LS_TEXT(t_scr_files_read_the_folder_again, "Read the folder again"));
+    menu_add('C', LS_PICK_DO, "CARD SPACE", "How full it is");
+    menu_add('L', LS_PICK_OPEN, "LOCKER", "Link, refresh, or delete");
     if (s_page != FILE_BROWSE) ls_picker_select(s_menu_n - 1);
 }
 
@@ -1072,7 +1083,7 @@ static void draw_sub(tui_surface *sf, tui_rect p)
         LS_SNPRINTF(t_scr_files_iq16le_lu_s_s, line,sizeof(line),"IQ16LE / %lu S/s / %lu pairs / %.2f ms",
             (unsigned long)s_sub.iq_rate,(unsigned long)s_sub.iq_samples,s_sub.iq_samples*0.008);
         tui_put_str(sf,in,x,y++,line,LS_ATTR_DIM);
-        tui_put_str(sf,in,x,y++,subghz_file_is_iq(&s_sub)?"LR2021 I/Q replay; requires matching sidecar":"Invalid or truncated I/Q recording",LS_ATTR_DIM);
+        tui_put_str(sf,in,x,y++,subghz_file_is_iq(&s_sub)?"I/Q replay; requires matching sidecar":"Invalid or truncated I/Q recording",LS_ATTR_DIM);
         return;
     }
     /* What the file is, whether or not it may be replayed. */

@@ -20,6 +20,9 @@ const ls_floor_cfg_t LS_FLOOR_IQ    = { .step_db = 0.10f, .learn = 16, .dwell = 
                                         .hyst_db = 3.0f, .dev_k = 3.0f };
 const ls_floor_cfg_t LS_FLOOR_SWEEP = { .step_db = 0.12f, .learn = 8, .dwell = 1,
                                         .hyst_db = 3.0f, .dev_k = 6.5f };
+const ls_floor_cfg_t LS_FLOOR_SX    = { .step_db = 0.10f, .learn = 8, .dwell = 2,
+                                        .hyst_db = 3.0f, .dev_k = 3.0f,
+                                        .most_db = LS_FLOOR_SX_DB + 2.0f };
 
 static float median_of(ls_floor_t *f, const float *src, int n);
 
@@ -56,12 +59,15 @@ bool ls_floor_ready(const ls_floor_t *f)
 
 static void sort_small(float *v, int n)
 {
-    for (int i = 1; i < n; i++) {
-        const float k = v[i];
-        int j = i - 1;
-        while (j >= 0 && v[j] > k) { v[j + 1] = v[j]; j--; }
-        v[j + 1] = k;
-    }
+    /* By shrinking steps: a 512 bin row twice a frame is too long for the
+       plain insertion sort, and a learned floor is nearly in order. */
+    for (int gap = n > 64 ? 121 : n > 13 ? 13 : 1; gap; gap /= 3)
+        for (int i = gap; i < n; i++) {
+            const float k = v[i];
+            int j = i - gap;
+            for (; j >= 0 && v[j] > k; j -= gap) v[j + gap] = v[j];
+            v[j + gap] = k;
+        }
 }
 
 static float gate_of(const ls_floor_t *f, int i, float gate_db, bool settling)
@@ -97,7 +103,8 @@ static void seed_bin(ls_floor_t *f, int i, int have)
     float v[LS_FLOOR_LEARN_MAX];
     for (int k = 0; k < have; k++) v[k] = f->seed[k][i];
     sort_small(v, have);
-    const float b = have & 1 ? v[have / 2] : 0.5f * (v[have / 2 - 1] + v[have / 2]);
+    float b = have & 1 ? v[have / 2] : 0.5f * (v[have / 2 - 1] + v[have / 2]);
+    if (f->cfg.most_db < 0.0f && b > f->cfg.most_db) b = f->cfg.most_db;
     f->base[i] = b;
     float dev = 0.0f;
     for (int k = 0; k < have; k++) dev += fabsf(v[k] - b);
@@ -159,6 +166,7 @@ int ls_floor_update(ls_floor_t *f, const float *db, int n, float gate_db)
             else if (over < -step) f->base[i] -= step;
             else f->base[i] = x;
         }
+        if (f->cfg.most_db < 0.0f && f->base[i] > f->cfg.most_db) f->base[i] = f->cfg.most_db;
     }
     f->frames++;
     return rising;
@@ -218,4 +226,26 @@ int ls_floor_iq_row(ls_floor_t *f, float *bins, int n, float gate_db)
     const int rising = ls_floor_update(f, db, n, gate_db);
     ls_floor_view(f, db, bins, n, LS_FLOOR_IQ_PAD_DB, LS_FLOOR_IQ_WINDOW_DB, LS_FLOOR_IQ_EDGE_DB);
     return rising;
+}
+
+float ls_floor_ground(float *bins, int n, float noise_db)
+{
+    /* The lower third of every few bins: signals over half the row leave it
+       in the noise. The band's outer eighths are the filter's slopes. */
+    float v[64];
+    const int from = n / 8, wide = n - 2 * from;
+    if (!bins || wide < 64) return noise_db;
+    for (int i = 0; i < 64; i++) v[i] = bins[from + i * wide / 64];
+    sort_small(v, 64);
+    const float low = v[22] * 100.0f - 100.0f;
+    float peak = 0.0f, ground = low;
+    for (int i = from; i < from + wide; i++) if (bins[i] > peak) peak = bins[i];
+    const float over = low - noise_db - 3.0f;
+    if (over > 0.0f) {
+        const float narrow = (peak * 100.0f - 100.0f - low - 10.0f) / 10.0f;
+        ground -= over * (narrow <= 0.0f ? 1.0f : narrow >= 1.0f ? 0.0f : 1.0f - narrow);
+    }
+    const float shift = (LS_FLOOR_SX_DB - ground) / 100.0f;
+    for (int i = 0; i < n; i++) bins[i] += shift;
+    return low;
 }

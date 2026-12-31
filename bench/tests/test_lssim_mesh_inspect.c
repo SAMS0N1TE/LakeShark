@@ -53,9 +53,7 @@ static bool said(const char *what) { return strstr(s_out, what) != NULL; }
 
 static void option_face(const char *label, const char *value)
 {
-    int lc = 0, lr = 0, vc = 0, vr = 0;
-    LS_CHECK_MSG(drawn_at(s_out, label, &lc, &lr) && drawn_at(s_out, value, &vc, &vr) &&
-                 abs(lc - vc) <= 1 && vr == lr + 1,
+    LS_CHECK_MSG(drawn_value(s_out, label, value),
                  "%s should display %s below it:\n%s", label, value, s_out);
 }
 
@@ -160,8 +158,8 @@ LS_CASE(landscape_inspector_header_and_buttons)
 LS_CASE(options_offer_login_password_and_answering)
 {
     run("-x ~2,@right,@enter,+i,+o -o bench/build/inspect-ui.bmp", NULL);
-    option_face("LOGIN", "blank");
-    option_face("ANSWER THIS", "no");
+    option_face("PASSWORD", "blank");
+    option_face("ANSWER", "off");
 }
 
 LS_CASE(repeater_status_shows_uptime_from_the_response)
@@ -182,6 +180,6 @@ LS_CASE(typed_password_is_sent_with_the_login)
 LS_CASE(a_node_can_be_allowed_to_read_our_telemetry_from_inspect_options)
 {
     run("-x ~2,@right,@enter,+i,+o,@down,@down,@down,@down,@enter,~2 -o bench/build/inspect-ui.bmp", NULL);
-    option_face("ANSWER THIS", "yes");
+    option_face("ANSWER", "on");
     LS_CHECK(said("mesh-stub telem-allow A41F09D7C2B8E350 1"));
 }

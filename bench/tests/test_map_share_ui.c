@@ -40,6 +40,10 @@ bool ls_picker_add(const char *a,const char *b) { (void)a;(void)b;return true; }
 void ls_picker_back(void (*cb)(void)) { (void)cb; }
 void ls_picker_group(const char *name) { (void)name; }
 void ls_picker_options(int depth, bool settings) { (void)depth; (void)settings; }
+void ls_picker_as(ls_pick_kind_t kind) { (void)kind; }
+void ls_picker_kind(int row, ls_pick_kind_t kind, bool active) { (void)row; (void)kind; (void)active; }
+void ls_picker_select(int row) { (void)row; }
+void ls_picker_set_detail(int row, const char *detail) { (void)row; (void)detail; }
 void ls_picker_navigation(void (*cb)(int,int)) { (void)cb; }
 void ls_picker_note(const char *s) { snprintf(picker_note,sizeof(picker_note),"%s",s); }
 void ls_picker_keep_open(void) {}

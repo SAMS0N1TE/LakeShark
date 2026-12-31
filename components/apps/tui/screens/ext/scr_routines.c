@@ -1338,9 +1338,9 @@ static void number_menu(void)
     }
     s_row_unit = s_row_out = -1;
     if (n->unit != RT_U_CLOCK && n->unit != RT_U_NONE && n->unit != RT_U_PCT && n->unit != RT_U_MB) { ls_picker_add("Other unit", UNIT[n->unit]); s_row_unit = rows++; }
-    ls_picker_add("Type it", "");
+    ls_picker_add("Type it", ""); ls_picker_as(LS_PICK_DO);
     s_row_type = rows++;
-    if (q->group >= 0) { ls_picker_add("Leave it out", ""); s_row_out = rows; }
+    if (q->group >= 0) { ls_picker_add("Leave it out", ""); ls_picker_as(LS_PICK_ERASE); s_row_out = rows; }
     number_rows();
 }
 
@@ -1441,7 +1441,7 @@ static void part(int i)
             }
             if (e) rt_svc_unlock();
         }
-        ls_picker_add("Type it", "");
+        ls_picker_add("Type it", ""); ls_picker_as(LS_PICK_DO);
         return;
     }
     default: number_menu(); return;
@@ -1512,13 +1512,13 @@ static void chosen_add(int i)
 static void add_menu(void)
 {
     ls_picker_open("ADD", chosen_add);
-    ls_picker_add("A condition", "only if this is true");
-    ls_picker_add("A step", "one more thing it does");
-    ls_picker_add("When it is over", "steps for the end");
-    ls_picker_add("If a condition says no", "do this instead");
-    ls_picker_add("A rest", "before it may run again");
-    ls_picker_add("Hours", "only between two times");
-    ls_picker_add("If another app is open", "ask, take or wait");
+    ls_picker_add("A condition", "only if this is true"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("A step", "one more thing it does"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("When it is over", "steps for the end"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("If a condition says no", "do this instead"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("A rest", "before it may run again"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("Hours", "only between two times"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("If another app is open", "ask, take or wait"); ls_picker_as(LS_PICK_DO);
 }
 
 static void new_done(int i)
@@ -1644,8 +1644,8 @@ static void place_menu(int i)
     if (!place_get(&p)) return;
     ls_picker_open(p.name, place_done);
     ls_picker_add("How close", "");
-    ls_picker_add("Move it to where I am", "");
-    ls_picker_add("Delete it", "");
+    ls_picker_add("Move it to where I am", ""); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("Delete it", ""); ls_picker_as(LS_PICK_ERASE);
     ls_picker_stepper(0, place_step);
     place_show();
 }
@@ -1659,8 +1659,8 @@ static bool back(void)
     if (U.page == P_HIST || U.page == P_DRY) { go(U.back); return true; }
     if (U.page == P_RULE && U.err.msg[0]) {
         ls_picker_open("DISCARD UNFINISHED EDITS?", leave_done);
-        ls_picker_add("Keep editing", "");
-        ls_picker_add("Discard edits", "");
+        ls_picker_add("Keep editing", ""); ls_picker_as(LS_PICK_DO);
+        ls_picker_add("Discard edits", ""); ls_picker_as(LS_PICK_ERASE);
         return true;
     }
     go(P_LIST);
@@ -1692,8 +1692,8 @@ static void press(char c)
             keep();
             if (rt_enabled(&U.draft) && !U.err.msg[0] && !rt_svc_on()) {
                 ls_picker_open("ROUTINES ARE OFF", power_done);
-                ls_picker_add("Turn them on", "");
-                ls_picker_add("Leave them off", "");
+                ls_picker_add("Turn them on", ""); ls_picker_as(LS_PICK_DO);
+                ls_picker_add("Leave them off", ""); ls_picker_as(LS_PICK_DO);
             }
         }
         if (c == 'r') { if (rt_svc_fire(U.slot)) say(false, "Running its steps now"); else say(true, "It is still busy"); }
@@ -1702,8 +1702,8 @@ static void press(char c)
         if (c == 'u') { U.draft = U.was; keep(); }
         if (c == 'x') {
             ls_picker_open("DELETE THIS RULE?", delete_done);
-            ls_picker_add("Keep it", "");
-            ls_picker_add("Delete it", "its file goes too");
+            ls_picker_add("Keep it", ""); ls_picker_as(LS_PICK_DO);
+            ls_picker_add("Delete it", "its file goes too"); ls_picker_as(LS_PICK_ERASE);
         }
         break;
     case P_LINE: {

@@ -364,3 +364,14 @@ LS_CASE(claim_keeps_the_stage_for_the_dongle_it_has_until_it_goes_quiet)
     LS_CHECK(!ls_tm_claim_enter(&c, LS_TM_RADIO_RTL, 2300000, 1500000));
     LS_EQ_UINT(atomic_load(&c.collisions), 1);
 }
+
+LS_CASE(the_lora_chip_is_named_as_fitted_and_either_name_reads_back)
+{
+    LS_CHECK(!strcmp(ls_tm_radio_name(LS_TM_RADIO_LR2021), "LR2021"));
+    ls_tm_lora_is_sx(true);
+    LS_CHECK(!strcmp(ls_tm_radio_name(LS_TM_RADIO_LR2021), "SX1262"));
+    LS_CHECK(!strcmp(ls_tm_radio_name(LS_TM_RADIO_RTL), "RTL-SDR"));
+    LS_EQ_UINT(LS_TM_RADIO_LR2021, ls_tm_radio_parse("SX1262"));
+    LS_EQ_UINT(LS_TM_RADIO_LR2021, ls_tm_radio_parse("LR2021"));
+    ls_tm_lora_is_sx(false);
+}

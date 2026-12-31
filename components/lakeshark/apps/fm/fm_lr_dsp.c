@@ -24,13 +24,14 @@ static inline void push_pair(fm_lr_dsp_t *s, float re, float im)
     s->i[s->pos] = re; s->q[s->pos] = im;
     s->pos = (s->pos+1)%FM_LR_TAPS;
 }
-void fm_lr_init(fm_lr_dsp_t *s, unsigned channel_hz)
+static void channel_init(fm_lr_dsp_t *s, unsigned channel_hz, unsigned ratio)
 {
     memset(s, 0, sizeof(*s));
+    s->ratio = (uint8_t)ratio;
     /* Narrow channel filtering also quietens uncorrelated noise. Normalize
        its measured discriminator hiss to the shared squelch's 0..1 scale. */
     s->noise_scale = channel_hz == 12500 ? 1.9f : 1.2f;
-    float fc = (channel_hz == 12500 ? 6000.0f : 11000.0f) / 125000.0f;
+    float fc = (channel_hz == 12500 ? 6000.0f : 11000.0f) / (31250.0f * ratio);
     float sum = 0;
     for (int k=0; k<FM_LR_TAPS; ++k) {
         int n = k - FM_LR_TAPS/2;
@@ -40,6 +41,8 @@ void fm_lr_init(fm_lr_dsp_t *s, unsigned channel_hz)
     }
     for (int k=0; k<FM_LR_TAPS; ++k) s->taps[k] /= sum;
 }
+void fm_lr_init(fm_lr_dsp_t *s, unsigned channel_hz) { channel_init(s, channel_hz, 4); }
+void fm_sx_init(fm_lr_dsp_t *s, unsigned channel_hz) { channel_init(s, channel_hz, 1); }
 int fm_lr_demod(fm_lr_dsp_t *s, fm_dsp_t *fm, const uint8_t *iq,
                 size_t bytes, float *out, int capacity)
 {
@@ -50,7 +53,7 @@ int fm_lr_demod(fm_lr_dsp_t *s, fm_dsp_t *fm, const uint8_t *iq,
         float level = fmaxf(fabsf(re), fabsf(im))/32768.0f;
         if (level > peak) peak = level;
         push_pair(s, re, im);
-        if (++s->decim < 4) continue;
+        if (++s->decim < s->ratio) continue;
         s->decim = 0; re = im = 0;
         unsigned j = s->pos;
         for (int k=0; k<FM_LR_TAPS; ++k) {
@@ -89,7 +92,7 @@ int fm_lr_demod_env(fm_lr_dsp_t *s, fm_dsp_t *fm, const uint8_t *iq,
         float level = fmaxf(fabsf(re), fabsf(im))/32768.0f;
         if (level > peak) peak = level;
         push_pair(s, re, im);
-        if (++s->decim < 4) continue;
+        if (++s->decim < s->ratio) continue;
         s->decim = 0; re = im = 0;
         unsigned j = s->pos;
         for (int k=0; k<FM_LR_TAPS; ++k) {
@@ -122,7 +125,7 @@ int fm_lr_demod_am(fm_lr_dsp_t *s, fm_dsp_t *fm, const uint8_t *iq,
         float level = fmaxf(fabsf(re), fabsf(im))/32768.0f;
         if (level > peak) peak = level;
         push_pair(s, re, im);
-        if (++s->decim < 4) continue;
+        if (++s->decim < s->ratio) continue;
         s->decim = 0; re = im = 0;
         unsigned j = s->pos;
         for (int k=0; k<FM_LR_TAPS; ++k) {

@@ -27,6 +27,7 @@ extern void rec_preview_gain(int) __attribute__((weak));
 extern int ls_lap_gain_target(int *) __attribute__((weak));
 extern void ls_lap_gain_edit(int, int) __attribute__((weak));
 
+extern int ls_wf_source_c6_gain(int) __attribute__((weak));
 extern int ls_cell_gain_steps(int *, int *) __attribute__((weak));
 extern void ls_cell_gain_set(int) __attribute__((weak));
 extern int *ls_find_gain(int radio) __attribute__((weak));
@@ -69,11 +70,21 @@ bool ls_gain_read(ls_gain_t *g, int job)
     g->live = false;
     int setting = 0;
     int radio;
+    if (job == LS_GAIN_C6) {                    /* a table step, 0 being AUTO there */
+        *g = (ls_gain_t){.job=job, .radio=-1, .count=80, .live=true};
+        for (int i=0; i<80; i++) g->steps[i] = i+1;
+        g->setting = ls_wf_source_c6_gain ? ls_wf_source_c6_gain(-1) : 0;
+        g->automatic = !g->setting;
+        g->applied = !g->automatic ? g->setting : ls_wf_source_c6_gain ? ls_wf_source_c6_gain(-2) : 0;
+        g->index = g->applied > 0 ? g->applied-1 : 0;
+        return true;
+    }
     if (job == LS_GAIN_LAP) radio = ls_lap_gain_target ? ls_lap_gain_target(&setting) : -1;
     else if (job >= LS_GAIN_FIND) radio = capture_radio(job);
     else radio = (int)ls_rsel_effective(job);
     if (job == LS_RSEL_P25 && P25.lr_iq_active) radio = LS_RSEL_LORA;
     if ((job == LS_RSEL_FM || job == LS_RSEL_ACARS || job == LS_RSEL_PAGER) && FM.lr_iq_active) radio = LS_RSEL_LORA;
+    if ((job == LS_RSEL_FM || job == LS_RSEL_PAGER) && FM.lr_sx) return false;   /* its AGC, and no level */
     if (job == LS_RSEL_SUBGHZ_READ && radio == LS_RSEL_LORA) return false;
     if (job == LS_RSEL_P25 && P25.lora_rx && !P25.lr_iq_active) return false;
     if (radio == LS_RSEL_P25_SPLIT) radio = LS_RSEL_SDR_RTL;
@@ -188,7 +199,8 @@ void ls_gain_set(ls_gain_t *g, int index, bool save)
        the first positive unit to their manual zero step. */
     if (!v && index >= 0) v = 1;
     int *capture = capture_setting(g->job,g->radio);
-    if (g->job==LS_RSEL_CELL) {
+    if (g->job==LS_GAIN_C6) { if (ls_wf_source_c6_gain) ls_wf_source_c6_gain(v); }
+    else if (g->job==LS_RSEL_CELL) {
         if (ls_cell_gain_set) ls_cell_gain_set(v);
     } else if (capture) __atomic_store_n(capture,v,__ATOMIC_RELEASE);
     else if (g->job == LS_RSEL_ADSB) {

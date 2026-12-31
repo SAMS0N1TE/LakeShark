@@ -212,10 +212,10 @@ def panel_tests(exe, cells, folder):
     # Context shortcuts for DELETE and SEND must never shadow LOOK or STYLE.
     assert "MAP STYLE" in replay(f"{opened},{taps['MARK']},{taps['STYLE']}")
     assert "DOTS" in replay(f"{opened},{taps['MARK']},{taps['LOOK']}")
-    last = replay(options + "@down," * 20 + "~1")
+    last = replay(options + "~3")
     assert "MEASURE" in last and "REPLAY" in last
-    assert "+-MEASURE" in replay(options + "@down," * 19 + f"@enter,{taps['HIDE']}")
-    assert "WHAT WAS HEARD BEFORE" in replay("~210," + options + "@down," * 20 + "@enter")
+    assert "+-MEASURE" in replay(options + "@down," * 8 + f"@enter,{taps['HIDE']}")
+    assert "WHAT WAS HEARD BEFORE" in replay("~210," + options + "@down," * 9 + "@enter")
     assert "ZOOM+" in replay("+x")
     assert "ZOOM+" not in replay(options + "+x")
     assert "FINISH" in replay(f"{opened},{taps['DRAW']},15:13,28:23,{options}~3")
@@ -247,19 +247,19 @@ def main():
         assert {"11","13","14"}<=set(z for z,_ in requests),requests
         assert renders[-1]==requests[-1] and renders[-1][0]=="13",renders
         assert not any(z in ("11","14") for z,_ in renders),renders
-        _,base=run(exe,cells,d,option(17)+",@enter,~220")
-        text,_=run(exe,cells,d,option(15)+",@enter,~20")
+        _,base=run(exe,cells,d,option(1)+",@enter,@esc,~220")
+        text,_=run(exe,cells,d,option(2)+",@enter,~20")
         assert "HIDE KEYS" in text and "CONTROLS" not in text,text
         card(d)
         images=[]
         for i in range(1,4):
-            _,im=run(exe,cells,d,option(17)+","+"@down,"*i+f"@enter,~{220-i}")
+            _,im=run(exe,cells,d,option(1)+","+"@down,"*i+f"@enter,@esc,~{220-i}")
             images.append(im.tobytes())
         assert images[0]!=base.tobytes(),"XYZ had no effect"
         assert images[0]==images[1],"indexed MBTiles and XYZ differ"
         assert images[2]==base.tobytes(),"missing images changed the vector map"
         (d/"satellite.mbtiles").write_bytes(b"SQLite format 3\0"+bytes(2048))
-        _,bad=run(exe,cells,d,option(17)+",@down,@down,@enter,~218")
+        _,bad=run(exe,cells,d,option(1)+",@down,@down,@enter,@esc,~218")
         assert bad.tobytes()==base.tobytes()
         if len(sys.argv)>3:
             benchmark(Path(sys.argv[3]),cells,d,False)

@@ -248,7 +248,7 @@ LS_CASE(wide_span_shows_the_channel_three_quarters_across)
     unsigned peak = 0;
     for (unsigned i = 1; i < LR_SPAN_BINS; ++i) if (probe_bins[i] > probe_bins[peak]) peak = i;
     /* 0.5 + 144/576 of the way across. */
-    LS_CHECK_MSG(peak >= 190 && peak <= 194, "peak bin %u", peak);
+    LS_CHECK_MSG(peak >= 382 && peak <= 386, "peak bin %u", peak);
     LS_CHECK(probe_bins[peak] > 0.5f);
     lr_span_stats_t sp; lr_span_stats(&sp);
     LS_CHECK(sp.lines >= 3); LS_CHECK(sp.windows >= 4 * (sp.lines - 1));

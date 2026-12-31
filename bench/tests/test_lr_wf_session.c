@@ -17,6 +17,7 @@ static uint32_t test_caps;
 uint32_t ls_lora_caps(void) { return test_caps; }
 ls_lora_chip_t ls_lora_chip(void) { return LS_LORA_CHIP_LR20XX; }
 bool ls_lora_fsk_active(void) { return false; }
+static unsigned held_up;   /* blocks that arrive at once */
 bool ls_lora_scanning(void) { return false; }
 bool lr20xx_stream_source2_active(void) { return false; }
 esp_err_t ls_lora_configure(const ls_lora_cfg_t *c)
@@ -63,6 +64,8 @@ void vTaskDelay(TickType_t ticks)
     uint8_t data[1280] = {0};
     LS_CHECK(collect(session, data, sizeof(data), first + (bad_pair ? 1 : 0)));
     first += sizeof(data)/4;
+    for (; held_up; --held_up, first += sizeof(data)/4)
+        LS_CHECK(collect(session, data, sizeof(data), first));
     if (lr_spec_center()) confirmed_hz = lr_spec_center();
 }
 static void fresh(void)
@@ -148,6 +151,25 @@ LS_CASE(lr_fm_consumer_sees_owner_held_blocks_and_resets_before_release)
     lr_wf_stats st; lr_wf_stop_stats(&st);
     LS_EQ_UINT(0, st.lost_pairs); LS_EQ_UINT(0, st.gaps);
     LS_EQ_UINT(frees_seen, ls_shim_heap_outstanding());
+}
+static unsigned waited_ok, waited_late;
+static void consume_late(void *ctx, const uint8_t *data, size_t bytes, bool spare)
+{
+    (void)ctx; (void)bytes;
+    if (!data) return;
+    const unsigned waiting = atomic_load(&session->queue.write_index) - atomic_load(&session->queue.read_index);
+    LS_CHECK(spare == (waiting <= NARROW_SPARE_SLOTS));
+    if (spare && waiting > 1) ++waited_ok;
+    if (!spare) ++waited_late;
+}
+/* Late means dropped in FM, and a drop shuts the squelch. */
+LS_CASE(a_few_blocks_waiting_are_not_late)
+{
+    fresh(); waited_ok = waited_late = 0; held_up = NARROW_SPARE_SLOTS + 7;
+    LS_EQ_INT(ESP_OK, lr_wf_start_consumer(162550000, consume_late, NULL));
+    run_owner();
+    LS_EQ_UINT(NARROW_SPARE_SLOTS - 1, waited_ok); LS_EQ_UINT(8, waited_late);
+    lr_wf_stop();
 }
 LS_CASE(lr_fm_queue_full_stops_without_blocking_and_accounts_samples)
 {

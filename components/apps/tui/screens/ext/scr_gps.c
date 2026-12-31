@@ -404,10 +404,10 @@ static void reset_action(const ls_opt_t *o)
     (void)o;
     snprintf(s_reset_result, sizeof(s_reset_result), "%s", ls_gps_factory_reset() ? "Sent; set up again in a few seconds" : "No receiver to reset");
 }
-static void reset_show(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%s", s_reset_result[0] ? s_reset_result : "Factory settings, then setup"); }
-static const ls_opt_t RESET_OPT[] = {{.label = "YES, reset the GPS receiver", .kind = LS_OPT_ACTION, .act = reset_action, .show = reset_show}};
+static void reset_show(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%s", s_reset_result); }
+static const ls_opt_t RESET_OPT[] = {{.label = "YES, reset", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .act = reset_action, .show = reset_show}};
 static const ls_opt_ctx_t RESET_CTX = {.name = "CONFIRM RESET", .job = -1, .radio = LS_RSEL_NONE, .menu_arrows = true, LS_OPT_ROWS(RESET_OPT)};
-static const ls_opt_t CLEAR_OPT[] = {{.label = "YES, clear the recording", .kind = LS_OPT_ACTION, .arg = JOB_CLEAR, .act = act_job, .why_not = card_blocked, .show = job_show}};
+static const ls_opt_t CLEAR_OPT[] = {{.label = "YES, clear", .kind = LS_OPT_ACTION, .mark = LS_OPT_ERASES, .arg = JOB_CLEAR, .act = act_job, .why_not = card_blocked, .show = job_show}};
 static const ls_opt_ctx_t CLEAR_CTX = {.name = "CONFIRM CLEAR", .job = -1, .radio = LS_RSEL_NONE, .menu_arrows = true, LS_OPT_ROWS(CLEAR_OPT)};
 
 #ifdef ESP_PLATFORM
@@ -438,18 +438,18 @@ static const ls_opt_t OPT_FT[] = {
     {.label = "Save the recording as GPX", .kind = LS_OPT_ACTION, .arg = JOB_EXPORT, .act = act_job, .why_not = card_blocked, .show = job_show},
     {.label = "A point every, feet", .kind = LS_OPT_LEVEL, .arg = 2, .num = rule_value, .set_num = rule_set, .lo = 0, .hi = 3000, .step = 5, .unit = "feet; 0 turns it off"},
     {.label = "A point every, seconds", .kind = LS_OPT_LEVEL, .arg = 1, .num = rule_value, .set_num = rule_set, .lo = 0, .hi = 3600, .step = 5, .unit = "seconds; 0 turns it off"},
-    {.label = "Clear the recording", .kind = LS_OPT_MENU, .sub = &CLEAR_CTX, .why_not = card_blocked},
+    {.label = "Clear the recording", .kind = LS_OPT_MENU, .mark = LS_OPT_ERASES, .sub = &CLEAR_CTX, .why_not = card_blocked},
     {.label = "Stop recording / cancel resume", .kind = LS_OPT_ACTION, .arg = JOB_STOP, .act = act_job, .why_not = card_busy},
-    {.label = "Reset receiver to factory", .kind = LS_OPT_MENU, .sub = &RESET_CTX},
+    {.label = "Reset receiver to factory", .kind = LS_OPT_MENU, .mark = LS_OPT_ERASES, .sub = &RESET_CTX},
 };
 static const ls_opt_t OPT_M[] = {
     {.label = "Position format", .kind = LS_OPT_CYCLE, .names = FMT_NAMES, .n = LS_COORD_FORMATS, .get = o_fmt, .set = o_set_fmt, .step = 1},
     {.label = "Save the recording as GPX", .kind = LS_OPT_ACTION, .arg = JOB_EXPORT, .act = act_job, .why_not = card_blocked, .show = job_show},
     {.label = "A point every, metres", .kind = LS_OPT_LEVEL, .num = rule_value, .set_num = rule_set, .lo = 0, .hi = 1000, .step = 1, .unit = "metres; 0 turns it off"},
     {.label = "A point every, seconds", .kind = LS_OPT_LEVEL, .arg = 1, .num = rule_value, .set_num = rule_set, .lo = 0, .hi = 3600, .step = 5, .unit = "seconds; 0 turns it off"},
-    {.label = "Clear the recording", .kind = LS_OPT_MENU, .sub = &CLEAR_CTX, .why_not = card_blocked},
+    {.label = "Clear the recording", .kind = LS_OPT_MENU, .mark = LS_OPT_ERASES, .sub = &CLEAR_CTX, .why_not = card_blocked},
     {.label = "Stop recording / cancel resume", .kind = LS_OPT_ACTION, .arg = JOB_STOP, .act = act_job, .why_not = card_busy},
-    {.label = "Reset receiver to factory", .kind = LS_OPT_MENU, .sub = &RESET_CTX},
+    {.label = "Reset receiver to factory", .kind = LS_OPT_MENU, .mark = LS_OPT_ERASES, .sub = &RESET_CTX},
 };
 static const ls_opt_ctx_t CTX_FT = {.name = "GPS", .job = -1, .radio = LS_RSEL_NONE, .menu_arrows = true, LS_OPT_ROWS(OPT_FT)};
 static const ls_opt_ctx_t CTX_M = {.name = "GPS", .job = -1, .radio = LS_RSEL_NONE, .menu_arrows = true, LS_OPT_ROWS(OPT_M)};
@@ -562,9 +562,9 @@ static void share_open(void)
     char t[48];
     ls_picker_open("SHARE THIS PLACE", share_done);
     if (ls_coord_text((ls_coord_fmt_t)fmt, G->g.lat_deg, G->g.lon_deg, t, sizeof(t))) ls_picker_note(t);
-    ls_picker_add("QR CODE", "opens a map");
-    ls_picker_add("TO NOTES", "with height");
-    ls_picker_add("SEND MESH", ls_mesh_tx_enabled() ? "choose who" : "TX is off");
+    ls_picker_add("QR CODE", "opens a map"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("TO NOTES", "with height"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("SEND MESH", ls_mesh_tx_enabled() ? "choose who" : "TX is off"); ls_picker_as(LS_PICK_OPEN);
 }
 
 /* ---- HERE ----------------------------------------------------------------------- */
@@ -1531,8 +1531,8 @@ static bool press(char c)
         snprintf(G->job_file, sizeof(G->job_file), "%s", G->track[tr_sel].file);
         ls_picker_open("DELETE THIS TRACK?", delete_done);
         ls_picker_note(G->job_file);
-        ls_picker_add("YES, DELETE", "it cannot come back");
-        ls_picker_add("KEEP IT", "");
+        ls_picker_add("YES, DELETE", "it cannot come back"); ls_picker_as(LS_PICK_ERASE);
+        ls_picker_add("KEEP IT", ""); ls_picker_as(LS_PICK_DO);
         ls_picker_select(1);
         return true;
     default: return false;

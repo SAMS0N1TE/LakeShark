@@ -54,9 +54,9 @@ def run(exe, out):
     scenes = [(name, key, events, words, []) for name, (key, events, words) in PAGES.items()]
     sub_options = ["+o", *["@down"] * 7, "@enter"]
     scenes.append(("subghz-options", "g", PAGES["subghz"][1],
-                   ("NODE > SUB-GHZ", "CAPTURE FREQ", "433.921", "SAVE CAPTURE", "ARM REPLAY TX", "BACK"),
+                   ("NODE > SUB-GHZ", "CAPTURE FREQ", "433.921", "SAVE", "ARM REPLAY", "BACK"),
                    sub_options + ["@right"]))
-    scenes.append(("node-options", "g", PAGES["subghz"][1], ("NODE OPTIONS", "SUB-GHZ", "BACK"),
+    scenes.append(("node-options", "g", PAGES["subghz"][1], ("NODE OPTIONS", "SUB-GHZ"),
                    sub_options + ["@esc"]))
     dense = ["OK pagers start", *[f"PG {404000 + i} {rate} {i}" for i, rate in
               enumerate((512, 1200, 2400) * 6)]]

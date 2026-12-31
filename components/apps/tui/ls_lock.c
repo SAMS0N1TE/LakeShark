@@ -525,6 +525,8 @@ void ls_lock_init(void)
 /* Dark in the middle of changing the PIN cancels the change. */
 void ls_lock_dark(void) { if (s_hash && (s_cfg & LK_DARK)) lock_in(M_UNLOCK, A_NONE); }
 
+void ls_lock_now(void) { if (s_hash) lock_in(M_UNLOCK, A_NONE); else ls_tui_pocket_set(true); }
+
 void ls_lock_pin_show(char *b, size_t n)
 {
     if (s_hash) snprintf(b, n, ls_tr("%d digits, change"), pin_len());

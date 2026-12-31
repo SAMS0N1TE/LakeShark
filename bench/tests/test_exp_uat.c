@@ -21,6 +21,7 @@ bool ls_exp_hw_wake(void)
     return false;
 }
 static uint32_t s_caps = LS_LORA_CAP_FSK | LS_LORA_CAP_RX_WIDE;
+ls_lora_chip_t ls_lora_fitted(void) { return LS_LORA_CHIP_LR20XX; }
 uint32_t ls_lora_caps(void)
 {
     return s_caps;

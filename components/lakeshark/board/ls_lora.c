@@ -1671,7 +1671,9 @@ void ls_lora_diagnostics(void)
     }
     printf("lora: chip %s, caps 0x%02X\n", ls_lora_chip_name(),
            (unsigned)ls_lora_caps());
+    if (!ls_lora_hw_lock_wait()) { printf("lora: in use by a running receiver, status not read\n"); return; }
     s_ops->diagnostics();
+    ls_lora_hw_unlock();
 }
 
 #else  /* board declares no LoRa */
@@ -1739,6 +1741,7 @@ int ls_lora_fsk_stream_read(uint8_t *b, size_t n, bool *r)
 esp_err_t ls_lora_scan_begin(uint32_t a, uint32_t b)
 { (void)a; (void)b; return ESP_ERR_NOT_SUPPORTED; }
 int ls_lora_scan_sweep(float *d, int n) { (void)d; (void)n; return 0; }
+void ls_lora_sx_hop(uint32_t us, uint32_t span_hz) { (void)us; (void)span_hz; }
 int ls_lora_scan_pass(float *d, int n, bool *done)
 { (void)d; (void)n; if (done) *done = false; return 0; }
 esp_err_t ls_lora_scan_end(void) { return ESP_ERR_NOT_SUPPORTED; }
@@ -1777,6 +1780,20 @@ esp_err_t ls_lora_iq_send_rate_reason(const uint8_t *data, size_t bytes, uint32_
     if (reason) *reason="LR2021 required";
 #if LR20XX_BACKEND_BUILT
     if (ls_lora_chip()==LS_LORA_CHIP_LR20XX) return lr20xx_iq_send_rate_reason(data,bytes,hz,dbm,rate,reason);
+#endif
+#if LS_BOARD_DEVIATION
+    /* No I/Q input here, but a steady level is all in the frequency. */
+    if (ls_lora_chip()==LS_LORA_CHIP_SX126X) {
+        const uint64_t values=rate?(uint64_t)(bytes/2)*LS_FREQ_TX_RATE/rate:0;
+        if (reason) *reason=NULL;
+        if (!data || !values || values>LS_FREQ_TX_MAX_VALUES) return ESP_ERR_INVALID_ARG;
+        int16_t *v=heap_caps_malloc((size_t)values*sizeof(*v),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        if (!v) return ESP_ERR_NO_MEM;
+        const size_t n=ls_freq_from_iq8((const int8_t *)data,bytes/2,rate,v,(size_t)values,reason);
+        const esp_err_t err=n?ls_freq_tx_send(hz,dbm,v,n):ESP_ERR_NOT_SUPPORTED;
+        free(v);
+        return err;
+    }
 #endif
     (void)data; (void)bytes; (void)hz; (void)dbm; (void)rate;
     return ESP_ERR_NOT_SUPPORTED;

@@ -1814,14 +1814,11 @@ static void mark_note(void)
     say(ls_notes_mark("Compass mark", body) ? "Saved to NOTES" : "NOTES is busy; try again");
 }
 
-static void find_settings(void);
-
-enum { M_NORTH, M_STYLE, M_CAL, M_LOCK, M_TARGET, M_BEARINGS, M_DFCAL, M_DFCLEAR };
+enum { M_NORTH, M_CAL, M_LOCK, M_TARGET, M_BEARINGS, M_DFCAL, M_DFCLEAR };
 static void more_done(int i)
 {
     if (i == M_NORTH) { s_magnetic = !s_magnetic; s_spring.started = false; save_options();
         say(s_magnetic ? "Magnetic north" : s_r.true_valid ? "True north" : "True north once there is a GPS fix"); }
-    else if (i == M_STYLE) { s_simple = !s_simple; save_options(); say(s_simple ? "Simple style" : "3D style"); }
     else if (i == M_CAL) { ls_scr_labs_request_calibration(); open_app("labs"); }
     /* The clear rows say so when there was nothing to clear: "Lock cleared"
        under a row that read "none set" looked like it had done something. */
@@ -1837,51 +1834,27 @@ static void more_done(int i)
                                say(LS_TEXT(t_scr_compass_find_correction_cleared_for, "Correction cleared: this radio, method")); }
 }
 
-static void open_more(void)
-{
-    if (s_page == P_FIND && s_cal.phase == LS_DF_CAL_OFF) { find_settings(); return; }
-    ls_picker_open("COMPASS", more_done);
-    ls_picker_add(s_magnetic ? "Use true north" : "Use magnetic north",
-                  isfinite(s_r.declination) ? "declination from the World Magnetic Model" : "true north needs one GPS fix, or HOME");
-    ls_picker_add(s_simple ? "3D style" : "Simple style", s_simple ? "the lit, tilting instrument" : "the flat ASCII ring");
-    ls_picker_add("Calibrate", LS_TEXT(t_scr_compass_six_positions_and_a, "six positions and a figure eight, in LORA LABS"));
-    ls_picker_add("Clear the lock", isfinite(s_lock) ? "stop steering to it" : "no lock set");
-    ls_picker_add("Clear the target", ls_compass_target(NULL, NULL, NULL, 0) ? "stop following it" : "no target set");
-    char d[40]; snprintf(d, sizeof(d), "%d kept", s_bearing_count);
-    ls_picker_add(LS_TEXT(t_scr_compass_clear_saved_bearings, "Clear saved bearings"), d);
-    ls_picker_add(LS_TEXT(t_scr_compass_calibrate_find_with_a, "Calibrate FIND with a beacon"), LS_TEXT(t_scr_compass_the_flipper_s_df, "the Flipper's DF Beacon, 915 MHz"));
-    char c[48];
-    if (isfinite(s_df_offset)) snprintf(c, sizeof(c), "%s %s: %+.1f deg", ls_dfs_name(s_dfs_source),
-                                        method_name(), -s_df_offset);
-    else snprintf(c, sizeof(c), "none for %s", ls_dfs_name(s_dfs_source));
-    ls_picker_add(LS_TEXT(t_scr_compass_clear_find_correction, "Clear FIND correction"), c);
-}
-
 /* ---- LOOKS ---- */
 
 static const char *const FILL_NAMES[LS_COMPASS_FILL_COUNT] = { "full", "light", "edge only", "off" };
-enum { L_FILL, L_TRAIL, L_LETTERS, L_STYLE };
-static void open_looks(void);
-
-/* Each row steps to its next choice and the menu comes back, showing it. */
-static void looks_done(int i)
-{
-    if (i < 0) return;
-    if (i == L_FILL) { s_fill = (s_fill + 1) % LS_COMPASS_FILL_COUNT; settings_set_df_option(O_FILL, s_fill); }
-    else if (i == L_TRAIL) { s_trail = !s_trail; settings_set_df_option(O_TRAIL, s_trail); }
-    else if (i == L_LETTERS) { s_white_letters = !s_white_letters; settings_set_df_option(O_LETTERS, s_white_letters); }
-    else if (i == L_STYLE) { s_simple = !s_simple; save_options(); }
-    open_looks();
-}
-
-static void open_looks(void)
-{
-    ls_picker_open("LOOKS", looks_done);
-    ls_picker_add(LS_TEXT(t_scr_compass_signal_fill_inside_the, "Signal fill inside the card"), FILL_NAMES[s_fill]);
-    ls_picker_add(LS_TEXT(t_scr_compass_green_trail_of_directions, "Green trail of directions heard"), s_trail ? "on" : "off");
-    ls_picker_add("Direction letters", s_white_letters ? "white" : "orange");
-    ls_picker_add("Style", s_simple ? "simple: the flat ASCII ring" : "3D: the lit, tilting instrument");
-}
+static int o_fill_get(const ls_opt_t *o) { (void)o; return s_fill; }
+static void o_fill_set(const ls_opt_t *o, int v) { (void)o; s_fill = v; settings_set_df_option(O_FILL, v); }
+static int o_trail_get(const ls_opt_t *o) { (void)o; return s_trail; }
+static void o_trail_set(const ls_opt_t *o, int v) { (void)o; s_trail = v != 0; settings_set_df_option(O_TRAIL, s_trail); }
+static const char *const LETTER_NAMES[] = { "orange", "white" };
+static int o_letters_get(const ls_opt_t *o) { (void)o; return s_white_letters; }
+static void o_letters_set(const ls_opt_t *o, int v) { (void)o; s_white_letters = v != 0; settings_set_df_option(O_LETTERS, s_white_letters); }
+static const char *const STYLE_NAMES[] = { "3D", "simple" };
+static int o_style_get(const ls_opt_t *o) { (void)o; return s_simple; }
+static void o_style_set(const ls_opt_t *o, int v) { (void)o; s_simple = v != 0; save_options(); }
+static const ls_opt_t OPT_LOOKS[] = {
+    { .label = "Style", .kind = LS_OPT_CYCLE, .names = STYLE_NAMES, .n = 2, .get = o_style_get, .set = o_style_set },
+    { .label = "Signal fill", .kind = LS_OPT_CYCLE, .names = FILL_NAMES, .n = LS_COMPASS_FILL_COUNT, .get = o_fill_get, .set = o_fill_set },
+    { .label = "Letters", .kind = LS_OPT_CYCLE, .names = LETTER_NAMES, .n = 2, .get = o_letters_get, .set = o_letters_set },
+    { .label = "Green trail", .kind = LS_OPT_TOGGLE, .get = o_trail_get, .set = o_trail_set },
+};
+static const ls_opt_ctx_t CTX_LOOKS = { .name = "LOOKS", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_LOOKS) };
+static void open_looks(void) { ls_opt_open(&CTX_LOOKS); }
 
 /* ---- FIND settings ---- */
 
@@ -1895,23 +1868,15 @@ static void opt_text(int i, int v, char *out, size_t cap)
     else snprintf(out, cap, "%.0f %s", x, OPT[i].unit);
 }
 
-/* Back to the list this came from: OPTIONS brings itself back, and FIND
-   SETTINGS is opened again. */
-static void back_to_settings(void)
-{
-    if (!ls_opt_returning()) find_settings();
-}
-
 static void opt_value_done(int v)
 {
-    if (v < 0 || v >= OPT[s_opt_edit].n) { back_to_settings(); return; }
+    if (v < 0 || v >= OPT[s_opt_edit].n) return;
     s_opt[s_opt_edit] = v;
     settings_set_df_option(s_opt_edit, v);
     if (s_opt_edit == O_DWELL && s_find_on) {
         ls_dfs_set_channels(0, s_ch[0], s_nch[0], (uint32_t)OPTV(O_DWELL));
         if (s_dfs2.active) ls_dfs_set_channels(1, s_ch[1], s_nch[1], (uint32_t)OPTV(O_DWELL));
     }
-    back_to_settings();
 }
 
 static void opt_values(int i)
@@ -1922,19 +1887,20 @@ static void opt_values(int i)
         char t[32]; opt_text(i, v, t, sizeof(t));
         ls_picker_add(t, v == s_opt[i] ? "in use" : v == OPT[i].dflt ? "the default" : "");
     }
+    ls_picker_select(s_opt[i]);
 }
 
 static void channels_open(int slot);
 
 static void second_done(int i)
 {
-    if (i < 0) { back_to_settings(); return; }
+    if (i < 0) return;
     ls_dfs_t pick = i >= LS_DFS_COUNT ? LS_DFS_COUNT : (ls_dfs_t)i;
     if (pick < LS_DFS_COUNT) {
         const char *why = ls_dfs_unavailable(pick);
         if (!why && pick == s_dfs_source) why = "That is the first radio already";
         if (!why) why = ls_dfs_conflict(1, pick);
-        if (why) { say(why); back_to_settings(); return; }
+        if (why) { say(why); return; }
     }
     ls_dfs_stop_slot(1);
     clear_slot(1);
@@ -1970,60 +1936,19 @@ static void second_open(void)
         ls_picker_add(ls_dfs_name((ls_dfs_t)i), why ? why : (ls_dfs_t)i == s_src2 ? "in use" : "ready");
     }
     ls_picker_add("Off", "one radio");
+    ls_picker_select(s_src2 < LS_DFS_COUNT ? (int)s_src2 : LS_DFS_COUNT);
 }
 
-enum { F_OPTS = 0, F_SECOND = O_TUNED, F_SECOND_CH, F_CLEARLOG, F_DFCAL, F_DFCLEAR, F_BEARINGS, F_COMPASS };
-static void find_settings_done(int i)
-{
-    if (i < 0) return;
-    if (i < O_TUNED) { opt_values(i); return; }
-    if (i == F_SECOND) second_open();
-    else if (i == F_SECOND_CH) { if (s_src2 < LS_DFS_COUNT) channels_open(1); else back_to_settings(); }
-    else if (i == F_CLEARLOG) { ls_df_log_clear(&s_log); s_log_pick = -1; s_log_top = 0; say("Hit log cleared"); }
-    else if (i == F_DFCAL) cal_start(BEACON_915);
-    else if (i == F_DFCLEAR) more_done(M_DFCLEAR);
-    else if (i == F_BEARINGS) more_done(M_BEARINGS);
-    else if (i == F_COMPASS) {
-        /* The compass's own options, as on the other pages. */
-        const int page = s_page; s_page = P_DIAL; open_more(); s_page = page;
-    }
-}
-
-static void find_settings(void)
-{
-    ls_picker_open("FIND SETTINGS", find_settings_done);
-    for (int i = 0; i < O_TUNED; i++) {
-        char t[32]; opt_text(i, s_opt[i], t, sizeof(t));
-        ls_picker_add(OPT[i].name, t);
-    }
-    char d[40];
-    snprintf(d, sizeof(d), "%s", s_src2 < LS_DFS_COUNT ? ls_dfs_name(s_src2) : "off");
-    ls_picker_add(LS_TEXT(t_scr_compass_second_radio_at_once, "Second radio at once"), d);
-    snprintf(d, sizeof(d), s_src2 < LS_DFS_COUNT ? "%d channel%s" : "turn a second radio on", s_nch[1], s_nch[1] == 1 ? "" : "s");
-    ls_picker_add(LS_TEXT(t_scr_compass_second_radio_s_channels, "Second radio's channels"), d);
-    snprintf(d, sizeof(d), "%d kept", ls_df_log_count(&s_log));
-    ls_picker_add("Clear the hit log", d);
-    ls_picker_add(LS_TEXT(t_scr_compass_calibrate_find_with_a, "Calibrate FIND with a beacon"), LS_TEXT(t_scr_compass_the_flipper_s_df, "the Flipper's DF Beacon, 915 MHz"));
-    if (isfinite(s_df_offset)) snprintf(d, sizeof(d), "%s: %+.1f deg", ls_dfs_name(s_dfs_source), -s_df_offset);
-    else snprintf(d, sizeof(d), "none for %s", ls_dfs_name(s_dfs_source));
-    ls_picker_add(LS_TEXT(t_scr_compass_clear_find_correction, "Clear FIND correction"), d);
-    snprintf(d, sizeof(d), "%d kept", s_bearing_count);
-    ls_picker_add(LS_TEXT(t_scr_compass_clear_saved_bearings, "Clear saved bearings"), d);
-    ls_picker_add("Compass options", LS_TEXT(t_scr_compass_north_style_calibration, "north, style, calibration"));
-}
+enum { F_SECOND = O_TUNED, F_SECOND_CH };
 
 /* ---- OPTIONS ---- */
 
-/* The compass's settings and clears, as rows that show their values: on
-   FIND, FIND's settings with the compass's own after them, and on the other
-   pages the compass's. Every row runs the code COMPASS and FIND SETTINGS
-   run. */
+/* The compass's settings and clears. FIND has them as a list of their own
+   behind its settings. */
 static void o_more(const ls_opt_t *o) { more_done(o->arg); }
 static void o_more_show(const ls_opt_t *o, char *out, size_t n)
 {
     switch (o->arg) {
-    case M_NORTH: snprintf(out, n, "%s", s_magnetic ? "magnetic" : "true"); break;
-    case M_STYLE: snprintf(out, n, "%s", s_simple ? "simple" : "3D"); break;
     case M_CAL: snprintf(out, n, "LORA LABS"); break;
     case M_LOCK:
         if (isfinite(s_lock)) snprintf(out, n, "%03.0f %s", locked_heading(), ref());
@@ -2041,7 +1966,11 @@ static void o_more_show(const ls_opt_t *o, char *out, size_t n)
 }
 static void o_find_opt(const ls_opt_t *o) { opt_values(o->arg); }
 static void o_find_opt_show(const ls_opt_t *o, char *out, size_t n) { opt_text(o->arg, s_opt[o->arg], out, n); }
-static void o_find(const ls_opt_t *o) { find_settings_done(o->arg); }
+static void o_find(const ls_opt_t *o)
+{
+    if (o->arg == F_SECOND) second_open();
+    else channels_open(1);
+}
 static void o_find_show(const ls_opt_t *o, char *out, size_t n)
 {
     switch (o->arg) {
@@ -2049,7 +1978,6 @@ static void o_find_show(const ls_opt_t *o, char *out, size_t n)
     case F_SECOND_CH:
         snprintf(out, n, s_src2 < LS_DFS_COUNT ? "%d channel%s" : "off", s_nch[1], s_nch[1] == 1 ? "" : "s");
         break;
-    case F_CLEARLOG: snprintf(out, n, "%d kept", ls_df_log_count(&s_log)); break;
     default: break;
     }
 }
@@ -2058,36 +1986,48 @@ static const char *o_second_why(const ls_opt_t *o)
     (void)o;
     return s_src2 < LS_DFS_COUNT ? NULL : "second radio off";   /* fits beside its label */
 }
-#define MORE_ROW(l, i) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_more, .show = o_more_show }
-#define FIND_OPT(l, i) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_find_opt, .show = o_find_opt_show }
-static void o_looks(const ls_opt_t *o) { (void)o; open_looks(); }
-#define COMPASS_ROWS \
-    MORE_ROW("North", M_NORTH), MORE_ROW("Style", M_STYLE), \
-    { .label = "Calibrate", .kind = LS_OPT_ACTION, .arg = M_CAL, .act = o_more, .show = o_more_show, .leaves = true }, \
-    MORE_ROW("Clear the lock", M_LOCK), MORE_ROW("Clear the target", M_TARGET), \
-    MORE_ROW("Clear saved bearings", M_BEARINGS), \
-    { .label = "Calibrate FIND", .kind = LS_OPT_ACTION, .arg = M_DFCAL, .act = o_more, .show = o_more_show, .leaves = true }, \
-    MORE_ROW("Clear FIND correction", M_DFCLEAR), \
-    { .label = "Looks", .kind = LS_OPT_ACTION, .act = o_looks, .leaves = true }, \
-    { .label = "Level on the dial", .kind = LS_OPT_TOGGLE, .get = o_level_get, .set = o_level_set }
-static const ls_opt_t OPT_COMPASS[] = { COMPASS_ROWS, { .label="Route", .kind=LS_OPT_MENU, .sub=&LS_ROUTE_OPTIONS } };
+static const char *const NORTH_NAMES[] = { "true", "magnetic" };
+static int o_north_get(const ls_opt_t *o) { (void)o; return s_magnetic; }
+static void o_north_set(const ls_opt_t *o, int v) { (void)v; more_done(o->arg); }
+/* LOCK and CAL are keys on the dial page, CLEAR on GO TO, LOOKS on
+   every page with room for it. */
+static bool o_more_on_page(const ls_opt_t *o)
+{
+    if (o->sub == &CTX_LOOKS) return !ls_tui_is_square() && !ls_tui_compact();
+    return o->act == o_more && ((s_page == P_DIAL && (o->arg == M_LOCK || o->arg == M_CAL)) ||
+                                (s_page == P_GOTO && o->arg == M_TARGET));
+}
+#define MORE_ROW(l, i, ...) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_more, .show = o_more_show, ##__VA_ARGS__ }
+#define FIND_OPT(l, i) { .label = (l), .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .arg = (i), .act = o_find_opt, .show = o_find_opt_show }
+static const ls_opt_t OPT_COMPASS[] = {
+    { .label = "North", .kind = LS_OPT_CYCLE, .arg = M_NORTH, .names = NORTH_NAMES, .n = 2, .get = o_north_get, .set = o_north_set },
+    { .label = "Level on the dial", .kind = LS_OPT_TOGGLE, .get = o_level_get, .set = o_level_set },
+    { .label = "Looks", .kind = LS_OPT_MENU, .sub = &CTX_LOOKS },
+    { .label = "Route", .kind = LS_OPT_MENU, .sub = &LS_ROUTE_OPTIONS },
+    MORE_ROW("Calibrate", M_CAL, .leaves = true),
+    MORE_ROW("Calibrate antenna", M_DFCAL, .leaves = true),
+    MORE_ROW("Clear the lock", M_LOCK),
+    MORE_ROW("Clear the target", M_TARGET, .mark = LS_OPT_ERASES),
+    MORE_ROW("Clear saved bearings", M_BEARINGS, .mark = LS_OPT_ERASES),
+    MORE_ROW("Reset antenna", M_DFCLEAR, .mark = LS_OPT_ERASES),
+};
+static const ls_opt_ctx_t CTX_COMPASS = { .name = "COMPASS", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_COMPASS),
+                                          .tag = "DIAL", .page_has = o_more_on_page };
+/* The page's own CLEAR empties the hit log. */
 static const ls_opt_t OPT_FIND[] = {
     FIND_OPT("Hold each peak", O_HOLD), FIND_OPT("Then let it fall", O_DECAY),
     FIND_OPT("Forget a direction after", O_FORGET), FIND_OPT("A hit stands over noise by", O_THRESH),
     FIND_OPT("Believe a hit after", O_SPIKE), FIND_OPT("Hit blips last", O_FADE),
     FIND_OPT("Scan dwell per channel", O_DWELL), FIND_OPT("Mark other lobes this tall", O_PEAKS),
-    { .label = "Second radio at once", .kind = LS_OPT_ACTION, .arg = F_SECOND, .act = o_find, .show = o_find_show },
-    { .label = "Second radio's channels", .kind = LS_OPT_ACTION, .arg = F_SECOND_CH, .act = o_find,
+    { .label = "Second radio at once", .kind = LS_OPT_ACTION, .mark = LS_OPT_SETS, .arg = F_SECOND, .act = o_find, .show = o_find_show },
+    { .label = "Second radio's channels", .kind = LS_OPT_ACTION, .mark = LS_OPT_OPENS, .arg = F_SECOND_CH, .act = o_find,
       .show = o_find_show, .why_not = o_second_why },
-    { .label = "Clear the hit log", .kind = LS_OPT_ACTION, .arg = F_CLEARLOG, .act = o_find, .show = o_find_show },
-    COMPASS_ROWS,
+    { .label = "Compass", .kind = LS_OPT_MENU, .sub = &CTX_COMPASS },
+    { .label = "Looks", .kind = LS_OPT_MENU, .sub = &CTX_LOOKS },
 };
-#undef COMPASS_ROWS
 #undef FIND_OPT
 #undef MORE_ROW
-static const ls_opt_ctx_t CTX_COMPASS = { .name = "COMPASS", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_COMPASS),
-                                          .tag = "DIAL" };
-static const ls_opt_ctx_t CTX_FIND = { .name = "FIND", .job = LS_RSEL_FIND, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_FIND) };
+static const ls_opt_ctx_t CTX_FIND = { .name = "FIND", .job = LS_RSEL_FIND, .radio = LS_RSEL_NONE, .page_has = o_more_on_page, LS_OPT_ROWS(OPT_FIND) };
 
 /* FIND's own while it is finding; the compass's on the other pages, and on
    FIND while a beacon calibration has the page. */
@@ -2189,9 +2129,9 @@ static void channels_done(int i)
         s_edit_ch = i;
         char title[32]; snprintf(title, sizeof(title), "CH %c  %.4f MHz", track_tag(k * LS_DFS_CHANNELS + i), s_ch[k][i] / 1e6);
         ls_picker_open(title, channel_edit_done);
-        ls_picker_add("Show this channel", LS_TEXT(t_scr_compass_its_lobe_on_the, "its lobe on the dial, its PEAK readout"));
+        ls_picker_add("Show this channel", LS_TEXT(t_scr_compass_its_lobe_on_the, "its lobe on the dial, its PEAK readout")); ls_picker_as(LS_PICK_DO);
         ls_picker_add(LS_TEXT(t_scr_compass_change_the_frequency, "Change the frequency"), "");
-        ls_picker_add("Remove it", s_nch[k] > 1 ? "" : "the last channel stays");
+        ls_picker_add("Remove it", s_nch[k] > 1 ? "" : "the last channel stays"); ls_picker_as(LS_PICK_ERASE);
         return;
     }
     i -= s_nch[k];
@@ -2219,9 +2159,9 @@ static void channels_open(int k)
                       st->active && st->channels > 1 && st->channel == c ? "listening now" : "no bearing yet");
         ls_picker_add(label, d);
     }
-    ls_picker_add("Add a channel", s_nch[k] < LS_DFS_CHANNELS ? "scan up to eight" : "eight is the most");
-    ls_picker_add("Scan presets", LS_TEXT(t_scr_compass_frs_murs_weather_ism, "FRS, MURS, weather, ISM, LoRa"));
-    if (s_nch[k] > 1) ls_picker_add("One frequency only", LS_TEXT(t_scr_compass_keep_the_first_stop, "keep the first, stop scanning"));
+    ls_picker_add("Add a channel", s_nch[k] < LS_DFS_CHANNELS ? "scan up to eight" : "eight is the most"); ls_picker_as(LS_PICK_DO);
+    ls_picker_add("Scan presets", LS_TEXT(t_scr_compass_frs_murs_weather_ism, "FRS, MURS, weather, ISM, LoRa")); ls_picker_as(LS_PICK_OPEN);
+    if (s_nch[k] > 1) { ls_picker_add("One frequency only", LS_TEXT(t_scr_compass_keep_the_first_stop, "keep the first, stop scanning")); ls_picker_as(LS_PICK_ERASE); }
 }
 
 /* ---- FIND ---- */

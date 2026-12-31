@@ -34,7 +34,7 @@ static void board(bool rtl, bool hackrf, int lora)   /* lora: 0 none, 1 SX1262, 
     s_board.present[LS_RSEL_GPS] = true;
     s_board.lora_caps = lora == 2 ? LR_CAPS : lora == 1 ? SX_CAPS : 0;
     s_board.lora_lr20xx = lora == 2;
-    s_board.sx_p25 = lora == 1;                  /* the T-Display; the M5 has no such receiver */
+    s_board.sx_iq = lora == 1;                  /* the T-Display; the M5 has no such receiver */
     s_board.lora_name = lora == 2 ? "LR2021" : lora == 1 ? "SX126x" : "none";
     ls_rsel_forget();
 }
@@ -147,7 +147,7 @@ LS_CASE(p25_onboard_sx_and_lr_with_optional_usb)
     ls_rsel_set(LS_RSEL_P25,LS_RSEL_LORA);
     LS_EQ_INT(ls_rsel_effective(LS_RSEL_P25),LS_RSEL_LORA);
     fresh(false,false,1);
-    s_board.sx_p25 = false; ls_rsel_forget();    /* the M5 */
+    s_board.sx_iq = false; ls_rsel_forget();    /* the M5 */
     LS_CHECK(ls_rsel_cant(LS_RSEL_P25, LS_RSEL_LORA) != NULL);
     LS_EQ_INT(ls_rsel_sdr_missing(LS_RSEL_P25), LS_RSEL_SDR_NONE);
     fresh(false, false, 2);
@@ -158,6 +158,23 @@ LS_CASE(p25_onboard_sx_and_lr_with_optional_usb)
     LS_EQ_INT(ls_rsel_effective(LS_RSEL_P25), LS_RSEL_SDR_RTL);
     ls_rsel_set(LS_RSEL_P25, LS_RSEL_LORA);
     LS_EQ_INT(ls_rsel_effective(LS_RSEL_P25), LS_RSEL_LORA);
+}
+
+LS_CASE(fm_onboard_sx_carries_narrow_fm_only)
+{
+    fresh(false,false,1);
+    ls_rsel_fm_context(155000000,true);
+    LS_CHECK(ls_rsel_cant(LS_RSEL_FM,LS_RSEL_LORA) == NULL && ls_rsel_sx_iq());
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_FM),LS_RSEL_LORA);
+    ls_rsel_fm_context(155000000,false);             /* AM, SSB or WFM on the dial */
+    LS_CHECK(!strncmp(ls_rsel_cant(LS_RSEL_FM,LS_RSEL_LORA),"SX1262",6));
+    ls_rsel_fm_context(144390000,true);
+    LS_CHECK(ls_rsel_cant(LS_RSEL_FM,LS_RSEL_LORA) != NULL);
+    ls_rsel_fm_context(155000000,true);
+    s_board.sx_iq = false; ls_rsel_forget();         /* the M5 */
+    LS_CHECK(ls_rsel_cant(LS_RSEL_FM,LS_RSEL_LORA) != NULL && !ls_rsel_sx_iq());
+    fresh(true,false,1);                             /* a dongle still comes first */
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_FM),LS_RSEL_SDR_RTL);
 }
 
 LS_CASE(cells_run_on_the_rtl_or_the_lr2021)
@@ -203,9 +220,9 @@ LS_CASE(mode_s_is_the_lr2021s_and_not_the_sx1262s)
 LS_CASE(each_job_takes_only_the_radios_that_can_run_it)
 {
     fresh(true, true, 1);
-    /* P25 also accepts the SX discriminator. FM still requires IQ. */
+    /* The SX1262's sign I/Q carries P25 and narrow FM. */
     LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_SDR_HACKRF) == NULL);
-    LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) != NULL);
+    LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) == NULL);
     LS_CHECK(ls_rsel_cant(LS_RSEL_P25, LS_RSEL_LORA) == NULL);
     LS_CHECK(ls_rsel_cant(LS_RSEL_ACARS, LS_RSEL_CC1101) != NULL);
     /* POCSAG is two-level FSK, which the LoRa chip demodulates. */

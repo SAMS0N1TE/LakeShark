@@ -35,11 +35,11 @@ Open **HOME > FIELD > TILES** with WiFi connected and an SD card fitted.
 
 1. **OPTIONS > REFRESH CATALOG** reads the list of map regions.
 2. Select a region with Up/Down or a tap. Enter opens INFO.
-3. **OPTIONS > SELECTED REGION > DOWNLOAD / RE-DOWNLOAD** fetches it. A globe
+3. **OPTIONS > SELECTED REGION > DOWNLOAD** fetches it. A globe
    shows progress.
 4. **OPEN** shows the selected map.
 
-SELECTED REGION also has **SHOW REGION LOCATION** (centres MAP on the region),
+SELECTED REGION also has **SHOW ON MAP** (centres MAP on the region),
 **VERIFY**, **DELETE** (asks first) and **INFO**. A newer copy in the catalog
 shows as UPDATE AVAILABLE. A map can be re-downloaded while it is open; the new
 copy is installed once that map is closed. Every download is checked before it
@@ -54,7 +54,7 @@ need.
 2. Pick a country, state or city. TILES shows which cells are installed, the
    download size and the free space on the card. For a city, **< RADIUS** and
    **RADIUS >** set the radius in 5 km steps, from 25 km up to 500 km.
-3. **DOWNLOAD** starts the queue. **OPTIONS > DOWNLOAD PROGRESS** reopens it.
+3. **DOWNLOAD** starts the queue. **OPTIONS > PROGRESS** reopens it.
 
 The queue continues after you leave TILES and after a restart, and an
 interrupted download picks up where it stopped. **INSTALLED** lists up to 32

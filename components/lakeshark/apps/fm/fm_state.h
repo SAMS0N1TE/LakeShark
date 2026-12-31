@@ -48,7 +48,7 @@ typedef enum {
 
 /**/
 
-#define FM_SCAN_BINS_MAX  256
+#define FM_SCAN_BINS_MAX  640
 
 /* The scale scan_db[] is written on, published. */
 
@@ -97,7 +97,8 @@ typedef struct {
     int       squelch_tenths;
     uint32_t  iq_bytes_sec;
     uint32_t  read_errors;
-    bool      lr_iq_active;
+    bool      lr_iq_active;  /* the LoRa chip feeds FM: LR2021 or SX1262   */
+    bool      lr_sx;         /* and it is the SX1262: sign I/Q, no level   */
     uint32_t  lr_channel_hz; /* 12500 or 25000; zero defaults to 25000 */
     uint32_t  lr_lost_pairs, lr_gaps, lr_audio_drops;
 
@@ -120,7 +121,7 @@ typedef struct {
        positions cover the range. */
     int       scan_tunes;
     int       scan_idx;
-    float     scan_db[FM_SCAN_BINS_MAX];
+    float    *scan_db;            /* FM_SCAN_BINS_MAX of them, in PSRAM */
     uint32_t  scan_peak_hz;
     float     scan_peak_db;
     uint32_t  scan_sweeps;

@@ -28,4 +28,12 @@ bool lorafam_zwave(const uint8_t *data, size_t n, uint8_t rate, lorafam_zwave_t 
 typedef struct { uint16_t length; bool crc16, whitening, mode_switch; } lorafam_phr_t;
 bool lorafam_wisun_phr(uint16_t raw, lorafam_phr_t *out);
 bool lorafam_wisun_mac(const uint8_t *data, size_t n, uint8_t *type);
+/* Wi-SUN FAN 2-FSK without FEC, out of raw bits that follow a preamble (first
+   bit in the top). lorafam_sun_next looks from *bit on for the next frame and
+   moves *bit behind it; false when there is none. `n` is the PSDU length when
+   it is whole and its FCS holds, -1 for a bad FCS, -2 when the bits end first
+   or `psdu` is too small, -3 for a frame with FEC (its header is coded too and
+   is not read). */
+typedef struct { uint16_t phr, length; int n; } lorafam_sun_t;
+bool lorafam_sun_next(const uint8_t *raw, size_t bytes, size_t *bit, uint8_t *psdu, size_t cap, lorafam_sun_t *out);
 #endif

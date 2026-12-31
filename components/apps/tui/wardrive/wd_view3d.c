@@ -169,7 +169,8 @@ static uint8_t s_asel_addr[6];
 /* SHOW: which finds stand there. */
 enum { SH_ALL, SH_WIFI, SH_OPEN, SH_BT, SH_OTHER, SH_RADIO, SH_TARGET, SH_ATLAS, SH_N };
 static int s_show;
-static const char *const SHOW_N[SH_N] = { "ALL", "WI-FI", "OPEN", "BT", "CELL+UAS", "RF+AIR+LORA", "TARGETS", "ATLAS" };
+_Static_assert(SH_N == WD3D_SHOWS, "wd_view3d.h counts them");
+const char *const wd3d_show_names[WD3D_SHOWS] = { "ALL", "WI-FI", "OPEN", "BT", "CELL+UAS", "RF+AIR+LORA", "TARGETS", "ATLAS" };
 static float wrap180(float d);
 
 static tui_rect s_view;                      /* the image cells */
@@ -1646,11 +1647,18 @@ void wd3d_act(int k)
     case WD3D_FOLLOW: c_follow = !c_follow; if (!c_follow) { g_tx = c_tx; g_tz = c_tz; } break;
     case WD3D_FIT: if (s_show == SH_ATLAS) atlas_fit(); else fit_all(); break;
     case WD3D_SHOW:
-        if (s_show == SH_ATLAS) { atlas_free(); wd_atlas_pins_free(); }   /* its ~200 KB back */
-        s_show = (s_show + 1) % SH_N;
-        if (s_show == SH_ATLAS) s_fit_atlas = true;
+        wd3d_show_set((s_show + 1) % SH_N);
         break;
     }
+    s_sig = 0;
+}
+int wd3d_show(void) { return s_show; }
+void wd3d_show_set(int v)
+{
+    if (v < 0 || v >= SH_N || v == s_show) return;
+    if (s_show == SH_ATLAS) { atlas_free(); wd_atlas_pins_free(); }   /* its ~200 KB back */
+    s_show = v;
+    if (s_show == SH_ATLAS) s_fit_atlas = true;
     s_sig = 0;
 }
 
@@ -1742,7 +1750,7 @@ const char *wd3d_label(int k, char *b, size_t n)
     case WD3D_FOLLOW: return c_follow ? "FOLLOW" : "FREE";
     case WD3D_CHASE: return "CHASE";
     case WD3D_FIT: return "FIT ALL";
-    case WD3D_SHOW: snprintf(b, n, "%s", SHOW_N[s_show]); return b;
+    case WD3D_SHOW: snprintf(b, n, "%s", wd3d_show_names[s_show]); return b;
     case WD3D_UP: return "TILT ^";
     case WD3D_DOWN: return "TILT v";
     case WD3D_LIGHT: return "LIGHT MAP";

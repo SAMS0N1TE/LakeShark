@@ -61,6 +61,9 @@ class Code:
         f, depth, regs, wait = None, 0, {}, None
         for line in run('-dr' if module else '-d', '--no-show-raw-insn').stdout:
             m = HEAD.match(line)
+            if m and m[2].startswith('.L'):         # a jump's target inside f
+                regs = {}
+                continue
             if m:
                 f, addr, depth, regs, wait = m[2], int(m[1], 16), 0, {}, None
                 if fill and addr in self.at:
@@ -212,8 +215,9 @@ def measure(elf, modules, rom, dump, show):
     code = Code()
     code.read(elf, dump)
     code.read(rom, dump, fill=True)
-    for o in sorted(Path(modules or Path(elf).parent / 'ls_modules').glob('lap3d/*.o')):
-        code.read(o, dump, module=True)
+    for m in ('lap3d', 'lapkit'):           # calls the firmware keeps in modules (ls_lap_resolve)
+        for o in sorted((Path(modules) if modules else Path(elf).parent / 'ls_modules').glob(m + '/*.o')):
+            code.read(o, dump, module=True)
     table = (FW / 'components/apps/tui/ls_lap_exports.inc').read_text(encoding='utf-8')
     whole, calls, less, opened = {}, {}, {}, []
     for name, fn in re.findall(r'EXPORT\("(\w+)", (\w+)\)', table):

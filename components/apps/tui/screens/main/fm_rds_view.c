@@ -440,7 +440,9 @@ static const ls_opt_t ROWS[] = {
     LS_RFFE_MENUS,
     { .label = "SAVE TO FREQS", .kind = LS_OPT_ACTION, .act = o_freqs_save, .show = o_freqs_show },
 };
+static bool gain_drawn(const ls_opt_t *o) { return o->num == o_gain && fm_gain_on_page(); }
 static const ls_opt_ctx_t fm_wfm_options = {
+    .page_has = gain_drawn,
     .name = "WFM", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(ROWS)
 };
 

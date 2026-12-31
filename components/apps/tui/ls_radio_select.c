@@ -135,6 +135,7 @@ static bool lora_has(uint32_t cap)
 static uint32_t s_fm_hz = 155000000;
 static bool s_fm_nfm = true;
 void ls_rsel_fm_context(uint32_t hz, bool nfm) { s_fm_hz = hz; s_fm_nfm = nfm; }
+bool ls_rsel_sx_iq(void) { return hw()->sx_iq; }
 const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
 {
     if (!job_ok(job) || !radio_ok(r)) return "Not a radio for this";
@@ -149,8 +150,9 @@ const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
                     ? (s_fm_hz < FM_LR_MIN_HZ || s_fm_hz > LS_LORA_RX_EXT_MAX_HZ)
                     : (s_fm_hz < LS_LORA_RX_MIN_HZ || s_fm_hz > LS_LORA_RX_NARROW_MAX_HZ))
                 return hw()->lora_lr20xx ? "85-2740 MHz" : "LoRa tunes 150-960 MHz";
+            if (!hw()->lora_lr20xx) return !hw()->sx_iq ? "NFM IQ needs LR2021" : s_fm_nfm ? NULL : "SX1262: NFM and data modes only";
             if (!s_fm_nfm) return "LR IQ: WFM 87.5-108, NFM AM and data";
-            return hw()->lora_lr20xx ? NULL : "NFM IQ needs LR2021";
+            return NULL;
         }
         return kind ? kind : "No IQ stream to demodulate audio";
     case LS_RSEL_PAGER:
@@ -167,7 +169,7 @@ const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
     case LS_RSEL_P25:
         /* T-Display SX1262 feeds C4FM directly from its slope detector. */
         if (is_sdr(r)) return NULL;
-        if (r == LS_RSEL_LORA && hw()->sx_p25 && !strcmp(ls_rsel_name(r), "SX1262")) return NULL;
+        if (r == LS_RSEL_LORA && hw()->sx_iq && !strcmp(ls_rsel_name(r), "SX1262")) return NULL;
         if (r == LS_RSEL_LORA) return !strcmp(ls_rsel_name(LS_RSEL_LORA), "LR2021") ? NULL : "P25 IQ needs the LR2021";
         return kind ? kind : "No IQ stream to decode P25";
     case LS_RSEL_ADSB:

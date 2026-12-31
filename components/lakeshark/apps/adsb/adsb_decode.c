@@ -374,6 +374,7 @@ void adsb_decode_on_message(struct mode_s_msg *mm)
         perf_count_msg_bad();
         return;
     }
+    if (!adsb_state_replay()) count_frame(mm);
     perf_count_msg_good();
     perf_mark_good_msg(esp_timer_get_time());
     tap_modes(mm);
@@ -725,7 +726,6 @@ adsb_frame_result_t adsb_on_bytes(const uint8_t *msg, int nbytes, int level10, i
     mm.have_level = have_level;
 
     /* Count rejected CRCs at receiver level before any aircraft lookup. */
-    if (mm.crcok && !adsb_state_replay()) count_frame(&mm);
     adsb_decode_on_message(&mm);
     return mm.crcok ? ADSB_FRAME_OK : ADSB_FRAME_BAD_CRC;
 }

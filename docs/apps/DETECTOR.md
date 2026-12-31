@@ -83,16 +83,15 @@ OPTIONS holds:
 
 - **SOURCES**: a switch for each of the twelve sources above. A source that is
   off never matches. All are on at first.
-- **SINKS**: BANNER, VIBRATE, SD LOG (NO ADDRESSES), SPEECH, CHIRP and SHARE ON
-  MESH. A rule only reaches the sinks that are on here. BANNER, VIBRATE,
-  SPEECH and CHIRP are on at first. SD LOG and SHARE ON MESH are off.
+- **ALERT BY**: BANNER, VIBRATE, SD LOG, SPEECH, CHIRP and MESH. A rule only reaches the sinks that are on here. BANNER, VIBRATE,
+  SPEECH and CHIRP are on at first. SD LOG and MESH are off.
 - **QUIET HOURS**: QUIET HOURS (off at first), QUIET FROM and QUIET UNTIL as
   local hours 0 to 23 (22 and 7 at first), UTC OFFSET from -12 to 14, and
-  SHARE WHILE QUIET.
+  NIGHT MESH.
 - **MESH SHARE**: CHANNEL SLOT 1, 2 or 3, and which sinks an alert from
   another board uses: RECEIVED BANNER, VIBRATE, SPEECH and CHIRP. Banner and
   chirp are on at first.
-- **TEST THE SINKS**: send a test alert to every sink that is on.
+- **TEST THE ALERT BY**: send a test alert to every sink that is on.
 - **HISTORY**: 15 minutes or 8 hours along the source lanes.
 - **DISTANCES**: miles or kilometers.
 - **DROP ALL KEPT VALUES**: every threshold back to what the rules file says.
@@ -105,7 +104,7 @@ OPTIONS choices are remembered. In a list, Esc or BACK goes up one level.
 
 **The top row** shows WATCHING (it goes on after you leave) or ON SCREEN
 (watching only while open), then QUIET when quiet hours are holding sound
-back, MESH when SHARE ON MESH is on, and the view. The line under it counts
+back, MESH when MESH is on, and the view. The line under it counts
 rules, sightings, matches, held alerts and dropped sightings. A line below that
 shows a rules file problem or a card failure.
 
@@ -257,7 +256,7 @@ For a pager match only the word that matched is kept, never the page.
 
 **Limits on alerts.** At most four alerts go out in a burst, then one every two
 seconds. The rest are counted as held. Quiet hours hold back the chirp, speech,
-vibration and the mesh share, unless SHARE WHILE QUIET is on. The banner and
+vibration and the mesh share, unless NIGHT MESH is on. The banner and
 the SD log carry on. If the board has no time yet, quiet hours count as
 active.
 

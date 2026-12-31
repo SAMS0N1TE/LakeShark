@@ -83,7 +83,7 @@ experiment runs at a time. NOTE/N saves its readout to NOTES on SD.
 - **RS41 SONDES** receives Vaisala weather balloon signals in 400-406 MHz
   on the LR2021.
   OPTIONS > RECEIVER selects FREQ MHz or PRESET MHz. TRACKS sets KEEP HOURS
-  and SHOW ON MAP. SONDES lists heard sondes; open one for its track and
+  and ON MAP. SONDES lists heard sondes; open one for its track and
   RECOVER guidance in COMPASS when it has a position.
 - **LR433** receives supported tire-pressure, weather and meter sensors at
   315-928 MHz on the LR2021. OPTIONS offers BANDS, DWELL, UNITS and OOK GAIN.
@@ -100,7 +100,7 @@ PAGER RECON > OPTIONS > RECEIVE offers **NATIVE STREAM**, **PACKET** and
 baud. PACKET uses sync captures. SIGN STREAM searches streamed FSK signs for
 POCSAG rates. The receiver continues after the first sync and uses full receive
 gain. Frequency, channel plan, dwell, probe and receive method are kept after
-reboot and update. MESSAGE TEXT is off by default. Do not copy message text
+reboot and update. SHOW TEXT is off by default. Do not copy message text
 or personal data into shared examples.
 
 POCSAG is also available in FM and LORA LABS. The LR2021's receiver clock

@@ -21,7 +21,7 @@ static int exchange(const uint8_t *tx,unsigned bits,uint8_t *rx,unsigned cap,uns
     if(bits==72 && tx[1]==0x70){rx[0]=8;append_crc(rx,1);*received=24;return 0;}
     return 1;
 }
-static const ls_nfc_suite_io_t io={begin,end,exchange};
+static const ls_nfc_suite_io_t io={begin,end,exchange,NULL};
 static void capture(void)
 {
     memset(&s,0,sizeof(s));memset(known,0,sizeof(known));memset(sector_key_set,0,sizeof(sector_key_set));
@@ -74,7 +74,7 @@ static int t2_exchange(const uint8_t *tx,unsigned bits,uint8_t *rx,unsigned cap,
  if(bits==32&&tx[0]==0x30&&tx[1]*4+16<=176){memcpy(rx,t2_memory+tx[1]*4,16);append_crc(rx,16);*received=144;return 0;}
  if(bits==64&&tx[0]==0xa2&&tx[1]>=4&&tx[1]<=39){memcpy(t2_memory+tx[1]*4,tx+2,4);t2_writes++;rx[0]=10;*received=4;return 0;}return 1;
 }
-static const ls_nfc_suite_io_t t2_io={begin,end,t2_exchange};
+static const ls_nfc_suite_io_t t2_io={begin,end,t2_exchange,NULL};
 static void t2_setup(void){memset(&s,0,sizeof(s));
 #if LAP_NFC
  tag_owner=tag_pending=tag_result_ready=tag_write_pending=false;

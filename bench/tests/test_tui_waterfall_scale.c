@@ -501,10 +501,15 @@ LS_CASE(a_low_tail_is_reported_as_bins_on_the_floor)
        below it, and the tail contiguous so it draws as a stripe. */
     for (int i = 0; i < 64; i++) bins[i] = 0.62f + (float)(i % 4) * 0.01f;
     for (int i = 8; i < 18; i++) bins[i] = 0.42f;
+    const ls_wf_cfg_t saved = *ls_wf_cfg();
+    ls_wf_cfg_t cfg = saved;
+    cfg.grain = LS_WF_GRAIN_DENSE;      /* characters mark the noise; pixels leave it dark */
+    ls_wf_cfg_set(&cfg);
     for (int r = 0; r < 12; r++) ls_wf_push(LS_WF_OWNER_P25, bins, 64, &f);
 
     ls_wf_stats_t st;
     ls_wf_stats(&st);
+    ls_wf_cfg_set(&saved);
     LS_CHECK_MSG(st.at_floor >= 8,
                  "a ten bin low tail reported only %u bins on the floor",
                  (unsigned)st.at_floor);

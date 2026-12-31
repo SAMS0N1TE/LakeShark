@@ -1,6 +1,13 @@
 {
+  "schema": 2,
+  "id": "pagers",
   "category": "radio",
   "group": "field",
-  "version": "1.2.0",
-  "description": "Scan US paging and restaurant channels or monitor one frequency. Decode POCSAG and FLEX from I/Q, or POCSAG on the LoRa chip when no SDR is free, review pages and capcodes, and log messages to the SD card."
+  "version": "2.1.1",
+  "description": "Decodes POCSAG and FLEX pagers and shows who is paged around you and what the page says. Letters that came through are plain, letters mended by the error correction are yellow, and lost ones are a red gap that a repeat of the message can fill. WHO has a line for every receiver through the whole sitting, with how often it is called and who is called together with it. BAND shows the level on every channel of the plan and a table with the visits, holds and pages of each, and SIGNAL shows the bits as they arrive with the sender's frequency error. It reads up to three channels at once from an I/Q radio, or POCSAG on the LoRa chip when no other radio is free. Messages are logged to the SD card. Check your local law before you read or keep pages that are not meant for you. Receive only.",
+  "license": "GPL-3.0-only",
+  "references": [
+    "multimon-ng by Elias Oenal (GPL-2.0): how a FLEX receiver reads the frames",
+    "tinyflex by Davidson Francis: the FLEX encoder used to check it"
+  ]
 }

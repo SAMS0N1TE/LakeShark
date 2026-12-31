@@ -65,8 +65,8 @@ class Phase1(unittest.TestCase):
         self.assertTrue(lap.supports_api(major,minor))
         self.assertFalse(lap.supports_api(major,minor+1))
         for m in range(3,minor+1): self.assertTrue(lap.supports_api(2,m))
-        # The unpinned SDK now exports API 2.24.
-        self.assertEqual((major,minor),(2,24))
+        # The unpinned SDK now exports API 2.25.
+        self.assertEqual((major,minor),(2,25))
         self.assertTrue(lap.supports_api(1,3))
         self.assertFalse(lap.supports_api(1,4))
 

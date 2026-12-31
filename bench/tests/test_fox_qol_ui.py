@@ -91,13 +91,9 @@ assert "RADIOS: STOP" not in t, t
 t = has(grid("-x", "+r,~3"), "SIMULATED", "test TX")
 assert re.search(r"\| *SIMULATED *\|.*\n.*\| *test TX *\|", t), t
 has(grid("-k", "a"), "Sound on")
-pitch = grid("-k", "o")
-tap_pitch = at(pitch, "PITCH", 2)
-for sw, value in ((pitch, "off"),
-                  (grid("-k", "o", "-x", tap_pitch), "on"),
-                  (grid("-k", "o", "-x", f"{tap_pitch},{tap_pitch}"), "off")):
-    t = has(sw, "FOX HUNT OPTIONS", "PITCH")
-    assert re.search(rf"\| *PITCH *\|.*\n.*\| *{value} *\|", t), t
+# The page has the SOUND key, so OPTIONS holds the three lists alone.
+t = has(grid("-k", "o"), "FOX HUNT OPTIONS", "TURN", "MOTION")
+assert "PITCH" not in t and "SOUND RISES" not in t, t
 print("PASS RADIO picker, SOUND")
 
 # No row of key names anywhere, and every page draws in every shape.

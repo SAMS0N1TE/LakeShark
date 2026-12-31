@@ -13,6 +13,7 @@ const char *ls_exp_hw_radio_busy(void) { return NULL; }
 bool ls_exp_hw_radio_take(void) { return true; }
 void ls_exp_hw_radio_give(void) { }
 bool ls_exp_hw_wake(void) { return false; }
+ls_lora_chip_t ls_lora_fitted(void) { return LS_LORA_CHIP_LR20XX; }
 uint32_t ls_lora_caps(void) { return capable ? LS_LORA_CAP_FSK_STREAM : LS_LORA_CAP_FSK; }
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz) { return hz; }
 esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *c) { cfg = *c; active = true; ++begins; return ESP_OK; }
@@ -45,6 +46,9 @@ LS_CASE(layered_options_frequency_steps_and_bounds)
     freq->set_num(freq,406); LS_NEAR(freq->num(freq),406,1e-8);
     char why[80], *bad[] = {"406.01"}; LS_CHECK(!exp_rs41.configure(1,bad,why,sizeof(why)));
     char *good[] = {"403.007"}; LS_CHECK(exp_rs41.configure(1,good,why,sizeof(why))); LS_NEAR(freq->num(freq),403.01,1e-8);
+    char *own[] = {"433.92"}, *off[] = {"434.8"}; LS_CHECK(!exp_rs41.configure(1,off,why,sizeof(why)));
+    LS_CHECK(exp_rs41.configure(1,own,why,sizeof(why))); LS_NEAR(freq->num(freq),433.92,1e-8);
+    LS_CHECK(exp_rs41.configure(1,good,why,sizeof(why)));
     tracks->opt[0].set_num(&tracks->opt[0],3); LS_EQ_INT(rs41_keep_hours(),3);
     tracks->opt[1].set(&tracks->opt[1],0); LS_CHECK(!rs41_show_map());
     tracks->opt[1].set(&tracks->opt[1],1); LS_CHECK(rs41_show_map());
