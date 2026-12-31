@@ -1,15 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * The mode dial: the edge of a wheel, seen straight on. The six modes are
+ * The mode dial: the edge of a wheel, seen straight on. The seven modes are
  * around it, so they get narrower towards both sides. It turns under the
  * finger and clicks into the nearest one. Each one draws what its mode puts
  * on the air. */
 #include <math.h>
-enum { DIAL_FACES=6 };
-static const char *const mode_labels[DIAL_FACES]={"FM","P25","DMR","FLRC","GFSK","LORA"};
-static const char *const mode_notes[DIAL_FACES]={"ANALOG","12.5 kHz","TWO SLOT","260 kbit/s","100 kbit/s","LONG REACH"};
-static const uint8_t mode_hues[DIAL_FACES]={LAP_GREEN,LAP_CYAN,LAP_YELLOW,LAP_MAGENTA,LAP_BLUE,LAP_RED};
+static const char *const mode_labels[DIAL_FACES]={"FM","P25","DMR","FLRC","GFSK","LORA","LS-SL"};
+static const char *const mode_notes[DIAL_FACES]={"ANALOG","12.5 kHz","TWO SLOT","260 kbit/s","100 kbit/s","LONG REACH","700 bit/s"};
+static const uint8_t mode_hues[DIAL_FACES]={LAP_GREEN,LAP_CYAN,LAP_YELLOW,LAP_MAGENTA,LAP_BLUE,LAP_RED,LAP_CYAN};
 static struct { float at,from; bool held,moved; int speed,last,front; } dial;   /* at: the mode in front, front: 1 more than the last one there */
-static float ring(float d) { while(d>=3) d-=6;while(d<-3) d+=6;return d; }
+static float ring(float d) { while(d>=DIAL_FACES*.5f) d-=DIAL_FACES;while(d<-DIAL_FACES*.5f) d+=DIAL_FACES;return d; }
 /* Where the wheel, turned by d modes from the front, meets the panel. */
 #define DIAL_STEP .49f                  /* radians between two modes */
 static float dial_off(float d) {
@@ -76,7 +75,7 @@ static int dial_hit(int x) {
     return -1;
 }
 /* What each mode puts on the air, -1..1 over u 0..1: a tone, four levels,
- * shared slots, square bits, rounded bits and climbing chirps. */
+ * shared slots, square bits, rounded bits, climbing chirps and hops. */
 static float mode_wave(int m,float u) {
     static const int8_t four[]={-3,3,-1,1},bits[]={1,-1,1,-1};
     const int k=(int)(u*4)&3;
@@ -86,6 +85,7 @@ static float mode_wave(int m,float u) {
     case 3:return bits[k];
     case 4:{const float v=1.5f*cosf(u*12.566f);return v>1?1:v<-1?-1:v;}
     case 5:return 2*(u*3-(int)(u*3))-1;
+    case 6:{static const int8_t hop[]={-1,5,-5,3,-3};return hop[(int)(u*5)%5]/5.f;}
     default:return 0;
     }
 }
@@ -101,7 +101,8 @@ static void draw_wave(int m,int x,int y,int w,int h,uint8_t ink) {
     for(int k=0,last=0;k<w;k++) {
         const int at=y+(int)lrintf((h-1)*(1-mode_wave(m,(k+.5f)/w))*.5f);
         /* A chirp starts again from the bottom. */
-        if(k && !(m==5 && at>last)) fine_line(x+k-1,last,x+k,at,ink); else fine_dot(x+k,at,ink);
+        /* Hops have nothing between them. */
+        if(k && !(m==5 && at>last) && !(m==6 && at!=last)) fine_line(x+k-1,last,x+k,at,ink); else fine_dot(x+k,at,ink);
         last=at;
     }
 }

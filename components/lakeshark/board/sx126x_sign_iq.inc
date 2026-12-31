@@ -283,6 +283,30 @@ static void sx_slope_close_locked(void)
         (void)sx_receive();
 }
 
+/* A hopping receiver (ls_hop_radio.h). The photographs go on while the part
+   moves, so the samples keep their count and only their content is lost. */
+#include "ls_hop_radio.h"
+static ls_hop_want_fn s_sxq_want;
+static void *s_sxq_want_context;
+void ls_sx_voice_hop(ls_hop_want_fn want, void *context)
+{
+    s_sxq_want = want;
+    s_sxq_want_context = context;
+}
+static bool sxq_move(uint32_t hz)
+{
+    const uint8_t standby = STANDBY_XOSC, rx[] = { 0xff, 0xff, 0xff };
+    const uint32_t steps = ls_lora_freq_steps(hz + SXQ_OFFSET);
+    const uint8_t a[4] = { (uint8_t)(steps >> 24), (uint8_t)(steps >> 16), (uint8_t)(steps >> 8), (uint8_t)steps };
+    esp_err_t err = sxq_release();
+    if (err != ESP_OK) return false;
+    err = cmd(OP_SET_STANDBY, &standby, 1, NULL, 0);
+    if (err == ESP_OK) err = cmd(OP_SET_RF_FREQ, a, sizeof(a), NULL, 0);
+    if (err == ESP_OK) err = cmd(OP_SET_RX, rx, sizeof(rx), NULL, 0);
+    if (err == ESP_OK) s_sxq.hz = hz;
+    return err == ESP_OK && sxq_acquire() == ESP_OK;
+}
+
 static void sxq_worker(void *unused)
 {
     (void)unused;
@@ -298,14 +322,23 @@ static void sxq_worker(void *unused)
                 ls_lora_hw_session(true);
                 sxq_capture_start();
                 const int64_t share_at = esp_timer_get_time() + SXQ_SHARE_US;
-                bool yield = false;
+                bool yield = false, moved = true;     /* moved false: the bus is no longer ours */
+                int64_t away = 0;
+                const uint32_t home = s_sxq_want ? s_sxq_want(s_sxq_want_context, 0) : 0;
                 while (good && !yield && !__atomic_load_n(&s_sxq_closing, __ATOMIC_ACQUIRE)) {
-                    vTaskDelay(2);
+                    vTaskDelay(s_sxq_want ? 1 : 2);
                     good = sxq_drain();
                     yield = ls_lora_hw_slope_shared() && esp_timer_get_time() >= share_at;
+                    if (good && s_sxq_want) {
+                        const uint32_t hz = s_sxq_want(s_sxq_want_context, __atomic_load_n(&s_sxq_write, __ATOMIC_RELAXED));
+                        const int64_t now = esp_timer_get_time();
+                        if (hz != home) away = now;
+                        if (now - away < 100000) yield = false;      /* in a call: the bus waits for its end */
+                        if (hz != s_sxq.hz) { good = moved = sxq_move(hz); yield = false; }
+                    }
                 }
                 sxq_capture_stop();
-                if (sxq_release() != ESP_OK) good = false;
+                if (moved && sxq_release() != ESP_OK) good = false;
                 ls_lora_hw_session(false);
             }
             if (good) faults = 0;

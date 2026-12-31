@@ -45,9 +45,19 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t task, const char *name,
     return pdPASS;
 }
 void vTaskDelete(TaskHandle_t task) { (void)task; }
+static bool real_time;   /* blocks arrive by the clock, not one a sleep */
+static void air(uint32_t us);
+static uint32_t rests;
+static int64_t rested_at, longest_us;
 void vTaskDelay(TickType_t ticks)
 {
     (void)ticks;
+    if (real_time && !owner_task && !atomic_load(&session->capture_stop)) {
+        const int64_t now = esp_timer_get_time();
+        if (now - rested_at > longest_us) longest_us = now - rested_at;
+        ++rests; air(1000); rested_at = esp_timer_get_time();
+        return;
+    }
     if (owner_task) {
         TaskFunction_t task = owner_task; owner_task = NULL; task(owner_arg); return;
     }
@@ -170,6 +180,45 @@ LS_CASE(a_few_blocks_waiting_are_not_late)
     run_owner();
     LS_EQ_UINT(NARROW_SPARE_SLOTS - 1, waited_ok); LS_EQ_UINT(8, waited_late);
     lr_wf_stop();
+}
+/* The owner works on the capture's core. A receiver that needs all the time
+   there is left (its late blocks dropped, as FM drops them) keeps the queue
+   from ever running dry, and the idle task of that core still has to run
+   within the task watchdog's 5 s: its register dump stalls the panel. */
+static uint32_t block_cost_us, air_us;
+static void air(uint32_t us)
+{
+    ls_shim_time_advance(us);
+    for (air_us += us; air_us >= 2560; air_us -= 2560) {
+        static const uint8_t data[1280];
+        LS_CHECK(collect(session, data, sizeof(data), first));
+        first += sizeof(data)/4;
+    }
+    if (esp_timer_get_time() > 13000000) atomic_store(&session->stop, true);
+}
+static void consume_slowly(void *ctx, const uint8_t *data, size_t bytes, bool spare)
+{
+    (void)ctx; (void)bytes;
+    if (data) air(spare ? block_cost_us : 60);
+}
+static void run_slowly(uint32_t cost_us)
+{
+    fresh(); real_time = true; block_cost_us = cost_us; rests = air_us = 0; longest_us = 0;
+    LS_EQ_INT(ESP_OK, lr_wf_start_consumer(463000000, consume_slowly, NULL));
+    rested_at = esp_timer_get_time();
+    run_owner();
+    if (esp_timer_get_time() - rested_at > longest_us) longest_us = esp_timer_get_time() - rested_at;
+    real_time = false;
+    lr_wf_stats st; lr_wf_stop_stats(&st);
+    LS_EQ_UINT(0, st.gaps);
+    printf("cost %u us of 2560: %u rests, longest without one %lld ms\n", (unsigned)cost_us, (unsigned)rests, (long long)(longest_us / 1000));
+}
+LS_CASE(a_receiver_that_cannot_keep_up_leaves_the_idle_task_its_turn)
+{
+    run_slowly(1500);
+    LS_CHECK(longest_us < 1000000);
+    run_slowly(2700);
+    LS_CHECK(longest_us < 1000000);
 }
 LS_CASE(lr_fm_queue_full_stops_without_blocking_and_accounts_samples)
 {

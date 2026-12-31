@@ -428,6 +428,13 @@ esp_err_t lr20xx_stream_source2_checked(unsigned duration_ms, lr20xx_iq_sink_t s
    Caller must stop/join this owner before retuning or freeing sink storage. */
 esp_err_t lr20xx_stream_source2_live(lr20xx_iq_sink_t sink, void *context,
                                     lr20xx_stream_result_t *result);
+/* The same session for a receiver that hops: blocks of 64 pairs, so the sink
+   runs twice a millisecond, and from inside it lr20xx_stream_live_tune moves
+   the receiver. What was still in the FIFO is dropped and the pairs that pass
+   while it moves are never delivered: the sink fills them in by the clock. */
+esp_err_t lr20xx_stream_source2_hopping(lr20xx_iq_sink_t sink, void *context,
+                                        lr20xx_stream_result_t *result);
+esp_err_t lr20xx_stream_live_tune(uint32_t hz);
 /* The same continuous checked session on any route of lr20xx_stream: runs
    until the sink rejects a block or the FIFO fails. Same task, ownership
    and sink rules as source2_live; lr20xx_stream_source2_active() covers it. */

@@ -147,6 +147,8 @@ bool ls_lora_hw_pram_begin(void);
 /* Before one short command with a start time: the next transfers go from the
    CPU registers and never wait for a cache sync. End as for capture_fast. */
 bool ls_lora_hw_launch_begin(void);
+/* LR2021 only: the same, at 8 MHz, for commands that have to be quick. */
+bool ls_lora_hw_load_begin(void);
 bool ls_lora_hw_stream_begin(void);
 void ls_lora_hw_stream_write(uint32_t first, uint32_t second, unsigned bytes);
 void ls_lora_hw_stream_end(void);
@@ -204,6 +206,11 @@ esp_err_t lr_deviation_begin(uint32_t hz, int dbm);
 esp_err_t lr_deviation_feed(const uint8_t *data, size_t len, int64_t end_us);
 esp_err_t lr_deviation_finish(int64_t end_us);
 esp_err_t lr_deviation_end(void);
+/* One hopping packet: ls_hop_radio.h. */
+esp_err_t sx_hop_open(uint32_t hz, int dbm);
+esp_err_t sx_hop_load(uint32_t hz, const uint8_t *bits);
+esp_err_t lr_hop_open(uint32_t hz, int dbm);
+esp_err_t lr_hop_load(uint32_t hz, const uint8_t *bits);
 #endif
 /* A pulse on the part's NRESET and the wait for it to come back up, for a
    backend whose part has stopped taking commands. The part then holds none of

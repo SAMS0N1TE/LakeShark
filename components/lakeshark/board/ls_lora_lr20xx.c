@@ -5080,6 +5080,31 @@ static esp_err_t LORA_HOT iq_read_fifo(uint8_t *frame_data, size_t n)
 static atomic_bool s_iq_live_cancel;
 void lr20xx_stream_live_cancel(void) { atomic_store(&s_iq_live_cancel, true); }
 
+/* lr20xx_stream_source2_hopping: short blocks, and a sink that may move us. */
+static bool s_iq_hopping, s_iq_moved;
+esp_err_t LORA_HOT lr20xx_stream_live_tune(uint32_t hz)
+{
+    if (!s_iq_hopping || !ls_lora_hw_locked_by_me()) return ESP_ERR_INVALID_STATE;
+    if (hz < LR20XX_ROM_TUNE_MIN_HZ || hz >= LR20XX_HF_PATH_MIN_HZ) return ESP_ERR_INVALID_ARG;
+    uint8_t a[4];
+    put_rf_hz(a, hz);
+    const uint8_t clear_flags[] = {0x3F, 0x3F};
+    /* On the crystal: standby RC would stop the TCXO. The stream's route and
+       FIFO mapping stay as they are. SetRx can reset the fixed gain. */
+    esp_err_t err = lr20xx_set_standby(true);
+    if (err == ESP_OK) err = send_rf_hz(a);
+    if (err == ESP_OK) {
+        s_rf_hz = hz;
+        s_prog_hz = ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) | ((uint32_t)a[2] << 8) | a[3];
+        err = lr20xx_set_rx(0xFFFFFFu);
+    }
+    if (err == ESP_OK) err = lr20xx_set_agc_gain((uint8_t)s_iqagc.gain);
+    if (err == ESP_OK) err = lr20xx_clear_rx_fifo();
+    if (err == ESP_OK) err = lr20xx_write(0x0114, clear_flags, 2);
+    s_iq_moved = true;
+    return err;
+}
+
 static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery_t *sink,
         lr20xx_stream_result_t *out, bool checked, bool live,
         unsigned capacity, uint8_t *data, uint8_t *pending, size_t *tail_bytes,
@@ -5092,7 +5117,7 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
     /* IQ16 keeps the 1024-byte batches its consumers are sized for (FM holds
        at most 320 pairs a block); the wide IQ8 routes check every 4 KiB as
        lr2021-sdr does. */
-    const size_t batch = out->format == LR20XX_IQ8 ? 4096u : 1024u;
+    const size_t batch = out->format == LR20XX_IQ8 ? 4096u : s_iq_hopping ? 256u : 1024u;
     bool woke = false;
     int64_t rested_at = started;
     uint64_t rested_bytes = 0;
@@ -5167,12 +5192,17 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
                             if (err == ESP_OK) {
                                 iq_publish(sink, pending, pending_bytes, out);
                                 pending_bytes = 0;
+                                if (s_iq_moved) off = n;
                             }
                             const int64_t pub_us = esp_timer_get_time() - pub_start;
                             if (pub_us > out->max_publish_us) out->max_publish_us = pub_us;
                         }
                     }
                     if (out->stopped_by_sink) break;
+                    if (s_iq_moved) {                /* nothing measured before the move still counts */
+                        s_iq_moved = false;
+                        remaining = n;
+                    }
                 } else {
                     unchecked_bytes += n;
                     if (unchecked_bytes >= batch) {
@@ -5614,6 +5644,17 @@ esp_err_t lr20xx_stream_source2_live(lr20xx_iq_sink_t sink, void *context,
     const iq_delivery_t delivery = {.legacy = sink, .context = context};
     esp_err_t err = stream_start(NULL, 0, &delivery, out, true, true);
     atomic_store(&s_iq_live_active, false);
+    return err;
+}
+
+esp_err_t lr20xx_stream_source2_hopping(lr20xx_iq_sink_t sink, void *context,
+                                        lr20xx_stream_result_t *out)
+{
+    if (atomic_load(&s_iq_live_active)) return ESP_ERR_INVALID_STATE;
+    s_iq_moved = false;
+    s_iq_hopping = true;
+    const esp_err_t err = lr20xx_stream_source2_live(sink, context, out);
+    s_iq_hopping = false;
     return err;
 }
 

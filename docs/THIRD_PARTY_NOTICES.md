@@ -17,6 +17,7 @@ LakeShark is licensed under GPL-3.0. Bundled components retain their copyright a
 | libcarto, PMTiles and TUI library | Notices within their component directories | Preserve each component's license |
 | CartoCore and Zstandard 1.5.7 (including FSE/HUF and xxHash) | `components/cartocore/upstream/NOTICE`, `LICENSE`, `PROVENANCE.txt` and `third_party/zstd/LICENSE` | CartoCore GPL-3.0-or-later; Zstandard BSD-3-Clause option |
 | LR2021 radio programs (lr2021-re by Alex Beal: on-chip FFT and sweep, multi-channel LoRa scanner) | `components/lakeshark/board/lr2021_pram_image.h` and `lr2021_scan_image.h` headers | MIT |
+| Codec 2, 700C mode (David Rowe and contributors), trimmed | `components/apps/modules/star_long/codec2/` with its `COPYING` | LGPL-2.1 |
 | SX1262 I/Q method (sx1262-re by Jefferson Pimenta: the sign output of register 0x0587) | `components/lakeshark/board/sx126x_sign_iq.inc` header; the code is our own | MIT |
 | Semtech LR2021 Patch RAM image (LR20xx driver v2.1.0) | `components/lakeshark/board/lr2021_semtech_pram.h` header | The Clear BSD License |
 | Speech synthesis (Moonshine klatt-tts and g2p) | `components/klatt_tts/NOTICE` and `LICENSE` | MIT |

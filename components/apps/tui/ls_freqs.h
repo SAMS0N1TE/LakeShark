@@ -258,9 +258,8 @@ int  ls_freqs_command(int argc, char **argv);
 bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n);
 /* Whether a radio on this board hears the entry where TUNE sends it:
    1 yes (*who the radio's name), 0 no (*who why, and what would), -1 the
-   app it goes to picks its own radio (SUB-GHZ, LABS, ADS-B ...). The LR2021
-   hears NFM and AM 84-2740 MHz, the SX1262 no audio at all; WFM, SSB and
-   CW need an RTL-SDR or a HackRF. */
+   app it goes to picks its own radio (SUB-GHZ, LABS, ADS-B ...). What the
+   LoRa chip hears is in ls_freq_lora.h. */
 int ls_freqs_hears(const ls_freq_t *e, const char **who);
 /* Keep `e` in mine.csv and say so in a banner. */
 bool ls_freqs_keep(const ls_freq_t *e, char *msg, size_t n);

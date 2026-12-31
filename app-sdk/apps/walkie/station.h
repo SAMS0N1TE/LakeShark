@@ -2,7 +2,8 @@
  * What the operator set, kept on the card. One radio ID, one talkgroup and
  * one power serve every mode. FM, P25 and DMR share two lines, A and B. The
  * wide packet modes have two of their own, on a band with room for them. */
-enum { FM, P25, DMR, HD, LORA, MODES };
+enum { FM, P25, DMR, HD, LORA, LONG, MODES };     /* LONG is LS-SL, StarLight */
+enum { DIAL_FACES=MODES+1 };             /* GFSK has a face of its own */
 enum { EAR_OFF, EAR_DUAL, EAR_CATCH };
 enum { PMR, FRS, ISM433, ISM915, PLANS };
 typedef struct {
@@ -13,7 +14,7 @@ typedef struct {
     uint32_t schema,id,talkgroup;
     uint16_t nac;int16_t delay;
     int8_t dbm;
-    uint8_t mode,sql,cc,individual,group,slot,mine,wave,second,usb,hear,split,nr;
+    uint8_t mode,sql,cc,individual,group,slot,mine,wave,second,usb,hear,split,nr,place;
     lines_t lines[2];
 } station_t;
 static station_t st;
@@ -26,6 +27,9 @@ static uint32_t station_at;
 #define dmr (st.mode==DMR)
 #define linked (st.mode>=HD)
 #define level st.sql
+/* Only this exact value sends the location: settings saved before it was
+   there hold anything. */
+enum { PLACE_ON=0x5a };
 
 static const struct { const char *name,*label; int count; uint32_t base,step; } plans[PLANS]={
     {"PMR446","PMR",16,446006250,12500},

@@ -4,6 +4,7 @@
 #include "ls_test.h"
 
 #include "ls_radio_select.h"
+#include "ls_freq_lora.h"
 #include "radio_choice.h"
 #include "ls_picker.h"
 #include "ls_lora.h"
@@ -515,6 +516,22 @@ LS_CASE(lr_fm_picker_range_modes_and_no_dongle)
     ls_rsel_fm_context(162550000, false);
     LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) != NULL);
     ls_rsel_fm_context(155000000, true);
+}
+
+/* FREQS asks with the FM app's own rule: a station on the LR2021 plays. */
+static ls_rsel_radio_t freqs_radio(int mode, uint32_t hz)
+{
+    return ls_rsel_hears(LS_RSEL_FM, hz, ls_freq_lora_carries(mode, hz));
+}
+LS_CASE(freqs_sends_what_the_lora_chip_carries)
+{
+    fresh(false, false, 2);
+    LS_EQ_INT(freqs_radio(LS_FM_WFM, 98100000), LS_RSEL_LORA);
+    LS_EQ_INT(freqs_radio(LS_FM_WFM, 137620000), LS_RSEL_NONE);     /* its wide path is the broadcast band's */
+    LS_EQ_INT(freqs_radio(LS_FM_NFM, 162550000), LS_RSEL_LORA);
+    LS_EQ_INT(freqs_radio(LS_FM_AM, 121500000), LS_RSEL_LORA);
+    LS_EQ_INT(freqs_radio(LS_FM_USB, 432200000), LS_RSEL_LORA);
+    LS_EQ_INT(freqs_radio(LS_FM_USB, 14200000), LS_RSEL_NONE);
 }
 
 /* ----------------------------------------------- dongles nobody plugged -- */

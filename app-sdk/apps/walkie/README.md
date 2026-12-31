@@ -1,6 +1,6 @@
-# StarLight
+# Talk
 
-StarLight turns a T-Display P4 into a two-way voice radio. It works on the
+Talk turns a T-Display P4 into a two-way voice radio. It works on the
 LR2021 and the SX1262 board, and the two talk to each other in every mode.
 
 | Mode | What it is | Talks to |
@@ -8,9 +8,10 @@ LR2021 and the SX1262 board, and the two talk to each other in every mode.
 | FM | Narrowband FM with CTCSS and DCS | Any analog handheld |
 | P25 | P25 Phase 1, clear, conventional | P25 radios |
 | DMR | DMR simplex, clear | DMR radios |
-| FLRC | 260 kbit/s packet voice, the clearest | StarLight |
-| GFSK | 100 kbit/s packet voice | StarLight |
-| LORA | LoRa packet voice, the longest reach | StarLight |
+| FLRC | 260 kbit/s packet voice, the clearest | Talk |
+| GFSK | 100 kbit/s packet voice | Talk |
+| LORA | LoRa packet voice, long reach | Talk |
+| LS-SL | StarLight: 700 bit/s voice on a hopping MSK carrier, experimental | Talk |
 
 A board without one of these radios, such as the CoreP4X, listens to FM, P25
 and DMR through an RTL-SDR. TX is locked there.
@@ -25,7 +26,7 @@ picture of the signal or the call. The arrows beside **SEND TTS** change the
 channel.
 
 **TX** has its own row under the picture: hold it to talk and let go to listen.
-It works the same way in all six modes.
+It works the same way in all seven modes.
 
 The dial is the wheel under the channel keys. Swipe it left or right and
 it clicks into the nearest mode, or tap a segment to turn it to the middle. The
@@ -49,17 +50,63 @@ that goes up and down has [-] and [+]. The menu stays open while you change
 things. Push it down to close it.
 
 - **TUNE**: channel, frequency, channel plan, step, tone (NAC in P25, color code
-  in DMR, group in the packet modes) and scan.
+  in DMR, group in the packet modes), and scan in FM, P25 and DMR or the key in
+  the other modes.
 - **HEAR**: volume, RF gain, squelch or whose calls to play, replay of the last call,
   pause, and the USB receiver.
 - **SEND**: power, microphone level, text, your ID, who to call, split, DMR
   timing, routines and a transmit lock.
 - **VIEW**: spectrum, sound wave, call details or band, and how they look.
 
-On a keyboard, 1 to 6 pick a mode and C H S V open the four settings pages. There
+On a keyboard, 1 to 7 pick a mode and C H S V open the four settings pages. There
 a number or up and down pick a row, and left and right change it. T sends the
 text, L opens the message list, F enters a frequency, M steps the mode, R
 replays, Q mutes and Tab swaps A and B.
+
+## StarLight (LS-SL)
+
+LakeShark StarLight, LS-SL on the mode key, codes speech with Codec 2 at 700 bit/s and sends it as 5.3 kbaud
+MSK that changes channel every 59 ms. Each quarter second is protected by a
+polar code spread over eight channels. The receiver uses every quarter second it
+has decoded as a reference for the next one, which shares four channels with it.
+A receiver can join in the middle of a call.
+A lost quarter second is filled by interpolating the pitch, level and spectrum
+on both sides of the gap. In simulation it holds down to about 15 dB less signal
+than LORA. It has not been measured on the air.
+
+- 902 to 928 MHz: 49 channels, 500 kHz apart. 433 MHz: 49 channels, 35 kHz
+  apart. Any other frequency: 49 channels, 25 kHz apart, around it.
+- Both radios need the same channel and the same **GROUP**. Other groups are not
+  heard.
+- Every call carries the sender's ID. **LOCATION** in SEND adds the position from
+  the GPS. It is off until you turn it on. Without a key, anyone on the same
+  settings can read it.
+- Speech arrives roughly a second after it is spoken.
+- **HOPS** in VIEW draws a call from the hops the radio reports: frequency
+  across, time running down, one burst a hop on the channel it had. Received
+  bursts are blue, sent ones red, and a received burst is brighter the cleaner
+  it was. An empty red frame is a hop that was lost or sent too late. Bursts
+  are drawn wider than they are: 8 kHz would not show on a 24 MHz picture.
+
+## Private calls
+
+**KEY** in TUNE encrypts the four modes Talk has for itself: LS-SL, LORA, FLRC
+and GFSK. Type the same words on every radio. Eight characters is the least; a
+few unrelated words are far harder to guess. Capitals and extra spaces make no
+difference. The key then shows a four-character code, which is the same on every
+radio that has the same words. Enter nothing to turn it off.
+
+- With a key set, a radio hears only calls made under that key. A strong LS-SL
+  call under another key or group shows as **Other key or group**.
+- Voice, ID, group and location are encrypted with AES-256. A private frame or
+  block is as long as a clear one, so range and airtime stay the same.
+- The key is PBKDF2-HMAC-SHA256 of the words, 100,000 rounds. The card stores the
+  key, so whoever has the card can use it.
+- A radio that joins an LS-SL call late waits up to 3.5 seconds for the call number
+  before it can play it.
+- Everybody shares one key. Anyone who learns it can read calls recorded earlier,
+  and a recorded call can be played back at the radios.
+- FM, P25 and DMR stay clear.
 
 ## A USB receiver as a second pair of ears
 
@@ -91,5 +138,5 @@ The six text presets, the radio report, the inbox and the word filter are under
 ## Building
 
 `python app-sdk/lsdk.py build app-sdk/apps/walkie`. The host tests are
-`test_star_rx`, `test_star_p25`, `test_flrc_fsk`, `test_lr_deviation_stream`
+`test_star_long`, `test_lap_seal`, `test_star_rx`, `test_star_p25`, `test_flrc_fsk`, `test_lr_deviation_stream`
 and the `test_dmr_*` set.

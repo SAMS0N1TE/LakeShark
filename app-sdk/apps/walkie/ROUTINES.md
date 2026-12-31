@@ -1,6 +1,6 @@
 # Sending on a rule
 
-StarLight can speak when a ROUTINES rule fires, for example a radio report when
+Talk can speak when a ROUTINES rule fires, for example a radio report when
 the board goes on charge. It works in FM and stays off until you arm it.
 
 ## Arm it
@@ -12,7 +12,7 @@ off, and so does leaving the app or restarting the board.
 
 ## Write the rule
 
-Open StarLight once so ROUTINES knows its actions, then add a rule:
+Open Talk once so ROUTINES knows its actions, then add a rule:
 
 ```text
 ROUTINE Radio status on charge

@@ -93,6 +93,7 @@ static bool on_tx_key(const lap_touch_t *t) {
 }
 /* ---- what the keys do -------------------------------------------------- */
 static uint32_t mix_at;                 /* when the sliders came up */
+static uint32_t named_at;               /* when StarLight was chosen */
 static void select_page(int i) {
     stop_preview();
     if(i==MIX) {mix_at=lap_millis();drawer=CLOSED;}
@@ -114,6 +115,7 @@ static void set_mode(int m) {
     link_close();
     if(p25_started) reset_signal();
     st.mode=m;scanning=locked=false;
+    if(m==LONG) named_at=lap_millis()|1;
     memset(&last_burst,0,sizeof last_burst);
     station_changed();
     route_main();
@@ -201,6 +203,7 @@ static void code_key(void) {
     } else lap_numpad_open("Voice group","1 to 255",st.group,pick_group);
 }
 static void squelch_key(void) {
+    if(st.mode==LONG) {note("LS-SL hears own group only");return;}
     if(st.mode!=FM) {
         st.mine=!st.mine;rx_filter();
         note(!st.mine?"Hears everyone":linked?"Hears own group only":"Hears own talkgroup only");
@@ -248,9 +251,9 @@ static void message_tools(void) {
 }
 /* ---- the drawers ------------------------------------------------------- */
 /* A_RF is the gain of the radio that plays. */
-enum { A_CHAN, A_FREQ, A_PLAN, A_STEP, A_CODE, A_SCAN,
+enum { A_CHAN, A_FREQ, A_PLAN, A_STEP, A_CODE, A_SCAN, A_KEY,
        A_VOL, A_SQL, A_CLEAN, A_SLOT, A_REPLAY, A_WATCH, A_MAIN, A_GAIN, A_ECHO, A_PAUSE, A_RF,
-       A_POWER, A_MIC, A_TEXT, A_ID, A_TO, A_CALL, A_SPLIT, A_LOCK, A_ROUTINE, A_DELAY,
+       A_POWER, A_MIC, A_TEXT, A_ID, A_TO, A_CALL, A_SPLIT, A_LOCK, A_ROUTINE, A_DELAY, A_PLACE,
        A_VIEWS, A_GLASS=A_VIEWS+VIEW_COUNT, A_SHOWS, A_ZOOM, A_TIME, A_MORE };
 typedef struct { uint8_t id,hue; bool on,idle; const char *name; char value[14]; } item_t;
 static item_t items[12];
@@ -278,12 +281,13 @@ static void fill_drawer(int which) {
         if(fm) {const int t=L.tone[bank]?star_ctcss_dhz(L.tone[bank]):0;snprintf(a,sizeof a,t?"%d.%d Hz":"OFF",t/10,t%10);}
         else snprintf(a,sizeof a,st.mode==P25?"%03X":"%d",st.mode==P25?st.nac:dmr?st.cc:st.group);
         put(A_CODE,fm?"TONE":st.mode==P25?"NAC":dmr?"COLOR":"GROUP",LAP_YELLOW,a);
-        {item_t *t=put(A_SCAN,"SCAN",LAP_GREEN,linked?"--":scanning?"ON":"OFF");t->on=scanning;t->idle=linked;}
+        if(linked) {secret_name(a,sizeof a);put(A_KEY,"KEY",LAP_GREEN,a)->on=keyed || secret.making;}
+        else put(A_SCAN,"SCAN",LAP_GREEN,scanning?"ON":"OFF")->on=scanning;
         break;
     case HEAR: {
         snprintf(a,sizeof a,"%d%%",(int)audio_level);put(A_VOL,"VOL",LAP_GREEN,a);
         if(fm) {snprintf(a,sizeof a,st.sql?"%d":"OPEN",st.sql);put(A_SQL,"SQL",LAP_YELLOW,a);}
-        else put(A_SQL,"CALLS",LAP_YELLOW,st.mine?"MINE":"ALL");
+        else put(A_SQL,"CALLS",LAP_YELLOW,st.mine || st.mode==LONG?"MINE":"ALL");
         if(fm) put(A_CLEAN,"CLEAN",LAP_YELLOW,st.nr?"ON":"OFF")->on=st.nr;
         if(dmr) put(A_SLOT,"SLOT",LAP_YELLOW,st.slot==1?"1":st.slot==2?"2":"BOTH");
         if(!main_usb()) {
@@ -314,14 +318,15 @@ static void fill_drawer(int which) {
             snprintf(a,sizeof a,"%d us",tx_delay());put(A_DELAY,"TIMING",LAP_CYAN,a);
         }
         if(!linked) put(A_SPLIT,"SPLIT",LAP_CYAN,st.split?"OTHER LINE":"OFF")->on=st.split;
+        if(st.mode==LONG) put(A_PLACE,"LOCATION",LAP_MAGENTA,st.place==PLACE_ON?"SENT":"OFF")->on=st.place==PLACE_ON;
         put(A_LOCK,"LOCK",LAP_RED,tx_lock || listen_only?"ON":"OFF")->on=tx_lock || listen_only;
         if(fm) put(A_ROUTINE,"AUTO",LAP_MAGENTA,automatic.armed?"ARMED":"OFF")->on=automatic.armed;
         break;
     case VIEW:
-        for(int i=0;i<VIEW_COUNT;i++) put(A_VIEWS+i,view_names[i],LAP_GREEN,NULL)->on=prefs.view==i;
+        for(int i=0;i<VIEW_COUNT;i++) put(A_VIEWS+i,i==FALL && st.mode==LONG?"HOPS":view_names[i],LAP_GREEN,NULL)->on=prefs.view==i;
         if(small) {put(A_MORE,"MORE",LAP_CYAN,NULL);break;}
         put(A_GLASS,"GLASS",LAP_CYAN,shades[prefs.light]);
-        put(A_SHOWS,"SHOWS",LAP_YELLOW,prefs.audio==SHOW_AUDIO?"AUDIO":prefs.audio==SHOW_RTL?"RTL 1 MHz":"CHANNEL");
+        put(A_SHOWS,"SHOWS",LAP_YELLOW,prefs.audio==SHOW_AUDIO?"AUDIO":prefs.audio==SHOW_RTL?"RTL 1 MHz":st.mode==LONG?"HOPS":"CHANNEL");
         snprintf(a,sizeof a,"%dx",1<<prefs.zoom);put(A_ZOOM,"ZOOM",LAP_YELLOW,a);
         snprintf(a,sizeof a,"%u ms",scope_samples()/16);put(A_TIME,"TIME",LAP_YELLOW,a);
         break;
@@ -344,6 +349,11 @@ static void act(int id) {
         for(int k=0;k<STEPS;k++) lap_picker_add(steps[k].label,NULL);
         lap_picker_select(L.step[bank]);break;
     case A_CODE:code_key();break;
+    case A_KEY:
+        dialog_kind=ASK_KEY;
+        say.dialog=lap_text_input("Secret words, same on every radio / empty: off","",WORDS_MOST,LAP_TEXT_LOWER);
+        if(say.dialog<=0) note("Keyboard busy");
+        break;
     case A_SCAN:
         if(linked) {note("Scan works in FM, P25 and DMR");break;}
         if(L.vfo[bank] && !scanning) L.vfo[bank]=0;
@@ -377,6 +387,9 @@ static void act(int id) {
     case A_TO:lap_numpad_open(dmr && st.individual?"Call ID":"Talkgroup",dmr?"1 to 16777215":"1 to 65535",st.talkgroup,pick_talkgroup);break;
     case A_CALL:st.individual=!st.individual;station_changed();break;
     case A_SPLIT:st.split=!st.split;station_changed();break;
+    case A_PLACE:
+        st.place=st.place==PLACE_ON?0:PLACE_ON;station_changed();
+        note(st.place?"Calls carry your location":"Location stays private");break;
     case A_LOCK:tx_lock=!tx_lock;break;
     case A_ROUTINE:
         if(automatic.armed) {abort_auto("Routine off");break;}
@@ -391,7 +404,7 @@ static void act(int id) {
     case A_MORE:
         if(!lap_picker_open("DISPLAY",pick_look)) return;
         lap_picker_add("Glass",shades[prefs.light]);
-        lap_picker_add("FFT shows",prefs.audio==SHOW_AUDIO?"Audio":prefs.audio==SHOW_RTL?"RTL, 1 MHz":"The channel");
+        lap_picker_add("FFT shows",prefs.audio==SHOW_AUDIO?"Audio":prefs.audio==SHOW_RTL?"RTL, 1 MHz":st.mode==LONG?"The hops":"The channel");
         snprintf(a,sizeof a,"%dx",1<<prefs.zoom);lap_picker_add("FFT zoom",a);
         snprintf(a,sizeof a,"%u ms",scope_samples()/16);lap_picker_add("Wave time",a);
         break;
@@ -405,15 +418,15 @@ static void open_drawer(int i) {
     select_page(KEYS);
     drawer=same?CLOSED:i;picked=0;
 }
-/* The six modes. FLRC and GFSK are one packet mode with two waveforms. */
-static int mode_at(void) { return st.mode==LORA?5:st.mode==HD?3+st.wave:st.mode; }
+/* The seven modes. FLRC and GFSK are one packet mode with two waveforms. */
+static int mode_at(void) { return st.mode>=LORA?st.mode+1:st.mode==HD?3+st.wave:st.mode; }
 static void go_mode(int i) {
-    if(i<0 || i>5 || i==mode_at()) return;
+    if(i<0 || i>=DIAL_FACES || i==mode_at()) return;
     if(i==3 || i==4) {
         const uint8_t wave=i-3;
         if(st.mode==HD) set_mode(HD);
         else {st.wave=wave;set_mode(HD);}
-    } else set_mode(i==5?LORA:i);
+    } else set_mode(i>=5?i-1:i);
 }
 /* The deck: columns and rows for so many keys. */
 /* The row a key is in, how many share it and its place there. */
@@ -571,7 +584,7 @@ static bool key(lap_key_t k,char ch) {
         if(ch>='1' && ch<='9') {if(page==KEYS) deck_press(ch-'1');return true;}
         if(ch=='t') {send_tap();return true;}
         if(ch=='l') {select_page(page==MESSAGES?KEYS:MESSAGES);return true;}
-        if(ch=='m') {go_mode((mode_at()+1)%6);return true;}
+        if(ch=='m') {go_mode((mode_at()+1)%DIAL_FACES);return true;}
         if(ch=='c' || ch=='o') {open_drawer(TUNE);return true;}
         if(ch=='h') {open_drawer(HEAR);return true;}
         if(ch=='s') {open_drawer(SEND);return true;}
@@ -688,8 +701,9 @@ static void draw(void) {
     lap_clear(LAP_UI_TEXT);
     if(editing) {lap_ui_freq_pad(0,0,w,h,entry,invalid);return;}
     if(book_job<0 && station_job<0) display_flush();
-    if(book_job<0 && save_job<0) station_flush(now,ptt.mic!=0);
-    if(page!=MESSAGES && plot.h) waterfall();
+    if(book_job<0 && save_job<0 && secret.job<0) station_flush(now,ptt.mic!=0);
+    secret_step(ptt.mic || station_job>=0 || book_job>=0 || save_job>=0);
+    if(page!=MESSAGES && plot.h && !hops_on()) waterfall();
     draw_glass(now);
     if(plot.h) draw_bay(now);
     draw_keys(now);

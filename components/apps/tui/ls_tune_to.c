@@ -8,6 +8,7 @@
 #include "ls_action_signal.h"
 #include "ls_app.h"
 #include "ls_falls_range.h"
+#include "ls_freq_lora.h"
 #include "ls_freqs.h"
 #include "ls_i18n.h"
 #include "ls_lora.h"
@@ -90,7 +91,7 @@ static bool chip_reaches(int mode, uint32_t hz)
 static ls_rsel_radio_t radio_for(int mode, uint32_t hz, ls_rsel_radio_t heard)
 {
     const ls_rsel_job_t job = job_of(mode);
-    const bool narrow = mode != LS_FM_WFM && mode != LS_FM_USB && mode != LS_FM_LSB && mode != LS_FM_CW;
+    const bool narrow = ls_freq_lora_carries(mode, hz);
     if (heard == LS_RSEL_SDR_RTL || heard == LS_RSEL_SDR_HACKRF || heard == LS_RSEL_LORA) {
         const bool here = !ls_rsel_absent(heard);
         ls_rsel_fm_context(hz, narrow);

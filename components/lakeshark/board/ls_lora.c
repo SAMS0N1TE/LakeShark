@@ -562,6 +562,15 @@ bool ls_lora_hw_launch_begin(void)
 #endif
 }
 
+bool ls_lora_hw_load_begin(void)
+{
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
+    return s_chip != LS_LORA_CHIP_SX126X && s_fast_cpu && !s_capture_fast && capture_bus(true, 8000000u) == ESP_OK;
+#else
+    return false;
+#endif
+}
+
 static void tx_route_settle(void)
 {
     if (!s_ops->is_transmitting || !s_ops->is_transmitting()) ls_board_hw_antenna_tx_end();
@@ -1460,6 +1469,7 @@ esp_err_t ls_lora_cw_end(void)
 #if LS_BOARD_DEVIATION
 #include "lora_deviation_session.inc"
 #include "lora_dmr_radio.inc"
+#include "lora_hop_radio.inc"
 #endif
 
 esp_err_t ls_lora_fsk_receive(void) { LOCKED_RET(esp_err_t, s_ops->fsk_receive()); }

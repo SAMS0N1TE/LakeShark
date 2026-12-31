@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * The glass and the instrument bay. Everything shown was measured or set. */
+#include "hops.h"
 static void code_text(char *a,int size,int i) {
     if(st.mode==FM) {
         const int t=star_ctcss_dhz(L.tone[i]);
@@ -55,7 +56,7 @@ static const char *headline(uint32_t now,uint8_t *ink) {
     if(ptt.mic) {
         *ink=ATTR(LAP_RED);
         if(!ptt.live) return st.mode==P25 && ptt.clip?"ENCODING":"STARTING";
-        snprintf(a,sizeof a,"%s  %u.%us",ptt.ending?"ENDING":"ON AIR",(unsigned)((now-ptt.air_at)/1000),(unsigned)((now-ptt.air_at)/100%10));
+        snprintf(a,sizeof a,"%s  %u.%us",ptt.ending && coded_out==coded?"ENDING":"ON AIR",(unsigned)((now-ptt.air_at)/1000),(unsigned)((now-ptt.air_at)/100%10));
         return a;
     }
     if(notice) {*ink=ATTR(LAP_YELLOW);return notice;}
@@ -65,13 +66,18 @@ static const char *headline(uint32_t now,uint8_t *ink) {
     if(second.passing && ears.tap && st.second && talking==FROM_USB && now-talked_at<400) {
         snprintf(a,sizeof a,"RTL PLAYS %s",tape_name);*ink=ATTR(LAP_MAGENTA);return a;
     }
+    /* The receiver lets go of a foreign call and finds it again as long as it lasts. */
+    if(st.mode==LONG && !wire.unit && wire.foreign_at && now-wire.foreign_at<3500) {*ink=ATTR(LAP_YELLOW);return "OTHER KEY OR GROUP";}
     if(passing) {
         *ink=ATTR(LAP_GREEN);
-        if(linked) {snprintf(a,sizeof a,"RECEIVING ID %u",(unsigned)wire.unit);return a;}
+        if(linked && wire.unit) {snprintf(a,sizeof a,keyed?"PRIVATE CALL ID %u":"RECEIVING ID %u",(unsigned)wire.unit);return a;}
+        if(st.mode==LONG && wire.far.seal==LAP_LONG_JOINING) return "JOINING PRIVATE CALL";
         if(digital && digi.unit) {snprintf(a,sizeof a,"RECEIVING ID %u",(unsigned)(digi.unit&0xffffff));return a;}
-        return "RECEIVING";
+        return linked && keyed?"PRIVATE CALL":"RECEIVING";
     }
     if(scanning) {*ink=ATTR(LAP_GREEN);return locked?"SCAN HOLDS":"SCANNING";}
+    const char *name=name_typed(now);
+    if(name) {*ink=ATTR(LAP_WHITE);return name;}
     return status;
 }
 static void draw_glass(uint32_t now) {
@@ -114,6 +120,8 @@ static void draw_glass(uint32_t now) {
     float frac=0;char value[16]="";
     if(ptt.mic) {
         frac=ptt.peak/32768.f;snprintf(value,sizeof value,"%d dBm",st.dbm);
+    } else if(st.mode==LONG) {
+        if(wire.got && now-wire.heard_at<600) {frac=far_margin()/15.f;snprintf(value,sizeof value,"+%d dB",far_margin());}
     } else if(linked) {
         if(wire.got && now-wire.heard_at<600) {frac=(wire.rssi+120)/90.f;snprintf(value,sizeof value,"%d dBm",wire.rssi);}
     } else if(seen) {
@@ -155,15 +163,22 @@ static void call_view(face_t f,uint32_t now) {
     int y=f.y+1;
     const int end=f.y+f.h-1;
     if(linked) {
-        if(!wire.unit) {lap_put_str(x,y,"No call yet",LAP_UI_DIM);return;}
-        snprintf(a,sizeof a,"%u",(unsigned)wire.unit);field(x,y,"FROM ID",a,LAP_CYAN);
+        const bool far=st.mode==LONG;
+        if(far?!wire.got && !wire.lost:!wire.unit) {lap_put_str(x,y,"No call yet",LAP_UI_DIM);return;}
+        if(wire.unit) snprintf(a,sizeof a,"%u",(unsigned)wire.unit); else strcpy(a,"--");field(x,y,"FROM ID",a,LAP_CYAN);
         snprintf(a,sizeof a,"%us ago",(unsigned)((now-wire.heard_at)/1000));field(half,y++,"HEARD",wire.active?"now":a,wire.active?LAP_GREEN:LAP_YELLOW);
-        snprintf(a,sizeof a,"%d dBm",wire.rssi);field(x,y,"SIGNAL",a,LAP_YELLOW);
+        if(far) {snprintf(a,sizeof a,"%d dB",far_margin());field(x,y,"MARGIN",a,LAP_YELLOW);}
+        else {snprintf(a,sizeof a,"%d dBm",wire.rssi);field(x,y,"SIGNAL",a,LAP_YELLOW);}
         if(wire.snr!=127) {snprintf(a,sizeof a,"%d dB",wire.snr);field(half,y,"SNR",a,LAP_YELLOW);}
         y++;
         const unsigned all=wire.got+wire.lost;
-        snprintf(a,sizeof a,"%u of %u",wire.got,all);field(x,y,"PACKETS",a,LAP_GREEN);
+        snprintf(a,sizeof a,"%u of %u",wire.got,all);field(x,y,far?"BLOCKS":"PACKETS",a,LAP_GREEN);
         snprintf(a,sizeof a,"%u%%",all?100*wire.lost/all:0);field(half,y++,"LOST",a,wire.lost?LAP_RED:LAP_GREEN);
+        if(far && y<end) {
+            const lap_long_status_t *f=&wire.far;
+            if(f->located) snprintf(a,sizeof a,"%.4f %.4f",f->lat_e6*1e-6,f->lon_e6*1e-6); else strcpy(a,"not sent");
+            field(x,y++,"FROM",a,f->located?LAP_MAGENTA:LAP_WHITE);
+        }
         if(++y<end) burst_row(x,y++,w,wire.marks,wire.got+wire.lost+wire.bad);
         if(end-y>=4) trace(x,y+1,w,end-y-1);
         return;
@@ -273,7 +288,7 @@ static void message_view(face_t f) {
     const int half=(last-y)/2,mid=y+half;
     if(inbox>=0) {if(y<=last) lap_printf(x,last,ATTR(LAP_YELLOW),"Routine asks for %s. Tap to load.",requests[inbox]);return;}
     if(half<1 || !say.length) return;
-    int pos=sending?say.pos-(st.mode==P25?0:say_lead()):previewing?played:0;
+    int pos=sending?(st.mode==P25?heard:say.pos-say_lead()):previewing?played:0;
     pos=pos<0?0:pos>say.length?say.length:pos;
     const uint32_t total=(unsigned)say.length/LAP_WAVE_STEP;
     for(int j=0;j<w;j++) {
@@ -286,9 +301,15 @@ static void message_view(face_t f) {
     }
 }
 static void draw_bay(uint32_t now) {
+    if(st.mode==LONG) hops_step(now);
     static const char *const names[]={" SPECTRUM "," SOUND "," CALL "," BAND "};
     const face_t f=plot;
     if(page==MESSAGES) {lap_ui_bezel(f.x,f.y,f.w,f.h," MESSAGE ");message_view(f);return;}
+    if(hops_on()) {
+        const bool fly=hops_fly() && !name_ms(now);
+        lap_ui_bezel(f.x,f.y,f.w,f.h,ptt.mic || (fly && wire.far.out)?" STARLIGHT SENDING ":fly?" STARLIGHT RECEIVING ":" STARLIGHT ");
+        draw_hops(f,now);return;
+    }
     lap_ui_bezel(f.x,f.y,f.w,f.h,ptt.mic && prefs.view!=BAND?(ptt.clip?" SENDING SPEECH ":" MICROPHONE "):names[prefs.view]);
     if(ptt.mic && prefs.view!=BAND) {trace(f.x+2,f.y+1,f.w-4,f.h-2);return;}
     if(prefs.view==FALL) {

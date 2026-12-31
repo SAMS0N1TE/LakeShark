@@ -1,4 +1,4 @@
-/* StarLight private ABI. Clear conventional P25 Phase 1 and DMR. The codec
+/* Talk's private ABI. Clear conventional P25 Phase 1 and DMR. The codec
  * has no access to the radio. The ordinary PTT lease owns transmission. */
 #pragma once
 #include <stdint.h>
@@ -7,7 +7,9 @@ enum { LAP_P25_RX=1, LAP_P25_TX, LAP_P25_PUSH, LAP_P25_PULL,
        LAP_DMR_BENCH_ASK, LAP_DMR_BENCH_SEND,
        LAP_DMR_PTT_BEGIN, LAP_DMR_PTT_HOLD, LAP_DMR_PTT_FINISH, LAP_DMR_TTS_TAP,
        LAP_LINK_OPEN, LAP_LINK_SEND, LAP_LINK_READ, LAP_LINK_STATUS, LAP_LINK_CLOSE,
-       LAP_WATCH_OPEN, LAP_WATCH_SET, LAP_WATCH_LINE, LAP_WATCH_READ, LAP_WATCH_CLOSE };
+       LAP_WATCH_OPEN, LAP_WATCH_SET, LAP_WATCH_LINE, LAP_WATCH_READ, LAP_WATCH_CLOSE,
+       LAP_LONG_OPEN, LAP_LONG_STATUS, LAP_LONG_TALK, LAP_LONG_PULL, LAP_LONG_CLOSE,
+       LAP_LONG_PLACE };
 /* TAP accepts a single clip in the foreground touch callback. On return
  * 1, close RX and poll SEND with dialog = -1 and identical settings. */
 /* Private T-Display development test. ASK returns a confirmation handle.
@@ -116,4 +118,37 @@ typedef struct {
     uint32_t sent,received,dropped;
     uint8_t queued,sending,pad[2];
 } lap_link_status_t;
+/* StarLight (LS-SL), long range voice: 700 bit/s speech on a hopping MSK carrier, 49 channels
+ * from base up, spacing apart. The firmware owns the radio, modem and codec
+ * from OPEN (which returns a handle and starts to listen) to CLOSE. TALK takes
+ * up to 256 samples of 16 kHz speech and returns how many it took, 0 for wait;
+ * the first needs a held touch or the tap armed with lap_nfm_arm(LAP_NFM_TAP).
+ * TALK with count 0 ends the transmission: what was said still goes out. PULL
+ * gives received speech at 16 kHz. STATUS takes the struct. Every
+ * transmission names its sender. PLACE sets the location the next ones carry
+ * as well; without it, or with on 0, they carry none. */
+typedef struct {
+    uint32_t base,spacing,id;                   /* id: 24 bits */
+    int32_t radio,dbm;
+    uint8_t home,sealed,pad[2];                 /* home: the channel calls start on; sealed: only calls under key */
+    uint16_t group,pad2;                        /* others' groups stay silent */
+    uint8_t key[32];                            /* AES-256, see lap_seal.h */
+} lap_long_config_t;
+/* How a received call was protected. */
+enum { LAP_LONG_CLEAR, LAP_LONG_SEALED, LAP_LONG_JOINING, LAP_LONG_FOREIGN };
+typedef struct { int32_t on,lat_e6,lon_e6; } lap_long_place_t;
+typedef struct {
+    int32_t state,lat_e6,lon_e6;                /* LAP_IO_*; negative: why it stopped */
+    uint32_t id,blocks,lost,filled;             /* of this call; id 0 until it is known */
+    uint32_t sent,late;                         /* slots of 59 ms sent, and too late to send */
+    int16_t snr,offset,late_us;                 /* over the noise in 1 Hz, dB; Hz; the latest start of a slot */
+    uint8_t receiving,sending,located,load;     /* load: voice worker, percent of a core */
+    char marks[32];                             /* one a block, a ring: = heard, . lost */
+    uint32_t hops;                              /* of the latest call or transmission, 59 ms apart */
+    uint8_t out,run,seal,pad;                   /* out: it was ours; run: another one, another number; seal:
+                                                   LAP_LONG_SEALED plays, JOINING waits for the call's own number
+                                                   (3.5 s at most), FOREIGN is clean but another key or group */
+    uint8_t trail[32];                          /* a ring, hop n at n%32: channel | how clean it was, 0 (lost, or
+                                                   sent too late) to 3, times 64 */
+} lap_long_status_t;
 int lap_p25(int op,void *buf,int count);

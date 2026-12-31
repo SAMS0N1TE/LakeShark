@@ -109,7 +109,7 @@ static void draw_bar(void) {
     snprintf(sql,sizeof sql,st.sql?"%d":"OPEN",st.sql);
     snprintf(tape,sizeof tape,"%u.%u s",tenths/10,tenths%10);
     key_slot(bar,BAR,B_SCAN,"SCAN",scanning?"ON":"OFF",linked?LAP_WHITE:LAP_GREEN,pressed==90+B_SCAN || scanning);
-    key_slot(bar,BAR,B_SQL,st.mode==FM?"SQL":"CALLS",st.mode==FM?sql:st.mine?"MINE":"ALL",LAP_YELLOW,pressed==90+B_SQL);
+    key_slot(bar,BAR,B_SQL,st.mode==FM?"SQL":"CALLS",st.mode==FM?sql:st.mine || st.mode==LONG?"MINE":"ALL",LAP_YELLOW,pressed==90+B_SQL);
     key_slot(bar,BAR,B_REPLAY,"REPLAY",replaying?"STOP":tenths?tape:"--",tenths?LAP_MAGENTA:LAP_WHITE,pressed==90+B_REPLAY || replaying);
     char loud[8];
     snprintf(loud,sizeof loud,"%d%%",(int)audio_level);

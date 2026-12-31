@@ -26,7 +26,7 @@ CASES = [
     ("mesh", {"LSSIM_NO_LORA": "1", "LSSIM_W16": "1"}, "~1", ["LISTEN", "on the W16"], ["START MESH", "NO LORA RADIO"]),
     ("home", {"LSSIM_NO_LORA": "1", "LSSIM_W16": "1"}, "~1", ["LAKE TV", "W16 ready", "RADIO"], []),
     ("home", {"LSSIM_NO_LORA": "1"}, "~1", ["RADIO"], ["LAKE TV"]),
-    ("learn", {}, "~20", ["1W on Bluetooth", "36 signals", "SORT", "OPTIONS"], ["no link"]),
+    ("learn", {}, "~20", ["Bluetooth, up to date", "36 signals", "SORT", "SYNC"], ["no link"]),
     ("learn", {}, "~20,20:8,~3", ["HOURS", "BURSTS", "OPEN IN", "IGNORE"], ["36 signals"]),
     ("learn", {"LSSIM_LEARN": "none"}, "~5", ["no link to the 1W", "IN NODE"], ["BLUETOOTH"]),
     ("rtltcp", {"LSSIM_NO_LORA": "1", "LSSIM_RTLTCP": "none"}, "~1", ["24 to 1766 MHz", "Plug an RTL-SDR into the USB-A port"], ["LR2021", "2740"]),

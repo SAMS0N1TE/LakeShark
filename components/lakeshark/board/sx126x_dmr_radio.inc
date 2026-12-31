@@ -32,3 +32,20 @@ const ls_dmr_radio_driver_t ls_dmr_radio_sx = {
     .status = sx_deviation_status,
     .close = sx_deviation_end,
 };
+
+/* Hopping packets (lora_hop_radio.inc): the same session, longer and slower
+ * packets, a new frequency from standby before each. */
+#include "ls_hop_radio.h"
+_Static_assert((int)LS_HOP_BYTES <= (int)LS_DEVIATION_PACKET_MAX, "SX hop must fit its buffer");
+esp_err_t sx_hop_open(uint32_t hz, int dbm)
+{
+    if (s_fsk_active || s_tx_busy) return ESP_ERR_INVALID_STATE;
+    return sx_deviation_configure(hz, LS_HOP_BIT_RATE, LS_HOP_DEVIATION_HZ, LS_HOP_BYTES, dbm);
+}
+esp_err_t sx_hop_load(uint32_t hz, const uint8_t *bits)
+{
+    const uint32_t steps = ls_lora_freq_steps(hz);
+    const uint8_t a[4] = { (uint8_t)(steps >> 24), (uint8_t)(steps >> 16), (uint8_t)(steps >> 8), (uint8_t)steps };
+    const esp_err_t err = cmd(OP_SET_RF_FREQ, a, sizeof(a), NULL, 0);
+    return err == ESP_OK ? sx_deviation_preload(bits, LS_HOP_BYTES) : err;
+}

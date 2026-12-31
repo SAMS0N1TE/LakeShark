@@ -20,6 +20,7 @@
 #include "apps/fm/fm_hf.h"
 #include "ls_haptic.h"
 #include "ls_radio_select.h"
+#include "ls_freq_lora.h"
 #ifdef ESP_PLATFORM
 #include "esp_console.h"
 #include "freertos/FreeRTOS.h"
@@ -47,14 +48,11 @@ int ls_freqs_hears(const ls_freq_t *e, const char **who)
     static char why[72];
     const ls_freq_route_t r = ls_freq_route(e->mode, e->hz);
     ls_rsel_job_t job = LS_RSEL_FM;
-    bool narrow = false;
     switch (r.target) {
     case LS_FR_FM:
         job = e->mode == LS_FM_POCSAG ? LS_RSEL_PAGER : e->mode == LS_FM_ACARS ? LS_RSEL_ACARS : LS_RSEL_FM;
-        narrow = e->mode != LS_FM_WFM && e->mode != LS_FM_APT;
         break;
     case LS_FR_HF:
-        narrow = e->mode == LS_FM_AM;
         break;
     case LS_FR_P25:
         job = LS_RSEL_P25;
@@ -63,7 +61,7 @@ int ls_freqs_hears(const ls_freq_t *e, const char **who)
         if (who) *who = NULL;
         return -1;
     }
-    const ls_rsel_radio_t got = ls_rsel_hears(job, e->hz, narrow);
+    const ls_rsel_radio_t got = ls_rsel_hears(job, e->hz, ls_freq_lora_carries(e->mode, e->hz));
     if (got != LS_RSEL_NONE) {
         if (who) *who = ls_rsel_name(got);
         return 1;

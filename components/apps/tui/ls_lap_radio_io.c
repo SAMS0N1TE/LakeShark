@@ -1265,6 +1265,7 @@ static void scan_listen(const ls_lap_io_backend_t *be, int id, int radio, lap_pa
 #include "ls_lap_nfm_tx.inc"
 #include "ls_lap_dmr_bench.inc"
 #include "ls_lap_link.inc"
+#include "ls_lap_long.inc"
 static int tx_service(const ls_lap_io_backend_t *be) {
 #if defined(ESP_PLATFORM) && CONFIG_LS_TDP4_UNIVERSAL
     if(nfm_service()) return 1;

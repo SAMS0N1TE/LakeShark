@@ -1583,6 +1583,17 @@ int lap_p25(int op,void *buf,int n) {
         return ls_lap_link(op,buf);
     }
 #endif
+#if CONFIG_LS_TDP4_UNIVERSAL && !CONFIG_LS_APP_MODULES_SMALL
+    case LAP_LONG_OPEN:case LAP_LONG_STATUS:case LAP_LONG_TALK:case LAP_LONG_PULL:case LAP_LONG_CLOSE:case LAP_LONG_PLACE: {
+        const int want=op==LAP_LONG_OPEN?(int)sizeof(lap_long_config_t):op==LAP_LONG_STATUS?(int)sizeof(lap_long_status_t):
+                       op==LAP_LONG_PLACE?(int)sizeof(lap_long_place_t):
+                       op==LAP_LONG_CLOSE?0:2*n;
+        if(n<0 || n>256 || (op!=LAP_LONG_TALK && op!=LAP_LONG_PULL && n!=want) || (op==LAP_LONG_PULL && !n) ||
+           (want && !ls_lap_api_readable(buf,want)))return LAP_IO_EINVAL;
+        extern int ls_lap_long(int,void *,int);
+        return ls_lap_long(op,buf,n);
+    }
+#endif
     case LAP_WATCH_OPEN:case LAP_WATCH_SET:case LAP_WATCH_LINE:case LAP_WATCH_READ:case LAP_WATCH_CLOSE: {
         const int want=op==LAP_WATCH_LINE?sizeof(lap_watch_line_t):op==LAP_WATCH_READ?
                        sizeof(lap_watch_iq_t):sizeof(lap_watch_config_t);

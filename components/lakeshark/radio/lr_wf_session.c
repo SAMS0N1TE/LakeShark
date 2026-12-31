@@ -388,18 +388,33 @@ static void capture(void *arg)
 
 enum { RUN_STOP, RUN_SWITCH, RUN_FAIL, RUN_RETUNE };
 
+/* The owner sleeps when its queue is empty. A receiver that uses all the time
+   core 0 has left never empties it (FM drops the late blocks, so the run does
+   not end either), IDLE0 then trips the 5 s task watchdog and each register
+   dump stalls the panel (blue flashes). One tick now, as the capture's own
+   loop takes; the queue holds far more than that. */
+#define OWNER_UNRESTED_US 250000
+static void owner_rest(int64_t *rested, bool slept)
+{
+    const int64_t now = esp_timer_get_time();
+    if (!slept && now - *rested < OWNER_UNRESTED_US) return;
+    if (!slept) vTaskDelay(1);
+    *rested = esp_timer_get_time();
+}
+
 static int pump_narrow(session_t *s, bool *confirmed)
 {
     uint64_t expected = 0;
-    int64_t deadline = esp_timer_get_time() + 1000000;
+    int64_t deadline = esp_timer_get_time() + 1000000, rested = esp_timer_get_time();
     while (!atomic_load(&s->stop) && !atomic_load_explicit(&s->capture_done, memory_order_acquire)) {
         if (atomic_load(&s->retune_hz)) return RUN_RETUNE;
         if (switch_wanted(s)) return RUN_SWITCH;
         const lr2021_iq_block *b = lr2021_iq_queue_peek(&s->queue);
         if (!b) {
             if (esp_timer_get_time() > deadline) { s->error = ESP_ERR_TIMEOUT; return RUN_FAIL; }
-            vTaskDelay(1); continue;
+            vTaskDelay(1); owner_rest(&rested, true); continue;
         }
+        owner_rest(&rested, false);
         if (s->run_chip && b->generation == 1 && b->first_pair > expected) {
             /* Chip wide keeps streaming across a host stall: the decoders
                restart there (NULL/0), as after a retune, and the run goes on. */
@@ -435,7 +450,7 @@ static int pump_wide(session_t *s, bool *confirmed)
     uint64_t expected = 0, out_first = 0;
     uint64_t ddc_cycles = 0, expand_cycles = 0;
     uint32_t window = 0;
-    int64_t deadline = esp_timer_get_time() + 1000000;
+    int64_t deadline = esp_timer_get_time() + 1000000, rested = esp_timer_get_time();
     while (!atomic_load(&s->stop) && !atomic_load_explicit(&s->capture_done, memory_order_acquire)) {
         if (atomic_load(&s->retune_hz)) return RUN_RETUNE;
         if (switch_wanted(s)) return RUN_SWITCH;
@@ -443,8 +458,9 @@ static int pump_wide(session_t *s, bool *confirmed)
         const unsigned w = atomic_load_explicit(&q->write_index, memory_order_acquire);
         if (w == r) {
             if (esp_timer_get_time() > deadline) { s->error = ESP_ERR_TIMEOUT; return RUN_FAIL; }
-            vTaskDelay(1); continue;
+            vTaskDelay(1); owner_rest(&rested, true); continue;
         }
+        owner_rest(&rested, false);
         const unsigned slot = r & (WIDE_SLOTS - 1);
         if (q->meta[slot].first_pair != expected) {
             atomic_fetch_add(&s->gaps, 1);

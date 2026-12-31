@@ -213,7 +213,7 @@ for y, col, label, reason in ((16, 24, "LoRa", "No chip"),
 assert "SX1262" not in g and "selected" not in g, g
 assert "OPTIONS / RTL-SDR" in grid("falls", "+o,~3")
 g = grid("falls", "+o,~3", **bare)
-assert "FRONT END OPTIONS" in g and "RTL-SDR" not in g, g      # the only list FALLS has left
+assert "FRONT END OPTIONS" in g and "/ RTL-SDR" not in g, g    # the only list FALLS has left
 g = grid("rfsurvey", "+b,~3,@down,@down")
 assert re.search(r"\| *PUBLIC UHF\|.*\n *\d+ .*\|16 cells \|", g), g
 g = grid("rfsurvey", "+b,~3,@down,@down,@enter")

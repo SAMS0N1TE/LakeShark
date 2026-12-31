@@ -74,7 +74,7 @@ for app, page in [("fm", "3"), ("falls", "")]:
     # The scale and tuned readout share the top line above the live plot.
     for action in (pull, "35:11," + pull):
         grid = run(action, page, app=app, frames=168)
-        scale = re.search(r"(?m)^  1 +(\d+\.\d+) +(\d+\.\d+) +\w+ .+? +(\d+\.\d+) *$", grid)
+        scale = re.search(r"(?m)^  1 +(\d+\.\d+) +(\d+\.\d+) +[\w-]+ .+? +(\d+\.\d+) *$", grid)
         assert scale and float(scale[1]) < float(scale[2]) < float(scale[3]), grid
         with Image.open(Path(scratch.name) / "frame.bmp") as im:
             for y in (130, 163, 281, 298):

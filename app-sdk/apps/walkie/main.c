@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * LakeShark StarLight: a two-way radio in six modes. FM, P25 and DMR over
- * I/Q from the LR2021 or the SX1262, digital voice over FLRC, GFSK and LoRa,
+ * Talk: a two-way radio in seven modes. FM, P25 and DMR over
+ * I/Q from the LR2021 or the SX1262, digital voice over FLRC, GFSK, LoRa and LS-SL,
  * and a USB receiver as a second pair of ears. */
 #include <lakeshark_app.h>
 #include "lap_nfm.h"
@@ -78,6 +78,7 @@ static int find_usb(void) {
 #include "clean.h"
 #include "instruments.h"
 #include "speaker.h"
+#include "seal.h"
 #include "link.h"
 static void route_main(void);
 static void tune(int ch,bool manual);
@@ -241,6 +242,7 @@ static void enter(void) {
     lr_board=true;
     onboard();
     station_load();
+    secret_load();
     memset(&ptt,0,sizeof ptt);
     memset(&ears,0,sizeof ears);ears.open=-1;
     memset(&wire,0,sizeof wire);
@@ -263,6 +265,14 @@ static void enter(void) {
 #include "ptt.h"
 #include "panel.h"
 
-LAP_APP(.id="walkie", .name="StarLight", .sub="Voice radio, six modes", .version="0.9.0",
+/* An army handheld: whip, channel knob, grille, star and the key on its side. */
+LAP_ICON_PX("........7...........", "........7...........", "........7...........",
+            "........7...........", "........77..33......", "........77..33......",
+            "......aaaaaaaaaa....", "......2222222222....", "......2222222222....",
+            ".....32888888882....", ".....32222222222....", ".....32888888882....",
+            "......2222222222....", "......2222f22222....", "......22fffff222....",
+            "......222fff2222....", "......222f2f2222....", "......2222222222....");
+
+LAP_APP(.id="walkie", .name="TALK", .sub="Voice radio, seven modes", .version="0.11.0",
         .author="LakeShark", .flags=LAP_CAP_RADIO_RX|LAP_CAP_RADIO_TX|LAP_CAP_MIC, .icon=LAP_ICON_TOWER,
         .color=LAP_CYAN, .enter=enter, .leave=leave, .draw=draw, .key=key, .touch=touch);

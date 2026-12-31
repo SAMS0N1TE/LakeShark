@@ -209,7 +209,7 @@ int ls_lap_nfm_consent(uint32_t hz,int tone,int dialog) {
     if(dialog<=0) {
         char prompt[96];
         snprintf(prompt,sizeof prompt,"%s %u.%05u CT %02d?",dialog<0?"Send once":"Arm auto TX until OFF",(unsigned)(hz/1000000),(unsigned)(hz%1000000/10),tone);
-        return ask("STARLIGHT",prompt);
+        return ask("TALK",prompt);
     }
     if(dialog!=p4_dialog.id || p4_dialog.kind!=2) return LAP_RX_EACCES;
     if(!p4_dialog.status && ls_picker_is(dialog_picked)) return 0;

@@ -1411,7 +1411,7 @@ static bool key(ls_tk_t k, char ch) {
     }
     return used;
 }
-/* One foreground touch or key callback may authorize one StarLight clip.
+/* One foreground touch or key callback may authorize one Talk clip.
  * No timer, background or later draw callback inherits it. */
 bool ls_lap_take_speech_tap(void) {
     if(!ls_lap_api_inside() || !lap_state.speech_tap) return false;

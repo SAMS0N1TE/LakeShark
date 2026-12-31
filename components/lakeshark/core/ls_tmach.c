@@ -45,6 +45,7 @@
 #include "ls_time.h"
 #include "ls_version.h"
 #include "lr_wf_session.h"
+#include "ls_static_task.h"
 #include "ls_sigid_live.h"
 #include "radio_endpoint.h"
 #define TM_LORA_NAME (lr_wf_sx() ? "SX1262" : "LR2021")
@@ -830,10 +831,18 @@ void ls_tm_quiet(bool on) { atomic_store(&s_quiet, on); }
 #if TM_DEVICE
 static EXT_RAM_BSS_ATTR StackType_t s_stack[8192 / sizeof(StackType_t)];
 static StaticTask_t s_tcb;
-static void worker(void *arg)
+static void worker(void *moved)
 {
-    (void)arg;
+    static bool tried;
     for (;;) {
+        /* Core 0 reads the LR2021's I/Q and hands it on, and with this work on
+           top it had no time left: the idle task starved and the screen
+           flashed. The SX1262's I/Q runs on core 1, so there it stays on 0. */
+        if (!moved && !tried && ls_lora_fitted() == LS_LORA_CHIP_LR20XX) {
+            tried = true;
+            if (xTaskCreatePinnedToCoreWithCaps(worker, "tmach", sizeof(s_stack), &tried, 2, NULL, 1,
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) ls_static_task_park();
+        }
         /* LAKE TV has the board: nothing taps while it plays, so the worker
            only finishes a save, a replay or a give-back. */
         if (atomic_load(&s_quiet) && !s_save.active && !s_play.active && !atomic_load(&s_give_back)) {
@@ -868,7 +877,7 @@ void ls_tm_init(void)
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return;
     event_bus_subscribe(on_bus, NULL);
-    /* Core 0, under the UI (core 1, 4) and every capture task. */
+    /* Core 0, under the UI (core 1, 4) and every capture task; the LR2021 moves it. */
     xTaskCreateStaticPinnedToCore(worker, "tmach", sizeof(s_stack) / sizeof(s_stack[0]),
                                   NULL, 2, s_stack, &s_tcb, 0);
 #endif

@@ -2,7 +2,7 @@
  * Fixed preset numbers are also the stable ROUTINES interface. Keep the
  * committed copy intact until the SDK confirms its recoverable SD write. */
 #include "lap_rules.h"
-enum { SLOTS=6, NEW_TEXT, EDIT_TEXT, CREATE_SLOT, NAME_SLOT, ERASE_SLOT, BLOCK_WORDS, ASK_NAC };
+enum { SLOTS=6, NEW_TEXT, EDIT_TEXT, CREATE_SLOT, NAME_SLOT, ERASE_SLOT, BLOCK_WORDS, ASK_NAC, ASK_KEY };
 static bool writing_words;
 typedef struct { char name[11],text[81]; } message_t;
 typedef struct { uint32_t schema; message_t slots[SLOTS]; } book_t;
@@ -44,10 +44,10 @@ static void init_book(void) {
     previewing=false;
     rules_on=lap_rule_listen()==0;
     if(rules_on) {
-        lap_rule_offer("report","Stage StarLight radio report",LAP_RULE_DOES);
+        lap_rule_offer("report","Stage Talk radio report",LAP_RULE_DOES);
         for(int i=1;i<=SLOTS;i++) {
             char label[32];
-            snprintf(label,sizeof label,"Stage StarLight preset %d",i);
+            snprintf(label,sizeof label,"Stage Talk preset %d",i);
             lap_rule_offer(requests[i],label,LAP_RULE_DOES);
         }
     }
@@ -151,6 +151,12 @@ static void accept_input(char *text,int yes) {
         const long v=strtol(text,&end,16);
         if(*end || end==text || v<0 || v>0xfff) {note("NAC 000 to FFF");return;}
         st.nac=(uint16_t)v;station_changed();
+        return;
+    }
+    if(dialog_kind==ASK_KEY) {
+        const char *wrong=secret_words(text);
+        if(wrong) note(wrong);
+        memset(text,0,strlen(text));
         return;
     }
     if(dialog_kind==ERASE_SLOT) {

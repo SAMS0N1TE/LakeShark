@@ -11,13 +11,15 @@ static lap_dmr_ptt_t dmr_ptt;
 #define DMR_CLIP_SAMPLES (10*LAP_AUDIO_RATE)
 static int16_t *encoded;                 /* a whole P25 clip, coded ahead */
 static unsigned coded,coded_out,coded_room,submitted;
+static int heard;                        /* how much of the clip is on the air */
 static bool coded_all,finishing,closing;
 static unsigned link_sent;
 
 static void ptt_end(const char *reason,bool resume) {
+    if(st.mode==LONG && ptt.mic && !closing) link_close();   /* off the air now */
     bench.dialog=0;
     if(encoded) free(encoded);
-    encoded=NULL;coded=coded_out=coded_room=0;coded_all=finishing=closing=false;
+    encoded=NULL;coded=coded_out=coded_room=0;heard=0;coded_all=finishing=closing=false;
     link_waiting=false;
     if(st.mode==P25 || st.mode==LORA) lap_p25(LAP_P25_STOP,NULL,0);
     if(ptt.tx>0) lap_tx_cancel(ptt.tx);
@@ -164,15 +166,26 @@ static void fm_feed(uint32_t now) {
         if(ptt.queued) memmove(ptt.bits,ptt.bits+200,ptt.queued);
     }
 }
+/* A message goes out while the rest of it is still being coded. It starts once
+   the rest will surely be ready before it is due, even if coding slows down. */
+static bool lead_enough(uint32_t now) {
+    const unsigned spent=now-ptt.start,total=say.length+9000;
+    if(coded_all || coded_out) return true;
+    if(coded<9000 || coded>total || !spent) return false;
+    const unsigned left=(unsigned)((uint64_t)(total-coded)*spent/coded);
+    return left+left/3+400<total/16;
+}
 /* P25 ends on a whole voice superframe of 360 ms, then its terminator. */
 static void p25_feed(uint32_t now) {
     static int16_t part[256];
+    /* Coding shares a core with the screen: hurry only while the lead is short. */
+    const int blocks=!ptt.clip?6:!coded_out?24:coded-coded_out<24000?8:3;
     if(ptt.clip && !encoded) {
         coded_room=say.length+24576;
         encoded=malloc(coded_room*sizeof *encoded);
         if(!encoded) {ptt_end("Not enough memory",true);return;}
     }
-    for(int i=0;i<6 && !finishing;i++) {
+    for(int i=0;i<blocks && !finishing;i++) {
         int r=BLOCK_READY,count=256;
         if(!ptt.ending) {
             r=source(now,true);
@@ -202,24 +215,25 @@ static void p25_feed(uint32_t now) {
         for(int k=0;k<24;k++) {
             if(coded+256>coded_room) {ptt_end("P25 buffer full",true);return;}
             const int n=lap_p25(LAP_P25_PULL,encoded+coded,256);
-            if(!n) return;
+            if(!n) break;
             if(n==LAP_P25_DRAINED) {coded_all=true;break;}
             if(n<0) {ptt_end("P25 codec error",true);return;}
             coded+=n;ptt.last=now;
         }
-        if(!coded_all) return;
-        ptt.release=now;
+        if(!lead_enough(now)) return;
     }
     if(!ptt.clip && !ptt.ending && digi.ldu<2) return;
-    for(int i=0;i<12;i++) {
+    for(int i=0;i<(ptt.clip?48:12);i++) {
         if(closing) {drain(now);return;}
         if(!ptt.queued) {
             int n;
             if(ptt.clip) {
                 n=coded-coded_out>256?256:(int)(coded-coded_out);
+                if(n<256 && !coded_all) return;
                 if(!n) {ptt.release=now;drain(now);return;}
                 memcpy(part,encoded+coded_out,n*sizeof *part);coded_out+=n;
-                say.pos=(int)((uint64_t)coded_out*say.length/coded);
+                heard=coded_all?(int)((uint64_t)coded_out*say.length/coded):(int)coded_out;
+                if(heard>say.length) heard=say.length;
             } else {
                 n=lap_p25(LAP_P25_PULL,part,256);
                 if(!n) return;
@@ -285,13 +299,54 @@ static void packet_feed(uint32_t now) {
         if(ptt.ending) {closing=true;return;}
     }
 }
+/* LS-SL: the firmware codes and sends, and holds back when it has enough.
+   Nothing is said before it has taken the location, or that there is none:
+   the last call's may not go out again. */
+static bool far_placed;
+static bool far_place(void) {
+    lap_gps_t g;
+    lap_long_place_t p={0};
+    if(st.place==PLACE_ON && lap_gps(&g) && g.fix)
+        p=(lap_long_place_t){1,(int32_t)(g.lat*1e6),(int32_t)(g.lon*1e6)};
+    return lap_p25(LAP_LONG_PLACE,&p,sizeof p)>0;
+}
+static void far_feed(uint32_t now) {
+    const int rc=wire.h>0?far_status():LAP_IO_ECLOSED;
+    if(rc<0 || wire.far.state<0) {ptt_end(ptt_reason(rc<0?rc:wire.far.state),true);return;}
+    if(!ptt.live && wire.far.sending && wire.far.sent) {ptt.live=true;ptt.air_at=now;}
+    if(closing) {
+        if(!wire.far.sending || now-ptt.release>6000) ptt_end("Sent",true);
+        return;
+    }
+    if(!far_placed && !(far_placed=far_place())) {
+        if(now-ptt.start>1500) ptt_end("Radio busy",true);
+        return;
+    }
+    for(int i=0;i<12;i++) {
+        if(ptt.ending && !ptt.fill) {
+            closing=lap_p25(LAP_LONG_TALK,NULL,0)>0;
+            if(!closing) ptt_end("Sent",true);
+            return;
+        }
+        if(!ptt.ending) {
+            const int r=source(now,true);
+            if(r==SOURCE_DONE) {ending(now);continue;}
+            if(r!=BLOCK_READY) return;
+        }
+        const int n=lap_p25(LAP_LONG_TALK,ptt.samples,256);
+        if(!n || n==LAP_RX_EAGAIN) {ptt.last=now;return;}
+        if(n<0) {ptt_end(ptt_reason(n),true);return;}
+        ptt.fill=0;ptt.blocks++;link_sent+=n;
+    }
+}
 static void ptt_feed(uint32_t now) {
     if(!on_air(now)) return;
     if(!ptt.ending && ptt.live && now-ptt.air_at>=LAP_NFM_LIMIT_MS-900u) {
         note("30 s limit");
         ending(now);
     }
-    if(linked) packet_feed(now);
+    if(st.mode==LONG) far_feed(now);
+    else if(linked) packet_feed(now);
     else if(st.mode==P25) p25_feed(now);
     else fm_feed(now);
 }
@@ -328,6 +383,7 @@ static bool ptt_start(uint32_t now,bool clip) {
     if(linked) {
         wire.predictor=wire.index=wire.fill=wire.frames=0;wire.active=passing=false;
         link_waiting=false;
+        far_placed=false;
         if(st.mode==LORA) {
             lap_p25(LAP_P25_STOP,NULL,0);
             lap_p25_config_t g={0,0,LAP_CODEC_IMBE};

@@ -1107,7 +1107,7 @@ ls_add_test(test_radio_select
     ${FW}/components/apps/tui/ls_icons.c
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
     ${FW}/bench/shims/tui_hw_stubs.c)
-target_include_directories(test_radio_select PRIVATE ${LS_TUI_APP_INCLUDES})
+target_include_directories(test_radio_select PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark)
 
 ls_add_test(test_options
     ${FW}/components/apps/tui/ls_options.c
@@ -3552,6 +3552,25 @@ foreach(t IN ITEMS test_flrc_fsk test_lr_deviation_stream test_dmr_radio)
     target_compile_options(${t} PRIVATE -UNDEBUG)
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
+
+# A whole LONG call on the PC: speech, codec, modem, a noisy hopping channel.
+set(STAR_LONG_DIR ${FW}/components/apps/modules/star_long)
+file(GLOB STAR_LONG_SOFT ${STAR_LONG_DIR}/codec2/*.c)
+list(REMOVE_ITEM STAR_LONG_SOFT ${STAR_LONG_DIR}/codec2/codec2.c)
+list(APPEND STAR_LONG_SOFT ${STAR_LONG_DIR}/star_long_voice.c)
+add_library(star_long_soft STATIC ${STAR_LONG_SOFT})
+target_compile_options(star_long_soft PRIVATE -fsingle-precision-constant -include star_c2_env.h)
+target_include_directories(star_long_soft PRIVATE ${STAR_LONG_DIR} ${STAR_LONG_DIR}/codec2)
+add_executable(test_star_long walkie/long/test_star_long.c ${STAR_LONG_DIR}/star_long.c ${STAR_LONG_DIR}/star_long_work.c)
+target_compile_options(test_star_long PRIVATE -O2 -UNDEBUG)
+target_include_directories(test_star_long PRIVATE ${STAR_LONG_DIR} ${STAR_LONG_DIR}/codec2)
+target_link_libraries(test_star_long star_long_soft m)
+add_test(NAME test_star_long COMMAND test_star_long)
+
+add_executable(test_lap_seal tests/test_lap_seal.c)
+target_compile_options(test_lap_seal PRIVATE -O2 -UNDEBUG)
+target_include_directories(test_lap_seal PRIVATE ${FW}/app-sdk/include)
+add_test(NAME test_lap_seal COMMAND test_lap_seal)
 
 add_executable(test_star_p25 walkie/test_star_p25.c
     ${FW}/components/apps/modules/star_p25.c ${P25_VOICE_REPLAY_SOURCES})
