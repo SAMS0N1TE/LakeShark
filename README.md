@@ -134,17 +134,67 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 
 <h2 align="center">No dongle needed</h2>
 
-<p align="center">On LR2021 boards the LoRa chip is the receiver, so P25 and DMR voice, aircraft, FM, pagers, LTE cells, ZIGBEE and LAKE TV all work with nothing plugged in. It also does live waterfalls and raw I/Q capture, and some of LakeShark's code runs on the chip's own CPU.</p>
+<p align="center">The onboard LoRa chip is also the receiver. LakeShark takes raw I/Q from both the SX1262 and the LR2021, so P25, FM and pagers decode with nothing plugged in. An RTL-SDR on USB adds HF and more bandwidth.</p>
 
 <table align="center">
   <thead>
-    <tr><th>Radio</th><th>What it does on its own</th></tr>
+    <tr><th align="left">Feature</th><th>SX1262</th><th>LR2021</th><th>RTL-SDR</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>LR2021</strong></td><td>P25, DMR and NXDN voice, FM, ADS-B, pagers, CELL WATCH for LTE cells, LAKE TV, ZIGBEE, MeshCore and LoRa tools, all without a dongle</td></tr>
-    <tr><td><strong>SX1262</strong></td><td>MeshCore, LoRa and pagers, plus FM, P25, DMR and ADS-B once you add an RTL-SDR</td></tr>
+    <tr><th colspan="4" align="left">Voice</th></tr>
+    <tr><td>P25 Phase 1, conventional and trunked</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>P25 Phase 2 (experimental)</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>DMR</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>NXDN</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>Narrow FM</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>AM, SSB and CW</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>Broadcast FM</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>Two-way voice with TALK</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><th colspan="4" align="left">Data</th></tr>
+    <tr><td>POCSAG and FLEX pagers</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>AIS ships</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>APRS</td><td align="center">✓ <sup>1</sup></td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>Weather alerts (SAME)</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>ADS-B aircraft</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>ACARS</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>Radiosondes (RS41, DFM17)</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><td>FT8, FT4 and WSPR on HF</td><td align="center">–</td><td align="center">–</td><td align="center">✓</td></tr>
+    <tr><th colspan="4" align="left">Meters, mesh and links</th></tr>
+    <tr><td>Wireless M-Bus meters</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><td>ERT meters</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>Z-Wave and Wi-SUN</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><td>LoRa, MeshCore and Meshtastic</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><td>ZIGBEE</td><td align="center">–</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><td>ELRS and Crossfire at 868 and 915 MHz</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><td>DECT base stations</td><td align="center">–</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><td>LTE cells</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>LAKE TV</td><td align="center">–</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><th colspan="4" align="left">Tools</th></tr>
+    <tr><td>Live waterfall</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>Raw I/Q capture</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
+    <tr><td>Sub-GHz replay</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
   </tbody>
 </table>
+
+<p align="center"><sub><sup>1</sup> The SX1262 tunes from 150 MHz in 3.7.1, so 2 m APRS needs one of the other two.</sub></p>
+
+<h3 align="center">SX1262</h3>
+
+<p align="center">A test register in the SX1262 puts the sign bits of I and Q on the MISO and BUSY pins, which the T-Display-P4 already has wired. The ESP32-P4 filters that stream to 125 kS/s for the live waterfall and the decoders, which cover P25 Phase 1, DMR, narrow FM, pagers, AIS, radiosondes, Z-Wave and Wi-SUN between 150 and 960 MHz.</p>
+
+<p align="center">TALK transmits FM, P25, DMR, FLRC, GFSK, LoRa and LS-SL voice from the same chip. Because hard limiting removes the amplitude, AM, SSB and signals wider than 125 kHz need an LR2021 or an RTL-SDR.</p>
+
+<p align="center">
+  <img src="docs/screenshots/tdp4/sx1262-falls-fm-20261231.png" width="32%" alt="FALLS on the SX1262: an FM transmission at 433.92 MHz in the live 125 kHz waterfall" />
+  <img src="docs/screenshots/tdp4/sx1262-talk-ls-sl-20261231.png" width="32%" alt="TALK on the SX1262 receiving an LS-SL call" />
+  <img src="docs/screenshots/tdp4/sx1262-fm-20261231.png" width="32%" alt="RECEIVER on the SX1262 with a narrow FM signal" />
+</p>
+
+<p align="center"><sub><a href="https://github.com/jeffersonpimenta/sx1262-re">Jefferson Pimenta</a> discovered the I/Q output. Our decoder, transmitter and measurements are in <a href="https://github.com/SAMS0N1TE/SX1262-LS">SX1262-LS</a>, under MIT.</sub></p>
+
+<h3 align="center">LR2021</h3>
+
+<p align="center">The LR2021 receives from 85 MHz to 2.74 GHz with full amplitude, which adds AM and SSB, ADS-B, broadcast FM, NXDN, LTE cells, ZIGBEE, DECT and LAKE TV. Some of LakeShark's code runs on the chip's own CPU.</p>
 
 <p align="center"><sub>The on-chip programs build on <a href="https://github.com/beala/lr2021-re">Alex Beal's lr2021-re</a>: his FFT, sweep and LoRa scanner, and the ARC toolchain and Patch RAM loader. <a href="https://beala.substack.com/p/your-node-doesnt-need-a-microcontroller">Read his write-up</a> · <a href="https://github.com/SAMS0N1TE/lr2021-sdr">Explore LR2021-SDR</a></sub></p>
 
@@ -322,6 +372,10 @@ The T-Beam node is a separate ESP-IDF project in [`node/tbeam1w2`](node/tbeam1w2
     </tr>
   </thead>
   <tbody>
+    <tr>
+      <td><a href="https://github.com/jeffersonpimenta/sx1262-re">sx1262-re</a></td>
+      <td>Jefferson Pimenta. The SX1262's sign I/Q output on register 0x0587, which LakeShark's SX1262 receiver uses. The decoder is our own</td>
+    </tr>
     <tr>
       <td><a href="https://github.com/beala/lr2021-re">lr2021-re</a></td>
       <td>Alex Beal. Patch RAM programs for the LR2021's internal CPU that LakeShark runs on the radio: the on-chip FFT waterfall, the band sweep and the LoRa scanner. Our on-chip down-conversion is built with his ARC toolchain and loader. <a href="https://beala.substack.com/p/your-node-doesnt-need-a-microcontroller">Write-up</a>. MIT</td>
