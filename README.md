@@ -121,11 +121,9 @@
 
 <h3 align="center">LS-SL voice</h3>
 
-<p align="center">Most radio voice modes stay on one channel, so a fade, a reflection or somebody else's signal on that channel takes the whole call down. We wanted to keep talking through that, so we designed our own mode for the small radio chips already in LakeShark.</p>
+<p align="center">Normal radio voice sits on one channel, so interference or a weak spot can take the whole call down. We built LS-SL (LakeShark StarLight) to talk right through that using the small radio chips already inside LakeShark.</p>
 
-<p align="center">LS-SL (LakeShark StarLight) changes channel 17 times a second and spreads every quarter second of speech over several of them. More than four fifths of what it sends is error correction, so when some of it is lost the receiver rebuilds your words from the parts that arrived. That is what keeps a weak call understandable at the point where speech normally breaks up.</p>
-
-<p align="center">Switch on in the middle of a call and you hear it within seconds, with the caller's ID on screen. Set a shared key and the call is private under AES-256. Open <b>TALK</b>, pick LS-SL, and hold to talk.</p>
+<p align="center">LS-SL hops channels 17 times a second and spreads heavy error correction across those hops, so the other radio can rebuild your voice even when parts of the signal drop out. You can tune in mid-call with caller ID on screen, or set a shared passphrase for private AES-256 calls. Open <b>TALK</b>, pick LS-SL, and hold to talk.</p>
 
 <details>
 <summary><b>How LS-SL works</b></summary>
