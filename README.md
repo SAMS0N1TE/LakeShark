@@ -123,11 +123,11 @@
   <img src="assets/lakeshark-divider.png" alt="" width="900">
 </p>
 
-<h3 align="center">LS-SL voice</h3>
-
 <p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tdp4/lakeshark-starlight-clear-dark-20261231.png"><img src="docs/screenshots/tdp4/lakeshark-starlight-clear-light-20261231.png" width="40%" alt="LakeShark StarLight"></picture>
 </p>
+
+<h3 align="center">LS-SL voice</h3>
 
 <p align="center">Normal radio voice sits on one channel, so interference or a weak spot can take the whole call down. We built LS-SL (LakeShark StarLight) to talk right through that using the small radio chips already inside LakeShark.</p>
 
