@@ -130,7 +130,7 @@
 <p align="center">TALK transmits FM, P25, DMR, FLRC, GFSK, LoRa and LS-SL voice from the same chip. Because hard limiting removes the amplitude, AM, SSB and signals wider than 125 kHz need an LR2021 or an RTL-SDR.</p>
 
 <p align="center">
-  <img src="docs/screenshots/tdp4/sx1262-falls-smooth-20261231.png" width="32%" alt="FALLS on the SX1262: an FM transmission at 433.92 MHz in the live 125 kHz waterfall" />
+  <img src="docs/screenshots/tdp4/sx1262-falls-live-20261231.png" width="32%" alt="FALLS on the SX1262: an FM transmission at 433.92 MHz in the live 125 kHz waterfall" />
   <img src="docs/screenshots/tdp4/sx1262-talk-ls-sl-20261231.png" width="32%" alt="TALK on the SX1262 receiving an LS-SL call" />
   <img src="docs/screenshots/tdp4/sx1262-fm-20261231.png" width="32%" alt="RECEIVER on the SX1262 with a narrow FM signal" />
 </p>
