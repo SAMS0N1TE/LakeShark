@@ -121,12 +121,16 @@
 
 <h3 align="center">LS-SL voice</h3>
 
+<p align="center">
+  <img src="docs/screenshots/tdp4/lakeshark-starlight-20261231.png" width="44%" alt="LakeShark StarLight" />
+</p>
+
 <p align="center">Normal radio voice sits on one channel, so interference or a weak spot can take the whole call down. We built LS-SL (LakeShark StarLight) to talk right through that using the small radio chips already inside LakeShark.</p>
 
 <p align="center">LS-SL hops channels 17 times a second and spreads heavy error correction across those hops, so the other radio can rebuild your voice even when parts of the signal drop out. You can tune in mid-call with caller ID on screen, or set a shared passphrase for private AES-256 calls. Open <b>TALK</b>, pick LS-SL, and hold to talk.</p>
 
 <p align="center">
-  <img src="docs/screenshots/tdp4/motion/ls-sl-waterfall-20261231.gif" width="80%" alt="Waterfall of an LS-SL call hopping over 49 channels" />
+  <img src="docs/screenshots/tdp4/motion/ls-sl-waterfall-framed-20261231.gif" width="80%" alt="Waterfall of an LS-SL call hopping over 49 channels" />
 </p>
 
 <details>
