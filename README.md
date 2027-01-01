@@ -270,13 +270,167 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 
 ## Applications
 
-About forty apps are built in. On the radio side there is P25 voice and trunking, DMR and NXDN voice, a RECEIVER for FM, AM, SSB, CW and pagers, ADS-B, FT8, waterfalls, LAKE TV, and Sub-GHz capture and replay. LORA SNIFF and ZIGBEE listen on the LoRa radio, [CELL WATCH](docs/apps/CELL_WATCH.md) finds the LTE cells around you, and [MIX-RF](docs/apps/MIXRF.md) runs the radios on the T-MixRF keyboard. RTL_TCP shares a USB receiver with other programs on your network. For time away from the desk there is wardriving with target HUNT and a route ATLAS, PARTY for groups, world maps, a compass, GPS and music. [ROUTINES](docs/apps/ROUTINES.md) follows rules you build by tapping. MESH keeps MeshCore and Meshtastic messages in one inbox and can BRIDGE the two.
+47 apps are built in, and 37 more install over Wi-Fi from STORE. Linked names open a guide.
 
-The [app store](https://terminalbay.com/?m=lakeshark-apps) has more, including DISSECT, MESHTASTIC, screensavers and apps from the community. Every app has a guide in the [wiki](https://terminalbay.com/?m=wiki#tdp4/APPS), and there are separate notes on [replay and aircraft](docs/REPLAY_AND_AIRCRAFT.md) and the [experimental features](docs/devices/t-display-p4.md#experimental-features).
+<p align="center">
+  <a href="https://terminalbay.com/?m=lakeshark-apps">App store</a> ·
+  <a href="https://terminalbay.com/?m=wiki#apps/APPS">Wiki</a> ·
+  <a href="https://terminalbay.com/?m=lakeshark">Web tools</a> ·
+  <a href="docs/devices/p4-nano-desktop.md">LakeShark Studio</a> ·
+  <a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Your first app in 5 minutes</a> ·
+  <a href="docs/devices/t-display-p4.md#experimental-features">Experimental features</a> ·
+  <a href="docs/REPLAY_AND_AIRCRAFT.md">Replay and aircraft notes</a>
+</p>
 
-P25 profiles, GPS scan lists, channel memories and map tiles are all made in the browser with the [web tools](https://terminalbay.com/?m=lakeshark).
+<p align="center">
+  <img src="docs/screenshots/tdp4/motion/p25-call-20261224.gif" width="32%" alt="P25 decoding a voice call" />
+  <img src="docs/screenshots/tdp4/motion/adsb-20261224.gif" width="32%" alt="ADSB with aircraft on the mini map" />
+  <img src="docs/screenshots/tdp4/motion/map-20261224.gif" width="32%" alt="MAP following an aircraft" />
+</p>
 
-If you want to write an app yourself, [LakeShark Studio](docs/devices/p4-nano-desktop.md) and `lsdk` both run it in the simulator first and then put it on the board. [Your first app in 5 minutes](https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes) is the place to start.
+### Listen and decode
+
+| App | What it does |
+|:--|:--|
+| **[RECEIVER](https://terminalbay.com/?m=wiki#apps/APP_FM)** | FM, AM, SSB and CW receiver with pager, APRS and AIS decoders |
+| **[P25](https://terminalbay.com/?m=wiki#apps/APP_P25)** | P25 voice and trunking, plus DMR and NXDN calls |
+| **[ADSB](https://terminalbay.com/?m=wiki#apps/APP_ADSB)** | Aircraft on 1090 MHz as a list and a live map |
+| **[DIGI](https://terminalbay.com/?m=wiki#apps/APP_DIGI)** | FT8, FT4 and WSPR decoding with distance and signal reports |
+| **[LAKE&nbsp;TV](https://terminalbay.com/?m=wiki#apps/APP_TV)** | TV, radio and text channels over FLRC |
+| **[METERS](https://terminalbay.com/?m=wiki#apps/APP_METERS)** | Readings from US ERT and European Wireless M-Bus utility meters |
+| **[FREQS](https://terminalbay.com/?m=wiki#apps/APP_FREQS)** | Frequency list shared by every radio app |
+
+### Spectrum, capture and replay
+
+| App | What it does |
+|:--|:--|
+| **[FALLS](https://terminalbay.com/?m=wiki#apps/APP_FALLS)** | Waterfall for every radio on the board, live or swept |
+| **[SUB-GHZ](https://terminalbay.com/?m=wiki#apps/APP_SUBGHZ)** | Capture, decode and replay of remotes and sensors |
+| **[TIME&nbsp;MACHINE](https://terminalbay.com/?m=wiki#apps/APP_TMACH)** | Last half minute of radio, kept for saving and decoding |
+| **[MIX-RF](https://terminalbay.com/?m=wiki#apps/APP_MIXRF)** | Sub-GHz, 2.4 GHz and NFC on the T-MixRF keyboard |
+| **LEARN** | Signals found by a T-Beam 1W, one row each |
+| **[RTL_TCP](https://terminalbay.com/?m=wiki#apps/APP_RTLTCP)** | Network SDR source for SDR++, GQRX and SDRangel |
+| **[EXPERIMENTS](https://terminalbay.com/?m=wiki#apps/APP_EXPERIMENTS)** | Radio trials: weather balloons, dog collars, sensors |
+
+### Mesh, LoRa and chat
+
+| App | What it does |
+|:--|:--|
+| **[MESH](https://terminalbay.com/?m=wiki#apps/APP_MESH)** | MeshCore node, with Meshtastic messages in the same inbox |
+| **BRIDGE** | Text relay between a MeshCore and a Meshtastic channel |
+| **XLATE** | Mesh messages translated to English on the board |
+| **[CHAT](https://terminalbay.com/?m=wiki#apps/APP_CHAT)** | Anonymous text chat over the internet |
+| **[PARTY](https://terminalbay.com/?m=wiki#apps/APP_PARTY)** | Group positions, finds and small files over LoRa |
+| **[LORA&nbsp;SNIFF](https://terminalbay.com/?m=wiki#apps/APP_LORASNIFF)** | Every LoRa packet nearby, named by protocol and opened in full |
+| **[LORA&nbsp;LABS](https://terminalbay.com/?m=wiki#apps/APP_LORA_LABS)** | LoRa and FSK packet capture and signal bearings |
+
+### Find what's around you
+
+| App | What it does |
+|:--|:--|
+| **[WARDRIVE](https://terminalbay.com/?m=wiki#apps/APP_WARDRIVE)** | Wi-Fi, Bluetooth, LTE cells and drones logged with GPS |
+| **[SWEEP](https://terminalbay.com/?m=wiki#apps/APP_SWEEP)** | Bluetooth trackers, cameras and drones nearby |
+| **[DRONES](https://terminalbay.com/?m=wiki#apps/APP_DRONES)** | Drone control links, video and Remote ID |
+| **[CELL&nbsp;WATCH](https://terminalbay.com/?m=wiki#apps/APP_CELL_WATCH)** | LTE cells, compared with a baseline for the location |
+| **[ZIGBEE](https://terminalbay.com/?m=wiki#apps/APP_ZIGBEE)** | Zigbee networks, their devices and traffic |
+| **DECT** | Cordless phone base stations and call activity |
+| **[FOX&nbsp;HUNT](https://terminalbay.com/?m=wiki#apps/APP_FOX)** | Transmitter location from crossed bearings |
+| **[RF&nbsp;SURVEY](https://terminalbay.com/?m=wiki#apps/APP_RFSURVEY)** | Heat map of signal levels across an area |
+
+### Maps and field
+
+| App | What it does |
+|:--|:--|
+| **[MAP](https://terminalbay.com/?m=wiki#apps/APP_MAP)** | Offline map with aircraft, mesh nodes and routes |
+| **[TILES](https://terminalbay.com/?m=wiki#apps/APP_TILES)** | Map downloads to the SD card |
+| **[GPS](https://terminalbay.com/?m=wiki#apps/APP_GPS)** | Position, satellites and GPX track recording |
+| **[COMPASS](https://terminalbay.com/?m=wiki#apps/APP_COMPASS)** | True-north compass, guidance to saved places and a level |
+| **[NOTES](https://terminalbay.com/?m=wiki#apps/APP_NOTES)** | Field notes with time, position and radio readings |
+
+<details>
+<summary><b>Board and tools</b> (13 apps)</summary>
+
+| App | What it does |
+|:--|:--|
+| **[ROUTINES](docs/apps/ROUTINES.md)** | Automation rules for places, times, devices and signals |
+| **[MUSIC](https://terminalbay.com/?m=wiki#apps/APP_MUSIC)** | WAV player with meters, spectra and scopes |
+| **[FILES](https://terminalbay.com/?m=wiki#apps/APP_FILES)** | SD card browser with file transfer over Wi-Fi |
+| **[STORE](https://terminalbay.com/?m=wiki#apps/APP_STORE)** | App installs, updates and removal |
+| **[PACKS](https://terminalbay.com/?m=wiki#apps/APP_PACKS)** | Offline frequency data by country and state |
+| **[RADIOS](https://terminalbay.com/?m=wiki#apps/APP_RADIOS)** | Power and status of every radio |
+| **[LINK](https://terminalbay.com/?m=wiki#apps/APP_LINK)** | Wi-Fi, Flipper connection and remote access |
+| **[UPDATE](https://terminalbay.com/?m=wiki#apps/APP_UPDATE)** | Signed firmware updates over Wi-Fi |
+| **[SET](https://terminalbay.com/?m=wiki#apps/APP_SET)** | Display, sound, lock, keyboard and clock settings |
+| **[PINS](https://terminalbay.com/?m=wiki#apps/APP_PINS)** | Header pin assignments for add-ons |
+| **[DIAG](https://terminalbay.com/?m=wiki#apps/APP_DIAG)** | Board health, error log and boot log |
+| **[TERMINAL](https://terminalbay.com/?m=wiki#apps/APP_TERMINAL)** | Serial console on the board |
+| **[MODULES](https://terminalbay.com/?m=wiki#apps/APP_MODULES)** | Native firmware from the SD card, on the AMOLED board |
+
+</details>
+
+### From the app store
+
+<p align="center">
+  <img src="docs/screenshots/tdp4/motion/rflab-noaa-20261205.gif" width="32%" alt="RF LAB measuring a NOAA weather station" />
+  <img src="docs/screenshots/tdp4/motion/pinball-play-20261205.gif" width="32%" alt="PINBALL in play" />
+  <img src="docs/screenshots/tdp4/motion/dice3d-roll-20261205.gif" width="32%" alt="DICE rolling in the felt tray" />
+</p>
+
+| App | What it does |
+|:--|:--|
+| **TALK** | Two-way voice in FM, P25, DMR, FLRC, GFSK, LoRa and LS-SL |
+| **DISSECT** | Burst capture, demodulation and message editing |
+| **PAGERS** | POCSAG and FLEX scanner for US paging channels |
+| **RF&nbsp;LAB** | Spectrum, SNR, bandwidth and frequency error |
+| **BURST&nbsp;SCOPE** | Repeating senders and when each is due next |
+| **CARRIER&nbsp;LEVEL** | Signal level of one channel over time and by direction |
+| **SENTRY** | Channel watch that learns the usual hours of activity |
+| **SCANNER&nbsp;DB** | Scanner channels in use over the last 14 days |
+| **IRIDIUM&nbsp;BURSTS** | Iridium satellite bursts and Doppler shift |
+| **WM-BUS** | Wireless M-Bus meter readings with AES decryption |
+| **NODE** | Bluetooth control of a T-Beam 1W2 LakeShark Node |
+
+<details>
+<summary><b>Mesh, Wi-Fi and Bluetooth</b> (14 apps)</summary>
+
+| App | What it does |
+|:--|:--|
+| **MESHTASTIC** | Full Meshtastic node on the onboard LoRa radio |
+| **MESH&nbsp;LANGUAGES** | Translation packs for MESHTASTIC |
+| **BUGHUNT** | AirTags, GPS trackers, bugs and Wi-Fi cameras |
+| **DETECTOR** | Alert rules for drones, aircraft, pagers, P25 and mesh |
+| **TAP** | Packet analyser for Wi-Fi, Bluetooth and LoRa mesh |
+| **WIFI&nbsp;SURVEY** | Wi-Fi coverage by room and access point |
+| **WIFI&nbsp;WATCH** | Deauth, beacon flood and evil twin alerts |
+| **WIFI&nbsp;ENERGY** | 2.4 GHz interference and the freest Wi-Fi channel |
+| **BLE&nbsp;EXPLORER** | Bluetooth LE devices, services and values |
+| **LAN&nbsp;SCAN** | Devices on your network, with names and open ports |
+| **NET&nbsp;DIAG** | Ping, traceroute, DNS tests and Wake-on-LAN |
+| **THROUGHPUT** | iperf2 speed test with a live graph |
+| **BOARD&nbsp;GAMEPAD** | Bluetooth keyboard, mouse or gamepad |
+| **PACKET&nbsp;I/O** | Packet send and receive sample for the SDK |
+
+</details>
+
+<details>
+<summary><b>Games, screensavers and extras</b> (12 apps)</summary>
+
+| App | What it does |
+|:--|:--|
+| **SUPREME&nbsp;T.** | Space trading and combat, in early access |
+| **PINBALL** | Two pinball machines in 2D or 3D |
+| **DICE** | 3D dice that roll when the board is tilted or shaken |
+| **MESHLING** | Virtual pet that feeds on mesh packets |
+| **FISHNOID** | Brick breaker with a marine theme |
+| **ROLIMA** | Simple racing game |
+| **REEF** | Undersea screensaver |
+| **AFTERGLOW** | Lakeside sunset screensaver |
+| **SUN&nbsp;GARDEN** | Forest garden screensaver |
+| **SOUNDINGS** | Rainy city night screensaver |
+| **CALC** | Calculator |
+| **HELLO** | Sample app for developers |
+
+</details>
 
 <p align="center">
   <img src="assets/lakeshark-divider.png" alt="" width="900">
