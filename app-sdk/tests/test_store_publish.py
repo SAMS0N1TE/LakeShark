@@ -325,7 +325,7 @@ def test_fill(tmp):
           and not any(m["declarations"].values()), m)
     lic = (app / "LICENSE").read_text()
     check("lsdk new writes an MIT LICENSE with the author and the year",
-          lic.startswith("MIT License") and "Copyright (c) 2026 Tester" in lic, lic[:80])
+          lic.startswith("MIT License") and f"Copyright (c) {__import__('time').localtime().tm_year} Tester" in lic, lic[:80])
     try:
         lsstore.prepare(app, "demo", interactive=False)
         check("without a terminal, publish stops and lists the gaps", False, "accepted")

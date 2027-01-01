@@ -21,6 +21,7 @@ static int test_mkdir(const char *path);
 #define ferror test_ferror
 #define rename test_rename
 #include "../../components/apps/tui/screens/ext/scr_files.c"
+bool ls_tui_cutout(tui_rect *cells) { (void)cells; return false; }   /* no TFT camera hole on the host */
 
 void ls_tui_geometry(int *c, int *r, int *w, int *h) { if (c) *c = 0; if (r) *r = 0; if (w) *w = 0; if (h) *h = 0; }
 void ls_tui_image(tui_rect cells, const uint16_t *px, int w, int h, uint32_t serial) { (void)cells; (void)px; (void)w; (void)h; (void)serial; }
@@ -87,6 +88,9 @@ const char *rec_dir(void) { return ROOT "/rec"; }
 static char renamed_to[512], played[512];
 static int mkdirs;
 static int test_rename(const char *from, const char *to) { rename_calls++; snprintf(renamed_to, sizeof(renamed_to), "%s", to); return 0; }
+int rec_capture_move(const char *from, const char *to, bool replace)
+{ (void)replace; return test_rename(from, to); }
+int rec_capture_remove(const char *path) { return test_unlink(path); }
 static int test_mkdir(const char *path) { (void)path; mkdirs++; return 0; }
 bool ls_media_supported_extension(const char *name) { const char *d = strrchr(name, '.'); return d && !strcasecmp(d, ".wav"); }
 bool ls_scr_music_play_file(const char *path) { snprintf(played, sizeof(played), "%s", path); return true; }
@@ -351,7 +355,8 @@ LS_CASE(list_follows_a_dragged_finger_and_keeps_the_selection) {
     finger = false; draw(&sf, a); LS_EQ_INT(s_first, 3);
     touch(col, s_list.y); LS_EQ_INT(s_selected, 0);        /* the lift is not a tap */
     ls_shim_time_advance(300000);
-    touch(col, s_list.y + rh); LS_EQ_INT(s_selected, 4);   /* a later tap picks the row under it */
+    touch(col, s_list.y + rh); LS_EQ_INT(s_selected, 4);   /* a later tap opens the row under it */
+    LS_EQ_INT(s_view, VIEW_FILE); draw(&sf, a); LS_CHECK(go_up());
     draw(&sf, a); LS_EQ_INT(s_first, 3);
     LS_CHECK(key(LS_TK_UP, 0)); LS_CHECK(key(LS_TK_UP, 0)); draw(&sf, a);
     LS_EQ_INT(s_selected, 2); LS_EQ_INT(s_first, 0);       /* a key puts the window back on the page */

@@ -42,6 +42,10 @@ bool ls_scr_subghz_listen(uint32_t hz, const char *mode) {
     bool (*f)(uint32_t, const char *) = MOD_FN("subghz", ls_scr_subghz_listen, true);
     return f && f(hz, mode);
 }
+bool ls_scr_subghz_listen_on(uint32_t hz, const char *mode, ls_rsel_radio_t radio) {
+    bool (*f)(uint32_t, const char *, ls_rsel_radio_t) = MOD_FN("subghz", ls_scr_subghz_listen_on, true);
+    return f && f(hz, mode, radio);
+}
 bool ls_scr_subghz_choose_source(ls_rsel_radio_t radio) {
     bool (*f)(ls_rsel_radio_t) = MOD_FN("subghz", ls_scr_subghz_choose_source, true);
     return f && f(radio);
@@ -774,6 +778,10 @@ void rtltcp_console_register(void) {
 bool ls_rtltcp_running(void) {
     bool (*f)(void) = MOD_FN("rtltcp", ls_rtltcp_running, false);
     return f && f();
+}
+void rtltcp_stop(void) {
+    void (*f)(void) = MOD_FN("rtltcp", rtltcp_stop, false);
+    if (f) f();
 }
 #endif
 

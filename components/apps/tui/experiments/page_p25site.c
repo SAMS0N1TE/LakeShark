@@ -134,7 +134,7 @@ XP_PART channels(tui_surface *sf, tui_rect r, int pick)
         return;
     }
     s_list.sel = pick;
-    xk_list_fit(sf, &s_list, in, s_n, in.h >= 2 * s_n ? 2 : 1, TUI_YELLOW);
+    if (xk_list_fit(sf, &s_list, in, s_n, in.h >= 2 * s_n ? 2 : 1, TUI_YELLOW)) s_pick = C[s_list.sel].hz;
     for (int i = 0; i < s_n; i++) {
         tui_rect row;
         if (!xk_list_row(&s_list, i, &row)) continue;

@@ -50,6 +50,7 @@ static const char gain_owner;
 #include "../../ls_geo.h"
 #include "../../ls_rfsim.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_drag_scroll.h"
 #include "ls_textpack.h"
 #include "ls_tz.h"
 #ifdef ESP_PLATFORM
@@ -1012,6 +1013,7 @@ static void strip(tui_surface *sf, tui_rect a)
 
 static tui_rect s_list;
 static int s_list_top, s_list_fit;
+static ls_slide_pick_t s_list_drag, s_saved_drag;
 static void list(tui_surface *sf, tui_rect a)
 {
     int ch; ls_rfs_metric_t m; ls_rfs_shown(&ch, &m);
@@ -1020,9 +1022,7 @@ static void list(tui_surface *sf, tui_rect a)
     const tui_rect in = fk_glass(sf, a, a.w < 34 ? " CHANNELS " : " LEVEL NOW, FLOOR AND WHERE IT WAS LOUDEST ");
     s_list = tui_rect_make(in.x, in.y + 1, in.w, in.h - 1);
     s_list_fit = (in.h - 1) / 2;
-    if (ch >= 0) { if (ch < s_list_top) s_list_top = ch; if (ch >= s_list_top + s_list_fit) s_list_top = ch - s_list_fit + 1; }
-    if (s_list_top > nch - s_list_fit) s_list_top = nch - s_list_fit;
-    if (s_list_top < 0) s_list_top = 0;
+    if (ls_slide_view(&s_list_drag, tui_rect_make(in.x, in.y + 1, in.w, s_list_fit * 2), 2, &s_list_top, nch, s_list_fit, &ch)) ls_rfs_show(ch, m);
     float lo, hi;
     span(&lo, &hi);
     char t[64], b[32];
@@ -1219,10 +1219,8 @@ static void saved_list(tui_surface *sf, tui_rect a)
     char t[64], b[32], c[24];
     const tui_rect in = fk_glass(sf, a, " ON THE CARD ");
     s_fit = (in.h - 1) / 2;
-    if (s_sel < s_top) s_top = s_sel;
-    if (s_sel >= s_top + s_fit) s_top = s_sel - s_fit + 1;
-    if (s_top < 0) s_top = 0;
     s_rows = tui_rect_make(in.x, in.y + 1, in.w, s_fit * 2);
+    (void)ls_slide_view(&s_saved_drag, s_rows, 2, &s_top, s_nsaved, s_fit, &s_sel);
     float all = 0; uint32_t rows = 0;
     for (int i = 0; i < s_nsaved; i++) if (usable(&s_saved[i])) { all += s_saved[i].dist_m; rows += s_saved[i].rows; }
     if (s_nsaved) fk_put(sf, in, in.x, in.y, CYAN, in.w < 34 ? "%d  %s" : "%d survey%s  %s  %lu rows", s_nsaved, in.w < 34 ? fk_dist(all, b, sizeof(b)) : s_nsaved == 1 ? "" : "s", in.w < 34 ? "" : fk_dist(all, b, sizeof(b)), (unsigned long)rows);
@@ -1545,6 +1543,7 @@ static bool touch(int col, int row)
         ls_btn_t k[KEYS];
         if (b < page_keys(k)) return key(LS_TK_CHAR, k[b].key);
     }
+    if (ls_slide_pick_tap_is_lift(&s_list_drag) || ls_slide_pick_tap_is_lift(&s_saved_drag)) return true;
     int cur; ls_rfs_metric_t m; ls_rfs_shown(&cur, &m);
     if (s_strip.w && tui_rect_contains(s_strip, col, row) && s_strip_pitch > 0) {
         const int i = (col - s_strip_x0) / s_strip_pitch;

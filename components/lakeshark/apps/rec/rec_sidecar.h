@@ -67,6 +67,11 @@ int  rec_sidecar_write(const char *dir, const char *base, const rec_sidecar_t *s
 
 bool rec_sidecar_read(const char *dir, const char *base, rec_sidecar_t *out);
 
+/* Move or remove a capture with its optional sidecar. Only a caller-owned
+   staging file may be replaced. Errors use the filesystem's errno. */
+int rec_capture_move(const char *from, const char *to, bool replace);
+int rec_capture_remove(const char *path);
+
 #ifdef __cplusplus
 }
 #endif

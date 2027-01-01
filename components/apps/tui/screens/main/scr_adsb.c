@@ -78,7 +78,7 @@ static int  s_top;      /* first visible row of the list                  */
 /* A finger dragged on the rows moves the window by itself; the selection
    stays put until a key, a tap or a new sort moves it, and then the window
    follows the selection again. */
-static ls_drag_scroll_t s_drag;
+static ls_slide_pick_t s_drag;
 static bool s_free;
 static bool s_weather;
 static int s_weather_slot;
@@ -1013,6 +1013,12 @@ static int list_order(int *slots, int64_t now)
     return n;
 }
 
+/* The row under a held finger becomes the aircraft chosen. */
+static void choose(const int *order, int at)
+{
+    if (at >= 0) adsb_select_set_icao(adsb_state_key(adsb_state_get(order[at])));
+}
+
 static void select_step_shown(int dir)
 {
     s_free = false;
@@ -1197,9 +1203,9 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
     /* Keep the selection on screen without letting the list jump around: only
        scroll when the selection has actually left the window. */
     const int nvis = list_h - 1;
-    if (nvis > 0 && ordered > nvis &&
-        ls_drag_scroll(&s_drag, tui_rect_make(list.x + 1, list.y + 2, list.w - 2, nvis), 1,
-                       &s_top, ordered, nvis)) s_free = true;
+    if (nvis > 0 && ordered &&
+        ls_slide_list(&s_drag, tui_rect_make(list.x + 1, list.y + 2, list.w - 2, nvis), 1,
+                      &s_top, ordered, nvis, &sel_index)) { s_free = true; choose(order, sel_index); }
     if (!s_free) {
         if (sel_index < s_top) s_top = sel_index;
         if (sel_index >= s_top + nvis) s_top = sel_index - nvis + 1;
@@ -2066,7 +2072,9 @@ static void sq_list(tui_surface *sf, tui_rect r, int64_t now)
     static const char DIR[8][3] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
     static const char *const BY[SORT_N] = { "by arrival", "nearest first", "lowest first" };
     int order[ADSB_MAX_TRACKED];
-    const int n = list_order(order, now), show = (r.h - 1) / 2;
+    const int n = list_order(order, now);
+    if (n) ls_open_key(sf, &r, "DETAILS", TUI_CYAN);
+    const int show = (r.h - 1) / 2;
     const int hidden = adsb_filter_hidden(now);
     if (!n && hidden) {
         char h[24];
@@ -2083,7 +2091,7 @@ static void sq_list(tui_surface *sf, tui_rect r, int64_t now)
     int at = -1;
     for (int i = 0; i < n; i++) if (adsb_state_key(adsb_state_get(order[i])) == key) at = i;
     s_list_rect = r;
-    if (n > show && ls_drag_scroll(&s_drag, tui_rect_make(r.x, r.y + 1, r.w, show * 2), 2, &s_top, n, show)) s_free = true;
+    if (ls_slide_list(&s_drag, tui_rect_make(r.x, r.y + 1, r.w, show * 2), 2, &s_top, n, show, &at)) { s_free = true; choose(order, at); }
     if (!s_free) {
         if (at >= 0 && at < s_top) s_top = at;
         if (at >= s_top + show) s_top = at - show + 1;
@@ -2490,7 +2498,6 @@ static void draw_content(tui_surface *sf, tui_rect area)
     memset(s_nav, 0, sizeof(s_nav));
     s_tools=tui_rect_make(0,-1,0,0);
     s_radios_key = s_all_key = tui_rect_make(0, -1, 0, 0);
-    area = ls_key_clear_camera(area);
     if (area.h >= 18 && area.w >= 24) {
         const int rows = draw_tools(sf, area);
         area.y += rows;
@@ -2702,6 +2709,7 @@ static bool touch(int col, int row)
     /* The map in the desk layout is this one: its taps are handled below. */
     if (desk_layout() && !hit(s_radar_rect, col, row)) return ls_adsb_desk_touch(col, row);
 #endif
+    if (ls_open_key_hit(col, row)) { s_detail = adsb_select_get() != NULL; return true; }
     if (ls_tui_is_square() && sq_touch(col, row)) return true;
     if (s_direct_count) {
         int cw, ch;
@@ -2771,7 +2779,7 @@ static bool touch(int col, int row)
     }
 
     if (hit(s_list_rect, col, row)) {
-        if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
+        if (ls_slide_pick_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
         const int index = ls_tui_is_square() ? (row - s_list_rect.y - 1) / 2 : row - s_list_rect.y - 2;
         if (index >= 0 && index < s_rows) {
             s_free = false;

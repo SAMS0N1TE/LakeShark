@@ -91,7 +91,7 @@ print("PASS nothing runs before it is turned on")
 # A new rule is off, and one part changes by tapping it.
 g = grid("+n,@enter")
 assert "[OFF]" in g and "detect tracker" in g and "SWITCH ON" in g, g
-WHEN = on(g, "| detect tracker")
+WHEN = on(g, "|>detect tracker")      # the part OPEN would open
 g = grid("+n,@enter," + WHEN)
 assert "WHAT" in g and "WHILE YOU MOVE" in g and "SOMETHING ELSE" in g, g
 g = grid("+n,@enter," + WHEN + ",+3")

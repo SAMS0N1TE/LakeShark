@@ -2,6 +2,13 @@
    where TUNE sends each mode, and the store on a card in a directory. */
 #include "ls_test.h"
 #include "ls_freqs.h"
+
+LS_CASE(unidentified_captures_keep_an_unroutable_mode)
+{
+    const char *mode = ls_freq_mode_name(LS_FM_UNKNOWN);
+    LS_EQ_INT(ls_freq_mode_parse(mode), LS_FM_UNKNOWN);
+    LS_EQ_INT(ls_freq_route(LS_FM_UNKNOWN, 433920000).target, LS_FR_NONE);
+}
 #include "scan_import.h"
 
 #include <dirent.h>

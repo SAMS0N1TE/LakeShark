@@ -31,7 +31,7 @@ typedef struct {
     bool held, missing;
     /* The square glass: the finger carrying the list, the page its top row
        holds while newer ones arrive, the open page's keys. */
-    ls_drag_scroll_t drag;
+    ls_slide_pick_t drag;
     int64_t  top_ts;
     uint32_t top_addr;
     int rows;

@@ -16,6 +16,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <string.h>
+#include "../../ls_key_face.h"
 
 #include "../../ls_tui_ui.h"
 #include "../../ls_hills.h"
@@ -80,7 +81,7 @@ static tui_rect s_node_rect;       /* where the list was drawn, for taps    */
    and the cursor stays put; a key or a tap that moves the cursor puts the
    window back on it. */
 static int      s_node_top;
-static ls_drag_scroll_t s_node_drag;
+static ls_slide_pick_t s_node_drag, s_thr_drag;
 static bool     s_node_free;
 #define DETAIL_ACTS 4
 static tui_rect s_act_rect[DETAIL_ACTS];
@@ -990,8 +991,9 @@ static void draw_threads(tui_surface *sf, tui_rect r, uint32_t now)
     s_thr_rect = r;
     const int rows = (r.h - 2) / 2;
     if (rows < 1 || r.w < 8) return;
-    if (s_tsel < s_thr_top) s_thr_top = s_tsel;
-    if (s_tsel >= s_thr_top + rows) s_thr_top = s_tsel - rows + 1;
+    int at = s_tsel;
+    if (ls_slide_view(&s_thr_drag, tui_rect_make(r.x + 1, r.y + 1, r.w - 2, rows * 2), 2, &s_thr_top, s_nthr, rows, &at) && at != s_tsel)
+        thr_open(at);
     for (int k = 0; k < rows && s_thr_top + k < s_nthr; k++) {
         const ls_inbox_thread_t *t = &s_thr[s_thr_top + k];
         const int y = r.y + 1 + k * 2;
@@ -1129,6 +1131,8 @@ static int node_at(tui_rect r, int row)
 
 static void draw_nodes(tui_surface *sf, tui_rect r, uint32_t now, bool compact)
 {
+    const bool thin = !compact && node_row_h(false) < 3;
+    if (thin && !s_detail && ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS)) ls_open_key(sf, &r, "OPEN", TUI_MAGENTA);
     ls_panel_box(sf, r, compact ? "HEARD" : "NODES IN RANGE", TUI_MAGENTA);
     if (!compact) s_node_rect = r;
 
@@ -1160,9 +1164,13 @@ static void draw_nodes(tui_surface *sf, tui_rect r, uint32_t now, bool compact)
     const int rows = (r.h - 2) / rh;
     int first = 0;
     if (!compact && rows > 0) {
-        if (n > rows &&
-            ls_drag_scroll(&s_node_drag, tui_rect_make(r.x + 1, r.y + 1, r.w - 2, rows * rh),
-                           rh, &s_node_top, n, rows)) s_node_free = true;
+        const tui_rect in = tui_rect_make(r.x + 1, r.y + 1, r.w - 2, rows * rh);
+        bool moved = false;
+        if (thin && ls_slide_pick(&s_node_drag, in, rh, &s_node_top, n, rows, &s_sel, &moved)) {
+            s_node_free = false;
+            if (s_detail) snprintf(s_detail_id, sizeof(s_detail_id), "%s", s_peer_buf[s_sel].id);
+        } else if (!thin && n > rows) moved = ls_drag_scroll(&s_node_drag.drag, in, rh, &s_node_top, n, rows);
+        if (moved) s_node_free = true;
         if (!s_node_free) {
             if (s_sel < s_node_top) s_node_top = s_sel;
             if (s_sel >= s_node_top + rows) s_node_top = s_sel - rows + 1;
@@ -2141,9 +2149,12 @@ static const char *tab_name(int i) { return i < PAGE__COUNT ? PAGE_NAMES[i] : "O
 
 static tui_rect page_tab_rect(tui_rect bar, int i)
 {
-    const int cw = bar.w / TAB_CELLS;
+    int text[TAB_CELLS], down, n = TAB_CELLS;
+    for (int k = 0; k < TAB_CELLS; k++) text[k] = (int)strlen(tab_name(k)) + 2;
+    bar = ls_lens_side(bar, ls_lens_keys(bar, n, text, 1, &down), &n, &i);
+    const int cw = bar.w / n;
     const int x0 = bar.x + i * cw;
-    const int w  = (i == TAB_CELLS - 1) ? bar.x + bar.w - x0 : cw;
+    const int w  = (i == n - 1) ? bar.x + bar.w - x0 : cw;
     return tui_rect_make(x0, bar.y, w, bar.h);
 }
 
@@ -2296,7 +2307,7 @@ static void sq_nodes(tui_surface *sf, tui_rect r, const ls_mesh_stats_t *st, uin
     const tui_rect list = tui_rect_make(r.x, r.y + 1, r.w, r.h - 1);
     const int rows = list.h / 3;
     s_node_rect = list;
-    (void)ls_drag_scroll(&s_node_drag, list, 3, &s_node_top, n, rows);
+    (void)ls_drag_scroll(&s_node_drag.drag, list, 3, &s_node_top, n, rows);
     if (s_node_top > n - rows) s_node_top = n - rows;
     if (s_node_top < 0) s_node_top = 0;
     int y = list.y;
@@ -3353,7 +3364,7 @@ static bool touch_square(int col, int row)
     }
     if (tui_rect_contains(s_lock_chip, col, row) && chip_tap()) return true;
     if (tui_rect_contains(s_compose_rect, col, row)) { open_compose(); return true; }
-    if (tui_rect_contains(s_node_rect, col, row) && !ls_drag_scroll_tap_is_lift(&s_node_drag)) {
+    if (tui_rect_contains(s_node_rect, col, row) && !ls_slide_pick_tap_is_lift(&s_node_drag)) {
         const int i = s_node_top + (row - s_node_rect.y) / 3, n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS);
         if (i < n && row < s_node_rect.y + s_node_rect.h / 3 * 3) { s_sel = i; return key(LS_TK_ENTER, 0); }
     }
@@ -3394,6 +3405,7 @@ static bool touch(int col, int row)
             return true;
         }
     if (s_page == PAGE_CHAT && tui_rect_contains(s_thr_rect, col, row)) {
+        if (ls_slide_pick_tap_is_lift(&s_thr_drag)) return true;
         const int i = s_thr_top + (row - s_thr_rect.y - 1) / 2;
         if (row > s_thr_rect.y && i < s_nthr) thr_open(i);
         return true;
@@ -3461,7 +3473,7 @@ static bool touch(int col, int row)
         if (!s_detail && s_node_rect.h > 0 && row > s_node_rect.y &&
             row < s_node_rect.y + s_node_rect.h - 1 &&
             col >= s_node_rect.x && col < s_node_rect.x + s_node_rect.w) {
-            if (ls_drag_scroll_tap_is_lift(&s_node_drag)) return true;   /* the end of a drag, not a choice */
+            if (ls_slide_pick_tap_is_lift(&s_node_drag)) return true;   /* the end of a drag, not a choice */
             const int n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS);
             const int i = node_at(s_node_rect, row);
             if (i >= 0 && i < n) {
@@ -3525,6 +3537,7 @@ static bool touch(int col, int row)
             return true;
         }
     }
+    if (s_page == PAGE_NODES && ls_open_key_hit(col, row)) return key(LS_TK_ENTER, 0);
     if (s_page == PAGE_CHAT && s_compose_rect.h > 0 &&
         row >= s_compose_rect.y && row < s_compose_rect.y + s_compose_rect.h &&
         col >= s_compose_rect.x && col < s_compose_rect.x + s_compose_rect.w) {
@@ -3534,7 +3547,7 @@ static bool touch(int col, int row)
     if (s_page == PAGE_NODES && s_node_rect.h > 0 &&
         row > s_node_rect.y && row < s_node_rect.y + s_node_rect.h - 1 &&
         col >= s_node_rect.x && col < s_node_rect.x + s_node_rect.w) {
-        if (ls_drag_scroll_tap_is_lift(&s_node_drag)) return true;   /* the end of a drag, not a choice */
+        if (ls_slide_pick_tap_is_lift(&s_node_drag)) return true;   /* the end of a drag, not a choice */
         const int n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS);
         const int i = node_at(s_node_rect, row);
         if (i >= 0 && i < n) {

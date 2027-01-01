@@ -373,7 +373,10 @@ static void sq_list(tui_surface *sf, tui_rect a, uint32_t now)
         return;
     }
     const int last_top = s_norder > shown ? s_norder - shown : 0;
-    if (!ls_drag_scroll(&s_drag, s_sq_list, 2, &s_top, s_norder, shown) && !s_drag.held) {
+    int at = s_sel;
+    bool scrolled;
+    if (ls_slide_pick(&s_drag, s_sq_list, 2, &s_top, s_norder, shown, &at, &scrolled)) sel_set(at);
+    else if (!scrolled && !s_drag.drag.held) {
         if (s_sel_dev >= 0 && s_sel < s_top && s_sel + shown > s_top) s_top = s_sel;
     }
     if (s_top > last_top) s_top = last_top;
@@ -569,7 +572,7 @@ static bool sq_touch(int x, int y)
         return true;
     }
     if (s_page == PG_LIST) {
-        if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
+        if (ls_slide_pick_tap_is_lift(&s_drag)) return true;
         if (s_place_on) s_place_on = false;
         else if (tui_rect_contains(s_sq_list, x, y)) {
             const int i = s_top + (y - s_sq_list.y) / 2;

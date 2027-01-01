@@ -8,11 +8,79 @@
 #include "rec_file_open.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include "ls_textpack.h"
+
+static char *capture_meta(const char *path, size_t extra)
+{
+    const char *name = strrchr(path, '/');
+    const char *dot = strrchr(name ? name + 1 : path, '.');
+    size_t stem = dot && dot != (name ? name + 1 : path) ? (size_t)(dot - path) : strlen(path);
+    char *out = malloc(stem + sizeof(REC_SIDECAR_EXT) + extra);
+    if (!out) { errno = ENOMEM; return NULL; }
+    memcpy(out, path, stem);
+    memcpy(out + stem, REC_SIDECAR_EXT, sizeof(REC_SIDECAR_EXT));
+    return out;
+}
+
+static int absent(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) == 0) { errno = EEXIST; return -1; }
+    return errno == ENOENT ? 0 : -1;
+}
+
+int rec_capture_move(const char *from, const char *to, bool replace)
+{
+    if (!replace && absent(to) != 0) return -1;
+    char *old_meta = capture_meta(from, 0), *new_meta = capture_meta(to, 0);
+    int result = -1;
+    if (old_meta && new_meta) {
+        if (!strcmp(old_meta, new_meta)) result = rename(from, to);
+        else if (absent(old_meta) == 0) result = rename(from, to);
+        else if (errno == EEXIST && absent(new_meta) == 0 && rename(old_meta, new_meta) == 0) {
+            result = rename(from, to);
+            if (result != 0) {
+                const int error = errno;
+                (void)rename(new_meta, old_meta);
+                errno = error;
+            }
+        }
+    }
+    const int error = errno;
+    free(old_meta);
+    free(new_meta);
+    errno = error;
+    return result;
+}
+
+int rec_capture_remove(const char *path)
+{
+    char *meta = capture_meta(path, 0), *stage = capture_meta(path, sizeof(".delete"));
+    int result = -1;
+    if (meta && stage) {
+        strcat(stage, ".delete");
+        if (absent(meta) == 0) result = remove(path);
+        else if (errno == EEXIST && absent(stage) == 0 && rename(meta, stage) == 0) {
+            result = remove(path);
+            if (result == 0) (void)remove(stage);
+            else {
+                const int error = errno;
+                (void)rename(stage, meta);
+                errno = error;
+            }
+        }
+    }
+    const int error = errno;
+    free(meta);
+    free(stage);
+    errno = error;
+    return result;
+}
 
 static void copy_safe(char *dst, size_t cap, const char *src)
 {

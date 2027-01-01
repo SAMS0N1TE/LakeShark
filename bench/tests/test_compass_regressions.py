@@ -57,11 +57,15 @@ int main(void){
 
     def test_failed_primary_rolls_back_secondary_and_exits_stop_both(self):
         harness = PRE + r"""
-enum {P_FIND=1,LS_DFS_COUNT=10,LS_DF_CAL_OFF=0,O_DWELL=0};
+enum {P_FIND=1,LS_DFS_COUNT=10,LS_DFS_RTL=2,LS_DFS_HACKRF=3,LS_DF_CAL_OFF=0,O_DWELL=0};
+enum {LS_BORROW_COMPASS,LS_BORROW_DIRECT,LS_BORROW_PENDING,LS_BORROW_BUSY,LS_BORROW_READY};
+#define LS_RADIO_ENDPOINT_RTL_USB "rtl"
+#define LS_RADIO_ENDPOINT_HACKRF_USB "hackrf"
+typedef int ls_borrow_result_t;
 typedef int ls_dfs_t;
 typedef int ls_dfs_reading_t;
 static int s_dfs_source=0,s_src2=1,s_ch[2][1]={{915},{433}},s_nch[2]={1,1};
-static bool s_find_on,active[2],fail=true,s_logmode;
+static bool s_find_on,s_find_pending,active[2],fail=true,s_logmode;
 static int s_page,button_focus;
 static char s_feedback[96];
 static struct {int phase;} s_cal;
@@ -74,6 +78,9 @@ static void ls_dfs_stop_slot(int k){active[k]=false;}
 static void cal_end(void){}
 static void ls_field_watch(bool on){(void)on;}
 static const char *owner;
+static bool ls_rfs_borrow_dfs(unsigned who,bool take){(void)who;return !take || !owner;}
+static void ls_radio_borrow_leave(int who){(void)who;}
+static int ls_radio_borrow(const char *id,int who,int mode){(void)id;(void)who;(void)mode;return LS_BORROW_READY;}
 static bool ls_dfs_owned_by(const char *o){return owner && !strcmp(owner,o);}
 static void ls_dfs_set_owner(int k,const char *o){(void)k;(void)o;}
 static void say(const char *m){(void)m;}
@@ -84,7 +91,8 @@ int main(void){
  active[1]=true;s_find_on=false;show_page(0);CHECK(!active[1]);
  active[1]=true;leave();CHECK(!active[0] && !active[1]);
  owner="rfsurvey";active[0]=active[1]=true;leave();CHECK(active[0] && active[1]);
- find_start();CHECK(!s_find_on && active[0] && active[1]);return 0;
+ find_start();CHECK(!s_find_on && s_find_pending && active[0] && active[1]);
+ owner=NULL;active[0]=active[1]=false;find_start();CHECK(s_find_on && !s_find_pending && active[0] && active[1]);return 0;
 }
 """
         run_c(harness)

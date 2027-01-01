@@ -1,4 +1,5 @@
 #include "../../ls_tui_screen.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_keyboard.h"
 #include "../../ls_field.h"
@@ -28,6 +29,7 @@ static bool detail,key_b;
 static int focus=-1,slot;
 static char feedback[96];
 static tui_rect cells;
+static ls_slide_pick_t slide;
 static unsigned columns,page_first;
 static unsigned cell_width=5,cell_height=1,page_size=256;
 static bool portrait;
@@ -306,6 +308,14 @@ static void draw(tui_surface *sf,tui_rect a){
   }else{
    cells=tui_rect_make(box.x+2,box.y+5,box.w-4,box.h-7);cell_width=portrait?6:5;cell_height=portrait?3:1;columns=cells.w/cell_width;if(columns>(portrait?8u:16u))columns=portrait?8:16;if(!columns)columns=1;
    unsigned rows=cells.h>(int)cell_height?cells.h/cell_height:1,capacity=columns*rows;page_size=capacity;page_first=selected_block/capacity*capacity;
+   if(!portrait && card.blocks>page_first){              /* one row a line of blocks: a held finger slides over them */
+    const unsigned here=card.blocks-page_first<capacity?card.blocks-page_first:capacity;
+    const int lines=(here+columns-1)/columns;int top=0,at=(selected_block-page_first)/columns,sc,sr,c,y;
+    if(ls_slide_view(&slide,tui_rect_make(cells.x,cells.y,columns*cell_width,lines),1,&top,lines,lines,&at)&&ls_tui_touch_held(&sc,&sr,&c,&y)){
+     c=c<cells.x?0:(c-cells.x)/(int)cell_width;if(c>=(int)columns)c=columns-1;
+     selected_block=page_first+at*columns+c;if(selected_block>=card.blocks)selected_block=card.blocks-1;focus=-1;
+    }
+   }
    for(unsigned n=0;n<capacity && page_first+n<card.blocks;n++){
     unsigned b=page_first+n,v=card.block_state[b];char text[6];snprintf(text,sizeof(text),b==selected_block?">%02X<":"[%02X]",b);
     uint8_t color=v==LS_CARD_READ?TUI_GREEN:v==LS_CARD_ACTIVE?TUI_CYAN:v==LS_CARD_AUTH_FAILED?TUI_YELLOW:v==LS_CARD_ERROR?TUI_RED:v==LS_CARD_NAK?TUI_MAGENTA:TUI_WHITE;
@@ -351,5 +361,5 @@ static bool key(ls_tk_t k,char c){
  if(c==','){page_move(-1);return true;}if(c=='.'){page_move(1);return true;}
  const char *p=c?strchr("irxvabsj",c):NULL;if(!p)return false;action(p-"irxvabsj");return true;
 }
-static bool touch(int x,int y){if(ls_tui_is_square())return sq_touch(x,y);if(back.w && x>=back.x && x<back.x+back.w && y==back.y)return false;int i=ls_btn_hit(x,y);if(i>=0){action(i);return true;}if(!back.w){i=ls_btn_hit_slot(x,y,LS_BTN_SLOT_WATERFALL);if(i==2)return false;if(i>=0){page_move(i?1:-1);return true;}}if(!detail && x>=cells.x && y>=cells.y && x<cells.x+(int)(columns*cell_width) && y<cells.y+(int)(page_size/columns*cell_height)){unsigned b=page_first+(y-cells.y)/cell_height*columns+(x-cells.x)/cell_width;if(b<card.blocks){selected_block=b;focus=-1;}}return true;}
+static bool touch(int x,int y){if(ls_tui_is_square())return sq_touch(x,y);if(back.w && x>=back.x && x<back.x+back.w && y==back.y)return false;int i=ls_btn_hit(x,y);if(i>=0){action(i);return true;}if(!back.w){i=ls_btn_hit_slot(x,y,LS_BTN_SLOT_WATERFALL);if(i==2)return false;if(i>=0){page_move(i?1:-1);return true;}}if(!detail && !ls_slide_pick_tap_is_lift(&slide) && x>=cells.x && y>=cells.y && x<cells.x+(int)(columns*cell_width) && y<cells.y+(int)(page_size/columns*cell_height)){unsigned b=page_first+(y-cells.y)/cell_height*columns+(x-cells.x)/cell_width;if(b<card.blocks){selected_block=b;focus=-1;}}return true;}
 const ls_tui_screen_t ls_scr_nfc={.name="NFC",.enter=enter,.draw=draw,.key=key,.touch=touch,.swipe=swipe};

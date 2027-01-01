@@ -898,7 +898,7 @@ LS_CASE(portrait_chrome_goes_round_the_camera_and_taps_follow_it)
     s_hole = tui_rect_make(0, 0, 0, 0);
 }
 
-LS_CASE(with_the_tabs_hidden_page_taps_and_preview_all_begin_below_the_camera)
+LS_CASE(with_the_tabs_hidden_page_taps_and_preview_all_begin_under_the_status_row)
 {
     /* The TFT's grids in its three fonts, and the cells the lens covers. */
     static const struct { int cols, rows; tui_rect hole; } G[] = {
@@ -906,7 +906,7 @@ LS_CASE(with_the_tabs_hidden_page_taps_and_preview_all_begin_below_the_camera)
     for (unsigned i = 0; i < sizeof(G) / sizeof(G[0]); i++) {
         setup(G[i].cols, G[i].rows);
         s_hole = G[i].hole;
-        const int top = G[i].hole.h;
+        const int top = 1;
         ls_tui_screen_hide_tabs(true);
         s_consume = true;
         ls_tui_router_draw(&g_sf);
@@ -917,11 +917,11 @@ LS_CASE(with_the_tabs_hidden_page_taps_and_preview_all_begin_below_the_camera)
         ls_tui_router_page(&g_sf);
         LS_EQ_INT(top, s_area.y);
         LS_EQ_INT(s_rows, s_area.y + s_area.h);
-        /* A tap beside the lens is above the page. It reaches no key or tab. */
-        for (int r = 1; r < top; r++) for (int c = 0; c < s_cols; c++) {
+        /* A tap beside the lens belongs to the page drawn there. */
+        for (int r = 1; r < G[i].hole.h; r++) for (int c = 0; c < s_cols; c++) {
             memset(s_keys_seen, 0, sizeof(s_keys_seen));
             LS_CHECK(ls_tui_router_touch(c, r));
-            LS_EQ_INT(0, s_keys_seen[0]);
+            LS_EQ_INT(1, s_keys_seen[0]);
             LS_EQ_INT(0, ls_tui_screen_current());
         }
         LS_CHECK(ls_tui_router_touch(5, top));
@@ -932,7 +932,7 @@ LS_CASE(with_the_tabs_hidden_page_taps_and_preview_all_begin_below_the_camera)
         /* The tabs part round the lens as before. */
         ls_tui_screen_hide_tabs(false);
         ls_tui_router_draw(&g_sf);
-        LS_CHECK(s_area.y > top);
+        LS_CHECK(s_area.y > G[i].hole.h);
 
         /* AMOLED: every row but the status one. */
         s_hole = tui_rect_make(0, 0, 0, 0);
@@ -943,17 +943,23 @@ LS_CASE(with_the_tabs_hidden_page_taps_and_preview_all_begin_below_the_camera)
         LS_EQ_INT(1, s_area.y);
         ls_tui_screen_hide_tabs(false);
     }
-    /* Sideways the lens sits on an edge: columns are kept clear, not rows. */
+    /* Sideways the lens sits on an edge and the page keeps its whole width. */
     setup(115, 30);
     s_hole = tui_rect_make(109, 13, 6, 4);
     ls_tui_screen_hide_tabs(true);
     ls_tui_router_draw(&g_sf);
     const tui_rect live = s_area;
     LS_EQ_INT(1, live.y);
-    LS_CHECK(live.x + live.w <= 109);
+    LS_EQ_INT(0, live.x);
+    LS_EQ_INT(115, live.w);
     ls_tui_router_page(&g_sf);
     LS_EQ_INT(live.x, s_area.x);
     LS_EQ_INT(live.w, s_area.w);
+    /* Turned the other way the lens is where lines begin: the page starts right of it. */
+    s_hole = tui_rect_make(0, 13, 6, 4);
+    ls_tui_router_draw(&g_sf);
+    LS_EQ_INT(6, s_area.x);
+    LS_EQ_INT(109, s_area.w);
     ls_tui_screen_hide_tabs(false);
     s_hole = tui_rect_make(0, 0, 0, 0);
 }

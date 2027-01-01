@@ -1,4 +1,5 @@
 #include "../../ls_maptiles.h"
+#include "../../ls_drag_scroll.h"
 bool ls_scr_map_download_view(void);
 #include "../../ls_cells.h"
 /* TILES: a region library and live transfers, with no I/O in draw. */
@@ -752,6 +753,7 @@ static int hero_draw(tui_surface *sf, tui_rect body, int y) {
    speed trace with its figures. Idle: one line in a short group. All of it
    follows the same real numbers as the handheld's hero panel. */
 static int card_row_h = 2;
+static ls_slide_pick_t card_slide;
 #if LS_TUI_HAS_COMPACT
 static int desk_hero(tui_surface *sf, tui_rect body, int y) {
     hero_job_t j; hero_job(&j); hero_track(&j);
@@ -1168,9 +1170,13 @@ static void card_draw(tui_surface *sf,tui_rect body) {
         if(ls_dui_desk()) { desk_card_rows(sf,card_area); goto storage_line; }
 #endif
     }
+    if(card_n) {                                     /* under the list and its page line */
+        tui_rect all=card_area; all.h++;
+        ls_open_key(sf,&all,"MANAGE",TUI_GREEN);
+        card_area.h=all.h-1;
+    }
     card_visible=card_area.h/2; if(card_visible<1) card_visible=1;
-    if(card_sel<card_first) card_first=card_sel;
-    if(card_sel>=card_first+card_visible) card_first=card_sel-card_visible+1;
+    ls_slide_view(&card_slide,tui_rect_make(card_area.x,card_area.y,card_area.w,card_visible*2),2,&card_first,card_n,card_visible,&card_sel);
     if(!card_n) {
         line(sf,card_area,card_area.y+1,catalog.sd?"No maps on the card yet.":"No SD card. Insert a card to install maps.",LS_ATTR_DIM);
     }
@@ -1546,7 +1552,9 @@ static bool touch(int col,int row) {
         card_sel=card_first; return true;
     }
     if(page==0 && planet_touch(col,row)) return true;
+    if(page==0 && ls_open_key_hit(col,row)) { card_manage(); return true; }
     if(page==0 && tui_rect_contains(card_area,col,row)) {
+        if(ls_slide_pick_tap_is_lift(&card_slide)) return true;
         const int i=card_first+(row-card_area.y)/card_row_h; if(i<card_n) { card_sel=i; card_manage(); } return true;
     }
     if(page==5 && row==list_area.y-1) {

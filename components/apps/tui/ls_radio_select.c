@@ -318,7 +318,7 @@ void ls_rsel_set(ls_rsel_job_t job, ls_rsel_radio_t r)
 ls_rsel_radio_t ls_rsel_resolved(ls_rsel_job_t job)
 {
     if (!job_ok(job)) return LS_RSEL_NONE;
-    const ls_rsel_radio_t saved = ls_rsel_saved(job);
+    const ls_rsel_radio_t saved = ls_rsel_receiver_choice(job);
     if (usable(job, saved)) return saved;
     return fallback(job);
 }
@@ -388,13 +388,14 @@ static int s_extra_n;
 static void (*s_extra_done)(int);
 static uint32_t s_capture_hz;
 static int s_visible_radios;
+static ls_rsel_radio_t s_open_current = LS_RSEL_NONE;
 /* The radio on each picker row. Absent dongles are not listed, so a row
    is no longer its radio's number. */
 static uint8_t s_row_radio[LS_RSEL_RADIOS];
 
 static void fill(ls_rsel_job_t job)
 {
-    const ls_rsel_radio_t now = ls_rsel_effective(job);
+    const ls_rsel_radio_t now = s_open_current == LS_RSEL_NONE ? ls_rsel_effective(job) : s_open_current;
     const bool hide_absent = job_has_radio(job);
     s_visible_radios = 0;
     for (int i = 0; i < LS_RSEL_RADIOS; i++) {
@@ -441,14 +442,16 @@ static void picked(int index)
     if (why) {
         /* The list stays up, with the reason above it: the choice is
            unchanged and the next tap can be a radio that works. */
-        ls_rsel_open_with_capture(job, done, s_extra, s_extra_n, s_extra_done, s_capture_hz);
+        if (s_open_current == LS_RSEL_NONE)
+            ls_rsel_open_with_capture(job, done, s_extra, s_extra_n, s_extra_done, s_capture_hz);
+        else ls_rsel_open_current(job, s_open_current, done, s_capture_hz);
         ls_picker_select(index);
         char note[LS_PICKER_DETAIL + 16];
         snprintf(note, sizeof(note), "%s: %s", ls_rsel_name(r), why);
         ls_picker_note(note);
         return;
     }
-    ls_rsel_set(job, r);
+    if (s_open_current == LS_RSEL_NONE) ls_rsel_set(job, r);
     if (done) done(r);
 }
 
@@ -468,12 +471,12 @@ void ls_rsel_open_with(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t chosen),
     ls_rsel_open_with_capture(job, done, extra, n, extra_done, 0);
 }
 
-void ls_rsel_open_with_capture(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t chosen),
-                               const ls_rsel_extra_t *extra, int n, void (*extra_done)(int row),
-                               uint32_t hz)
+static void open_picker(ls_rsel_job_t job, ls_rsel_radio_t current, void (*done)(ls_rsel_radio_t chosen),
+                        const ls_rsel_extra_t *extra, int n, void (*extra_done)(int row), uint32_t hz)
 {
     if (!job_ok(job)) return;
     s_open_job = job;
+    s_open_current = current;
     s_open_done = done;
     s_extra = extra;
     s_extra_n = extra && n > 0 ? n : 0;
@@ -483,6 +486,18 @@ void ls_rsel_open_with_capture(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t c
     fill(job);
     for (int i = 0; i < s_extra_n; i++) ls_picker_add(extra[i].label, extra[i].detail);
     if (hz) ls_picker_add("CAPTURE", "DISSECT");
+}
+
+void ls_rsel_open_with_capture(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t chosen),
+                               const ls_rsel_extra_t *extra, int n, void (*extra_done)(int row), uint32_t hz)
+{
+    open_picker(job, LS_RSEL_NONE, done, extra, n, extra_done, hz);
+}
+
+void ls_rsel_open_current(ls_rsel_job_t job, ls_rsel_radio_t current,
+                          void (*done)(ls_rsel_radio_t chosen), uint32_t hz)
+{
+    open_picker(job, current, done, NULL, 0, NULL, hz);
 }
 
 static ls_rsel_radio_t s_fixed_radio;

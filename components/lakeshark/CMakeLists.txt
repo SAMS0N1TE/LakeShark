@@ -19,7 +19,7 @@ list(APPEND LS_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_air_log.c)
 # LakeShark LR: no USB host, dongle drivers, SX1262 or dongle-only apps.
 # lr_only_stubs.c answers for them with "not present".
 if(CONFIG_LS_LR2021_ONLY)
-    list(FILTER LS_SRCS EXCLUDE REGEX "/radio/(librtlsdr|rtlsdr_dev|tuner_[a-z0-9]+|hackrf_dev|hackrf_radio|esp_libusb|usb_host|usb_boot_retry|usb_port_cycle)\.c$")
+    list(FILTER LS_SRCS EXCLUDE REGEX "/radio/(librtlsdr|rtlsdr_dev|tuner_[a-z0-9]+|hackrf_dev|hackrf_radio|esp_libusb|usb_host|usb_chan_guard|usb_boot_retry|usb_port_cycle)\.c$")
     list(FILTER LS_SRCS EXCLUDE REGEX "/board/ls_lora_sx126x\.c$")
     list(FILTER LS_SRCS EXCLUDE REGEX "/apps/cell/")
     list(FILTER LS_SRCS EXCLUDE REGEX "/apps/rec/rec_catch[a-z_]*\.c$")
@@ -108,6 +108,11 @@ endif()
 # space). Route every caller to a small table instead (core/ls_err_name.c).
 if(NOT CONFIG_ESP_ERR_TO_NAME_LOOKUP)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_err_to_name" "-Wl,-u,__wrap_esp_err_to_name")
+endif()
+
+# IDF's USB host driver calls this one (the top CMakeLists.txt, radio/usb_chan_guard.h).
+if(NOT CONFIG_LS_LR2021_ONLY)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,-u,ls_usb_chan_decode_intr")
 endif()
 
 # IDF's two calls that list the heap keep interrupts off for all of it. Every caller,

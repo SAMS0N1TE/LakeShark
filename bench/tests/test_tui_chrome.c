@@ -571,6 +571,31 @@ LS_CASE(text_beside_a_hole_on_the_left_moves_as_one_block)
     expect(sf, want);
 }
 
+LS_CASE(words_pass_either_side_of_a_hole_at_the_top)
+{
+    static const char *const in[] = {
+        "  12:34  LAKESHARK        HOME          ",
+        "  one two three four five               ",
+        "+---------------------------------+     ",
+        "| you are quiet heron 77c1              ",
+        "| left   right of it                    ",
+        NULL };
+    tui_surface *sf = grid(in);
+    ls_tui_cutout_runaround(sf, tui_rect_make(15, 0, 4, 4));
+    char got[64];
+    /* A phrase with no room on either side parts at a word. */
+    row_text(sf, 3, got);
+    LS_CHECK(!strncmp(got, "| you are quiet     heron 77c1", 30));
+    row_text(sf, 1, got);
+    LS_CHECK(!strncmp(got, "  one two three     four five", 29));
+    for (int r = 1; r < 4; r++) for (int c = 15; c < 19; c++) LS_EQ_INT(' ', sf->back[r * 40 + c].ch);
+    /* A rule runs on behind it, and the row under it is left alone. */
+    row_text(sf, 2, got);
+    LS_CHECK(!strncmp(got, "+--------------    ---------------+", 35));
+    row_text(sf, 4, got);
+    LS_CHECK(!strncmp(got, "| left   right of it", 20));
+}
+
 LS_CASE(a_hole_over_a_picture_or_a_top_bar_only_loses_ink)
 {
     /* A tile with art in the notch cannot bend: only the covered text and

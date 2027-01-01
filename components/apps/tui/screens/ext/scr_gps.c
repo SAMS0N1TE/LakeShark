@@ -59,6 +59,7 @@
 #include "../../ls_trip.h"
 #include "../../ls_text.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_drag_scroll.h"
 #include "core/ls_nvs_safe.h"
 #include "ls_gps.h"
 #include "../../ls_radio_select.h"
@@ -1346,6 +1347,7 @@ static void when_text(int64_t w, char *out, size_t n)
 /* The recorder writes one name on every file; the file's own says more. */
 static bool named(const track_t *k) { return k->sum && k->read && k->sum->name[0] && strcmp(k->sum->name, "LakeShark track"); }
 static bool prof_get(void *p, int i, float *v) { const ls_trip_sum_t *t = p; if (i >= t->npt) return false; *v = t->pt[i].alt; return true; }
+static ls_slide_pick_t tr_drag;
 static void draw_tracks(tui_surface *sf, tui_rect r)
 {
     char t[96], a[24], b[24];
@@ -1358,9 +1360,7 @@ static void draw_tracks(tui_surface *sf, tui_rect r)
     const tui_rect lr = wide ? tui_rect_make(r.x, r.y, r.w >= 90 ? r.w * 2 / 5 : r.w / 2 + 1, r.h) : tui_rect_make(r.x, r.y, r.w, lh);
     const tui_rect in = fk_glass(sf, lr, " ON THE CARD ");
     const int fit = (in.h - 1) / 2;
-    if (tr_sel < tr_top) tr_top = tr_sel;
-    if (tr_sel >= tr_top + fit) tr_top = tr_sel - fit + 1;
-    if (tr_top < 0) tr_top = 0;
+    if (ls_slide_view(&tr_drag, tui_rect_make(in.x, in.y + 1, in.w, fit * 2), 2, &tr_top, G->ntrack, fit, &tr_sel)) tr_moved = true;
     if (!G->ntrack) {
         fk_put(sf, in, in.x, in.y, FK_B(TUI_WHITE), "%s", s_busy ? "Reading the card" : "No saved tracks on the card yet");
         fk_put(sf, in, in.x, in.y + 1, LS_ATTR_DIM, "%d points in the recording now", ls_track_points());
@@ -1668,6 +1668,7 @@ static bool key(ls_tk_t k, char c)
 }
 static bool touch(int x, int y)
 {
+    if (page == PG_TRACKS && ls_slide_pick_tap_is_lift(&tr_drag)) return true;
     if (!G) return false;
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK) && ls_df_touch(x, y)) return true;

@@ -427,7 +427,7 @@ void ds_live_waterfall(int x, int y, int w, int h, int style)
         return;
     }
     if (!lv || !lv_count) {
-        const char *why = "waiting for the first spectrum";
+        const char *why = ds_listen_wait() ? ds_listen_wait() : "waiting for the first spectrum";
         ds_put(x + (w - (int)strlen(why)) / 2, y + h / 2, w, DS_FAINT, "%s", why);
         return;
     }

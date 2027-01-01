@@ -31,6 +31,7 @@ static const char gain_owner;
 #include "../../ls_options.h"
 #include "../../ls_picker.h"
 #include "../../ls_radio_select.h"
+#include "../../ls_radio_borrow.h"
 #include "../../ls_experiments.h"
 #include "../../ls_meters.h"
 #include "../../ls_drag_scroll.h"
@@ -77,6 +78,7 @@ typedef enum { SRC_NONE, SRC_SDR, SRC_LR } src_t;
 static src_t s_src;
 static int64_t s_since_us;        /* listening since, 0 when not */
 static bool s_listen = true;      /* listening while open, unless paused */
+static bool s_sdr_pending;
 static char s_why[64];
 static char s_holder[20];        /* the app that has the SDR, for the square face */
 
@@ -99,13 +101,18 @@ static int s_show;                /* 0 all, 1 pinned only */
 
 /* ----------------------------------------------------------- receiving -- */
 
-/* METERS' own choice, first taken from SUB-GHZ READ's: picking one here
-   does not move SUB-GHZ's capture source under it. */
+/* METERS keeps its own source. */
 static ls_rsel_radio_t s_radio = LS_RSEL_NONE;
 static ls_rsel_radio_t radio(void)
 {
     if (s_eu) return LS_RSEL_LORA;      /* the one radio with a WM-BUS receiver */
-    if (s_radio == LS_RSEL_NONE) s_radio = ls_rsel_resolved(LS_RSEL_SUBGHZ_READ);
+    if (s_radio == LS_RSEL_NONE) {
+        const uint32_t stored = settings_get_rec("mtr_src", LS_RSEL_NONE);
+        s_radio = stored < LS_RSEL_RADIOS ? (ls_rsel_radio_t)stored :
+            !ls_rsel_absent(LS_RSEL_SDR_RTL) ? LS_RSEL_SDR_RTL :
+            !ls_rsel_absent(LS_RSEL_SDR_HACKRF) ? LS_RSEL_SDR_HACKRF :
+            !ls_rsel_absent(LS_RSEL_LORA) ? LS_RSEL_LORA : LS_RSEL_SDR_RTL;
+    }
     return s_radio;
 }
 
@@ -113,17 +120,54 @@ static ls_rsel_radio_t radio(void)
 static const ls_experiment_t *session(void) { return s_eu ? &exp_wmbus : ls_exp_find("lr433"); }
 /* The LoRa chip's start can fail after it was asked (an SX1262 has no
    OOK or FSK receiver for ERT): then it is not listening, whatever was asked. */
-static bool hears(void) { return s_src != SRC_NONE && (s_src != SRC_LR || ls_exp_running() == session() || ls_exp_busy()); }
+static bool hears(void)
+{
+    if (s_src == SRC_SDR) { rec_hub_status_t rx; rec_get_hub_status(&rx); return rx.receiver_streaming; }
+    return s_src == SRC_LR && (ls_exp_running() == session() || ls_exp_busy());
+}
 
 static void stop(void)
 {
     if (s_src == SRC_SDR) rec_ism_listen(NULL, 0, 0);
+    s_sdr_pending = false;
+    ls_radio_borrow_leave(LS_BORROW_METERS);
     if (s_src == SRC_LR) {
         const ls_experiment_t *e = session();
         if (e && (ls_exp_running() == e || ls_exp_wanted() == e)) ls_exp_stop();
     }
     s_src = SRC_NONE;
     s_since_us = 0;
+}
+
+static void sdr_start(void)
+{
+    const char *endpoint = radio() == LS_RSEL_SDR_HACKRF ? LS_RADIO_ENDPOINT_HACKRF_USB : LS_RADIO_ENDPOINT_RTL_USB;
+    const ls_borrow_result_t state = ls_radio_borrow(endpoint, LS_BORROW_METERS, LS_BORROW_REC);
+    if (state == LS_BORROW_PENDING && esp_timer_get_time() - s_since_us < 5000000) return;
+    if (state == LS_BORROW_READY) {
+        rec_hub_status_t rx;
+        rec_get_hub_status(&rx);
+        if (!rx.receiver_streaming) {
+            if (esp_timer_get_time() - s_since_us < 5000000) return;
+            s_sdr_pending = false;
+            ls_radio_borrow_leave(LS_BORROW_METERS);
+            snprintf(s_why, sizeof(s_why), "CANNOT LISTEN");
+            return;
+        }
+        const bool scan = s_centre >= N_CENTRES;
+        if (rec_ism_listen(scan ? CENTRES : &CENTRES[s_centre], scan ? N_CENTRES : 1, (uint32_t)s_dwell_s * 1000u)) {
+            s_src = SRC_SDR;
+            s_sdr_pending = false;
+            return;
+        }
+    }
+    s_sdr_pending = false;
+    ls_radio_borrow_leave(LS_BORROW_METERS);
+    char who[20];
+    if (!ls_radios_holder || !ls_radios_holder(endpoint, who, sizeof(who)) || !strcmp(who, "REC"))
+        snprintf(who, sizeof(who), "SUB-GHZ WATCH");
+    snprintf(s_why, sizeof(s_why), " RADIOS: STOP %s  x ", who);
+    snprintf(s_holder, sizeof(s_holder), "%s", who);
 }
 
 static void start(void)
@@ -137,18 +181,8 @@ static void start(void)
         ls_exp_start(session());
         s_src = SRC_LR;
     } else if (r == LS_RSEL_SDR_RTL || r == LS_RSEL_SDR_HACKRF) {
-        ls_tui_radio_want("REC");
-        const bool scan = s_centre >= N_CENTRES;
-        if (rec_ism_listen(scan ? CENTRES : &CENTRES[s_centre], scan ? N_CENTRES : 1, (uint32_t)s_dwell_s * 1000u))
-            s_src = SRC_SDR;
-        else {
-            char who[20];
-            if (!ls_radios_holder || !ls_radios_holder(r == LS_RSEL_SDR_HACKRF ? LS_RADIO_ENDPOINT_HACKRF_USB : LS_RADIO_ENDPOINT_RTL_USB,
-                                                       who, sizeof(who)) || !strcmp(who, "REC"))
-                snprintf(who, sizeof(who), "SUB-GHZ WATCH");
-            snprintf(s_why, sizeof(s_why), " RADIOS: STOP %s  x ", who);
-            snprintf(s_holder, sizeof(s_holder), "%s", who);
-        }
+        s_sdr_pending = true;
+        sdr_start();
     } else if (r == LS_RSEL_LORA) {
         const ls_experiment_t *e = session();
         char arg[] = "ert", *argv[] = { arg };
@@ -541,6 +575,21 @@ static void detail(tui_surface *sf, tui_rect r, const lsm_meter_t *m, int64_t no
 /* The list: two rows a meter. Remembers which slot each row is. */
 static tui_rect s_list;
 static int8_t s_row_slot[160];
+static ls_slide_pick_t s_sq_drag;
+static int s_sq_top;
+
+/* The rows under a finger; the meter chosen now, kept in sight when it was
+   chosen some other way. */
+static const lsm_meter_t *carry(const lsm_meter_t *sel, int fit)
+{
+    int at = 0;
+    while (at < s_n - 1 && &s_view.m[s_order[at]] != sel) at++;
+    if (s_n && ls_slide_view(&s_sq_drag, s_list, 2, &s_sq_top, s_n, fit, &at)) {
+        pick(&s_view.m[s_order[at]]);
+        sel = selected();
+    }
+    return sel;
+}
 
 static void list(tui_surface *sf, tui_rect r, const lsm_meter_t *sel, int64_t now_s, int64_t now_us)
 {
@@ -551,9 +600,10 @@ static void list(tui_surface *sf, tui_rect r, const lsm_meter_t *sel, int64_t no
     else panel(sf, r, " HEARD ", TUI_CYAN, s_show ? "pinned" : NULL, NOTE);
     tui_rect in = tui_rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
     const int per = 2, fit = in.h / per;
-    int first = 0;
-    for (int i = 0; i < s_n; i++)
-        if (&s_view.m[s_order[i]] == sel && i >= fit) first = i - fit + 1;
+    s_list = tui_rect_make(in.x, in.y, in.w, fit * per);
+    sel = carry(sel, fit);
+    s_list = r;
+    const int first = s_sq_top;
     for (int k = 0; k < fit && first + k < s_n; k++) {
         const lsm_meter_t *m = &s_view.m[s_order[first + k]];
         const int y = in.y + k * per;
@@ -785,11 +835,9 @@ static void listen_clock(tui_surface *sf, tui_rect a, int y, int64_t now_us)
    480x480 and a finger: the picked meter's register and its use, the meters
    heard under it, the keys along the bottom. Sideways is the next meter. */
 static square_bar_t s_sq_bar;
-static ls_drag_scroll_t s_sq_drag;
-static int s_sq_top;
 static char s_sq_use[96];        /* what the use chart spans, on the line under it */
 
-static bool on_air(void) { return s_src != SRC_NONE && (s_src != SRC_LR || ls_exp_running() == session() || ls_exp_busy()); }
+static bool on_air(void) { return hears(); }
 
 /* What the radio METERS is set to would say if it were here: "RTL-SDR", or
    NULL while it is. Nothing on the page may look live without it. */
@@ -936,9 +984,7 @@ static void sq_list(tui_surface *sf, tui_rect r, const lsm_meter_t *sel, int64_t
     const int fit = (r.h - 2) / 2;
     s_list = tui_rect_make(r.x + 1, r.y + 1, r.w - 2, fit * 2);
     memset(s_row_slot, -1, sizeof(s_row_slot));
-    ls_drag_scroll(&s_sq_drag, s_list, 2, &s_sq_top, s_n, fit);
-    if (s_sq_top > s_n - fit) s_sq_top = s_n - fit;
-    if (s_sq_top < 0) s_sq_top = 0;
+    sel = carry(sel, fit);
     ls_rframe(sf, r, r, '-', CHROME);
     snprintf(t, sizeof(t), "%d METER%s%s", s_n, s_n == 1 ? "" : "S", s_show ? " PINNED" : "");
     square_edge(sf, r, r.y, false, t, CHROME);
@@ -1091,6 +1137,7 @@ static void draw_inner(tui_surface *sf, tui_rect a);
 static void draw_content(tui_surface *sf, tui_rect area);
 static void draw(tui_surface *sf, tui_rect area)
 {
+    if (s_sdr_pending) sdr_start();
     tui_rect body=ls_rf_aux_begin(area,s_src==SRC_SDR ? LS_RSEL_SUBGHZ_READ : -1,&gain_owner);
     draw_content(sf,body);
     ls_rf_aux_draw(sf,area);
@@ -1245,7 +1292,7 @@ static void move(int dir)
     pick(&s_view.m[s_order[(at + dir + s_n) % s_n]]);
 }
 
-static void radio_picked(ls_rsel_radio_t r) { s_radio = r; start(); }
+static void radio_picked(ls_rsel_radio_t r) { s_radio = r; settings_set_rec("mtr_src", r); start(); }
 static void eu_radio_picked(ls_rsel_radio_t r) { (void)r; start(); }
 
 static bool eu_key(ls_tk_t k, char c)
@@ -1271,11 +1318,11 @@ static bool key(ls_tk_t k, char c)
 #endif
     if (ls_opt_key(&CTX, c)) return true;
     if (c == 'e' || c == 'E') { set_region(!s_eu); return true; }
-    if (c == 'l' || c == 'L') { s_listen = !s_src; if (s_listen) start(); else stop(); return true; }
+    if (c == 'l' || c == 'L') { s_listen = !s_src && !s_sdr_pending; if (s_listen) start(); else stop(); return true; }
     if (s_eu) return eu_key(k, c);
     if (k == LS_TK_UP || c == '[') { move(-1); return true; }
     if (k == LS_TK_DOWN || c == ']') { move(1); return true; }
-    if (c == 'r' || c == 'R') { ls_rsel_open(LS_RSEL_SUBGHZ_READ, radio_picked); return true; }
+    if (c == 'r' || c == 'R') { ls_rsel_open_current(LS_RSEL_SUBGHZ_READ, radio(), radio_picked, 0); return true; }
     if ((c == 'x' || c == 'X') && !s_src && held() && ls_radios_open) { ls_radios_open(); return true; }
     const lsm_meter_t *sel = selected();
     if (!sel) return false;
@@ -1298,8 +1345,8 @@ static bool touch(int col, int row)
     if (ls_tui_is_square()) {
         const char k = square_bar_hit(&s_sq_bar, col, row);
         if (k) return key(LS_TK_CHAR, k);
-        if (ls_drag_scroll_tap_is_lift(&s_sq_drag)) return true;
     }
+    if (ls_slide_pick_tap_is_lift(&s_sq_drag)) return true;
     if (s_eu && meu_tap_is_drag()) return true;
     int b = ls_btn_hit(col, row);
 #if LS_TUI_HAS_COMPACT

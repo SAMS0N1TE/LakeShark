@@ -41,6 +41,7 @@
 #include "freertos/task.h"
 
 #include "../../ls_tui_ui.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_braille.h"
 #include "../../ls_field.h"
 #include "../../ls_fieldkit.h"
@@ -570,7 +571,9 @@ static const fk_tab_t TAB[PG_N] = {
 };
 static tui_rect s_tab[PG_N], s_chans, s_nodes, s_rows;
 static int s_chan_cols, s_node_top, s_node_fit, s_node_rows;
-static int s_nord, s_order[LS_LW_NODES], s_row_back[48], s_nrow;
+static int s_nord, s_order[LS_LW_NODES], s_row_back[48], s_nrow, s_row_top;
+static ls_slide_pick_t s_node_drag, s_row_drag;
+static bool s_mark;                     /* the packet held was only slid to: a narrow page keeps its list */
 static uint32_t s_pick;                 /* the sender chosen; with its kind, 0 for none */
 static uint8_t s_pick_kind;
 static bool s_only, s_held;             /* PACKETS: that sender's alone; one packet stays put */
@@ -782,11 +785,12 @@ static void nodes(tui_surface *sf, tui_rect a)
     sort_nodes();
     snprintf(t, sizeof(t), s_nord ? " %d HEARD OR SPOKEN TO " : " NOBODY YET ", s_nord);
     const tui_rect in = fk_glass(sf, a, t);
-    const int on = picked(), rows = in.h >= 6 || in.h >= 2 * s_nord ? 2 : 1;
+    int on = picked(), at = -1;
+    const int rows = in.h >= 6 || in.h >= 2 * s_nord ? 2 : 1;
     s_node_rows = rows; s_node_fit = in.h / rows;
     s_nodes = tui_rect_make(in.x, in.y, in.w, s_node_fit * rows);
-    if (s_node_top > s_nord - s_node_fit) s_node_top = s_nord - s_node_fit;
-    if (s_node_top < 0) s_node_top = 0;
+    for (int k = 0; k < s_nord; k++) if (s_order[k] == on) at = k;
+    if (ls_slide_view(&s_node_drag, s_nodes, rows, &s_node_top, s_nord, s_node_fit, &at)) pick(s_order[at]), on = s_order[at];
     if (!s_nord) {
         const float s = s_running ? (float)(esp_timer_get_time() - s_t0) / 1e6f : 0;
         fk_put(sf, in, in.x, in.y, LS_ATTR_DIM, in.w >= 34 ? "%d channels heard for %s" : "%d ch, %s", s_running ? s_nch : 0, fk_span((uint32_t)s, g, sizeof(g)));
@@ -919,9 +923,14 @@ static void packet_list(tui_surface *sf, tui_rect a)
         return;
     }
     kinds(sf, tui_rect_make(in.x, in.y, in.w, 2));
+    int n = 0, sel = -1;
+    for (int k = 0; k < s_nshown; k++) if (passes(back(k))) { if (s_held && same(back(k), &s_pkt)) sel = n; n++; }
+    if (ls_slide_view(&s_row_drag, s_rows, 2, &s_row_top, n, s_rows.h / 2, &sel))
+        for (int k = 0, i = 0; k < s_nshown; k++) if (passes(back(k)) && i++ == sel) { s_pkt = *back(k); s_held = s_mark = true; }
+    int skip = s_row_top;
     for (int k = 0; k < s_nshown && (s_nrow + 1) * 2 <= s_rows.h && s_nrow < 48; k++) {
         const pkt_t *p = back(k);
-        if (!passes(p)) continue;
+        if (!passes(p) || skip-- > 0) continue;
         const tui_rect q = tui_rect_make(in.x, s_rows.y + s_nrow * 2, in.w, 2);
         const bool on = s_held && same(p, &s_pkt);
         if (on) tui_fill(sf, q, ' ', TUI_ATTR(TUI_BLACK, TUI_YELLOW));
@@ -1088,7 +1097,8 @@ static void body(tui_surface *sf, tui_rect r)
             node_one(sf, tui_rect_make(r.x, r.y + r.h - one, r.w, one));
         }
     } else if (tight) {
-        if (s_held) packet_one(sf, r); else packet_list(sf, r);
+        if (s_held && !s_mark) packet_one(sf, r);
+        else { if (s_nshown) ls_open_key(sf, &r, "OPEN", TUI_YELLOW); packet_list(sf, r); }
     } else if (wide) {
         const int l = r.w * 2 / 5;
         packet_list(sf, tui_rect_make(r.x, r.y, l, r.h));
@@ -1235,6 +1245,7 @@ static void node_step(int by)
 static void hold(int by)
 {
     int at = -1;
+    s_mark = false;
     if (s_held) for (int k = 0; k < s_nshown && at < 0; k++) if (same(back(k), &s_pkt)) at = k;
     for (int k = by ? at + by : 0; k >= 0 && k < s_nshown; k += by < 0 ? -1 : 1) if (passes(back(k))) { s_pkt = *back(k); s_held = true; return; }
 }
@@ -1284,6 +1295,8 @@ char labs_hunt_touch(int col, int row)
     if (b >= 0 && b < (int)strlen(s_bar_keys)) return s_bar_keys[b];
     const int t = fk_tab_at(s_tab, PG_N, col, row);
     if (t >= 0) { page(t); return 0; }
+    if (ls_open_key_hit(col, row)) { if (s_held) s_mark = false; else hold(0); return 0; }
+    if (ls_slide_pick_tap_is_lift(&s_node_drag) || ls_slide_pick_tap_is_lift(&s_row_drag)) return 0;
     if (tui_rect_contains(s_nodes, col, row)) {
         const int i = s_node_top + (row - s_nodes.y) / s_node_rows;
         sort_nodes();
@@ -1292,7 +1305,8 @@ char labs_hunt_touch(int col, int row)
         const int i = (row - s_rows.y) / 2;
         const pkt_t *p = i < s_nrow ? back(s_row_back[i]) : NULL;
         if (!p) return 0;
-        if (s_held && same(p, &s_pkt)) s_held = false; else { s_pkt = *p; s_held = true; }
+        if (s_held && !s_mark && same(p, &s_pkt)) s_held = false; else { s_pkt = *p; s_held = true; }
+        s_mark = false;
     } else if (!have_lr() && tui_rect_contains(s_chans, col, row)) {
         const int i = row - s_chans.y + (col - s_chans.x) / (s_chans.w / s_chan_cols) * s_chans.h;
         if (i >= 0 && i < s_nch) set_channel(i);

@@ -119,6 +119,7 @@ esp_err_t ls_lora_ook_send(const uint8_t *c, size_t n, uint32_t bps) { (void)c; 
 esp_err_t ls_lora_ook_edges(uint32_t hz,int dbm,const int32_t *edges,size_t n)
 { (void)hz; (void)dbm; (void)edges; (void)n; return ESP_OK; }
 esp_err_t ls_lora_fsk_send(const uint8_t *d, size_t n) { (void)d; (void)n; return ESP_OK; }
+uint32_t rec_ook_chip_us(const int32_t *e, size_t n, size_t cap) { (void)e; (void)n; (void)cap; return 20; }
 size_t rec_ook_packet(rec_ook_packet_t *st, const int32_t *e, size_t n, uint8_t *out, size_t cap, uint32_t *gap)
 { (void)st; (void)e; (void)n; (void)out; (void)cap; (void)gap; return 0; }
 bool rec_watch_restore(const char *dir, rec_watch_catalog_t *c) { (void)dir; (void)c; return false; }

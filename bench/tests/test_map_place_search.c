@@ -1,5 +1,6 @@
 #include "ls_test.h"
 #include "../../components/apps/tui/ls_place_search.c"
+bool ls_tui_cutout(tui_rect *cells) { (void)cells; return false; }   /* no TFT camera hole on the host */
 static ls_cells_view fixture;
 static bool following,called;
 static double latitude,longitude;

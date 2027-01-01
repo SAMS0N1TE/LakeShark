@@ -38,6 +38,7 @@ typedef struct {
     uint32_t seen;
     int pages, width, boundary;
     bool enabled, open, moving, turning, changed, settling, lit;
+    bool solo;              /* the tray holds the gain alone: the slider has its width */
 } ls_rf_panel_t;
 
 void ls_rf_gain(ls_rf_panel_t *p, int job);

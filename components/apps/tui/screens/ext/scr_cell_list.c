@@ -37,7 +37,7 @@ static EXT_RAM_BSS_ATTR cell_entry_t s_open;    /* the page; s_open.hz 0: the li
 static EXT_RAM_BSS_ATTR cell_sample_t s_level[LEVELS];  /* the open cell's, oldest first */
 static unsigned s_levels;
 static tui_rect s_list;
-static ls_drag_scroll_t s_drag;
+static ls_slide_pick_t s_drag;
 static bool s_free;
 static bool s_laid;                     /* the towers below still fit s_row */
 static uint32_t s_since;
@@ -1185,8 +1185,10 @@ static void no_diff(tui_surface *sf, tui_rect r)
     else { when_text(s_here.last_at, at, sizeof(at)); snprintf(t, sizeof(t), "As it was on %s", at); }
     tui_put_str(sf, r, r.x + 1, r.y, t, LIT(TUI_WHITE));
 }
+static int list_hit(int col, int row);
 static void rows(tui_surface *sf, tui_rect r, const cell_now_t *now)
 {
+    if (s_n && r.h >= 15) ls_open_key(sf, &r, "OPEN", TUI_CYAN);      /* a short list keeps its rows: a tap on one opens it */
     s_list = r;
     s_cols = (r.w - 8) / CHIP_W < 1 ? 1 : (r.w - 8) / CHIP_W;
     if (s_cols > 4) s_cols = 4;
@@ -1213,7 +1215,18 @@ static void rows(tui_surface *sf, tui_rect r, const cell_now_t *now)
     }
     if (s_sel >= (int)s_n) s_sel = (int)s_n - 1;
     arrange(s_cols);
-    if (ls_drag_scroll(&s_drag, r, 1, &s_first, s_tall, r.h)) s_free = true;
+    const int was = s_first;
+    int y, sc, sr, c, rr;
+    bool scrolled;
+    if (ls_slide_pick(&s_drag, r, 1, &s_first, s_tall, r.h, &y, &scrolled)) {
+        y -= s_first;
+        s_first += s_first - was;               /* two lines a step: a row */
+        if (s_first > s_tall - r.h) s_first = s_tall > r.h ? s_tall - r.h : 0;
+        if (s_first < 0) s_first = 0;
+        const int i = ls_tui_touch_held(&sc, &sr, &c, &rr) ? list_hit(c, r.y + y) : -1;
+        if (i >= 0) pick(i);
+        s_free = true;
+    } else if (scrolled) s_free = true;
     if (!s_free)
         for (unsigned k = 0, top = 0; k < s_lines; k++) {
             const line_t *l = &s_line[k];
@@ -1984,10 +1997,11 @@ bool cell_list_touch(int col, int row)
     if (tui_rect_contains(s_radio_at, col, row)) { s_reads = !s_reads; return true; }
     const int t = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
     if (t >= 0 && t < 4) { show(t); return true; }
+    if (ls_open_key_hit(col, row)) { if (s_n) open_new(); return true; }
     if (mast_hit(col, row)) return true;
     if (s_reads) { s_reads = false; return true; }
     if (!tui_rect_contains(s_list, col, row)) return false;
-    if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
+    if (ls_slide_pick_tap_is_lift(&s_drag)) return true;
     const int i = list_hit(col, row);
     if (i >= 0) { pick(i); open_new(); }
     return true;

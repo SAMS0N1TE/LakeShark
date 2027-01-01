@@ -109,3 +109,20 @@ LS_CASE(fresh_install_starts_muted_without_nvs_write) {
     LS_CHECK(s.version==3 && s.alerts_muted && s.enabled==15 && !s.logging && s.receive_only);
     LS_EQ_UINT(commits,0);
 }
+
+LS_CASE(room_reception_preserves_the_users_sweep_preference) {
+    const unsigned jobs_before=jobs,commits_before=commits;
+    const ls_sweep_settings_t saved_before=saved;
+    ls_sweep_start(false);
+    unsigned before=commits;
+    ls_sweep_status_t status;
+    ls_sweep_temporary(true);ls_sweep_status(&status,0);LS_CHECK(status.requested && !saved.on);
+    ls_sweep_temporary(false);ls_sweep_status(&status,0);LS_CHECK(!status.requested && !saved.on);
+    LS_EQ_UINT(commits,before);
+    ls_sweep_start(true);before=commits;
+    ls_sweep_temporary(true);ls_sweep_temporary(false);
+    ls_sweep_status(&status,0);LS_CHECK(status.requested && saved.on);
+    LS_EQ_UINT(commits,before);
+    ls_sweep_start(false);
+    saved=saved_before;jobs=jobs_before;commits=commits_before;
+}

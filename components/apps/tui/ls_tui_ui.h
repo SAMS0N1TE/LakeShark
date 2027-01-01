@@ -129,6 +129,13 @@ bool ls_btn_rect_slot(int slot, int i, int *x, int *y, int *w, int *h);
 /* Resolve the shortcuts actually displayed in a bar, including availability. */
 int ls_btn_shortcut(char ch, int slot);
 void ls_btn_clear_hits(void);
+/* The key that does what ENTER does on the row chosen in a list of small rows,
+   across the foot of *list, which gives up the rows for it. Nothing in a desk
+   window. ls_open_key_hit: a tap landed on the one this frame drew. */
+void ls_open_key(tui_surface *sf, tui_rect *list, const char *label, uint8_t hue);
+bool ls_open_key_hit(int col, int row);
+/* A finger is choosing in a list, or has only just stopped. */
+bool ls_slide_pick_lately(void);
 #ifdef LSSIM_AIR
 void ls_layout_key(const char *kind, tui_rect r, int x, int y, int n, int x2, int n2);
 #else
@@ -229,6 +236,7 @@ typedef struct {
    does not choose and cannot get it wrong. */
 void ls_tile_grid(tui_surface *sf, tui_rect area, const ls_tile_t *tile,
                   int n, int sel);
+int ls_tile_lead(tui_rect area);
 
 /* Which tile a tap landed on, or -1. Valid until the next ls_tile_grid. */
 int  ls_tile_hit(int col, int row);

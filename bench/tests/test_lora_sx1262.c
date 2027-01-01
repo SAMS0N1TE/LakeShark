@@ -180,6 +180,35 @@ static void respond_cw(const uint8_t *tx, uint8_t *rx, size_t n, void *ctx)
     if (op == 0x8E && n == 3) memcpy(cw_power, tx, 3);
     respond(tx, rx, n, ctx);
 }
+/* A code sent as edges: one carrier on or off for each of them, in order,
+   and the carrier off at the end. The host has no clock to time them by. */
+static uint8_t key_op[32];
+static int keys_seen;
+static void respond_keyed(const uint8_t *tx, uint8_t *rx, size_t n, void *ctx)
+{
+    const uint8_t op = n ? tx[0] : 0;
+    if ((op == 0xD1 || op == 0x80) && keys_seen < 32) key_op[keys_seen++] = op;
+    respond_cw(tx, rx, n, ctx);
+}
+LS_CASE(a_code_sent_as_edges_keys_the_carrier_once_for_each)
+{
+    bring_up(0x22, 0x14, 0x24);
+    ls_lora_cfg_t cfg; ls_lora_cfg_default(&cfg);
+    LS_EQ_INT(ls_lora_configure(&cfg), ESP_OK);
+    ls_shim_spi_on_transfer(respond_keyed, &s_part);
+    static const int32_t edges[] = {400, -400, 1200, -400, 400, -12400, 400, -400, 1200, -400};
+    const int n = (int)(sizeof(edges) / sizeof(edges[0]));
+    keys_seen = 0;
+    ls_shim_time_live(1);
+    LS_EQ_INT(ls_lora_ook_edges(433920000u, -9, edges, (size_t)n), ESP_OK);
+    ls_shim_time_live(0);
+    int k = 0;
+    while (k < keys_seen && key_op[k] != 0xD1) k++;
+    LS_CHECK(k + n <= keys_seen);
+    for (int i = 0; i < n; i++) LS_EQ_UINT(key_op[k + i], edges[i] > 0 ? 0xD1 : 0x80);
+    for (int i = k + n; i < keys_seen; i++) LS_EQ_UINT(key_op[i], 0x80);
+    LS_CHECK(!ls_lora_is_transmitting());
+}
 LS_CASE(the_radar_tone_is_a_low_power_ism_carrier_and_lora_comes_back)
 {
     bring_up(0x22, 0x14, 0x24);

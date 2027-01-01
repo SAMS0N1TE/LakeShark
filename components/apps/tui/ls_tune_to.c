@@ -13,10 +13,14 @@
 #include "ls_i18n.h"
 #include "ls_lora.h"
 #include "ls_picker.h"
+#include "ls_radio_borrow_rules.h"
+#include "ls_radio_borrow.h"
+#include "radio_endpoint.h"
 #include "ls_tui_screen.h"
 #include "ls_slide.h"
 
 enum { RUN_FREQS, RUN_CAPTURE, RUN_CHANNEL };
+bool ls_freqs_tune_on(const ls_freq_t *e, ls_rsel_radio_t radio, char *msg, size_t n);
 
 /* Offered between lo and hi (kHz), in the order they are shown; `likely`
    ones come before the plain receiver. */
@@ -104,15 +108,15 @@ static ls_rsel_radio_t radio_for(int mode, uint32_t hz, ls_rsel_radio_t heard)
     return r;
 }
 
-/* Who else holds the dongle, or NULL. The receivers FALLS itself draws from
-   hand it over; anything else has to be stopped by the user. */
+/* A sweep owned by FALLS closes when the destination opens. */
 static const char *holder(ls_rsel_radio_t r)
 {
     static ls_rsel_hw_t hw;
     if (r != LS_RSEL_SDR_RTL && r != LS_RSEL_SDR_HACKRF) return NULL;
     ls_rsel_hw(&hw);
     const char *o = hw.sdr_owner[r == LS_RSEL_SDR_HACKRF];
-    return !o[0] || !strcmp(o, "fm") || !strcmp(o, "p25") || !strcmp(o, "adsb") || !strcmp(o, "rec") ? NULL : o;
+    const ls_borrow_owner_t owner = ls_borrow_owner(o);
+    return owner == LS_BORROW_OTHER || ls_radio_borrow_protected(o) ? o : NULL;
 }
 
 static bool add(ls_tune_to_t *out, int *n, int max, int kind, int mode, const char *app, const char *label,
@@ -195,11 +199,15 @@ bool ls_tune_to_run(const ls_tune_to_t *t, uint32_t hz, ls_rsel_radio_t heard, c
         ls_app_ask(ch);
         ok = ls_app_open_id(t->app);
     } else {
-        /* The radio that has the signal keeps it where the app can use it. */
         const ls_rsel_radio_t r = radio_for(t->mode, hz, heard);
-        if (r == heard && r != LS_RSEL_NONE) ls_rsel_set(job_of(t->mode), r);
         ls_freq_t e = { .hz = hz, .mode = t->mode, .lat_e5 = LS_FREQ_NOWHERE, .lon_e5 = LS_FREQ_NOWHERE };
-        ok = ls_freqs_tune(&e, msg, (size_t)n);
+        ok = ls_freqs_tune_on(&e, r, msg, (size_t)n);
+        if (ok && (r == LS_RSEL_SDR_RTL || r == LS_RSEL_SDR_HACKRF) && strcmp(t->app, "subghz")) {
+            const ls_borrow_mode_t mode = !strcmp(t->app, "p25") ? LS_BORROW_P25 :
+                !strcmp(t->app, "adsb") ? LS_BORROW_ADSB : LS_BORROW_FM;
+            ls_radio_borrow_tune(r == LS_RSEL_SDR_HACKRF ? LS_RADIO_ENDPOINT_HACKRF_USB : LS_RADIO_ENDPOINT_RTL_USB,
+                                 mode, ls_tui_screen_index_of(app->screen));
+        }
     }
     if (ok) ls_tui_screen_back_to(ls_tui_screen_index_of(app->screen), from);
     return ok;

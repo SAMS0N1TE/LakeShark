@@ -9,6 +9,7 @@
    the use the band plan gives that channel everywhere. Idle, the page offers
    the plans one tap each. */
 #include "fm_air_view.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_key_face.h"
 
 #include <stdio.h>
@@ -404,6 +405,7 @@ static bool air_can_scan(void)
 enum { A_NEXT, A_LAST, A_HOLD, A_LOCK, A_REPLAY, A_NAME, A_STOP, N_ACT };
 static const char ACT_KEY[N_ACT] = { 'n', 'j', 'h', 'l', 'p', 'c', 'x' };
 static int s_row_h = 2;
+static ls_slide_pick_t s_slide;
 /* The newest channel that is not the one being heard; -1 for none. */
 static int last_other(void)
 {
@@ -477,14 +479,14 @@ void fm_air_draw(tui_surface *sf, tui_rect area)
         ly++;
     }
     s_list = tui_rect_make(lx, ly, lw, last - ly + 1);
+    if (s_norder && s_list.h / s_norder < 3) ls_open_key(sf, &s_list, "LISTEN", TUI_GREEN);
     /* The strips take what room there is, up to four rows a channel. */
     s_row_h = s_norder ? s_list.h / s_norder : 1;
     if (s_row_h > (one ? 3 : 4)) s_row_h = one ? 3 : 4;
     if (s_row_h < (one ? 1 : 2)) s_row_h = one ? 1 : 2;
-    s_list_first = 0;
     const int show = s_list.h / s_row_h;
     if (show < 1) goto keys;
-    if (s_sel >= show) s_list_first = s_sel - show + 1;
+    ls_slide_view(&s_slide, s_list, s_row_h, &s_list_first, s_norder, show, &s_sel);
     if (!s_norder) {
         fk_put(sf, a, lx, ly, FK_A(TUI_WHITE), "nobody above %d dB in %lu pass%s", (int)s_st.thresh_db, (unsigned long)s_st.sweeps, s_st.sweeps == 1 ? "" : "es");
         goto keys;
@@ -585,7 +587,9 @@ bool fm_air_touch(int col, int row)
         }
         return true;
     }
+    if (running && ls_open_key_hit(col, row)) { listen_selected(); return true; }
     if (running && tui_rect_contains(s_list, col, row)) {
+        if (ls_slide_pick_tap_is_lift(&s_slide)) return true;
         const int i = s_list_first + (row - s_list.y) / s_row_h;
         if (i >= 0 && i < s_norder) {
             /* First tap picks, a second on the same row listens. */

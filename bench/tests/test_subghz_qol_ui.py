@@ -75,8 +75,9 @@ def tx_face(output):
     return lines[row + 1][left + 1:right].strip().upper()
 
 
-assert tx_face(grid("tx-view-trace", "-x", tx_view.rstrip(","))) == "TRACE"
-assert tx_face(grid("tx-view-air", "-x", tx_view + "@right")) == "AIR"
+assert tx_face(grid("tx-view-trace", "-x", tx_view + "@left")) == "TRACE"
+assert tx_face(grid("tx-view-air", "-x", tx_view.rstrip(","))) == "RAINBOW"
+assert tx_face(grid("tx-view-both", "-x", tx_view + "@right")) == "TX + READ"
 for land in ([], ["-l"]):
     for kind, repeats, facts in (("packet", 1, ("SYNC 4B", "D391D391", "04 00 01", "D071 OK", "2400 bd")),
                                  ("raw", 2, ("100 pulses", "Shortest 300 us", "longest 9300 us", "76.80 ms"))):
@@ -84,7 +85,7 @@ for land in ([], ["-l"]):
         send = air + "+1,+c,+t,"
         live = grid(kind + "-on-air", *land, "-A", "5", "-x", send + "~1")
         assert f"REPEAT 1/{repeats}" in live and "SENT x" not in live, live
-        assert re.search(r"-\^-", live), live
+        assert re.search(r"[=\]-]\^[=\]-]", live), live
         if repeats > 1:
             assert "REPEAT 2/2" in grid(kind + "-second-repeat", *land, "-A", "5", "-x", send + "~8")
         held = grid(kind + "-held", *land, "-A", "500", "-x", send + "~30")
@@ -96,7 +97,7 @@ for land in ([], ["-l"]):
         assert f"REPEAT 1/{repeats}" in grid(kind + "-resend", *land, "-A", "5", "-x", send + "~30,+t")
 
 base["LSSIM_SUBGHZ_AIR"] = "packet"
-assert "ON THE AIR" not in grid("trace-send", "-A", "5", "-x", "+1,+c,+t,~30")
+assert "ON THE AIR" not in grid("trace-send", "-A", "5", "-x", tx_view + "@left,@esc,+1,+c,+t,~30")
 file_air = "+5," + "@down," * 5 + "@right,@esc,+t,~30"
 assert "SENT x1" in grid("file-air", "-A", "5", "-r", SUB, "-x", file_air)
 base["LSSIM_SUBGHZ_AIR"] = "failure"

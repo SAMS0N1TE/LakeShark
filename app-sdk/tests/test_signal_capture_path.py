@@ -67,7 +67,7 @@ class SignalCapturePath(unittest.TestCase):
             self.assertIn("capture kept on the card", captured)
 
             path = caps / "2.lsc"
-            self.assertEqual(sorted(p.name for p in caps.iterdir()), ["1.lsc", "2.lsc"])
+            self.assertEqual(sorted(p.name for p in caps.iterdir() if p.stem != "project"), ["1.lsc", "2.lsc"])
             saved = path.read_bytes()
             saved_mtime = path.stat().st_mtime_ns
             header = saved[:4096].split(b"\0", 1)[0].decode("ascii")

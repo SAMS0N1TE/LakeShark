@@ -57,4 +57,57 @@ static inline bool ls_drag_scroll_tap_is_lift(const ls_drag_scroll_t *d)
     return d->lift_us && esp_timer_get_time() - d->lift_us < 250000;
 }
 
+/* The same list with rows too small for a finger: one held on it and moved
+   chooses the row it is over. A list longer than its window scrolls for a
+   finger that moves at once, and chooses for one that rested on its cell
+   first; on the first or last row shown it goes on while the finger stays.
+   The lift leaves the choice and opens nothing. */
+typedef struct {
+    ls_drag_scroll_t drag;
+    bool picking;               /* the finger is choosing, not scrolling */
+    int64_t down_us, step_us;   /* when it went down; its last rest, then its last step past an edge */
+    int seen, seen_rows;        /* ls_slide_view: the row chosen and the window at the last draw */
+} ls_slide_pick_t;
+#define LS_SLIDE_REST_US 250000
+#define LS_SLIDE_STEP_US 120000
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* One copy for every list, in ls_tui_ui.c. */
+bool ls_slide_pick_run(ls_slide_pick_t *p, tui_rect list, int row_cells, int *first,
+                       int total, int visible, int *sel, bool *scrolled);
+/* ls_slide_pick for a list that keeps its own place: a row chosen some other
+   way comes into the window, and *first stays within the list. */
+bool ls_slide_view(ls_slide_pick_t *p, tui_rect list, int row_cells, int *first,
+                   int total, int visible, int *sel);
+/* The same for rows of uneven height: the cell row under the finger, and -1
+   or 1 in *step each time it has waited on the first or the last one. */
+bool ls_slide_lines(ls_slide_pick_t *p, tui_rect area, int *line, int *step);
+#ifdef __cplusplus
+}
+#endif
+
+/* True on the frames a held finger is choosing: *sel and *first follow it. */
+static inline bool ls_slide_pick(ls_slide_pick_t *p, tui_rect list, int row_cells, int *first,
+                                 int total, int visible, int *sel, bool *scrolled)
+{
+    return ls_slide_pick_run(p, list, row_cells, first, total, visible, sel, scrolled);
+}
+
+/* The same, true for a scroll as well: from then on the list stays where the
+   finger left it, and does not run back to the row chosen before. */
+static inline bool ls_slide_list(ls_slide_pick_t *p, tui_rect list, int row_cells, int *first,
+                                 int total, int visible, int *sel)
+{
+    bool scrolled;
+    return ls_slide_pick_run(p, list, row_cells, first, total, visible, sel, &scrolled) || scrolled;
+}
+
+/* True for a tap that is really the lift of a slide or a scroll. */
+static inline bool ls_slide_pick_tap_is_lift(const ls_slide_pick_t *p)
+{
+    return ls_drag_scroll_tap_is_lift(&p->drag);
+}
+
 #endif /* LS_DRAG_SCROLL_H */

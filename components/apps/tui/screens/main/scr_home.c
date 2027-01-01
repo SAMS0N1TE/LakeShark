@@ -1975,8 +1975,9 @@ static void draw(tui_surface *sf, tui_rect area)
         if (gc > 6) gc = 6;
         if (gc > shown) gc = shown;
         const int gr = (shown + gc - 1) / gc;
-        int gh = gr * (LS_ICON_ROWS + 5);
-        if (body.h - gh < 13) gh = gr * (LS_ICON_ROWS + 4);
+        const int lead = ls_tile_lead(body);
+        int gh = gr * (LS_ICON_ROWS + 5) + lead;
+        if (body.h - gh < 13) gh = gr * (LS_ICON_ROWS + 4) + lead;
         /* Below 12 rows the panel says nothing: the tiles keep them. */
         if (body.h - gh - 1 >= 12) {
             grid.h = gh;

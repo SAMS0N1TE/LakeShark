@@ -33,6 +33,7 @@ typedef struct {
     int16_t ring[SX_VOICE_RING];
 } sx_voice_t;                       /* internal RAM: a flash write stops the rest */
 static sx_voice_t *s_sx_voice;
+static bool sx_voice_running(void) { return s_sx_voice != NULL; }
 static ls_freq_tx_cost_t s_freq_tx_cost;            /* of the last frequency transmission */
 #if LS_BOARD_DEVIATION
 void ls_freq_tx_cost(ls_freq_tx_cost_t *out) { *out = s_freq_tx_cost; }

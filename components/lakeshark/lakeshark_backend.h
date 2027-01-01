@@ -31,6 +31,7 @@ uint32_t lakeshark_acars_get_freq(void);
 void     lakeshark_acars_set_freq(uint32_t hz);
 
 void     lakeshark_fm_set_mode(int mode);
+void     lakeshark_fm_receive_tone(uint32_t hz, uint16_t tone);
 int      lakeshark_fm_get_mode(void);
 /* Both refuse while the frequency lock is on and return false, because a
    lock that only some callers check is not a lock. LOCK shows the frequency

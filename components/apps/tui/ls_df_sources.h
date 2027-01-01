@@ -90,6 +90,8 @@ void ls_dfs_stop_slot(int slot);
 void ls_dfs_set_owner(int slot, const char *owner);
 /* A slot started by an owner with this prefix is running. */
 bool ls_dfs_owned_by(const char *prefix);
+void ls_dfs_suspend_owner(const char *owner);
+void ls_dfs_restore_owner(bool resume);
 void ls_dfs_poll_slot(int slot, ls_dfs_status_t *out);
 /* The channels a tunable slot scans, one at least; each dwells dwell_ms
    where it must be retuned to. Channels the radio cannot reach are left

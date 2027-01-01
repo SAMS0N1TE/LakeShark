@@ -1,4 +1,5 @@
 #include "ls_talk_view.h"
+#include "ls_drag_scroll.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -42,6 +43,7 @@ static int s_lanes;
 typedef struct { tui_rect r; uint32_t id; } hit_t;
 EXT_RAM_BSS_ATTR static hit_t s_hit[LANES + 24];
 static int s_hits;
+static ls_slide_pick_t s_slide;
 static tui_rect s_lanes_at, s_log_at, s_keys_at;
 
 static uint32_t id_of(const ls_talk_t *t, int by)
@@ -279,6 +281,15 @@ static void draw_lanes(tui_surface *sf, tui_rect r, const ls_talk_ask_t *ask, ui
     /* Two rows a lane while they fit: a thumb needs them, and the name gets its own. */
     const int room = r.h - 1, each = s_lanes * 2 <= room ? room / (s_lanes ? s_lanes : 1) < 5 ? room / (s_lanes ? s_lanes : 1) : 5 : room >= 8 && s_lanes > room ? 2 : s_lanes <= room ? 1 : 1;
     const int fit = room / each;
+    int at = -1;
+    if (each < 3) {
+        for (int i = 0; i < s_lanes; i++) if (s_pick && s_pick_by == s_by && s_lane[i].id == s_pick) at = i;
+        if (fit > 0 && ls_slide_list(&s_slide, tui_rect_make(r.x, r.y + 1, r.w, fit * each), each, &s_top, s_lanes, fit, &at) && at >= 0 && s_lane[at].id != s_pick) {
+            s_pick = s_lane[at].id;
+            s_pick_by = s_by;
+            s_log_top = 0;
+        }
+    }
     if (s_top > s_lanes - fit) s_top = s_lanes - fit;
     if (s_top < 0) s_top = 0;
     for (int i = 0; i < fit && s_top + i < s_lanes; i++) {
@@ -802,6 +813,7 @@ bool ls_talk_touch(int col, int row, const ls_talk_ask_t *ask)
         if (c) return ls_talk_key(LS_TK_CHAR, c, ask);
         if (row < LS_DECK_ROW) return true;
     }
+    if (ls_slide_pick_tap_is_lift(&s_slide)) return true;
     for (int i = 0; i < s_hits; i++)
         if (tui_rect_contains(s_hit[i].r, col, row)) { pick(s_hit[i].id); return true; }
     if (s_lanes_at.h > 0 && tui_rect_contains(s_lanes_at, col, row)) { s_pick = 0; return true; }

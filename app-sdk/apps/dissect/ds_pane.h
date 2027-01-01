@@ -7,10 +7,8 @@
 #define DS_PANE_H
 
 #include "ds_ui.h"
-#include "lap_scroll.h"
+#include "ds_touch.h"
 
-typedef struct { int x, y, w, h; } ds_box_t;
-bool ds_in(const ds_box_t *b, int col, int row);
 /* Two centred lines for an empty pane: what is missing, and the way on. */
 void pane_empty(int x, int y, int w, int h, const char *what, const char *how);
 /* The same with a colour picture over the words: kind 0 a waveform
@@ -27,9 +25,13 @@ void pane_glass(int x, int y, int w, int h);
 /* True when col, row is on the glass's waterfall or spectrum. */
 bool pane_glass_live_hit(int col, int row);
 
-typedef struct { ds_box_t rows, shape; int top; lap_scroll_t drag; } pane_list_t;   /* shape: the picked burst, when it fits */
-/* The captures, newest first, in a box titled CAPTURES n drawn in frame. */
-void pane_captures(pane_list_t *L, int x, int y, int w, int h, uint8_t frame);
+typedef struct { ds_box_t rows, shape; ui_strip_t keys; int top; ds_drag_t drag; } pane_list_t;   /* shape: the picked burst, when it fits */
+/* The captures, newest first, in a box titled CAPTURES n drawn in frame,
+   with OPEN, KEEP and MORE for the picked one; files: a FILES key too. */
+void pane_captures(pane_list_t *L, int x, int y, int w, int h, uint8_t frame, bool files);
+/* A tap on those keys: does KEEP and MORE itself. 0 not on them, '\r' OPEN,
+   '6' FILES, ' ' done. */
+char pane_captures_key(const pane_list_t *L, int col, int row);
 /* The capture under col, row; -1 an empty row of the list, -2 not the list. */
 int  pane_captures_hit(const pane_list_t *L, int col, int row);
 
@@ -83,7 +85,9 @@ bool pane_pulses(const ds_cap_t *c, int x, int y, int w, int h);
 typedef struct {
     ds_box_t rows;
     bool chips;
-    int n;
+    int n, top;                 /* top: the first row shown */
+    uint32_t of;                /* the capture they are of */
+    ds_drag_t drag;
     int16_t cx[DS_MSG_MAX], cy[DS_MSG_MAX], cw[DS_MSG_MAX];
 } pane_msgs_t;
 /* The messages of c: a row each, or chips that flow. */
@@ -96,8 +100,8 @@ typedef struct {
     ds_box_t rows;              /* the message rows, labels and checks included */
     ds_box_t bits;              /* the bit cells */
     int band_y, lab;
-    bool still;                 /* no finger scrolling: the desk drags over bits instead */
-    lap_scroll_t drag;
+    bool still;                 /* the desk: a drag sideways over the bits makes a field */
+    ds_drag_t drag;
 } pane_table_t;
 /* "garage OOK 2400 manchester 12 rows 5 fields" */
 void pane_table_title(int x, int y, int w);

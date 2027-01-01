@@ -9,6 +9,20 @@ static fm_tone_t detector;
 static float block[1024];
 static unsigned position;
 
+LS_CASE(freqs_receive_tones_use_the_decoder_selection)
+{
+    char label[16];
+    LS_EQ_INT(fm_tone_parse("100.0"), 13);
+    LS_EQ_INT(fm_tone_parse("100"), 13);
+    LS_EQ_INT(fm_tone_parse(""), 0);
+    LS_EQ_INT(fm_tone_parse("D089N"), 0);
+    const int normal = fm_tone_parse("D023N"), inverted = fm_tone_parse("D023I");
+    LS_CHECK(normal > FM_CTCSS_COUNT);
+    LS_EQ_INT(inverted - normal, FM_DCS_COUNT);
+    fm_tone_label((uint16_t)inverted, label, sizeof(label));
+    LS_EQ_STR(label, "D023I");
+}
+
 static void feed(float hz, uint32_t word, int milliseconds, float deviation)
 {
     unsigned remaining = (unsigned)milliseconds * 32;

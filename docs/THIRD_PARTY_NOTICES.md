@@ -22,6 +22,8 @@ LakeShark is licensed under GPL-3.0. Bundled components retain their copyright a
 | Semtech LR2021 Patch RAM image (LR20xx driver v2.1.0) | `components/lakeshark/board/lr2021_semtech_pram.h` header | The Clear BSD License |
 | Speech synthesis (Moonshine klatt-tts and g2p) | `components/klatt_tts/NOTICE` and `LICENSE` | MIT |
 | Pronouncing dictionary | `components/klatt_tts/LICENSE.CMUdict` | CMU Pronouncing Dictionary BSD-style terms; the notice ships with binaries |
+| Timings of fixed-code sub-GHz key formats | `components/apps/tui/subghz_keys.c` header and `LICENSE` | GPL-3.0; from Flipper Zero firmware `lib/subghz/protocols` |
+| miniz inflate (host tests only; the board uses the copy in ROM) | `bench/vendor/miniz` headers | MIT |
 | Readings of words for the voices (misaki by hexgrad: `us_gold.json`, `us_silver.json`) and the net for names (sanoTTS by Ampixa) | `components/lakeshark/audio/words/NOTICE` and `LICENSE.misaki.txt` | misaki Apache-2.0; sanoTTS net GPL-3.0-or-later |
 | Small neural voice, runtime (nets and sound model of sanoTTS by Ampixa) | `components/lakeshark/audio/nvoice/NOTICE` and `LICENSE.sanotts-runtime.txt` | MIT; the voice files are separate downloads under GPL-3.0 |
 | QR Code generator by Project Nayuki (LINK's phone code and apps) | `app-sdk/lib/qrcodegen.h` and `qrcodegen.c` headers | MIT |

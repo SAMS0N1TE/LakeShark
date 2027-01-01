@@ -22,6 +22,7 @@
    screen says what is missing instead of drawing it. */
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_deskui.h"
 #include "../../ls_tui.h"
 #include "../../ls_plate.h"
@@ -418,6 +419,11 @@ static void number_text(const view_t *st, char *out, size_t n)
 }
 
 /* Rabbit ears on the plate: the waves light only while packets land. */
+/* The rows a finger slides over: the guide's, the lineup's or the stations
+   found. Only one of them is on the screen at a time. */
+static ls_slide_pick_t list_drag;
+static int list_top, row_sel = -1;      /* the lineup's or the found one slid to */
+static int open_kind = -1, open_arg;    /* what the key under that list does */
 static void draw_ears(tui_surface *sf, tui_rect c, int x, int y, const view_t *st)
 {
     const uint8_t mast = st->running ? BRIGHT(TUI_CYAN) : A(TUI_CYAN);
@@ -1212,12 +1218,21 @@ static void draw_quiet(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st
 #endif
     char chip[24] = "";
     if (nf) snprintf(chip, sizeof(chip), "%d FOUND BEFORE", nf);
-    const tui_rect in = ls_plate(sf, a, r, TUI_YELLOW, st->weak ? "TOO WEAK" : "NO STATION", chip, TUI_GREEN);
+    tui_rect in = ls_plate(sf, a, r, TUI_YELLOW, st->weak ? "TOO WEAK" : "NO STATION", chip, TUI_GREEN);
     if (in.w <= 0) return;
     int y = in.y;
 #ifdef TV_LAB_MAX_CHANNELS
     /* what the last search heard, a tap tunes to it */
+    if (nf) {
+        ls_open_key(sf, &in, "TUNE", TUI_MAGENTA);
+        const int fit = in.h / 2 < nf ? in.h / 2 : nf;
+        int top = 0;
+        if (row_sel < 0 || row_sel >= nf) row_sel = 0;
+        if (fit) (void)ls_slide_view(&list_drag, tui_rect_make(in.x, y, in.w, fit * 2), 2, &top, fit, fit, &row_sel);
+        open_kind = H_FOUND; open_arg = row_sel;
+    }
     for (int k = 0; k < nf && y + 1 < in.y + in.h; k++, y += 2) {
+        if (k == row_sel) tui_put_char(sf, in, in.x + in.w - 1, y, '<', BRIGHT(TUI_YELLOW));
         putf(sf, in, in.x, y, BRIGHT(TUI_MAGENTA), "%.12s", s_found[k].station);
         putf(sf, in, in.x + 13, y, BRIGHT(TUI_WHITE), "%7.1f MHz", s_found[k].freq_hz / 1e6);
         putf(sf, in, in.x + 26, y, BRIGHT(level_hue((int)s_found[k].rssi_dbm)), "%4d dBm", (int)s_found[k].rssi_dbm);
@@ -1311,9 +1326,8 @@ static void draw_grid(tui_surface *sf, tui_rect c, int y, int h, const view_t *s
     for (int x = c.x; x < c.x + c.w; x++)
         tui_put_char(sf, c, x, y + 1, x == nowx ? '+' : '=', x == nowx ? BRIGHT(TUI_YELLOW) : A(TUI_CYAN));
     const int fit = (h - 2) / 2;
-    int first = guide_sel - fit / 2;
-    if (first > n - fit) first = n - fit;
-    if (first < 0) first = 0;
+    (void)ls_slide_view(&list_drag, tui_rect_make(c.x, y + 2, c.w, fit * 2), 2, &list_top, n, fit, &guide_sel);
+    const int first = list_top;
     int row = y + 2;
     for (int k = first; k < n && row + 1 < y + h; k++, row += 2) {
         const tv_lab_channel_t *ch = &s_line[idx[k]];
@@ -1485,7 +1499,13 @@ static void draw_scan(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
     else put(sf, in, in.x, y, done ? "Both bands searched" : "Not searched yet", DIM);
     y += 2;
     if (nf) { put(sf, in, in.x, y, "STATION        MHz      SIGNAL   CHANNELS", FAINT); y++; }
+    {
+        const int fit = in.y + in.h - y < nf ? in.y + in.h - y : nf;
+        int top = 0;
+        if (fit > 0) (void)ls_slide_view(&list_drag, tui_rect_make(in.x, y, in.w, fit), 1, &top, fit, fit, &row_sel);
+    }
     for (int k = 0; k < nf && y < in.y + in.h; k++, y++) {
+        if (k == row_sel) tui_put_char(sf, in, in.x + in.w - 1, y, '<', BRIGHT(TUI_YELLOW));
         putf(sf, in, in.x, y, BRIGHT(TUI_MAGENTA), "%.12s", s_found[k].station);
         putf(sf, in, in.x + 13, y, BRIGHT(TUI_WHITE), "%7.1f", s_found[k].freq_hz / 1e6);
         putf(sf, in, in.x + 24, y, BRIGHT(level_hue((int)s_found[k].rssi_dbm)), "%4d dBm", (int)s_found[k].rssi_dbm);
@@ -1539,12 +1559,21 @@ static void draw_list(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
 #endif
     char chip[24];
     snprintf(chip, sizeof(chip), "%s  %d", MODE_NAME[mode], n);
-    const tui_rect in = ls_plate(sf, a, r, mode_hue(mode), "ON NOW", chip, mode_hue(mode));
+    tui_rect in = ls_plate(sf, a, r, mode_hue(mode), "ON NOW", chip, mode_hue(mode));
     if (in.w <= 0) return;
 #ifdef TV_LAB_MAX_CHANNELS
-    for (int k = 0; k < n && k < in.h; k++) {
+    if (n) ls_open_key(sf, &in, "WATCH", mode_hue(mode));
+    int on = 0;
+    for (int k = 0; k < n; k++) if (idx[k] == st->cur) on = k;
+    int at = row_sel >= 0 && row_sel < n ? row_sel : on;
+    if (ls_slide_view(&list_drag, in, 1, &list_top, n, in.h, &at)) row_sel = at;
+    if (n) { open_kind = H_CHANNEL; open_arg = idx[at]; }
+    const int fit = in.h;
+    in.y -= list_top; in.h += list_top;     /* row k of them all is at in.y + k */
+    for (int k = list_top; k < n && k < list_top + fit; k++) {
         const tv_lab_channel_t *ch = &s_line[idx[k]];
         const bool cur = idx[k] == st->cur;
+        if (k == at && at != on) tui_put_char(sf, in, in.x + 2, in.y + k, '>', BRIGHT(TUI_YELLOW));
         putf(sf, in, in.x, in.y + k, cur ? BRIGHT(mode_hue(mode)) : A(mode_hue(mode)), "%2d", shown_number(st, idx[k]));
         putf(sf, in, in.x + 3, in.y + k, cur ? BRIGHT(TUI_GREEN) : TXT, "%-10.10s", ch->name);
         putf(sf, in, in.x + 14, in.y + k, cur ? TXT : DIM, "%.*s", in.w - 23, ch->now);
@@ -2035,10 +2064,10 @@ static void leave(void)
     atomic_store(&closing,true);
 #ifdef ESP_PLATFORM
 #if LS_MODULE_BUILD
-    if (!ls_mod_hold("tv")) { atomic_store(&closing,false); return; }
+    if (!ls_mod_hold("tv")) { close_receiver(); return; }
 #endif
     if (xTaskCreate(close_task,"tv_close",4096,NULL,2,NULL) != pdPASS) {
-        atomic_store(&closing,false);
+        close_receiver();
 #if LS_MODULE_BUILD
         ls_mod_drop("tv");
 #endif
@@ -2107,6 +2136,9 @@ static void draw(tui_surface *sf, tui_rect a)
     known_note(&st);
     sample(&st);
     nhits = 0;
+    open_kind = -1;
+    static int was_view = -1, was_cur = -1;
+    if (was_view != view || was_cur != st.cur) { was_view = view; was_cur = st.cur; row_sel = -1; }
     const uint32_t now = now_ms();
     tv_weak_step(&weak, st.running && st.locked, st.loss_pm, now);
     if (st.running && st.freq_hz) band = st.freq_hz > 1000000000u;
@@ -2182,7 +2214,7 @@ static void draw(tui_surface *sf, tui_rect a)
                 if (lower == 2 && rest >= 10) {
                     int idx[MAX_CH];
                     const int n = of_mode(&st, mode, idx);
-                    const int lh = n + 2 <= rest - 5 ? n + 2 : rest - 5;
+                    const int want = n + (ls_tui_compact() ? 2 : 6), lh = want <= rest - 5 ? want : rest - 5;
                     draw_list(sf, a, tui_rect_make(a.x, y, a.w, lh), &st);
                     draw_tape(sf, a, tui_rect_make(a.x, y + lh, a.w, rest - lh), &st);
                 } else if (lower >= 1) draw_list(sf, a, tui_rect_make(a.x, y, a.w, rest), &st);
@@ -2241,14 +2273,19 @@ static void open_guide(void)
     for (int k = 0; k < n; k++) if (idx[k] == st.cur) guide_sel = k;
     view = V_GUIDE;
     focus = -1;
+    list_top = guide_sel - 3;           /* a few before it */
 }
 
+static void chose(int kind, int arg);
+static bool key(ls_tk_t k, char c);
 static void key_action(char c)
 {
     if (c == '-' || c == ',') { if (mode == M_TEXT) turn_page(-1); else step_channel(-1); }
     else if (c == '+' || c == '=' || c == '.') { if (mode == M_TEXT) turn_page(1); else step_channel(1); }
     else if (c == 'm') next_mode();
     else if (c == 'g') { if (view == V_GUIDE) { view = V_WATCH; focus = -1; } else open_guide(); }
+    else if (c == 'w' && view == V_GUIDE) (void)key(LS_TK_ENTER, 0);
+    else if (c == 'w' && view == V_SCAN && row_sel >= 0) chose(H_FOUND, row_sel);
     else if (c == 'w') { view = V_WATCH; focus = -1; }
     else if (c == 'n') scan();
     else if (c == 'a') aim();
@@ -2330,6 +2367,28 @@ static bool key(ls_tk_t k, char c)
     return false;
 }
 
+static void chose(int kind, int arg)
+{
+    switch (kind) {
+    case H_CHANNEL: pick(arg); view = V_WATCH; break;
+    case H_FOUND:
+#ifdef TV_LAB_MAX_CHANNELS
+        o.freq = s_found[arg].freq_hz;
+        band = o.freq > 1000000000u;
+        changed();
+        retune();
+        view = V_WATCH;
+#endif
+        break;
+    case H_START: start(); break;
+    case H_SCAN: scan(); break;
+    case H_AIM: aim(); break;
+    case H_PAGE_PREV: turn_page(-1); break;
+    case H_PAGE_NEXT: turn_page(1); break;
+    case H_PAGE: text_page = (uint16_t)arg; page_ms = now_ms(); break;
+    default: break;
+    }
+}
 static bool touch(int x, int y)
 {
     if (reopen) return false;
@@ -2341,28 +2400,12 @@ static bool touch(int x, int y)
         if (ls_btn_enabled(0, i)) press(i);
         return true;
     }
+    if (ls_open_key_hit(x, y)) { chose(open_kind, open_arg); return true; }
+    if (ls_slide_pick_tap_is_lift(&list_drag)) return true;
     for (int h = 0; h < nhits; h++) {
         const tui_rect r = hits[h].r;
         if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) continue;
-        switch (hits[h].kind) {
-        case H_CHANNEL: pick(hits[h].arg); view = V_WATCH; break;
-        case H_FOUND:
-#ifdef TV_LAB_MAX_CHANNELS
-            o.freq = s_found[hits[h].arg].freq_hz;
-            band = o.freq > 1000000000u;
-            changed();
-            retune();
-            view = V_WATCH;
-#endif
-            break;
-        case H_START: start(); break;
-        case H_SCAN: scan(); break;
-        case H_AIM: aim(); break;
-        case H_PAGE_PREV: turn_page(-1); break;
-        case H_PAGE_NEXT: turn_page(1); break;
-        case H_PAGE: text_page = (uint16_t)hits[h].arg; page_ms = now_ms(); break;
-        default: break;
-        }
+        chose(hits[h].kind, hits[h].arg);
         return true;
     }
     if (set_hit.h > 0 && tui_rect_contains(set_hit, x, y)) full_set(true);

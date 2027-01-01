@@ -5,6 +5,7 @@
 # Built or read by another test or tool
 app-sdk/apps/tbeam_node/test/test_node_core.c | built by run_tests.py beside it, which is test_node_app
 app-sdk/apps/tbeam_node/test/test_node_mesh.c | built by run_tests.py beside it, which is test_node_app
+app-sdk/apps/tbeam_node/test/test_two.c | built by run_tests.py beside it, which is test_node_app
 bench/tests/test_ws_desktop.c | the C half of test_desk_eth.py
 bench/tests/test_screen_visual.js | the page half of bench/tools/test_rterm_visual.py, which makes the old page it compares with
 
@@ -36,6 +37,7 @@ app-sdk/tests/test_studio_two_apps.py | by hand: the SDK's own simulator and Edg
 # By hand: they set up the build folder anew for a fixture app and build lssim in it, under the feet of a run
 app-sdk/tests/test_burst212_sim.py | by hand: builds lssim with a fixture app
 app-sdk/tests/test_dissect_sim.py | by hand: builds lssim with a fixture app
+app-sdk/tests/test_dissect_projects_sim.py | by hand: builds lssim with the app
 app-sdk/tests/test_sim_runtime.py | by hand: builds lssim with a fixture app
 
 # Replaced

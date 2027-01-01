@@ -100,6 +100,20 @@ void lap_sig_demod_values_at_rate(const int8_t *iq, uint32_t pairs, const lap_si
                                   float rate, int16_t *out);
 unsigned lap_sig_ask_radius(const lap_sig_params_t *p);
 void lap_sig_smooth_ask(const int8_t *iq, uint32_t n, uint32_t noise_sq, unsigned radius, int16_t *v);
+/* Follows a keyed carrier through its spaces by phase, see lap_sig_params_t.leak. */
+typedef struct {
+    int16_t re[17], im[17];
+    uint16_t size[17];
+    int32_t sum_re, sum_im, sum_size;
+    uint32_t turn, mark, space, drift, next;    /* whole circles in 32 bits */
+    unsigned radius, lost, dip, pause;
+    int gate;
+    bool active, jumped;
+} lap_sig_leak_t;
+lap_sig_leak_t lap_sig_leak_init(const lap_sig_params_t *p, float rate);
+int16_t lap_sig_leak_next(const int8_t *iq, uint32_t n, const lap_sig_params_t *p, lap_sig_leak_t *l,
+                          bool *swapped, int *error);
+void lap_sig_leak_values(const int8_t *iq, uint32_t n, const lap_sig_params_t *p, float rate, int16_t *v);
 void lap_sig_prime_fsk(const int8_t *iq, uint32_t n, const lap_sig_params_t *p, int16_t *v);
 #define LAP_SIG_PHASE_BLOCK 8u
 /* Narrower tones already use the sample-rate discriminator's long filter. */

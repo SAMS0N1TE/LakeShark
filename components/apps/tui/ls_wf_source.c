@@ -2,6 +2,8 @@
 #include "radio/rx_gain.h"
 #pragma weak rx_lr_bind
 #include "ls_wf_source.h"
+#include "ls_radio_borrow.h"
+#include "radio_endpoint.h"
 #include "ls_field.h"
 #include "ls_radio_select.h"
 #include "lr_iq_spectrum.h"
@@ -180,12 +182,22 @@ static const ls_wf_rtl_ops_t *s_rtl;
 static struct { bool live, sweep, parted, on; } s_wide;
 #define FM_OWN_MAX_HZ 300000u
 static bool app_uses_lr(ls_rsel_job_t job);
+static ls_rsel_radio_t s_borrow_sdr = LS_RSEL_NONE;
+void ls_wf_source_sdr(ls_rsel_radio_t radio)
+{
+    if (radio == LS_RSEL_NONE && s_borrow_sdr != LS_RSEL_NONE) ls_radio_borrow_leave(LS_BORROW_FALLS);
+    s_borrow_sdr = radio;
+}
+
 static bool wide_can(void)
 {
-    return s_rtl && !FM.lr_iq_active && ls_rsel_effective(LS_RSEL_FM) == LS_RSEL_SDR_RTL;
+    return s_rtl && (s_borrow_sdr != LS_RSEL_NONE ? s_borrow_sdr == LS_RSEL_SDR_RTL :
+                     !FM.lr_iq_active && ls_rsel_effective(LS_RSEL_FM) == LS_RSEL_SDR_RTL);
 }
 static bool wide_sweeps(void) { return s_wide.sweep || (FM.mode == FM_MODE_SCAN && !(s_rtl && s_wide.parted)); }
 static bool wide(void) { return wide_can() && (s_wide.live || wide_sweeps()); }
+bool ls_wf_source_wide_sdr(void) { return s_wide.on; }
+bool ls_wf_source_sdr_lent(void) { return s_borrow_sdr != LS_RSEL_NONE; }
 static void wide_end(ls_wf_src_t next);
 void ls_wf_source_listen(void) { s_wide.live = s_wide.sweep = false; s_wide.parted = true; }
 void ls_wf_source_rtl_register(const ls_wf_rtl_ops_t *ops)
@@ -757,10 +769,10 @@ LS_COLD bool ls_wf_source_start(ls_wf_src_t src)
     case LS_WF_SRC_P25:
         /* Through the same claim the P25 screen makes, so the receiver is
            started once and by one route. */
-        ls_tui_radio_want("P25");
+        if (s_borrow_sdr == LS_RSEL_NONE) ls_tui_radio_want("P25");
         break;
     case LS_WF_SRC_FM:
-        if (!s_wide.on || !wide_can()) ls_tui_radio_want("FM");
+        if (s_borrow_sdr == LS_RSEL_NONE && (!s_wide.on || !wide_can())) ls_tui_radio_want("FM");
         fm_view_back();
         break;
     case LS_WF_SRC_LORA:
@@ -1293,7 +1305,7 @@ static void wide_end(ls_wf_src_t next)
     s_live_owner = LS_WF_OWNER_NONE;
     s_fm_seq_have = false;
     ls_wf_claim(LS_WF_OWNER_NONE, NULL);
-    if (next == LS_WF_SRC_P25) return;
+    if (next == LS_WF_SRC_P25 || s_borrow_sdr != LS_RSEL_NONE) return;
     /* FM starts from its settings, so what it was on goes there. */
     if (FM.mode != FM_MODE_SCAN) (void)lakeshark_fm_set_freq(FM.freq_hz);
     ls_tui_radio_want("FM");
@@ -1312,7 +1324,7 @@ static bool pump_wide(void)
         was_hi = 0;
         fm_spectrum_enable(false);
         scan_engine_stop();
-        ls_tui_radio_want(NULL);
+        if (s_borrow_sdr == LS_RSEL_NONE) ls_tui_radio_want(NULL);
     }
     uint32_t lo, hi;
     ls_wf_source_get_view(LS_WF_SRC_FM, NULL, &lo, &hi);
@@ -1686,6 +1698,17 @@ void ls_wf_source_pump(void)
     const bool dongle = use == LS_WF_SRC_FM && wide();
     if (!dongle) wide_end(use);
 
+    if (s_borrow_sdr != LS_RSEL_NONE && (use == LS_WF_SRC_FM || use == LS_WF_SRC_P25)) {
+        const char *endpoint = s_borrow_sdr == LS_RSEL_SDR_HACKRF ? LS_RADIO_ENDPOINT_HACKRF_USB : LS_RADIO_ENDPOINT_RTL_USB;
+        const ls_borrow_mode_t mode = dongle ? LS_BORROW_DIRECT : use == LS_WF_SRC_P25 ? LS_BORROW_P25 : LS_BORROW_FM;
+        const ls_borrow_result_t r = ls_radio_borrow(endpoint, LS_BORROW_FALLS, mode);
+        if (r != LS_BORROW_READY) {
+            idle(r == LS_BORROW_PENDING ? LS_WF_IDLE_STARTING : LS_WF_IDLE_BUSY,
+                 r == LS_BORROW_PENDING ? "Waiting for receiver startup" : "Another app is using this radio");
+            return;
+        }
+    }
+
     bool ok = false;
     if (dongle) ok = pump_wide();
     else switch (use) {
@@ -1728,6 +1751,8 @@ void ls_wf_source_release(void)
 {
     s_scan_why = NULL; s_lr_zoom = 1;
     wide_end(LS_WF_SRC_FM);
+    if (s_borrow_sdr != LS_RSEL_NONE) ls_radio_borrow_leave(LS_BORROW_FALLS);
+    s_borrow_sdr = LS_RSEL_NONE;
     ls_wf_source_listen();
     views_save(true);
     c6_stop();

@@ -4,6 +4,11 @@
 #include <stdlib.h>
 
 /* Coordinates are visible panel pixels, before grid scaling or margins. */
+/* How far in from the edge a swipe may land. LS_BACK_EDGE is 5 mm of the M5's
+   glass and 2.4 mm of a T-Display's, which a quick thumb has crossed before
+   the panel's first report: there it is LS_BACK_EDGE_FINE. A finger that rests
+   in the part added is on a key and is given back. */
+enum { LS_BACK_EDGE_FINE = 56, LS_BACK_REST_US = 300000 };
 enum { LS_BACK_EDGE = 32, LS_BACK_DISTANCE = 32, LS_BACK_START = 4 };
 enum {
     LS_BACK_SWELL_PITCH = 12, LS_BACK_SWELL_BAR = 6, LS_BACK_SWELL_TIP = 6,
@@ -19,7 +24,7 @@ typedef struct {
     bool held, forward, far;
 } ls_back_path_t;
 
-static inline ls_back_result_t ls_back_path_sample(ls_back_path_t *path,
+static inline ls_back_result_t ls_back_path_zone(ls_back_path_t *path, int edge,
     bool first, bool down, bool eligible, bool invalid, int x, int y, int64_t us)
 {
     if (first) {
@@ -28,7 +33,7 @@ static inline ls_back_result_t ls_back_path_sample(ls_back_path_t *path,
 #else
         *path = (ls_back_path_t){0};
 #endif
-        if (!eligible || invalid || x < 0 || x >= LS_BACK_EDGE) return LS_BACK_PASS;
+        if (!eligible || invalid || x < 0 || x >= edge) return LS_BACK_PASS;
         path->x = x;
         path->y = y;
         path->since = us;
@@ -50,7 +55,8 @@ static inline ls_back_result_t ls_back_path_sample(ls_back_path_t *path,
 
     /* Overwhelming motion along the edge belongs to a scroll, and can be
        handed back right away. Allow a thumb to curve on its way in. */
-    if (dx <= -2 * LS_BACK_START || (dy >= 16 && dy > 2 * dx) || us - path->since > 2500000) {
+    if (dx <= -2 * LS_BACK_START || (dy >= 16 && dy > 2 * dx) || us - path->since > 2500000 ||
+        (path->x >= LS_BACK_EDGE && dx < LS_BACK_START && us - path->since > LS_BACK_REST_US)) {
         path->held = false;
         return LS_BACK_GIVE;
     }
@@ -58,6 +64,12 @@ static inline ls_back_result_t ls_back_path_sample(ls_back_path_t *path,
     path->far = dx >= LS_BACK_DISTANCE && dx >= dy;
     path->drag = dx;
     return LS_BACK_HOLD;
+}
+
+static inline ls_back_result_t ls_back_path_sample(ls_back_path_t *path,
+    bool first, bool down, bool eligible, bool invalid, int x, int y, int64_t us)
+{
+    return ls_back_path_zone(path, LS_BACK_EDGE, first, down, eligible, invalid, x, y, us);
 }
 
 /* Native to visible coordinates. 1 and 2 are the two landscape postures. */

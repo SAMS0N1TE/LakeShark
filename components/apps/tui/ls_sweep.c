@@ -503,16 +503,26 @@ void ls_sweep_settings_load(void) {
 #endif
 }
 __attribute__((weak)) void ls_sweep_wake(void) {}
-void ls_sweep_start(bool on) {
-    lock();bool changed=settings.on!=on;settings.on=on;
-    ls_sweep_settings_t value=settings;
+static void request_reception(bool on) {
     if(on && !status.requested) status.last_advert_us=esp_timer_get_time();
     if(status.requested!=on) reader_reset(on);
     status.requested=on;
     if(!on) {queued=log_count=0;storm=false;tracker_beeps=0;memset(table,0,sizeof(table));memset(recent,0,sizeof(recent));memset(nearby,0,sizeof(nearby));memset(&near_signal,0,sizeof(near_signal));memset(rate_count,0,sizeof(rate_count));}
+}
+void ls_sweep_start(bool on) {
+    lock();bool changed=settings.on!=on;settings.on=on;
+    ls_sweep_settings_t value=settings;
+    request_reception(on);
     unlock();
     /* Save the captured preference without reapplying an old settings snapshot. */
     if(changed) (void)settings_save(&value);
+    ls_sweep_wake();
+}
+void ls_sweep_temporary(bool on) {
+    lock();
+    const bool want=settings.on || on;
+    if(want!=status.requested)request_reception(want);
+    unlock();
     ls_sweep_wake();
 }
 uint32_t ls_sweep_reader_session(void) {

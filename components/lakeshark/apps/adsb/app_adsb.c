@@ -251,7 +251,8 @@ static void adsb_replay_run(void)
 static adsb_source_t adsb_choose(void)
 {
     if (adsb_replay_wanted()) return ADSB_SRC_REPLAY;
-    if (ls_rsel_saved(LS_RSEL_ADSB) == LS_RSEL_ADSB_DUAL &&
+    const ls_rsel_radio_t selected = ls_rsel_receiver_choice(LS_RSEL_ADSB);
+    if (selected == LS_RSEL_ADSB_DUAL &&
         (ls_lora_caps() & LS_LORA_CAP_MODES_RX)) {
         ls_radio_requirements_t uat = IQ_REQUIREMENTS;
         uat.min_hz = uat.max_hz = 978000000;
@@ -264,7 +265,7 @@ static adsb_source_t adsb_choose(void)
         return ADSB_SRC_LORA;
     }
     if (s_console_uat) return ADSB_SRC_UAT;
-    const adsb_source_t base = adsb_source_choose(ls_rsel_saved(LS_RSEL_ADSB) == LS_RSEL_LORA,
+    const adsb_source_t base = adsb_source_choose(selected == LS_RSEL_LORA,
                                                   adsb_iq_present(), ls_lora_caps());
 #if CONFIG_LS_LRB
     /* Radio B hears 978 while the socket's chip hears 1090: whenever the

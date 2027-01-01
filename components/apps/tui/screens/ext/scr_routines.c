@@ -41,7 +41,7 @@ enum { SHELF = 100 };                       /* hit ids of the ready rules, the e
 static int s_want = -1;                 /* the rule the list opens at */
 static bool s_msg_bad, s_mine;
 static tui_rect s_list;
-static ls_drag_scroll_t s_drag;
+static ls_slide_pick_t s_drag;
 static ls_btn_t s_keys[10];
 static int s_nkeys;
 static char s_keyval[3][20];
@@ -97,7 +97,7 @@ static void words(tui_surface *sf, int x, int y, int w, const char *t, uint8_t a
 static bool hot(int x, int y, int w, int h, int id)
 {
     if (s_hits < (int)(sizeof(U.hit) / sizeof(U.hit[0]))) U.hit[s_hits] = (hit_t){ (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h, id };
-    return s_hits++ == s_sel && ls_tui_keys_shown() && s_focus < 0;
+    return s_hits++ == s_sel && (ls_tui_keys_shown() || U.page == P_RULE) && s_focus < 0;
 }
 static void key_add(const char *label, const char *value, char k, bool on, bool dim)
 {
@@ -110,7 +110,14 @@ static void begin(tui_surface *sf, tui_rect a, const uint8_t *hues)
     ls_btn_bar_raised_hued(sf, tui_rect_make(a.x, a.y, a.w, h), s_keys, s_nkeys, s_slot == 0 ? s_focus : -1, hues);
     const int m = a.w < 60 ? 0 : 1;
     s_list = tui_rect_make(a.x + m, a.y + h, a.w - 2 * m, a.h - h - 1);
-    if (s_total > s_list.h) ls_drag_scroll(&s_drag, s_list, 1, &s_first, s_total, s_list.h);
+    if (U.page == P_RULE) {             /* its lines are one to three rows each */
+        ls_open_key(sf, &s_list, "OPEN", TUI_GREEN);
+        int at;
+        bool rolled;
+        if (ls_slide_pick(&s_drag, s_list, 1, &s_first, s_total, s_list.h, &at, &rolled))
+            for (int i = 0; i < s_hits && i < (int)(sizeof(U.hit) / sizeof(U.hit[0])); i++)
+                if (at >= U.hit[i].y && at < U.hit[i].y + U.hit[i].h) { s_sel = i; s_focus = -1; }
+    } else if (s_total > s_list.h) ls_drag_scroll(&s_drag.drag, s_list, 1, &s_first, s_total, s_list.h);
     if (s_first > s_total - s_list.h) s_first = s_total > s_list.h ? s_total - s_list.h : 0;
     s_hits = 0;
 }
@@ -1818,7 +1825,8 @@ static bool touch(int x, int y)
         if (i >= 0) chip(i);
         return true;
     }
-    if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
+    if (ls_open_key_hit(x, y)) { s_focus = -1; return key(LS_TK_ENTER, 0); }
+    if (ls_slide_pick_tap_is_lift(&s_drag)) return true;
     if (!tui_rect_contains(s_list, x, y)) return true;
     const int row = y - s_list.y + s_first;
     for (i = 0; i < s_hits && i < (int)(sizeof(U.hit) / sizeof(U.hit[0])); i++) {

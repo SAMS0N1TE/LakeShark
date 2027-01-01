@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tdp4-paper-20261211.png"><img src="docs/screenshots/devices/tdp4-ink-20261211.png" width="100%" alt="LILYGO T-Display-P4"></picture></a>
-      <br><a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><strong>LILYGO T-Display-P4</strong></a><br>3.7.1 stable
+      <br><a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><strong>LILYGO T-Display-P4</strong></a><br>3.7.2 stable
     </td>
     <td width="50%" align="center" valign="top">
       <a href="https://terminalbay.com/?m=lakeshark&board=tbeamnode"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tbeam-1w2-line-dark-20261211.png"><img src="docs/screenshots/devices/tbeam-1w2-line-20261211.png" width="100%" alt="LILYGO T-Beam 1W2, front and back"></picture></a>
@@ -117,7 +117,7 @@
   </tbody>
 </table>
 
-<p align="center"><sub><sup>1</sup> The SX1262 tunes from 150 MHz in 3.7.1, so 2 m APRS needs one of the other two.</sub></p>
+<p align="center"><sub><sup>1</sup> The SX1262 tunes from 150 MHz, so 2 m APRS needs one of the other two.</sub></p>
 
 <h3 align="center">LS-SL voice</h3>
 
@@ -246,6 +246,13 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 </p>
 
 <h2 align="center">What's New</h2>
+
+**3.7.2** ([release notes](https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.7.2))
+
+- SUB-GHZ signal library with folders, search and import of Flipper .sub collections
+- Custom remotes built from saved signals
+- Apps borrow a radio another app is using and give it back
+- Projects and a file manager in DISSECT
 
 **3.7.1** ([release notes](https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.7.1))
 

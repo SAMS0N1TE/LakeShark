@@ -89,6 +89,8 @@ void ls_rsel_let_go(void);
    with the reason written above it, and changes nothing. */
 void ls_rsel_open(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t chosen));
 void ls_rsel_open_capture(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t chosen), uint32_t hz);
+void ls_rsel_open_current(ls_rsel_job_t job, ls_rsel_radio_t current,
+                          void (*done)(ls_rsel_radio_t chosen), uint32_t hz);
 /* A fixed protocol radio: other devices stay visible with a refusal reason. */
 void ls_rsel_open_fixed(ls_rsel_radio_t radio, void (*done)(ls_rsel_radio_t chosen));
 /* The same picker with rows of the app's own below the radios, for a choice

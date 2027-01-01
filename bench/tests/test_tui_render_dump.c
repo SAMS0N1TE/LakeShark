@@ -1143,6 +1143,7 @@ void audio_toggle_mute(void) {}
    about what it exercised.  NULL here is the same first-run empty state a
    board shows before any profile has been read. */
 #include "p25_program.h"
+const char *ls_freq_mode_name(uint8_t mode) { (void)mode; return ""; }
 const p25_program_t *p25_program_session(void) { return NULL; }
 bool p25_program_request_reload_path(const char *path)
 { (void)path; return false; }

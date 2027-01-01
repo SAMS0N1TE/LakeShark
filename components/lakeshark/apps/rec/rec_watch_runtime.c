@@ -69,6 +69,7 @@ static void worker_wake(void){ if(s_wake)xSemaphoreGive(s_wake); }
 static StaticSemaphore_t s_pulse_lock_storage;
 static QueueHandle_t s_free, s_pending;
 static char s_export_name[41];
+static char s_export_dir[112];          /* empty: where REC keeps its files */
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static EXT_RAM_BSS_ATTR rec_watch_status_t s_status;
 static uint32_t s_pin_id;
@@ -81,7 +82,8 @@ static char s_replay_result[112];
 static uint32_t s_replay_id; static int s_replay_dbm;
 static void replay(uint32_t id,int dbm,char *result,size_t len);
 /* A file to send instead of a catalog entry, for the FILES app. */
-static char s_replay_path[160];
+static char s_replay_path[REC_REPLAY_PATH];
+static rec_expand_fn s_expand;
 static void replay_file(const char *path,int dbm,char *result,size_t len);
 static int clean_fsk_packets(fsk_pkt_t *pkt,int found);
 static void send_fsk_packets(const char *what,uint32_t freq_hz,uint32_t deviation_hz,
@@ -666,7 +668,8 @@ static void worker(void *arg)
         uint32_t pin=s_pin_id;bool value=s_pin_value;s_pin_id=0;
         uint32_t export_id=s_export_id;s_export_id=0;
         char export_name[sizeof(s_export_name)];
-        if (export_id) memcpy(export_name,s_export_name,sizeof(export_name));
+        char export_dir[sizeof(s_export_dir)];
+        if (export_id) {memcpy(export_name,s_export_name,sizeof(export_name));memcpy(export_dir,s_export_dir,sizeof(export_dir));}
         uint32_t replay_id=s_replay_id;int replay_dbm=s_replay_dbm;s_replay_id=0;
         char replay_path[sizeof(s_replay_path)];
         memcpy(replay_path,s_replay_path,sizeof(replay_path));s_replay_path[0]=0;
@@ -735,7 +738,7 @@ static void worker(void *arg)
             uint64_t total=0,free_bytes=UINT64_MAX;
             char result[112];
             if(esp_vfs_fat_info("/sdcard",&total,&free_bytes)==ESP_OK) mkdir(DIR,0775);
-            rec_watch_export_named(DIR,s_catalog,export_id,export_name,free_bytes,result,sizeof(result));
+            rec_watch_export_named(export_dir[0]?export_dir:DIR,s_catalog,export_id,export_name,free_bytes,result,sizeof(result));
             portENTER_CRITICAL(&s_lock);
             snprintf(s_status.export_status,sizeof(s_status.export_status),"%s",result);
             s_status.exporting=false;
@@ -1109,10 +1112,19 @@ static void lr_ook_emit(void *ctx,const int32_t *edge,int edges,int peak)
     peak/=16;if(peak>255)peak=255;
     rec_watch_submit_mod(REC_SOURCE_SX1262,rec_get_freq(),edge,edges,peak,REC_END_GAP,NULL);
 }
+/* The first 10 ms are the receiver starting: on the SX1262 they are almost
+   nothing, and both floors were learned from them. */
+#define LR_OOK_START_BYTES (10000u/REC_LR_OOK_US_PER_SAMPLE*4u)
+static size_t s_lr_starting;
 static void lr_ook_consume(void *ctx,const uint8_t *data,size_t bytes,bool spare)
 {
     (void)ctx;(void)spare;
     if(!data){rec_lr_ook_reset(&s_lr_ook);rec_scope_reset();return;}
+    if(s_lr_starting) {
+        const size_t skip=bytes<s_lr_starting?bytes:s_lr_starting;
+        s_lr_starting-=skip;data+=skip;bytes-=skip;
+        if(!bytes)return;
+    }
     rec_lr_ook_feed(&s_lr_ook,data,bytes,lr_ook_emit,NULL);
     rec_scope_set_dbm(false);
     rec_scope_iq16(data,bytes,REC_LR_OOK_US_PER_SAMPLE);
@@ -1130,6 +1142,7 @@ static bool lr_ook_session(bool on)
         if(!watch_lease_take())return false;
         const rec_lr_ook_cfg_t cfg={.min_pulse_us=60,.gap_us=30000,.min_edges=6};
         rec_lr_ook_init(&s_lr_ook,&cfg);
+        s_lr_starting=LR_OOK_START_BYTES;
         if(lr_wf_start_consumer(rec_get_freq(),lr_ook_consume,NULL)!=ESP_OK) {
             watch_lease_drop();
             LS_SNPUTS(t_rec_watch_runtime_lr2021_stream_busy_close, s_fsk_error, sizeof(s_fsk_error), "The LoRa radio is busy; close its waterfall first");
@@ -2009,29 +2022,40 @@ static void send_fsk(const char *what,uint32_t freq_hz,uint32_t bitrate,
    the edges become 20 us chips (50 kbps), one packet per burst: a quiet
    stretch of 4 ms or more ends a packet, and the gap is waited out between
    them, so frame repeats keep their spacing. A packet holds 2040 chips,
-   about 41 ms, which covers a remote's frame; a longer burst runs on into
-   the next packet. */
+   about 41 ms at 20 us. Some remotes' frames are longer (58 ms measured on a
+   light's) and went out in two packets with a hole in the code between them,
+   which the light took for some buttons and not for others: the chips are
+   made longer until the frame fits. */
 #include "rec_ook_packet.h"
 static esp_err_t lr_ook_edges(const int32_t *pulse,int edges)
 {
     static EXT_RAM_BSS_ATTR uint8_t chips[255];
-    rec_ook_packet_t packet={0};
+    rec_ook_packet_t packet={.chip_us=rec_ook_chip_us(pulse,(size_t)edges,sizeof(chips))};
+    const uint32_t chip=packet.chip_us;
     uint32_t played=0;
+    int64_t ends=0;
+    /* Loading a packet takes the chip 6 to 9 ms before the carrier is up
+       (measured), which came on top of every pause between two copies. */
+    int64_t lead=0;
     while(packet.edge<(size_t)edges) {
         uint32_t gap_us=0;
         size_t bit=rec_ook_packet(&packet,pulse,(size_t)edges,chips,sizeof(chips),&gap_us);
         if(bit) {
-            esp_err_t err=ls_lora_ook_send(chips,(bit+7)/8,50000);
+            const int64_t asked=esp_timer_get_time();
+            esp_err_t err=ls_lora_ook_send(chips,(bit+7)/8,1000000u/chip);
             if(err!=ESP_OK)return err;
-            air_segment(played,(uint32_t)bit*20u);
-            played+=(uint32_t)bit*20u;
+            lead=esp_timer_get_time()-asked;
+            if(lead>12000)lead=12000;
+            ends=esp_timer_get_time()+(int64_t)bit*chip;
+            air_segment(played,(uint32_t)bit*chip);
+            played+=(uint32_t)bit*chip;
             const int64_t end=esp_timer_get_time()+1000000;
             while(!ls_lora_send_done() && esp_timer_get_time()<end) vTaskDelay(1);
             if(!ls_lora_send_done())return ESP_ERR_TIMEOUT;
-        }
+        } else ends=esp_timer_get_time();
         if(gap_us) {
             played+=gap_us;
-            const int64_t until=esp_timer_get_time()+gap_us;
+            const int64_t until=ends+gap_us-lead;      /* from the last chip, not from when it was noticed */
             while(esp_timer_get_time()+1000<until) vTaskDelay(1);
             while(esp_timer_get_time()<until) { }
         }
@@ -2350,17 +2374,21 @@ typedef struct {
     const char *path; subghz_file_t *f; int32_t *edges; int cap; char *line; size_t line_len; bool ok;
 } replay_load_t;
 
+void rec_watch_set_expander(rec_expand_fn fn) { s_expand=fn; }
+
 static esp_err_t replay_load_job(void *ctx)
 {
     replay_load_t *j=ctx;
     j->ok=subghz_file_load(j->path,j->f,j->edges,j->cap,j->line,j->line_len);
+    if(j->ok && s_expand && !j->f->edges_total && !j->f->iq_bytes)
+        (void)s_expand(j->path,j->f,j->edges,j->cap,j->line,j->line_len);
     return ESP_OK;
 }
 
 static bool replay_load(const char *path,subghz_file_t *f,int32_t *edges,int cap,char *line,size_t line_len)
 {
-    if(rec_path_on_card(path))return subghz_file_load(path,f,edges,cap,line,line_len);
     replay_load_t j={path,f,edges,cap,line,line_len,false};
+    if(rec_path_on_card(path))return replay_load_job(&j)==ESP_OK && j.ok;
     return ls_nvs_run(replay_load_job,&j,0)==ESP_OK && j.ok;
 }
 
@@ -3041,8 +3069,9 @@ bool rec_watch_alert_target(const char *peer)
     portEXIT_CRITICAL(&s_lock);return true;
 }
 
-bool rec_watch_request_named_export(uint32_t id,const char *name)
+bool rec_watch_request_export_to(uint32_t id,const char *name,const char *dir)
 {
+    if (dir && strlen(dir)>=sizeof(s_export_dir)) return false;
     if (name && (strlen(name)>=sizeof(s_export_name) ||
         name[strspn(name,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")]))
         return false;
@@ -3053,11 +3082,17 @@ bool rec_watch_request_named_export(uint32_t id,const char *name)
     if(ok) {
         s_export_id=id;s_status.exporting=true;
         snprintf(s_export_name,sizeof(s_export_name),"%s",name?name:"");
+        snprintf(s_export_dir,sizeof(s_export_dir),"%s",dir?dir:"");
         LS_SNPUTS(t_rec_watch_runtime_export_queued_saving_selected, s_status.export_status, sizeof(s_status.export_status), "Export queued; saving selected pattern");
     }
     portEXIT_CRITICAL(&s_lock);
     if(ok)worker_wake();
     return ok;
+}
+
+bool rec_watch_request_named_export(uint32_t id,const char *name)
+{
+    return rec_watch_request_export_to(id,name,NULL);
 }
 
 bool rec_watch_request_export(uint32_t id)

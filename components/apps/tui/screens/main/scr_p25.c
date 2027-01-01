@@ -2313,7 +2313,6 @@ static void draw_receiver(tui_surface *sf, tui_rect area)
            tabs at the very bottom with KEYBOARD in the corner. The scanner
            gets the same row: its own bar is down to LISTS / SETUP / BACK,
            so CALLS, DMR, the radio and P25 OPTIONS are reached from here. */
-        area=ls_key_clear_camera(area);
         const int tabs_h = 5;
         const int ctl_h = area.h >= 55 ? 5 : 4;
         if (ctl_h) s_ctl_rect = tui_rect_make(area.x, area.y, area.w, ctl_h);

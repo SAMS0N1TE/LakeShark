@@ -100,6 +100,24 @@ LS_CASE(lr_ook_is_one_capture_whatever_the_block_size)
     LS_EQ_INT(s_edges, one_pair);
 }
 
+/* A stream that starts with 5 ms of almost nothing and then the receiver's
+   noise: the floor was the nothing, and every sample after it was carrier. */
+LS_CASE(lr_ook_hears_a_remote_after_a_floor_learned_too_early)
+{
+    const rec_lr_ook_cfg_t cfg = { .min_pulse_us = 60, .gap_us = 30000, .min_edges = 6 };
+    s_pairs = 0; s_caps = 0; s_edges = 0;
+    for (; s_pairs < 625; s_pairs++) memset(s_iq + s_pairs * 4, 0, 4);
+    for (int k = 0; k < 130000; k++, s_pairs++) {      /* 1.04 s of noise, a level near 750 */
+        int v[2];
+        for (int a = 0; a < 2; a++) v[a] = (noise() + noise() + noise() + noise()) * 14;
+        uint8_t *p = s_iq + s_pairs * 4;
+        for (int a = 0; a < 2; a++) { p[2 * a] = (uint8_t)(v[a] & 0xff); p[2 * a + 1] = (uint8_t)((v[a] >> 8) & 0xff); }
+    }
+    rec_lr_ook_init(&s_ook, &cfg);
+    rec_lr_ook_feed(&s_ook, s_iq, (size_t)s_pairs * 4, emit, NULL);
+    LS_CHECK(!s_ook.carrier || s_ook.floor > 200);
+    LS_CHECK(s_ook.floor > 200);
+}
 LS_CASE(lr_ook_ignores_a_steady_carrier_and_a_blip)
 {
     s_pairs = 0;

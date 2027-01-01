@@ -46,6 +46,13 @@ void lssim_rfs_seed(void)
     const char *e = getenv("LSSIM_RFS");
     if (!e) { fox_turn(); return; }
     if (!strcmp(e, "files")) { ls_rfs_files_refresh(); ls_rfs_step(); return; }     /* only the saved walks */
+    if (!strcmp(e, "rtl")) {
+        ls_rfs_settings_t settings;
+        ls_rfs_settings_default(&settings);
+        settings.src = LS_RFS_SRC_RTL;
+        if (ls_rfs_start(&settings)) ls_rfs_step();
+        return;
+    }
     double lat0, lon0;
     start_at(&lat0, &lon0);
     ls_rfsim_walk(lat0, lon0, 90, 1.6f);

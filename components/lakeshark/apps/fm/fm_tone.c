@@ -1,6 +1,7 @@
 #include "fm_tone.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 const uint16_t fm_ctcss_tenths[FM_CTCSS_COUNT] = {
@@ -187,4 +188,25 @@ void fm_tone_label(uint16_t selection, char *out, size_t n)
         snprintf(out, n, "D%03o%c", fm_dcs_codes[i % FM_DCS_COUNT],
                  i >= FM_DCS_COUNT ? 'I' : 'N');
     }
+}
+
+uint16_t fm_tone_parse(const char *text)
+{
+    if (!text || !*text) return 0;
+    if (*text == 'D' || *text == 'd') {
+        char *end;
+        const unsigned long code = strtoul(text + 1, &end, 8);
+        if (end != text + 4 || !*end || end[1]) return 0;
+        const bool inverted = *end == 'I' || *end == 'i' || *end == 'R' || *end == 'r';
+        if (!inverted && *end != 'N' && *end != 'n') return 0;
+        for (unsigned i = 0; i < FM_DCS_COUNT; i++)
+            if (fm_dcs_codes[i] == code) return 1 + FM_CTCSS_COUNT + i + inverted * FM_DCS_COUNT;
+        return 0;
+    }
+    char *end;
+    const double tone = strtod(text, &end);
+    if (end == text || (*end && strcmp(end, " Hz"))) return 0;
+    for (unsigned i = 0; i < FM_CTCSS_COUNT; i++)
+        if (fabs(tone * 10 - fm_ctcss_tenths[i]) < 0.01) return i + 1;
+    return 0;
 }

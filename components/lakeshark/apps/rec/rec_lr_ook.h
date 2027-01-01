@@ -29,6 +29,7 @@ typedef struct {
     bool     carrier, level, capturing;
     uint32_t run;            /* samples at the current level               */
     uint32_t warm;           /* samples seen while the floor settles        */
+    uint32_t seen, held;     /* this half second: samples, and how many on  */
     int      edges;
     uint32_t span_us;
     int32_t  edge[REC_LR_OOK_MAX_EDGES];

@@ -23,12 +23,15 @@
 #include "ls_hub.h"
 #include "scr_locker.h"
 #include "files_look.h"
-#include "scr_sq_kit.h"
+#include "../../ls_key_face.h"
+#include "../../ls_braille.h"
+#include "subghz_card.h"
 #include "../../ls_i18n.h"
 #include "../../ls_hills.h"
 #include "rec_state.h"
 #include "rec_watch.h"
 #include "rec_file_open.h"
+#include "rec_sidecar.h"
 #include "subghz_file.h"
 #include "subghz_pwm.h"
 #include "subghz_nrz.h"
@@ -36,6 +39,9 @@
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "ls_sdcard.h"
+#ifdef ESP_PLATFORM
+#include "ff.h"
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -60,7 +66,9 @@
 #define TEXT_MAX 8192
 #define PATH_MAX_LEN 416
 
-typedef struct { char name[256]; uint32_t size; time_t mtime; bool dir; } entry_t;
+/* khz: a capture's frequency, read from its first lines once its row is on
+   screen; 0 not looked at yet, 1 nothing there. */
+typedef struct { char name[256]; uint32_t size; time_t mtime; uint32_t khz; bool dir, ook; } entry_t;
 
 typedef enum { SORT_NAME, SORT_NEWEST, SORT_OLDEST, SORT_LARGEST, SORT_TYPE, SORT__COUNT } sort_t;
 static const char *const SORT_NAME_TEXT[SORT__COUNT] = {"NAME", "NEWEST", "OLDEST", "LARGEST", "TYPE"};
@@ -85,15 +93,18 @@ static int s_selected;
 static char s_feedback[96];
 static int button_focus = -1, button_slot;
 static tui_rect s_list;
+/* What each key of the bar does, left to right. */
+static char s_bar[12] = "uoasmbi";
 static bool s_touch_nav;
 /* The first row on screen. It is the page that holds the selection, unless
    a finger dragged the list; then it stays where the finger left it until a
    key or a tap moves the selection. */
 static int s_first;
 static bool s_free;
-static ls_drag_scroll_t s_drag, s_text_drag;
+static ls_slide_pick_t s_drag;
+static ls_drag_scroll_t s_text_drag;
 
-typedef enum { VIEW_LIST, VIEW_SUB, VIEW_TEXT } view_t;
+typedef enum { VIEW_LIST, VIEW_SUB, VIEW_TEXT, VIEW_FILE } view_t;
 static view_t s_view;
 
 static void more_open(void);
@@ -120,7 +131,89 @@ static int s_text_rows = 1;
 #define JOB_MAX_BYTES (1024 * 1024)
 typedef enum { JOB_NONE, JOB_DIR, JOB_SUB, JOB_COPY } job_t;
 static job_t s_job;
-static DIR *s_dir;
+
+/* A folder read an entry at a time, with what each one is. On the card FatFs
+   gives size and date with the name; stat() would search the folder again for
+   every file, 60 ms each in a folder of a thousand. */
+typedef struct {
+    bool open;
+    DIR *d;
+    const char *name;
+    bool dir, known;
+    uint32_t size;
+    time_t mtime;
+    char at[PATH_MAX_LEN];
+#ifdef ESP_PLATFORM
+    bool fat;
+    FF_DIR fd;
+    FILINFO fi;
+#endif
+} walk_t;
+static EXT_RAM_BSS_ATTR walk_t s_dir, s_fold_dir;
+
+static void walk_close(walk_t *w)
+{
+#ifdef ESP_PLATFORM
+    if (w->open && w->fat) f_closedir(&w->fd);
+#endif
+    if (w->d) closedir(w->d);
+    w->d = NULL;
+    w->open = false;
+}
+static bool walk_open(walk_t *w, const char *path)
+{
+    walk_close(w);
+    if (snprintf(w->at, sizeof(w->at), "%s", path) >= (int)sizeof(w->at)) return false;
+#ifdef ESP_PLATFORM
+    static EXT_RAM_BSS_ATTR char base[PATH_MAX_LEN];
+    w->fat = ls_sdcard_ff_path(path, base, sizeof(base));
+    if (w->fat) return w->open = f_opendir(&w->fd, base) == FR_OK;
+#endif
+    return w->open = (w->d = opendir(path)) != NULL;
+}
+/* 1 an entry, 0 the end, -1 the card did not answer. */
+static int walk_next(walk_t *w)
+{
+#ifdef ESP_PLATFORM
+    if (w->fat) {
+        if (f_readdir(&w->fd, &w->fi) != FR_OK) return -1;
+        if (!w->fi.fname[0]) return 0;
+        const unsigned d = w->fi.fdate, t = w->fi.ftime;
+        struct tm tm = { .tm_mday = d & 31, .tm_mon = (int)((d >> 5) & 15) - 1, .tm_year = (int)(d >> 9) + 80,
+                         .tm_sec = (t & 31) * 2, .tm_min = (t >> 5) & 63, .tm_hour = t >> 11, .tm_isdst = -1 };
+        w->name = w->fi.fname;
+        w->known = true;
+        w->dir = w->fi.fattrib & AM_DIR;
+        w->size = (uint32_t)w->fi.fsize;
+        w->mtime = mktime(&tm);
+        return 1;
+    }
+#endif
+    errno = 0;
+    const struct dirent *e = readdir(w->d);
+    if (!e) return errno ? -1 : 0;
+    static EXT_RAM_BSS_ATTR char full[PATH_MAX_LEN];
+    struct stat st;
+    const int n = snprintf(full, sizeof(full), "%s/%s", w->at, e->d_name);
+    w->name = e->d_name;
+    w->known = n > 0 && (size_t)n < sizeof(full) && stat(full, &st) == 0;
+    w->dir = w->known && S_ISDIR(st.st_mode);
+    w->size = w->known ? (uint32_t)st.st_size : 0;
+    w->mtime = w->known ? st.st_mtime : 0;
+#ifdef DT_DIR
+    if (!w->known) w->dir = e->d_type == DT_DIR;
+#endif
+    return 1;
+}
+/* Entries to look at in one frame: the slow way asks the card for each. */
+static int walk_batch(const walk_t *w, int slow)
+{
+#ifdef ESP_PLATFORM
+    if (w->fat) return 48;
+#endif
+    (void)w;
+    return slow;
+}
 static FILE *s_in, *s_out;
 static EXT_RAM_BSS_ATTR char s_copy_path[PATH_MAX_LEN], s_copy_dir[PATH_MAX_LEN];
 static const char *s_copy_note;
@@ -189,35 +282,28 @@ static bool passes_filter(const entry_t *e)
 #define FOLD_MAX  48
 #define FOLD_STOP 999                       /* entries looked at in one folder */
 static EXT_RAM_BSS_ATTR struct { uint16_t files, dirs; uint32_t kb; } s_fold[FOLD_MAX];
-static DIR *s_fold_dir;
 static int s_fold_at, s_fold_seen;
 static void fold_stop(void)
 {
-    if (s_fold_dir) closedir(s_fold_dir);
-    s_fold_dir = NULL;
+    walk_close(&s_fold_dir);
     s_fold_at = 0;
 }
 static void fold_step(void)
 {
     static char at[PATH_MAX_LEN];
     if (s_fold_at >= FOLD_MAX || s_fold_at >= s_count || !s_entry[s_fold_at].dir) return;
-    if (!s_fold_dir) {
+    if (!s_fold_dir.open) {
         memset(&s_fold[s_fold_at], 0, sizeof(s_fold[0]));
         s_fold_seen = 0;
         const int n = snprintf(at, sizeof(at), "%s/%s", s_path, s_entry[s_fold_at].name);
-        if (n < 0 || (size_t)n >= sizeof(at) || !(s_fold_dir = opendir(at))) { s_fold_at++; return; }
+        if (n < 0 || (size_t)n >= sizeof(at) || !walk_open(&s_fold_dir, at)) { s_fold_at++; return; }
     }
-    for (int k = 0; k < 4; k++) {
-        const struct dirent *e = s_fold_seen < FOLD_STOP ? readdir(s_fold_dir) : NULL;
-        if (!e) { closedir(s_fold_dir); s_fold_dir = NULL; s_fold_at++; return; }
+    for (int k = walk_batch(&s_fold_dir, 4); k > 0; k--) {
+        if (s_fold_seen >= FOLD_STOP || walk_next(&s_fold_dir) <= 0) { walk_close(&s_fold_dir); s_fold_at++; return; }
         s_fold_seen++;
-        if (e->d_name[0] == '.') continue;
-        char full[PATH_MAX_LEN];
-        struct stat st;
-        const int n = snprintf(full, sizeof(full), "%s/%s", at, e->d_name);
-        if (n < 0 || (size_t)n >= sizeof(full) || stat(full, &st)) continue;
-        if (S_ISDIR(st.st_mode)) s_fold[s_fold_at].dirs++;
-        else { s_fold[s_fold_at].files++; s_fold[s_fold_at].kb += (uint32_t)((st.st_size + 1023) / 1024); }
+        if (s_fold_dir.name[0] == '.' || !s_fold_dir.known) continue;
+        if (s_fold_dir.dir) s_fold[s_fold_at].dirs++;
+        else { s_fold[s_fold_at].files++; s_fold[s_fold_at].kb += (s_fold_dir.size >> 10) + !!(s_fold_dir.size & 1023); }
     }
 }
 
@@ -230,9 +316,7 @@ static void load_dir(void)
     s_free = false;
     s_truncated = false;
     s_read_failed = false;
-    DIR *d = opendir(s_path);
-    if (!d) { s_read_failed = true; return; }
-    s_dir = d;
+    if (!walk_open(&s_dir, s_path)) { s_read_failed = true; return; }
     s_job = JOB_DIR;
     s_card_stale = true;
     s_job_bytes = 0;
@@ -430,6 +514,35 @@ static void open_selected(void)
     LS_SNPRINTF(t_scr_files_s_s_no_viewer, s_feedback, sizeof(s_feedback), "%s, %s - no viewer for .%s", e->name, sz, ext_of(e->name));
 }
 
+/* A tap opens: a folder, a capture and a text in their own pages, the rest
+   on a page that shows what is in the file and what can be done with it. */
+static void tap_open(void)
+{
+    if (s_selected >= s_count) return;
+    const entry_t *e = &s_entry[s_selected];
+    const char *x = ext_of(e->name);
+    const bool sub = !strcasecmp(x, "sub");
+    if (ls_tui_is_square() || e->dir || !strcasecmp(x, "lsc") || (sub && e->size <= JOB_MAX_BYTES) || (!sub && is_text(e->name))) { open_selected(); return; }
+    if (!join_path(s_open_path, sizeof(s_open_path), s_path, e->name)) return;
+    s_feedback[0] = 0;
+    s_view = VIEW_FILE;
+}
+/* The file before or after this one in the list, or -1. */
+static int file_beside(int dir)
+{
+    for (int i = s_selected + dir; i >= 0 && i < s_count; i += dir) if (!s_entry[i].dir) return i;
+    return -1;
+}
+static void file_step(int dir)
+{
+    const int i = file_beside(dir);
+    if (i < 0) return;
+    s_selected = i;
+    s_free = false;
+    s_view = VIEW_LIST;
+    tap_open();
+}
+
 /* --------------------------------------------------------------- actions */
 
 static const char *open_name(void)
@@ -540,6 +653,30 @@ static void copy_to_music(void)
 }
 /* A rename on the same card: instant, whatever the size. A call's .meta and
    .keep belong to the call list, which no longer has the call, so they go. */
+static bool sub_capture(const char *path)
+{
+    const char *ext = strrchr(path, '.');
+    return ext && !strcasecmp(ext, ".sub");
+}
+
+static void file_error(const char *operation, int error)
+{
+    const char *why;
+    switch (error) {
+    case ENOENT: why = "file or folder missing"; break;
+    case EEXIST: why = "name already exists"; break;
+    case EACCES: case EPERM: why = "permission denied"; break;
+    case EROFS: why = "card is read-only"; break;
+    case ENOSPC: why = "card is full"; break;
+    case ENOTEMPTY: why = "folder is not empty"; break;
+    case EBUSY: why = "file is in use"; break;
+    case ENAMETOOLONG: why = "name is too long"; break;
+    case EIO: why = "card I/O error"; break;
+    default: why = strerror(error); break;
+    }
+    snprintf(s_feedback, sizeof(s_feedback), "%s failed: %s", operation, why);
+}
+
 static void move_to_music(void)
 {
     if (in_music()) { snprintf(s_feedback, sizeof(s_feedback), "Already in MUSIC"); return; }
@@ -559,7 +696,9 @@ static void move_to_music(void)
         if (stat(to, &st) != 0 && errno == ENOENT) break;
     }
     if (suffix == 1000) { LS_SNPUTS(t_scr_files_no_free_name_in, s_feedback, sizeof(s_feedback), "No free name in MUSIC"); return; }
-    if (rename(s_open_path, to) != 0) { snprintf(s_feedback, sizeof(s_feedback), "Move failed (%d)", errno); return; }
+    if ((sub_capture(s_open_path) ? rec_capture_move(s_open_path, to, false) : rename(s_open_path, to)) != 0) {
+        file_error("Move", errno); return;
+    }
     static const char *const SIDECARS[] = {".keep", ".meta"};
     for (unsigned i = 0; i < sizeof(SIDECARS) / sizeof(SIDECARS[0]); i++) {
         char side[PATH_MAX_LEN + 8];
@@ -591,20 +730,22 @@ static void delete_done(int i)
                      ? "Only an empty folder can be deleted" : "Delete failed");
         return;
     }
-    if (dir || unlink(s_open_path) == 0) {
+    if (dir || (sub_capture(s_open_path) ? rec_capture_remove(s_open_path) : unlink(s_open_path)) == 0) {
         snprintf(s_feedback, sizeof(s_feedback), "Deleted %s", open_name());
         s_view = VIEW_LIST;
         load_dir();
     } else {
-        snprintf(s_feedback, sizeof(s_feedback), "Delete failed (%d)", errno);
+        file_error("Delete", errno);
     }
 }
 
 static EXT_RAM_BSS_ATTR char s_rename_from[PATH_MAX_LEN];
+static EXT_RAM_BSS_ATTR char s_rename_draft[256];
 static void rename_done(const char *name)
 {
     if (!name || !name[0]) return;
     const size_t len = strlen(name);
+    if (len < sizeof(s_rename_draft)) snprintf(s_rename_draft, sizeof(s_rename_draft), "%s", name);
     if (len > 255 || strpbrk(name, "\\/:*?\"<>|") || name[len - 1] == '.' || name[len - 1] == ' ') {
         LS_SNPUTS(t_scr_files_invalid_fat_filename_1, s_feedback, sizeof(s_feedback), "Invalid FAT filename (1-255 characters)");
         return;
@@ -616,6 +757,7 @@ static void rename_done(const char *name)
     if (!strcmp(to, s_rename_from)) return;
     struct stat st;
     int result;
+    const bool capture = sub_capture(s_rename_from) && stat(s_rename_from, &st) == 0 && !S_ISDIR(st.st_mode);
     if (!strcasecmp(to, s_rename_from)) {
         char temp[PATH_MAX_LEN];
         int suffix;
@@ -630,25 +772,28 @@ static void rename_done(const char *name)
         }
         if (suffix == 1000) { snprintf(s_feedback, sizeof(s_feedback), "No free rename path"); return; }
         /* The reserved destination belongs to this rename, never another file. */
-        if (rename(s_rename_from, temp) != 0) {
+        if ((capture ? rec_capture_move(s_rename_from, temp, true) : rename(s_rename_from, temp)) != 0) {
             unlink(temp); LS_SNPUTS(t_scr_files_could_not_stage_case, s_feedback, sizeof(s_feedback), "Could not stage case rename"); return;
         }
-        result = rename(temp, to);
-        if (result != 0 && rename(temp, s_rename_from) != 0) {
+        result = capture ? rec_capture_move(temp, to, false) : rename(temp, to);
+        const int error = errno;
+        if (result != 0 && (capture ? rec_capture_move(temp, s_rename_from, false) : rename(temp, s_rename_from)) != 0) {
             LS_SNPRINTF(t_scr_files_rename_recovery_file_ls, s_feedback, sizeof(s_feedback), "Rename recovery file: .ls-rename-%d.tmp", suffix); return;
         }
+        errno = error;
     } else {
         if (stat(to, &st) == 0 || errno != ENOENT) {
             LS_SNPUTS(t_scr_files_destination_exists_or_cannot, s_feedback, sizeof(s_feedback), "Destination exists or cannot be checked"); return;
         }
-        result = rename(s_rename_from, to);
+        result = capture ? rec_capture_move(s_rename_from, to, false) : rename(s_rename_from, to);
     }
     if (result == 0) {
+        s_rename_draft[0] = 0;
         snprintf(s_feedback, sizeof(s_feedback), "Renamed to %s", name);
         s_view = VIEW_LIST;
         reload_keep(name);
     } else {
-        snprintf(s_feedback, sizeof(s_feedback), "Rename failed (%d)", errno);
+        file_error("Rename", errno);
     }
 }
 static void info_done(int i) { (void)i; }
@@ -698,8 +843,9 @@ static void actions_done(int i)
         snprintf(s_feedback, sizeof(s_feedback), ls_locker_upload(s_open_path) ? "Sending to the locker, see LOCKER" : "The hub is busy, try again");
         break;
     case 'N':
+        if (strcmp(s_rename_from, s_open_path)) s_rename_draft[0] = 0;
         snprintf(s_rename_from, sizeof(s_rename_from), "%s", s_open_path);
-        ls_keyboard_open("RENAME", open_name(), 255, rename_done);
+        ls_keyboard_open("RENAME", s_rename_draft[0] ? s_rename_draft : open_name(), 255, rename_done);
         break;
     case 'D': {
         char title[48];
@@ -757,6 +903,38 @@ static void actions_open(void)
     menu_add('D', LS_PICK_ERASE, "DELETE", dir ? "Only if the folder is empty" : "Remove it from the card");
 }
 
+static void act(char id) { s_menu[0] = id; s_menu_n = 1; actions_done(0); }
+static bool sub_replays(void)
+{
+    return subghz_file_is_iq(&s_sub) || subghz_file_is_fsk(&s_sub) || subghz_file_is_cc_fsk(&s_sub) || subghz_file_is_ook(&s_sub);
+}
+/* The first two keys of an open file: what this kind of file is for. */
+static char page_main(void)
+{
+    if (s_view == VIEW_SUB) return 'R';
+    return is_audio(open_name()) ? 'P' : is_map(open_name()) ? 'A' : 'I';
+}
+static char page_second(void)
+{
+    if (!strcasecmp(ext_of(open_name()), "sub")) return 'F';
+    return is_audio(open_name()) && !in_music() ? 'C' : 'L';
+}
+/* The keys of an open file; false for a letter that is not one of them. */
+static bool page_act(char c)
+{
+    if (!strchr("olnx,.", c)) return false;
+    s_feedback[0] = 0;
+    switch (c) {
+    case 'o': if (page_main() != 'R' || sub_replays()) act(page_main()); break;
+    case 'l': act(page_second()); break;
+    case 'n': act('N'); break;
+    case 'x': act('D'); break;
+    case ',': file_step(-1); break;
+    default:  file_step(1); break;
+    }
+    return true;
+}
+
 static void sort_done(int i)
 {
     if (i < 0 || i >= SORT__COUNT) return;
@@ -764,6 +942,7 @@ static void sort_done(int i)
     snprintf(keep, sizeof(keep), "%s", selected_name() ? selected_name() : "");
     s_sort = (sort_t)i;
     s_free = false;
+    fold_stop();
     if (!s_truncated && !s_read_failed) {
         qsort(s_entry, s_count, sizeof(s_entry[0]), entry_cmp);
         for (int k = 0; k < s_count; k++)
@@ -892,7 +1071,7 @@ static void action(char c)
 /* One bounded batch per frame leaves input available between card reads. */
 static void job_cancel(void)
 {
-    if (s_dir) { closedir(s_dir); s_dir = NULL; s_count = 0; s_read_failed = true; }
+    if (s_dir.open) { walk_close(&s_dir); s_count = 0; s_read_failed = true; }
     if (s_in) { fclose(s_in); s_in = NULL; }
     if (s_out) { fclose(s_out); s_out = NULL; unlink(s_copy_path); }
     s_job = JOB_NONE;
@@ -901,12 +1080,11 @@ static void job_cancel(void)
 static void job_step(void)
 {
     if (s_job == JOB_DIR) {
-        for (int n = 0; n < 8; n++) {
-            errno = 0;
-            struct dirent *e = readdir(s_dir);
-            if (!e) {
-                s_read_failed = errno != 0;
-                closedir(s_dir); s_dir = NULL; s_job = JOB_NONE;
+        for (int n = walk_batch(&s_dir, 8); n > 0; n--) {
+            const int got = walk_next(&s_dir);
+            if (got <= 0) {
+                s_read_failed = got < 0;
+                walk_close(&s_dir); s_job = JOB_NONE;
                 if (s_selected >= s_count) s_selected = s_count ? s_count - 1 : 0;
                 for (int i = 0; i < s_count; i++)
                     if (!strcmp(s_entry[i].name, s_keep)) { s_selected = i; break; }
@@ -915,22 +1093,15 @@ static void job_step(void)
                 return;
             }
             s_job_bytes++;
-            if (e->d_name[0] == '.') continue;
+            if (s_dir.name[0] == '.') continue;
             entry_t candidate = {0};
             entry_t *t = &candidate;
-            if (strlen(e->d_name) >= sizeof(t->name)) continue;
-            strcpy(t->name, e->d_name);
             char full[PATH_MAX_LEN];
-            if (!join_path(full, sizeof(full), s_path, e->d_name)) continue;
-            struct stat st;
-            if (stat(full, &st) == 0) {
-                t->dir = S_ISDIR(st.st_mode);
-                t->size = (uint32_t)st.st_size;
-                t->mtime = st.st_mtime;
-            }
-#ifdef DT_DIR
-            else t->dir = e->d_type == DT_DIR;
-#endif
+            if (strlen(s_dir.name) >= sizeof(t->name) || !join_path(full, sizeof(full), s_path, s_dir.name)) continue;
+            strcpy(t->name, s_dir.name);
+            t->dir = s_dir.dir;
+            t->size = s_dir.size;
+            t->mtime = s_dir.mtime;
             if (!passes_filter(t)) continue;
             /* Retain the first page of the active order across the whole folder,
                including entries encountered after the storage limit. */
@@ -995,36 +1166,52 @@ static void job_step(void)
 
 /* ------------------------------------------------------------------ draw */
 
-/* The whole recording, row after row like lines of text, each cell showing
-   how much of its slice of time the carrier was on. Bursts, gaps and
-   repeats show up as shape before any number is read. */
-static void sub_overview(tui_surface *sf, tui_rect r)
+/* One press of the button out of a recording that holds many: the edges
+   between two of its long silences, or all of them. */
+static int one_copy(int *n)
 {
-    if (r.w < 8 || r.h < 1 || !s_sub.edges || !s_sub.span_us) return;
-    const uint64_t cells = (uint64_t)r.w * (uint64_t)r.h;
-    const double dt = (double)s_sub.span_us / (double)cells;
-    int e = 0;
-    double edge_start = 0, edge_end = s_edges[0] < 0 ? -s_edges[0] : s_edges[0];
-    for (uint64_t c = 0; c < cells; c++) {
-        const double a = c * dt, b = a + dt;
-        double on = 0;
-        while (e < s_sub.edges) {
-            const double lo = edge_start > a ? edge_start : a;
-            const double hi = edge_end < b ? edge_end : b;
-            if (hi > lo && s_edges[e] > 0) on += hi - lo;
-            if (edge_end > b) break;
-            e++;
-            if (e < s_sub.edges) {
-                edge_start = edge_end;
-                edge_end += s_edges[e] < 0 ? -s_edges[e] : s_edges[e];
-            }
-        }
-        const double frac = on / dt;
-        const char g = frac > 0.85 ? '#' : frac > 0.4 ? '=' : frac > 0.02 ? '-' : '_';
-        const uint8_t at = frac > 0.02 ? ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK))
-                                       : TUI_ATTR(TUI_BLUE, TUI_BLACK);
-        tui_put_char(sf, r, r.x + (int)(c % (uint64_t)r.w), r.y + (int)(c / (uint64_t)r.w), g, at);
+    int32_t longest = 0;
+    for (int i = 0; i < s_sub.edges; i++) if (-s_edges[i] > longest) longest = -s_edges[i];
+    const int32_t cut = longest * 3 / 5;
+    int from = 0, best = 0;
+    *n = s_sub.edges;
+    if (cut < 2500) return 0;
+    for (int i = 0, k = 0; i <= s_sub.edges; i++) {
+        if (i < s_sub.edges && s_edges[i] > -cut) continue;
+        const int len = i - from;
+        if (len >= 8 && (k++ < 2 || len > best * 2)) { best = from; *n = len; }   /* the first may have been cut into */
+        if (k >= 2) break;
+        from = i + 1;
     }
+    return best;
+}
+/* Edges as a line that is up while the carrier is on, wrapped over as many
+   lines as it takes to keep the pulses apart. Returns the rows used. */
+static int draw_wave(tui_surface *sf, tui_rect r, int from, int n, int rows, bool wrap, uint8_t hue)
+{
+    static EXT_RAM_BSS_ATTR uint8_t col[2048];
+    uint64_t span = 0;
+    int32_t small = 0;
+    for (int i = from; i < from + n; i++) {
+        const int32_t us = s_edges[i] < 0 ? -s_edges[i] : s_edges[i];
+        span += (uint64_t)us;
+        if (us >= 60 && (!small || us < small)) small = us;
+    }
+    if (!span || r.w < 8 || r.h < rows) return 0;
+    const int w = r.w < 128 ? r.w : 128;
+    int lines = wrap && small ? (int)((span * 3 / (uint64_t)small + (uint64_t)w * 2 - 1) / ((uint64_t)w * 2)) : 1;
+    const int room = (r.h + 1) / (rows + 1);
+    if (lines > room) lines = room;
+    if (lines > 8) lines = 8;
+    if (lines < 1) lines = 1;
+    subghz_wave_columns(s_edges + from, n, col, w * 2 * lines);
+    for (int l = 0; l < lines; l++)
+        for (int x = 0; x < w; x++)
+            for (int y = 0; y < rows; y++) {
+                const int bits = subghz_wave_cell(col[(l * w + x) * 2], col[(l * w + x) * 2 + 1], y, rows);
+                if (bits) ls_braille_put(sf, r, r.x + x, r.y + l * (rows + 1) + y, (int16_t)(0x2800 | bits), hue);
+            }
+    return lines * (rows + 1) - 1;
 }
 
 /* How long the pulses are, on a doubling scale, marks and spaces apart.
@@ -1106,18 +1293,21 @@ static void draw_sub(tui_surface *sf, tui_rect p)
 
     const int left = p.y + p.h - 1 - y;
     if (left < 6) return;
-    /* Overview gets what the histogram does not need, capped so a tall
-       portrait pane does not stretch a short capture into dust. */
-    const int hist_rows = left > 24 ? 10 : 6;
-    int ov_rows = left - hist_rows - 3;
-    if (ov_rows > 24) ov_rows = 24;
-    if (ov_rows >= 2) {
-        LS_SNPRINTF(t_scr_files_whole_capture_2f_ms, line, sizeof(line), "WHOLE CAPTURE  %.2f ms a row   # on  _ off",
-                 s_sub.span_us / 1000.0 / ov_rows);
+    const uint8_t green = ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    const int hist_rows = left > 24 ? 10 : left > 16 ? 6 : 0;
+    int n = 0;
+    const int from = one_copy(&n);
+    double ms = 0;
+    for (int i = from; i < from + n; i++) ms += (s_edges[i] < 0 ? -s_edges[i] : s_edges[i]) / 1000.0;
+    snprintf(line, sizeof(line), n < s_sub.edges ? "ONE COPY  %.1f ms" : "THE SIGNAL  %.1f ms", ms);
+    tui_put_str(sf, in, x, y++, line, LS_ATTR_DIM);
+    y += draw_wave(sf, tui_rect_make(x, y, w, left - hist_rows - 6), from, n, 3, true, green) + 1;
+    if (n < s_sub.edges && p.y + p.h - 1 - y - hist_rows >= 4) {
+        snprintf(line, sizeof(line), "WHOLE RECORDING  %.1f ms", s_sub.span_us / 1000.0);
         tui_put_str(sf, in, x, y++, line, LS_ATTR_DIM);
-        sub_overview(sf, tui_rect_make(x, y, w, ov_rows));
-        y += ov_rows + 1;
+        y += draw_wave(sf, tui_rect_make(x, y, w, 3), 0, s_sub.edges, 3, false, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)) + 1;
     }
+    if (hist_rows)
     sub_histogram(sf, tui_rect_make(x, y, w, p.y + p.h - 1 - y));
 }
 
@@ -1158,11 +1348,11 @@ static void draw_text(tui_surface *sf, tui_rect a)
     text_rows(sf, a);
 }
 
-/* Portrait rows are two lines: the name on its own line has room, the
-   date and size go under it, and a two-line row is a target a thumb can
-   hit. Landscape has the width for one line with a date column. */
-static bool s_tall_rows;
-static int row_h(void) { return s_tall_rows ? 2 : 1; }
+/* A row is three cells, a thumb high: what it is called, what it is in
+   words, its size and date, and a key for everything else. A short window
+   has two cells a row, or one. */
+static int s_row_h = 3;
+static int row_h(void) { return s_row_h; }
 static int list_rows(void)
 {
     const int n = s_list.h / row_h();
@@ -1337,17 +1527,113 @@ static void draw_look(tui_surface *sf, tui_rect r)
     }
 }
 
+/* What the folders LakeShark makes are for. */
+static const char *folder_words(const char *name)
+{
+    static const struct { const char *name, *is; } T[] = {
+        {"lakeshark", "Recordings and app data"}, {"subghz", "Sub-GHz signals"}, {"subghz_remote", "Custom remotes"},
+        {"music", "Songs for MUSIC"}, {"maps", "Map packs"}, {"journal", "Field notes and tracks"}, {"inbox", "Received from the LOCKER"},
+        {"apps", "Installed apps"}, {"apps_data", "App settings and saves"}, {"modules", "App modules"}, {"p25", "P25 sites and logs"},
+        {"nfc", "Saved NFC cards"}, {"adsb", "Aircraft logs"}, {"wardrive", "Wardrive logs"}, {"cell", "Cell tower logs"},
+        {"party", "Files from your PARTY"}, {"sstv", "Received SSTV pictures"}, {"tv", "LAKE TV"}, {"freqs", "Frequency lists"},
+        {"notes", "Notes"}, {"logs", "Terminal logs"}, {"sweep", "Saved sweeps"}, {"learn", "Learned signals"}, {"channels", "Scan channel lists"},
+        {"rec", "Recorded signals"}, {"calls", "Recorded voice calls"}, {"packs", "Voice and name packs"}, {"scan", "Scan logs"},
+        {"alerts", "Received alerts"}, {"digi", "FT8 and WSPR decodes"}, {"sensors", "Sensor history"}, {"drones", "Drone contacts"},
+        {"rfsurvey", "Signal surveys"}, {"meters", "Utility meter readings"}, {"dissect", "DISSECT captures"}, {"screenshots", "Screenshots"},
+    };
+    for (unsigned i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (!strcasecmp(name, T[i].name)) return T[i].is;
+    return "Folder";
+}
+static void file_words(const entry_t *e, char *out, size_t len)
+{
+    static const struct { const char *ext, *is; } T[] = {
+        {"sub", "Signal"}, {"cu8", "I/Q recording"}, {"iq", "I/Q recording"}, {"cs16", "I/Q recording"}, {"c16", "I/Q recording"},
+        {"lsc", "DISSECT capture"}, {"remote", "Custom remote"}, {"lap", "App"}, {"lsm", "App module"}, {"lsr", "Routine"},
+        {"gpx", "GPS track"}, {"nmea", "GPS log"}, {"csv", "Table"}, {"json", "Data"}, {"jsonl", "Data"}, {"log", "Log"},
+        {"ini", "Settings"}, {"cfg", "Settings"}, {"meta", "Call details"}, {"ctile", "Map"}, {"cartotui", "Map"}, {"pmtiles", "Map"},
+    };
+    static const char *const IS[LOOK_IS__COUNT] = {"File", "Signal", "Sound", "Picture", "Map", "Text", "App", "Folder"};
+    const char *x = ext_of(e->name);
+    if (e->khz > 1) { snprintf(out, len, "%s  %lu.%03lu MHz%s", ls_tr("Signal"), (unsigned long)(e->khz / 1000), (unsigned long)(e->khz % 1000), e->ook ? "  OOK" : ""); return; }
+    for (unsigned i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (!strcasecmp(x, T[i].ext)) { snprintf(out, len, "%s", ls_tr(T[i].is)); return; }
+    const look_is_t is = look_is(e->name);
+    if (is == LOOK_IS_OTHER && x[0] && strlen(x) < 9) snprintf(out, len, "%s  .%s", ls_tr(IS[0]), x);
+    else snprintf(out, len, "%s", ls_tr(IS[is]));
+}
+/* The frequency in a capture's first lines; one file a frame. */
+static bool peek(entry_t *e)
+{
+    if (e->khz || e->dir || strcasecmp(ext_of(e->name), "sub")) return false;
+    char full[PATH_MAX_LEN];
+    e->khz = 1;
+    FILE *f = join_path(full, sizeof(full), s_path, e->name) ? fopen(full, "r") : NULL;
+    if (!f) return true;
+    for (int i = 0; i < 8 && fgets(s_line, 200, f); i++) {
+        if (!strncmp(s_line, "Frequency:", 10)) { const unsigned long hz = strtoul(s_line + 10, NULL, 10); if (hz >= 1000000UL) e->khz = (uint32_t)((hz + 500) / 1000); }
+        else if (!strncmp(s_line, "Preset:", 7)) { e->ook = strstr(s_line, "Ook") != NULL; break; }
+    }
+    fclose(f);
+    return true;
+}
+#define KEY_W 7
+static void draw_row(tui_surface *sf, tui_rect r, int i, bool sel, bool keyed)
+{
+    static const char *const ART[LOOK_IS__COUNT][3] = {
+        {" .----. ", " | .. | ", " '----' "}, {"  _   _ ", " | | | |", "_| |_| |"}, {"   |  | ", " |||:|||", "   |  | "},
+        {".------.", "|  /\\ o|", "'-/--\\-'"}, {".--+---.", "|  | x |", "'--+---'"}, {" .----. ", " |=== | ", " '----' "},
+        {" .-..-. ", " |-[]-| ", " '-''-' "}, {".--.___ ", "|      |", "'------'"},
+    };
+    const entry_t *e = &s_entry[i];
+    const look_is_t is = e->dir ? LOOK_IS_FOLDER : !strcasecmp(ext_of(e->name), "lsc") ? LOOK_IS_CAPTURE : look_is(e->name);
+    const uint8_t hue = TUI_ATTR(IS_HUE[is] | TUI_BRIGHT, TUI_BLACK), white = TUI_ATTR(TUI_WHITE, TUI_BLACK);
+    char name[80], what[64], more[64], sz[16] = "", date[24];
+    if (sel) ls_fill_dither(sf, tui_rect_make(r.x, r.y, r.w - (keyed ? KEY_W : 0), r.h), LS_DITHER_LIGHT, TUI_CYAN);
+    sq_date(date, sizeof(date), e->mtime, r.w >= 50);
+    if (e->dir) snprintf(what, sizeof(what), "%s", ls_tr(folder_words(e->name)));
+    else { file_words(e, what, sizeof(what)); size_text(e->size, sz, sizeof(sz)); }
+    if (e->dir && i < FOLD_MAX && i < s_fold_at) {
+        const int files = s_fold[i].files, dirs = s_fold[i].dirs;
+        if (!files && !dirs) snprintf(more, sizeof(more), "%s", ls_tr("empty"));
+        else if (dirs) snprintf(more, sizeof(more), "%d %s  %d %s", files, ls_tr(files == 1 ? "file" : "files"), dirs, ls_tr(dirs == 1 ? "folder" : "folders"));
+        else snprintf(more, sizeof(more), "%d %s", files, ls_tr(files == 1 ? "file" : "files"));
+    } else if (e->dir) more[0] = 0;
+    else snprintf(more, sizeof(more), "%s   %s", sz, date);
+    const int x = r.x + (r.h >= 3 ? 10 : 1), w = r.x + r.w - (keyed ? KEY_W : 0) - 1 - x;
+    fit_name(e->name, r.h >= 2 ? w : w - 28, name, sizeof(name));
+    if (r.h >= 3) for (int k = 0; k < 3; k++) tui_put_str(sf, r, r.x, r.y + k, ART[is][k], TUI_ATTR(IS_HUE[is], TUI_BLACK));
+    tui_put_str(sf, r, x, r.y, name, hue);
+    if (r.h >= 3) {
+        tui_put_str(sf, r, x, r.y + 1, what, white);
+        tui_put_str(sf, r, x, r.y + 2, more, LS_ATTR_DIM);
+    } else if (r.h == 2) {
+        tui_put_str(sf, r, x, r.y + 1, what, white);
+        if ((int)(strlen(what) + strlen(more)) + 3 < w) tui_put_str(sf, r, x + w - (int)strlen(more), r.y + 1, more, LS_ATTR_DIM);
+    } else tui_put_str(sf, r, x + w - (int)strlen(more), r.y, more, LS_ATTR_DIM);
+    if (keyed) ls_key_paint(sf, tui_rect_make(r.x + r.w - KEY_W + 1, r.y, KEY_W - 1, r.h), "...", NULL, IS_HUE[is], sel, "widget", 0);
+}
+/* Where this folder is, from the card down. */
+static void path_words(char *out, size_t len)
+{
+    size_t n = (size_t)snprintf(out, len, "CARD");
+    for (const char *p = s_path + sizeof(ROOT) - 1; *p && n + 4 < len; p++) {
+        if (*p == '/') { memcpy(out + n, " / ", 3); n += 3; } else out[n++] = *p;
+    }
+    out[n] = 0;
+}
+
 static void draw_list(tui_surface *sf, tui_rect p)
 {
-    s_list = tui_rect_make(p.x + 2, p.y + 2, p.w - 4, p.h - 3);
-    s_tall_rows = s_list.w < 56;
-    tui_put_str(sf, p, p.x + 2, p.y + 1, s_path, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+    s_row_h = p.h >= 20 ? 3 : p.h >= 12 ? 2 : 1;
+    const int head = p.h >= 20 ? 3 : 2;
+    s_list = tui_rect_make(p.x + 2, p.y + head, p.w - 4, p.h - head - 1);
     {
-        char how[40];
+        char how[40], at[176], t[80];
         snprintf(how, sizeof(how), "%s%s%s", SORT_NAME_TEXT[s_sort],
                  s_filter ? "  " : "", s_filter ? FILTER_LABEL[s_filter] : "");
         const int n = (int)strlen(how);
-        tui_fill(sf, tui_rect_make(p.x + p.w - n - 3, p.y + 1, n + 1, 1), ' ', LS_ATTR_DIM);
+        path_words(at, sizeof(at));
+        fit_name(at, p.w - n - 6, t, sizeof(t));
+        tui_put_str(sf, p, p.x + 2, p.y + 1, t, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
         tui_put_str(sf, p, p.x + p.w - n - 2, p.y + 1, how, LS_ATTR_DIM);
     }
     if (s_read_failed) {
@@ -1367,47 +1653,54 @@ static void draw_list(tui_surface *sf, tui_rect p)
     /* A last page that is not full stays where it is under a drag. */
     const int page_first = s_selected / rows * rows;
     const int span = s_count > page_first + rows ? s_count : page_first + rows;
-    if (ls_drag_scroll(&s_drag, s_list, rh, &s_first, span, rows)) s_free = true;
+    int at = s_selected;
+    if (ls_slide_list(&s_drag, s_list, rh, &s_first, span, rows, &at)) s_free = true;
+    if (at != s_selected) s_selected = at < s_count ? at : s_count - 1;
     if (!s_free && (s_selected < s_first || s_selected >= s_first + rows)) s_first = page_first;
     if (s_first > span - rows) s_first = span - rows;
     if (s_first < 0) s_first = 0;
     const int first = s_first;
-    uint32_t biggest = 0;
-    for (int i = 0; i < s_count; i++) if (!s_entry[i].dir && s_entry[i].size > biggest) biggest = s_entry[i].size;
-    for (int i = 0; i < rows && first + i < s_count; i++) {
-        const entry_t *e = &s_entry[first + i];
-        const int y = s_list.y + i * rh;
-        const bool sel = first + i == s_selected;
-
-        char full[257], name[80];
-        snprintf(full, sizeof(full), "%s%s", e->name, e->dir ? "/" : "");
-        fit_name(full, rh == 2 ? s_list.w - 2 : s_list.w - 30, name, sizeof(name));
-        const uint8_t hue = IS_HUE[e->dir ? LOOK_IS_FOLDER : look_is(e->name)];
-        const char *columns[]={name}; int widths[]={s_list.w-2};
-        ls_media_row_tinted(sf,tui_rect_make(s_list.x+1,y,s_list.w-2,1),columns,widths,1,sel,hue|TUI_BRIGHT);
-        char sz[16] = "", date[24], meta[48];
-        if (!e->dir) size_text(e->size, sz, sizeof(sz));
-        date_text(e->mtime, date, sizeof(date));
-        if (rh == 2) {
-            snprintf(meta, sizeof(meta), "%s%s%s", date, sz[0] ? "   " : "", sz);
-            tui_put_str(sf, s_list, s_list.x + 1, y + 1, meta, LS_ATTR_DIM);
-            /* its share of the largest file here */
-            const int room = s_list.w - 32;
-            const int len = biggest && room > 4 ? (int)((double)e->size / biggest * room + 0.5) : 0;
-            if (!e->dir && e->size && room > 4)
-                tui_hline(sf, s_list, s_list.x + 31, y + 1, len < 1 ? 1 : len, '=', TUI_ATTR(hue, TUI_BLACK));
-        } else {
-            snprintf(meta, sizeof(meta), "%-16s %9s", date, sz);
-            const int n = (int)strlen(meta);
-            if ((int)strlen(name) + n + 3 < s_list.w)
-                tui_put_str(sf, s_list, s_list.x + s_list.w - n - 1, y, meta, LS_ATTR_DIM);
-        }
-    }
+    fold_step();
+    for (int i = first; i < first + rows && i < s_count; i++) if (peek(&s_entry[i])) break;
+    for (int i = 0; i < rows && first + i < s_count; i++)
+        draw_row(sf, tui_rect_make(s_list.x, s_list.y + i * rh, s_list.w, rh), first + i, first + i == s_selected, rh >= 3);
     if (s_count > rows) {
         char pos[24];
         snprintf(pos, sizeof(pos), " %d/%d ", s_selected + 1, s_count);
         tui_put_str(sf, p, p.x + p.w - (int)strlen(pos) - 2, p.y + p.h - 1, pos, LS_ATTR_DIM);
     }
+}
+
+/* An open file: its row, what is in it, and its keys at the foot. */
+static tui_rect page_bar(tui_surface *sf, tui_rect a)
+{
+    const char two = page_second();
+    const bool sub = s_view == VIEW_SUB;
+    const ls_btn_t btn[] = {
+        {sub ? "REPLAY" : page_main() == 'P' ? "PLAY" : page_main() == 'A' ? "OPEN IN" : "INFO",
+         sub ? sub_replays() ? "SUB-GHZ" : "NOT POSSIBLE" : page_main() == 'P' ? "MUSIC" : page_main() == 'A' ? "MAP" : NULL, 'o', false, sub && !sub_replays()},
+        {two == 'F' ? "FLIPPER" : two == 'C' ? "COPY TO" : "SEND TO", two == 'F' ? "COPY TO APP" : two == 'C' ? "MUSIC" : "LOCKER", 'l', false, false},
+        {"RENAME", NULL, 'n', false, false}, {"DELETE", NULL, 'x', false, false},
+        {"BACK", "LIST", 'u', false, false}, {"PREV", "FILE", ',', false, file_beside(-1) < 0},
+        {"NEXT", "FILE", '.', false, file_beside(1) < 0}, {"ACTIONS", "FILE", 'a', false, false}};
+    static const uint8_t HUES[] = {TUI_YELLOW, TUI_GREEN, TUI_CYAN, TUI_RED, TUI_CYAN, TUI_CYAN, TUI_CYAN, TUI_CYAN};
+    const int rows = a.w < 100 ? 2 : 1, h = rows * (a.h >= 30 ? 4 : 3);
+    strcpy(s_bar, "olnxu,.a");
+    ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y + a.h - h, a.w, h), btn, 8, button_focus, LS_BTN_SLOT_SCREEN, rows, HUES);
+    a.h -= h;
+    return a;
+}
+static void draw_file(tui_surface *sf, tui_rect a)
+{
+    if (s_selected >= s_count) { s_view = VIEW_LIST; return; }
+    char at[176], t[80];
+    path_words(at, sizeof(at));
+    fit_name(at, a.w - 6, t, sizeof(t));
+    ls_panel_box(sf, tui_rect_make(a.x, a.y, a.w, 5), t, TUI_YELLOW);
+    draw_row(sf, tui_rect_make(a.x + 2, a.y + 1, a.w - 4, 3), s_selected, false, false);
+    /* Raw bytes say little: a few lines of them, not a wall. */
+    const int room = a.h - 5;
+    draw_look(sf, tui_rect_make(a.x, a.y + 5, a.w, s_look.kind == LOOK_BYTES && room > 12 ? 12 : room));
 }
 
 /* ------------------------------------------------------ a square face -- */
@@ -1554,7 +1847,7 @@ static void sq_list(tui_surface *sf, tui_rect a)
         end -= 2;
     }
     s_list = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, (end - a.y - 1) / 2 * 2);
-    s_tall_rows = true;
+    s_row_h = 2;
     if (!s_count) {
         snprintf(t, sizeof(t), s_filter ? "nothing here under %s" : "an empty folder", FILTER_LABEL[s_filter]);
         if (s_filter) sq_foot(sf, a, 0, 1, 'z', "SHOW EVERYTHING", NULL, TUI_CYAN);
@@ -1569,7 +1862,10 @@ static void sq_list(tui_surface *sf, tui_rect a)
     while (s_sq_dirs < s_count && s_entry[s_sq_dirs].dir) s_sq_dirs++;
     const int dl = (s_sq_dirs + 1) / 2, lines = dl + s_count - s_sq_dirs;
     const int rows = list_rows(), last = lines > rows ? lines - rows : 0;
-    if (ls_drag_scroll(&s_drag, s_list, 2, &s_first, lines, rows)) s_free = true;
+    const int was = s_selected < s_sq_dirs ? s_selected / 2 : dl + s_selected - s_sq_dirs;
+    int line = was;
+    if (ls_slide_list(&s_drag, s_list, 2, &s_first, lines, rows, &line)) s_free = true;
+    if (line != was && line >= dl) { s_selected = s_sq_dirs + line - dl; s_feedback[0] = 0; }   /* a folder opens with one tap */
     if (!s_free) {
         const int on = s_selected < s_sq_dirs ? s_selected / 2 : dl + s_selected - s_sq_dirs;
         if (on < s_first) s_first = on;
@@ -1699,7 +1995,7 @@ static void sq_capture(tui_surface *sf, tui_rect a)
     sq_rule(sf, in, y, "PULSES UP, GAPS DOWN", t, TUI_CYAN);
     sq_lengths(sf, tui_rect_make(in.x, y + 1, in.w, lens));
 }
-static bool s_seven;            /* all seven keys are in one bar under the list */
+static bool s_seven;            /* every key is in one bar under the list */
 static void draw_square(tui_surface *sf, tui_rect a)
 {
     s_seven = false;
@@ -1766,6 +2062,7 @@ static void draw(tui_surface *sf, tui_rect a)
     if (ls_app_take_page(LS_APP_PAGE_RECEIVE)) set_page(FILE_RECEIVE);
     /* The list has the top of the page: SEND and RECEIVE stand with the other
        keys under it. A window's are in its bar. */
+    strcpy(s_bar, "uoasmbi");
     s_seven = s_page == FILE_BROWSE && s_view == VIEW_LIST && !ls_tui_compact();
     if (s_seven) ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y, a.w, 0), NULL, 0, -1, LS_BTN_SLOT_QUICK);
     else if (s_page != FILE_BROWSE || s_view == VIEW_LIST) {
@@ -1782,6 +2079,14 @@ static void draw(tui_surface *sf, tui_rect a)
     if (a.h < 14 || a.w < 24) {
         ls_panel_box(sf, a, NULL, TUI_CYAN);
         tui_put_str(sf, a, a.x + 1, a.y + 1, "Enlarge the pane", LS_ATTR_DIM);
+        return;
+    }
+    if (s_view == VIEW_SUB || s_view == VIEW_FILE) {
+        s_touch_nav = false;
+        a = page_bar(sf, a);
+        if (s_feedback[0]) ls_safe_line(sf, a, a.y + --a.h, s_feedback, LS_ATTR_DIM);
+        if (s_view == VIEW_FILE) draw_file(sf, a);
+        else { ls_panel_box(sf, a, "CAPTURE", TUI_GREEN); draw_sub(sf, a); }
         return;
     }
     s_touch_nav = s_view == VIEW_TEXT;
@@ -1807,15 +2112,20 @@ static void draw(tui_surface *sf, tui_rect a)
         {"OPTIONS", a.w < 100 && s_seven ? "SHOW" : "SHOW / GO TO", 'm', false, false},
         {"SEND", "TO WEB", 'b', false, false},
         {"RECEIVE", "TO CARD", 'i', false, false}};
-    (void)sel_file;
+    /* Every row of the whole page has its own key for ACTIONS. */
+    const ls_btn_t six[] = {btn[0], btn[1], btn[3], btn[4], btn[5], btn[6]};
+    if (s_seven) strcpy(s_bar, "uosmbi");
+    const ls_btn_t text_btn[] = {{"RENAME", NULL, 'n', false, false}, {"DELETE", NULL, 'x', false, false},
+                                 {"ACTIONS", "FILE", 'a', false, false}, {"OPTIONS", "SHOW / GO TO", 'm', false, false}};
+    if (!list) strcpy(s_bar, "nxam");
     const int bar_h = s_seven ? (a.w < 100 ? 8 : 4) : ls_btn_raised_height(a, 5);
     tui_rect panel;
     if (s_seven) {
-        ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y + a.h - bar_h, a.w, bar_h), btn, 7, button_focus, LS_BTN_SLOT_SCREEN, a.w < 100 ? 2 : 1, NULL);
+        ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y + a.h - bar_h, a.w, bar_h), six, 6, button_focus, LS_BTN_SLOT_SCREEN, a.w < 100 ? 2 : 1, NULL);
         a.h -= bar_h;
         panel = tui_rect_make(a.x, a.y, a.w, a.h - 1);
     } else {
-        ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), btn, 5, button_focus);
+        ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), list ? btn : text_btn, list ? 5 : 4, button_focus);
         panel = tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h - 1);
     }
     if (list && !s_feedback[0]) panel.h++;
@@ -1823,11 +2133,11 @@ static void draw(tui_surface *sf, tui_rect a)
         s_card_stale = false;
         if (!ls_sdcard_size(&s_card_total, &s_card_free)) s_card_total = 0;
     }
-    if (list && !s_read_failed && panel.h >= 30) {          /* upright: card, list, a look inside */
-        draw_card(sf, tui_rect_make(panel.x, panel.y, panel.w, 5));
-        const int look = panel.h / 3 > 18 ? 18 : panel.h / 3;
-        draw_look(sf, tui_rect_make(panel.x, panel.y + panel.h - look, panel.w, look));
-        panel = tui_rect_make(panel.x, panel.y + 5, panel.w, panel.h - 5 - look);
+    if (list && !s_read_failed && panel.h >= 30) {          /* upright: the list, and the card's room at its root */
+        if (at_root() && s_card_total) {
+            draw_card(sf, tui_rect_make(panel.x, panel.y, panel.w, 3));
+            panel = tui_rect_make(panel.x, panel.y + 3, panel.w, panel.h - 3);
+        }
     } else if (list && !s_read_failed && panel.w >= 90) {   /* sideways: the look beside the list */
         const int look = panel.w * 9 / 20, x = panel.x + panel.w - look;
         const int card = panel.h >= 16 ? 5 : 0;
@@ -1835,13 +2145,11 @@ static void draw(tui_surface *sf, tui_rect a)
         draw_look(sf, tui_rect_make(x, panel.y + card, look, panel.h - card));
         panel.w -= look;
     }
-    char title[80];
+    char title[80] = "";
     if (list) snprintf(title, sizeof(title), "%s%d ENTRIES", s_truncated ? "FIRST " : "", s_count);
     else if (s_view == VIEW_TEXT) LS_SNPRINTF(t_scr_files_text_ld_ld_ld, title, sizeof(title), "TEXT %ld-%ld/%ld bytes", s_text_offset, s_text_offset + (long)s_text_len, s_text_total);
-    else snprintf(title, sizeof(title), "CAPTURE");
     ls_panel_box(sf, panel, title, TUI_CYAN);
-    if (s_view == VIEW_SUB) draw_sub(sf, panel);
-    else if (s_view == VIEW_TEXT)
+    if (s_view == VIEW_TEXT)
         draw_text(sf, tui_rect_make(panel.x + 2, panel.y + 1, panel.w - 4, panel.h - 2));
     else draw_list(sf, panel);
     if (s_feedback[0]) ls_safe_line(sf, a, a.y + a.h - 1, s_feedback, LS_ATTR_DIM);
@@ -1901,7 +2209,11 @@ static bool page_key(char ch)
     }
 }
 
-static void press(char ch) { if (ch == 'b' || ch == 'i') page_key(ch); else action(ch); }
+static void press(char ch)
+{
+    if (ch == 'b' || ch == 'i') page_key(ch);
+    else if (s_view == VIEW_LIST || ls_tui_is_square() || !page_act(ch)) action(ch);
+}
 
 static bool key(ls_tk_t k, char ch)
 {
@@ -1920,7 +2232,7 @@ static bool key(ls_tk_t k, char ch)
     if (k == LS_TK_LEFT || k == LS_TK_RIGHT || k == LS_TK_TAB)
         return ls_btn_navigate(k, &button_slot, &button_focus, false);
     if (k == LS_TK_ENTER && button_focus >= 0) {
-        if (ls_btn_enabled(0, button_focus) && button_focus < 7) press("uoasmbi"[button_focus]);
+        if (ls_btn_enabled(0, button_focus) && button_focus < (int)strlen(s_bar)) press(s_bar[button_focus]);
         return true;
     }
     if (k == LS_TK_UP || k == LS_TK_DOWN || k == LS_TK_BACKSPACE) button_focus = -1;
@@ -1938,6 +2250,7 @@ static bool key(ls_tk_t k, char ch)
         return true;
     }
     if (k == LS_TK_ENTER) { if (s_view == VIEW_LIST) open_selected(); return true; }
+    if (k == LS_TK_CHAR && s_view != VIEW_LIST && !ls_tui_is_square() && page_act(ch)) return true;
     if (k != LS_TK_CHAR || !strchr("uoasm", ch)) return false;
     action(ch);
     return true;
@@ -1962,10 +2275,11 @@ static bool swipe(int dx, int dy, int col, int row)
         else page_key('b');
         return true;
     }
-    if (s_view == VIEW_SUB) sq_step(dx < 0 ? 1 : -1);
+    if ((s_view == VIEW_SUB || s_view == VIEW_FILE) && !ls_tui_is_square()) file_step(dx < 0 ? 1 : -1);
+    else if (s_view == VIEW_SUB) sq_step(dx < 0 ? 1 : -1);
     else if (s_view == VIEW_TEXT) page(dx < 0 ? 1 : -1);
     else if (dx > 0) { if (!at_root()) go_up(); }
-    else open_selected();
+    else tap_open();
     return true;
 }
 
@@ -2002,11 +2316,11 @@ static bool touch(int col, int row)
         if (i == 2) { go_up(); return true; }
     }
     const int b = ls_btn_hit(col, row);
-    if (b >= 0) { if (ls_btn_enabled(0, b) && b < 7) press("uoasmbi"[b]); return true; }
+    if (b >= 0) { if (ls_btn_enabled(0, b) && b < (int)strlen(s_bar)) press(s_bar[b]); return true; }
     if (s_view != VIEW_LIST) return true;
     if (col < s_list.x || col >= s_list.x + s_list.w || row < s_list.y || row >= s_list.y + s_list.h)
         return true;
-    if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
+    if (ls_slide_pick_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
     s_free = false;
     int index = s_first + (row - s_list.y) / row_h();
     if (ls_tui_is_square()) {
@@ -2015,7 +2329,11 @@ static bool touch(int col, int row)
         else if ((index = index * 2 + (col >= s_list.x + 21)) >= s_sq_dirs) return true;
     }
     if (index < s_count) {
-        if (index == s_selected || (ls_tui_is_square() && s_entry[index].dir)) { s_selected = index; open_selected(); }
+        if (!ls_tui_is_square()) {
+            s_selected = index;
+            if (row_h() >= 3 && col > s_list.x + s_list.w - KEY_W) action('a');
+            else tap_open();
+        } else if (index == s_selected || s_entry[index].dir) { s_selected = index; open_selected(); }
         else { s_selected = index; if (ls_tui_is_square()) s_feedback[0] = 0; }
     }
     return true;

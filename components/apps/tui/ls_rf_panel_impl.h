@@ -75,6 +75,29 @@ static void gain_step(ls_rf_panel_t *p, int dir, bool save)
     ls_gain_set(g,bounded(next,g->count-1),save);
 }
 
+/* A tray with nothing but the gain in it. Upright the slider has a row to
+   itself and AUTO the next one; sideways AUTO stands beside it. */
+static ls_tray_grid_t solo_grid(int width,int limit)
+{
+    ls_tray_grid_t g=ls_tray_grid(width,limit);
+    const int rows=g.cols>4?1:2;
+    if (limit<2+rows*5) return g;
+    g.head=2;
+    g.rows=rows;
+    g.key=limit>=2+rows*6?6:5;
+    return g;
+}
+static void solo_spans(ls_rf_panel_t *p)
+{
+    const int cols=p->grid.cols, beside=cols>4?2:1;
+    if (!p->solo || p->count!=2 || p->keys[0].id!=GAIN_SLIDE) return;
+    p->keys[0].span=p->grid.rows>1?cols:cols-beside;
+    p->keys[1].span=p->grid.rows>1?cols:beside;
+}
+/* The step under a finger on the slider's track, its first and last step
+   standing where the pointer is drawn for them. */
+static int solo_index(const ls_rf_panel_t *p,int x,int cw);
+
 static int level_end(const ls_rf_key_t *k)
 {
     const int text = k->id==GAIN_SLIDE ? 9 : (int)strlen(k->label);
@@ -90,14 +113,24 @@ static int rf_hit(const ls_rf_panel_t *p,int x,int y,int cw,int ch,int *dir)
         if (k->dim || !ls_tray_face_hit(r,k->split,x,y,cw,ch)) continue;
         if (!k->level) *dir=1;
         else {
-            const int end=level_end(k)+1, top=r.y+(r.h-2)/2;
-            *dir=y/ch<top || y/ch>=top+2 ? 0 :
+            const bool tall=p->solo && k->id==GAIN_SLIDE;
+            const int end=level_end(k)+1, top=tall?r.y:r.y+(r.h-2)/2, deep=tall?r.h:2;
+            *dir=y/ch<top || y/ch>=top+deep ? 0 :
                  x>=(r.x+1)*cw && x<(r.x+end)*cw ? -1 :
                  x>=(r.x+r.w-end)*cw && x<(r.x+r.w-1)*cw;
         }
         return i;
     }
     return -1;
+}
+
+static int solo_index(const ls_rf_panel_t *p,int x,int cw)
+{
+    const ls_rf_key_t *k=&p->keys[0];
+    const int pad=level_end(k)+2, steps=p->gain.count-1;
+    const int from=(2*(k->box.x+pad+1)+1)*cw/2, travel=(k->box.w-2*pad-3)*cw;
+    if (travel<1 || steps<1) return 0;
+    return bounded(((x-from)*steps+(x<from?0:travel/2))/travel,steps);
 }
 
 static void finish_level(ls_rf_panel_t *p,bool save)
@@ -116,19 +149,33 @@ static void follow_level(ls_rf_panel_t *p,bool lift,int64_t since,int x0,int y0,
 {
     int64_t now=esp_timer_get_time();
     if (!p->adjusting) {
-        if (lift || ls_tui_touch_blocked() || ls_tui_touch_excursion()>=64) return;
+        if (lift || ls_tui_touch_blocked() || (!p->solo && ls_tui_touch_excursion()>=64)) return;
         int dir=0,last=0,i=rf_hit(p,x0,y0,cw,ch,&dir);
-        if (i<0 || !p->keys[i].level || i!=rf_hit(p,x,y,cw,ch,&last) || dir!=last) return;
+        if (i<0 || !p->keys[i].level) return;
         const ls_rf_key_t *k=p->keys+i;
-        if (!dir && (k->id!=GAIN_SLIDE || y0/ch!=k->box.y+(k->box.h-2)/2+1)) return;
-        if (now-since<(dir?400000:300000)) return;
+        /* On the long slider a finger takes hold as soon as it moves along it. */
+        const bool grab=p->solo && !dir && k->id==GAIN_SLIDE;
+        if (grab) {
+            if (abs(x-x0)<6 && now-since<200000) return;
+        } else {
+            if (i!=rf_hit(p,x,y,cw,ch,&last) || dir!=last) return;
+            if (!dir && (k->id!=GAIN_SLIDE || y0/ch!=k->box.y+(k->box.h-2)/2+1)) return;
+            if (now-since<(dir?400000:300000)) return;
+        }
         p->level_id=k->id;
         p->dir=dir;
         p->adjusting=true;
         p->origin=p->preview=k->id=='V'?audio_volume_get():p->gain.setting?p->gain.index:-1;
     }
     ls_tui_touch_claim();
-    if (!p->dir) {
+    if (!p->dir && p->solo) {
+        const int index=solo_index(p,x,cw);
+        if (index!=p->preview) {
+            p->preview=index;
+            p->changed=true;
+            ls_gain_set(&p->gain,index,false);
+        }
+    } else if (!p->dir) {
         int travel=(p->keys[0].box.w-2*(level_end(&p->keys[0])+2))*cw;
         if (travel>0) {
             int n=(abs(x-x0)*(p->gain.count-1)+travel/2)/travel;
@@ -210,8 +257,8 @@ void ls_rf_begin(ls_rf_panel_t *p, tui_rect a, bool enabled, int limit)
         return;
     }
     /* Use FM's two-row allowance for the standard RF trays. */
-    const int max=bounded(limit==8?10:limit,a.h*45/100-1);
-    const ls_tray_grid_t grid=ls_tray_grid(a.w,max<4?5:max+1);
+    const int max=bounded(p->solo?14:limit==8?10:limit,a.h*45/100-1);
+    const ls_tray_grid_t grid=p->solo?solo_grid(a.w,max<4?5:max):ls_tray_grid(a.w,max<4?5:max+1);
     const int height=ls_tray_height(grid);
     p->grid=grid;
     if (height != p->height || p->width != a.w) {
@@ -237,7 +284,7 @@ void ls_rf_begin(ls_rf_panel_t *p, tui_rect a, bool enabled, int limit)
          (p->open ? (y0>=grip*ch || ls_pull_handle(x0,y0,p->center,(12+(a.w&1))*cw,grip*ch,ch))
                   : ls_pull_closed_landing(y0,p->bottom,ch)))) {
         if (!p->moving && !p->turning && !p->adjusting) {
-            if (p->open && abs(dx)>=14 && abs(dx)>abs(dy)) {
+            if (p->open && !p->solo && abs(dx)>=14 && abs(dx)>abs(dy)) {
                 p->turning=true;
                 p->start=bounded(p->first+(dx>0?-page:page),(p->pages-1)*page);
             } else if ((p->open?dy:-dy)>=10 && abs(dy)>abs(dx)) {
@@ -340,8 +387,48 @@ static void gain_captions(tui_surface *sf,tui_rect r,const ls_gain_t *g,uint8_t 
     rf_caption(sf,tui_rect_make(left,r.y,room,r.h),y,stats,dim);
 }
 
+/* The long slider: what it is set to, the track two rows deep with the knob a
+   finger takes, and the steps under it. Set is shown as set, also while the
+   receiver is stopped and has nothing to report. */
+static void solo_face(ls_rf_panel_t *p, tui_surface *sf, tui_rect r, int split, int end)
+{
+    const ls_gain_t *g=&p->gain;
+    const uint8_t ink=TUI_ATTR(TUI_MAGENTA|TUI_BRIGHT,TUI_BLACK);
+    const uint8_t dim=TUI_ATTR(TUI_MAGENTA,TUI_BLACK), white=TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK);
+    const bool tenths=g->radio==LS_RSEL_SDR_RTL || g->radio==LS_RSEL_SDR_HACKRF;
+    const int pad=end+2;
+    const tui_rect body=tui_rect_make(r.x+pad,r.y+1,r.w-2*pad,r.h-2);
+    char text[40];
+    ls_key_paint(sf,r,"","",TUI_MAGENTA|TUI_BRIGHT,false,"gain",split);
+    if (body.w<12) return;
+    tui_fill(sf,body,' ',ink);
+    const int at=g->setting?g->index:gain_pointer(g);
+    if (g->job==LS_GAIN_C6) snprintf(text,sizeof(text),g->automatic?"GAIN  AUTO":"GAIN  %d/79",g->index+1);
+    else if (!tenths) snprintf(text,sizeof(text),g->setting?"GAIN  %d/%d":"GAIN  AUTO",g->index+1,g->count);
+    else if (g->setting) snprintf(text,sizeof(text),"GAIN  %d.%d dB",g->steps[g->index]/10,g->steps[g->index]%10);
+    else if (g->live && g->applied>0) snprintf(text,sizeof(text),"GAIN  AUTO  %d.%d dB",g->applied/10,g->applied%10);
+    else snprintf(text,sizeof(text),"GAIN  AUTO");
+    rf_caption(sf,body,body.y,text,white);
+    if (g->clips) tui_put_str(sf,body,body.x+body.w-8,body.y,"OVERLOAD",TUI_ATTR(TUI_RED|TUI_BRIGHT,TUI_BLACK));
+    const int deep=body.h>=4?2:1;
+    for (int k=0;k<deep;k++) {
+        ls_meter_steps(sf,body,body.x,body.y+1+k,body.w,at,g->count,g->setting?TUI_MAGENTA|TUI_BRIGHT:TUI_MAGENTA);
+        if (at>=0) tui_put_char(sf,body,body.x+1+at*(body.w-3)/(g->count-1),body.y+1+k,LS_TUI_SHADE_FULL,white);
+    }
+    const int y=body.y+1+deep;
+    for (int k=0;k<=4 && y<body.y+body.h;k++) {
+        const int step=k*(g->count-1)/4, x=body.x+1+step*(body.w-3)/(g->count-1);
+        if (tenths) snprintf(text,sizeof(text),"%d",(g->steps[step]+5)/10);
+        else snprintf(text,sizeof(text),"%d",step+1);
+        const int n=(int)strlen(text);
+        tui_put_str(sf,body,k==4?body.x+body.w-n:x-n/2,y,text,dim);
+    }
+    if (g->live && g->job!=LS_GAIN_C6) gain_captions(sf,r,g,dim);
+}
+
 static void gain_face(ls_rf_panel_t *p, tui_surface *sf, tui_rect r, int split, int end)
 {
+    if (p->solo && r.h>=5) { solo_face(p,sf,r,split,end); return; }
     const ls_gain_t *g=&p->gain;
     const uint8_t ink=TUI_ATTR(TUI_MAGENTA|TUI_BRIGHT,TUI_BLACK);
     const uint8_t dim=TUI_ATTR(TUI_MAGENTA,TUI_BLACK);
@@ -493,7 +580,8 @@ void ls_rf_draw(ls_rf_panel_t *p, tui_surface *sf, tui_rect a, ls_rf_action_t fi
         if (k->id==GAIN_SLIDE) gain_face(p,sf,r,split,w);
         else ls_key_paint(sf,r,ls_tr(k->label),k->value,hue,k->on||focus,"tray",split);
         for (int side=0;side<2;side++) {
-            tui_rect end=tui_rect_make(side?r.x+r.w-1-w:r.x+1,y,w,2);
+            const bool tall=p->solo && r.h>=5;
+            tui_rect end=tui_rect_make(side?r.x+r.w-1-w:r.x+1,tall?r.y+1:y,w,tall?r.h-2:2);
             ls_tray_end(sf,end,hue,side?'+':'-',cw);
         }
     }
@@ -520,14 +608,15 @@ bool ls_rf_touch(ls_rf_panel_t *p,int col,int row,ls_rf_action_t fire)
     int dir=0,last=0,i=rf_hit(p,x0,y0,cw,ch,&dir);
     if (i>=0 && i==rf_hit(p,x,y,cw,ch,&last) && dir==last && dir) {
         const ls_rf_key_t *k=&p->keys[i];
-        if (k->id==GAIN_AUTO) gain_auto(p,k->on);
+        if (k->id==GAIN_AUTO) gain_auto(p,k->on && !p->solo);
         else if (k->id==GAIN_SLIDE) gain_step(p,dir,true);
         else {
             if (!k->level) p->focus=k->id=='s'?i:-1;
             rf_fire(p,fire,k->id,dir);
             if (!p->open) ls_tui_touch_changed();
         }
-    }
+    } else if (i>=0 && p->solo && p->keys[i].id==GAIN_SLIDE && i==rf_hit(p,x,y,cw,ch,&last) && !dir && !last)
+        ls_gain_set(&p->gain,solo_index(p,x,cw),true);
     return true;
 }
 
@@ -543,7 +632,7 @@ bool ls_rf_key(ls_rf_panel_t *p,ls_tk_t key,char ch,ls_rf_action_t fire)
     int i = bounded(p->focus,p->count-1);
     if (p->keys[i].dim && (key==LS_TK_ENTER || ch=='-' || ch=='+')) return true;
     if (key==LS_TK_ENTER && p->keys[i].id==GAIN_AUTO) {
-        gain_auto(p,p->keys[i].on);
+        gain_auto(p,p->keys[i].on && !p->solo);
         return true;
     }
     if ((p->has_gain || p->keys[i].id == GAIN_AUTO) && !p->first) {
@@ -590,6 +679,7 @@ tui_rect ls_rf_aux_begin(tui_rect area,int job,const void *owner)
         aux_owner = owner;
     }
     if (job >= LS_GAIN_FIND && job <= LS_GAIN_CATCH && capture_radio(job) == LS_RSEL_NONE) job = -1;
+    aux.solo = job!=LS_RSEL_FM && !ls_tui_is_square();
     ls_rf_begin(&aux,area,job>=0,job==LS_RSEL_FM ? 8 : 4);
     aux_job=job;
     if (aux.enabled) {
@@ -607,6 +697,8 @@ void ls_rf_aux_draw(tui_surface *sf,tui_rect area)
     int job=aux_job;
     if (aux.depth) {
         ls_rf_gain(&aux,job);
+        solo_spans(&aux);
+        if (aux.solo && aux.count==2 && !strcmp(aux.keys[1].label,"AUTO")) aux.keys[1].on=!aux.gain.setting;
         if (job==LS_RSEL_FM) {
             char value[16];
             snprintf(value,sizeof(value),"%d%%",audio_volume_get());

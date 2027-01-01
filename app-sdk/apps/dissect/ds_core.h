@@ -92,6 +92,8 @@ bool ds_listening(void);        /* a session is open (opening, listening or paus
 /* The last worker snapshot, refreshed every tick while a session is open;
    NULL when none is. */
 const lap_burst_status_t *ds_listen_status(void);
+/* NULL, or who holds the radio while LISTEN is on and waits for it ("in use by SENTRY"). */
+const char *ds_listen_wait(void);
 /* The listening spectrum (lap_burst_spectrum): 1 when a new line was copied. */
 int  ds_spectrum(float *db, int bins, uint32_t *seq);
 
@@ -279,8 +281,8 @@ void ds_edit_revert(void);
 
 typedef struct {
     int8_t power_dbm;           /* default 0 */
-    uint16_t repeat;            /* 0 = as many copies as the capture held */
-    uint16_t gap_ms;            /* 0xFFFF = the pause measured in the capture */
+    uint16_t repeat;            /* 0 = as many copies as were heard, 5 for a lone OOK one */
+    uint16_t gap_ms;            /* 0xFFFF = the pause as it was heard */
     int32_t trim_hz;            /* added to the estimated carrier */
     uint8_t bt_tenths;          /* GFSK when > 0, else plain FSK */
     bool fix_crc;               /* rewrite the checksum after edits (default on) */
@@ -328,6 +330,8 @@ typedef struct {
     float check_offset_hz;      /* heard carrier minus sent carrier */
     float check_baud;           /* heard symbol rate */
     int16_t check_cap;          /* the kept capture, -1 not kept */
+    int16_t check_gain;         /* tenths of a dB DISSECT set on the check radio, -1 the user's or AUTO */
+    int16_t next_gain;          /* what it will use next after hearing nothing or clipping, -1 no change */
 } ds_send_status_t;
 /* Sends message m of capture c (m -1: the edit buffer) on the send radio
    with the capture's estimated carrier, rate and deviation: the decoded
@@ -338,6 +342,9 @@ void ds_send_cancel(void);
 /* Why message m of capture c cannot be sent right now, or NULL when it can
    ("PSK: no sender for it", "LR2021 B is busy: MESH has it", ...). */
 const char *ds_send_blocked(int c, int m);
+/* The copies and the gap a send would use now, AS HEARD worked out. False
+   when it cannot be sent. */
+bool ds_send_plan(int c, int m, uint16_t *copies, uint16_t *gap_ms);
 
 /* ---- files -------------------------------------------------------------- */
 
@@ -353,6 +360,22 @@ int  ds_export_pc(int p);
    into files/ first, then lap_burst_start(-1, ...)). Starts the picker;
    progress in ds_note. */
 int  ds_import(void);
+int  ds_import_keep(void);              /* and keeps every burst in the open project */
+
+/* ---- projects ------------------------------------------------------------ */
+
+/* The open project, its list and everything done to files is in ds_store.h
+   (st_*). The captures above are the part of it that is in memory, newest
+   first, and the unkept ones; these join the two. */
+uint32_t ds_project_serial(void);       /* changes when a project has been opened */
+/* The listening settings as the user set them, without what AUTO TRIGGER
+   added: what the project remembers. */
+void ds_own_listen(const ds_listen_cfg_t *l);
+int  ds_cap_by_id(uint32_t id);         /* its index, -1 while it is only on the card */
+/* Selects it, from the card when it has to; ds_take_signal_view says when. */
+int  ds_cap_open(uint32_t id);
+int  ds_proto_by_id(uint32_t id);       /* -1 while no capture in memory uses it */
+uint32_t ds_proto_id(int p);
 
 /* ---- what to tell the owner --------------------------------------------- */
 

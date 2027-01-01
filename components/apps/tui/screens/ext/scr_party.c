@@ -90,11 +90,34 @@ enum { T_NONE, T_PROF, T_MEMBER, T_PING, T_SHARE, T_WIZ, T_RADAR, T_LOBBY, T_PTT
 typedef struct { tui_rect r; uint8_t kind; int arg; } hit_t;
 static EXT_RAM_BSS_ATTR hit_t s_hit[40];
 static int s_nhit;
+static ls_slide_pick_t s_drag;
+static int s_aim_kind, s_aim;           /* the row slid to: FIND or SEND is for it */
 static tui_rect s_radar;               /* the radar's cells, for a tap */
 static float s_radar_range, s_radar_rot;
 static void hit_add(int x, int y, int w, int h, int kind, int arg)
 {
     if (s_nhit < (int)(sizeof(s_hit) / sizeof(s_hit[0]))) s_hit[s_nhit++] = (hit_t){ tui_rect_make(x, y, w, h), (uint8_t)kind, arg };
+}
+
+/* The rows drawn in `l`, one or two lines each: a finger on them chooses, and
+   the one chosen is marked in the frame beside it. */
+static void aim_rows(tui_surface *sf, tui_rect l, int kind1, int kind2)
+{
+    int line, step;
+    const bool on = ls_slide_lines(&s_drag, l, &line, &step);
+    for (int i = 0; i < s_nhit; i++) {
+        const hit_t *h = &s_hit[i];
+        if (h->kind != kind1 && h->kind != kind2) continue;
+        if (on && line >= h->r.y && line < h->r.y + h->r.h) { s_aim_kind = h->kind; s_aim = h->arg; }
+    }
+    for (int i = 0; i < s_nhit; i++) {
+        const hit_t *h = &s_hit[i];
+        if (h->kind != s_aim_kind || h->arg != s_aim || (h->kind != kind1 && h->kind != kind2)) continue;
+        for (int y = 0; y < h->r.h; y++) {
+            tui_put_char(sf, h->r, h->r.x, h->r.y + y, LS_TUI_BLOCK_FULL, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+            if (h->r.x < l.x) tui_put_char(sf, h->r, h->r.x + h->r.w - 1, h->r.y + y, LS_TUI_BLOCK_FULL, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        }
+    }
 }
 
 /* ------------------------------------------------------------ words */
@@ -454,6 +477,7 @@ static void near_list(tui_surface *sf, tui_rect r, uint32_t now)
         y++;
     }
     if (k < n) { char t[32]; snprintf(t, sizeof(t), "%d MORE ON PINGS", n - k); foot_tab(sf, r, true, t, TUI_WHITE); }
+    aim_rows(sf, tui_rect_make(l.x, l.y, l.w, y - l.y), T_MEMBER, T_PING);
 }
 
 /* ------------------------------------------------------------ radar */
@@ -739,6 +763,8 @@ static EXT_RAM_BSS_ATTR char s_share[SHARE_MAX][PARTY_FNAME_MAX + 1];
 static EXT_RAM_BSS_ATTR uint32_t s_share_size[SHARE_MAX];
 static int s_nshare;
 static uint32_t s_share_ms;
+/* FILES always has one the key would send. */
+static void aim_share(void) { if (s_aim_kind != T_SHARE || s_aim >= s_nshare) { s_aim_kind = T_SHARE; s_aim = 0; } }
 
 static void share_scan(void)
 {
@@ -1081,11 +1107,13 @@ static void page_files(tui_surface *sf, tui_rect a, uint32_t now)
     const bool card = party_io_card();
     int rows = !card ? 1 : !s_nshare ? 2 : s_nshare;
     const int room = (a.y + a.h - y) - 8;      /* leave the RECEIVED plate a few rows */
-    if (rows + 4 > room) rows = room - 4 > 1 ? room - 4 : 1;
-    const tui_rect sr = tui_rect_make(a.x, y, a.w, rows + 4);
+    const int send = card && s_nshare && !ls_tui_compact() ? 4 : 0;
+    if (rows + 4 + send > room) rows = room - 4 - send > 1 ? room - 4 - send : 1;
+    const tui_rect sr = tui_rect_make(a.x, y, a.w, rows + 4 + send);
     snprintf(t, sizeof(t), "%d ON CARD", s_nshare);
-    const tui_rect si = ls_plate(sf, a, sr, TUI_YELLOW, "SEND", card ? t : "NO CARD", card ? TUI_WHITE : TUI_RED);
+    tui_rect si = ls_plate(sf, a, sr, TUI_YELLOW, "SEND", card ? t : "NO CARD", card ? TUI_WHITE : TUI_RED);
     if (si.w > 0) {
+        if (send) { ls_open_key(sf, &si, "SEND", TUI_YELLOW); aim_share(); }
         put(sf, si, si.x, si.y, "from /sdcard/party/share, tap one", DIM);
         int yy = si.y + 2;
         if (!card) put(sf, si, si.x, yy, "No card.", A(TUI_RED | TUI_BRIGHT));
@@ -1099,6 +1127,7 @@ static void page_files(tui_surface *sf, tui_rect a, uint32_t now)
             hit_add(a.x, yy, a.w, 1, T_SHARE, i);
             yy++;
         }
+        if (send) aim_rows(sf, tui_rect_make(si.x, si.y + 2, si.w, yy - si.y - 2), T_SHARE, T_SHARE);
     }
     y += sr.h + 1;
     /* what came in */
@@ -1967,9 +1996,11 @@ static void on_find(int i)
     else party_find_set(2, v - 1000);
     find_said();
 }
+static bool find_toggle(int kind, int id);
 static void open_find(void)
 {
     if (!party_running()) { say("START THE PARTY FIRST"); return; }
+    if (s_aim_kind == T_MEMBER || s_aim_kind == T_PING) { const int k = s_aim_kind; s_aim_kind = T_NONE; (void)find_toggle(k, s_aim); return; }
     ls_picker_open("FIND: HOME ON", on_find);
     int n = 0;
     if (s_snap.find_kind) { ls_picker_add("STOP FINDING", NULL); ls_picker_kind(0, LS_PICK_DO, false); s_find_map[n++] = 0; }
@@ -2228,7 +2259,6 @@ static void desk_draw(tui_surface *sf, tui_rect a, uint32_t now)
    the walkie and the files, a swipe apart, with MARK and FIND under every
    one. Out of one: the profile that START would join. */
 enum { SQ_MARK = 300, SQ_FIND, SQ_START, SQ_SETUP, SQ_CODE, SQ_IN, SQ_OUT, SQ_AUTO, SQ_TAB };
-static ls_drag_scroll_t s_drag;
 static const uint8_t TAB_PAGE[PG_COUNT] = { PG_RADAR, PG_ROSTER, PG_PINGS, PG_TALK, PG_FILES };
 static void sq_hit(tui_surface *sf, tui_rect a, tui_rect r, int what, const char *label, const char *value, uint8_t hue, bool on)
 {
@@ -2241,10 +2271,12 @@ static void sq_hit(tui_surface *sf, tui_rect a, tui_rect r, int what, const char
     hit_add(r.x, r.y, r.w, r.h, T_WIZ, what);
 }
 static void sq_right(tui_surface *sf, tui_rect r, int y, const char *t, uint8_t at) { put(sf, r, r.x + r.w - (int)strlen(t), y, t, at); }
-static int sq_list(tui_rect r, int cells, int n)
+static int sq_list(tui_rect r, int cells, int n, int *at)
 {
     const int rows = r.h / cells;
-    ls_drag_scroll(&s_drag, r, cells, &s_top, n, rows);
+    bool rolled;
+    if (!at) ls_drag_scroll(&s_drag.drag, r, cells, &s_top, n, rows);
+    else if (!ls_slide_pick(&s_drag, r, cells, &s_top, n, rows, at, &rolled)) *at = -1;
     if (s_top > n - rows) s_top = n - rows;
     if (s_top < 0) s_top = 0;
     return rows;
@@ -2300,7 +2332,7 @@ static void sq_who(tui_surface *sf, tui_rect r, uint32_t now)
         return;
     }
     const int ch = l.h / n > 8 ? 8 : l.h / n > 4 ? l.h / n : 4;      /* a few people get a tall card each */
-    const int rows = sq_list(l, ch, n);
+    const int rows = sq_list(l, ch, n, NULL);
     for (int k = 0; k < rows && s_top + k < n; k++) {
         const party_member_t *m = &s_snap.member[idx[s_top + k]];
         const int y = l.y + k * ch;
@@ -2358,7 +2390,9 @@ static void sq_finds(tui_surface *sf, tui_rect r, uint32_t now)
         order[k] = i;
     }
     if (!n) { put(sf, r, r.x + 8, r.y + 8, "nobody has found anything", SQ_INK(TUI_WHITE)); return; }
-    const int rows = sq_list(r, 2, n);
+    int at;
+    const int rows = sq_list(r, 2, n, &at);
+    if (at >= 0) { s_aim_kind = T_PING; s_aim = order[at]; }
     for (int k = 0; k < rows && s_top + k < n; k++) {
         const party_pingrec_t *p = &s_snap.ping[order[s_top + k]];
         const int y = r.y + k * 2;
@@ -2367,7 +2401,8 @@ static void sq_finds(tui_surface *sf, tui_rect r, uint32_t now)
         const tui_rect l = tui_rect_make(r.x, y, r.w - 2, 2);
         char t[48], d[24], u[16];
         hit_add(r.x, y, r.w, 2, T_PING, order[s_top + k]);
-        for (int j = 0; j < 2; j++) putch(sf, l, l.x, y + j, find ? '>' : '|', find ? SQ_BRIGHT(TUI_YELLOW) : SQ_INK(hue));
+        const bool aimed = s_aim_kind == T_PING && s_aim == order[s_top + k];
+        for (int j = 0; j < 2; j++) tui_put_char(sf, l, l.x, y + j, aimed ? LS_TUI_BLOCK_FULL : find ? '>' : '|', aimed ? SQ_BRIGHT(TUI_WHITE) : find ? SQ_BRIGHT(TUI_YELLOW) : SQ_INK(hue));
         putf(sf, l, l.x + 2, y, SQ_BRIGHT(hue), "%c %-9.9s", CLASS_MARK[p->cls], party_class_name(p->cls));
         putf(sf, l, l.x + 14, y, SQ_BRIGHT(TUI_WHITE), "%.*s", l.w - 20, p->label);
         fmt_age(d, sizeof(d), now - p->seen_ms);
@@ -2460,14 +2495,18 @@ static void sq_files(tui_surface *sf, tui_rect r, uint32_t now)
     const bool card = party_io_card();
     snprintf(t, sizeof(t), "party/share, %d", s_nshare);
     sq_rule(sf, r, y++, "SEND ONE", card ? t : "NO CARD", TUI_YELLOW);
-    const tui_rect l = tui_rect_make(r.x, y, r.w, (r.y + r.h - inh - 1 - y) / 2 * 2);
+    tui_rect l = tui_rect_make(r.x, y, r.w, (r.y + r.h - inh - 1 - y) / 2 * 2);
     if (!s_nshare) put(sf, r, r.x + 1, y, card ? "nothing in party/share on the card" : "no card to send from", SQ_INK(TUI_WHITE));
+    if (s_nshare) { ls_open_key(sf, &l, "SEND", TUI_YELLOW); aim_share(); }
     const int ch = s_nshare * 3 <= l.h ? 3 : 2;       /* room for how much of 64 KB each is */
-    const int rows = sq_list(l, ch, s_nshare);
+    int at;
+    const int rows = sq_list(l, ch, s_nshare, &at);
+    if (at >= 0) { s_aim_kind = T_SHARE; s_aim = at; }
     for (int k = 0; k < rows && s_top + k < s_nshare; k++) {
         const int i = s_top + k, yy = l.y + k * ch;
         const bool big = s_share_size[i] > PARTY_FILE_MAX;
-        for (int j = 0; j < 2; j++) putch(sf, l, l.x, yy + j, '|', SQ_INK(big ? TUI_RED : TUI_YELLOW));
+        const bool aimed = s_aim_kind == T_SHARE && s_aim == i;
+        for (int j = 0; j < 2; j++) tui_put_char(sf, l, l.x, yy + j, aimed ? LS_TUI_BLOCK_FULL : '|', aimed ? SQ_BRIGHT(TUI_WHITE) : SQ_INK(big ? TUI_RED : TUI_YELLOW));
         put(sf, l, l.x + 2, yy, s_share[i], SQ_BRIGHT(TUI_WHITE));
         kb(t, sizeof(t), s_share_size[i]);
         put(sf, l, l.x + 2, yy + 1, t, LS_ATTR_DIM);
@@ -2739,7 +2778,7 @@ static void draw_square(tui_surface *sf, tui_rect a, uint32_t now)
         char l[24];
         snprintf(l, sizeof(l), "FIND %.10s", m ? m->call : s_snap.find_id < PARTY_PINGS ? party_class_name(s_snap.ping[s_snap.find_id].cls) : "");
         sq_hit(sf, a, ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 1), SQ_FIND, l, t, TUI_YELLOW, true);
-    } else sq_hit(sf, a, ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 1), SQ_FIND, "FIND", "one of them", TUI_YELLOW, false);
+    } else sq_hit(sf, a, ls_key_slot(tui_rect_make(a.x, keys, a.w, 4), 2, 1), SQ_FIND, "FIND", s_aim_kind == T_PING ? "this one" : "one of them", TUI_YELLOW, false);
 }
 
 static void draw(tui_surface *sf, tui_rect area)
@@ -2782,7 +2821,7 @@ static void draw(tui_surface *sf, tui_rect area)
         { "FILES", s_snap.tx.state == PARTY_X_SEND ? "SENDING" : "CARD", '4', run && s_wiz < 0 && s_page == PG_FILES, !run, false },
         { "TALK", s_ptt_on ? "ON AIR" : "VOICE", '5', run && s_wiz < 0 && s_page == PG_TALK, !run, false },
         { "MARK", s_snap.help ? "HELP ON" : "PING", 'm', s_snap.help, !run, false },
-        { "FIND", s_snap.find_kind ? "ON" : "BUZZ", 'f', s_snap.find_kind != 0, !run, false },
+        { "FIND", s_aim_kind == T_MEMBER || s_aim_kind == T_PING ? "THIS ONE" : s_snap.find_kind ? "ON" : "BUZZ", 'f', s_snap.find_kind != 0, !run, false },
         { "LOCK", "POCKET", 'l', false, false, false },
         party_prof_count() ? ls_opt_button(&CTX) : (ls_btn_t){ "NEW", "PROFILE", 'n', false, false, false },
     };
@@ -2823,7 +2862,7 @@ static void draw(tui_surface *sf, tui_rect area)
     }
 }
 
-static void page_to(int p) { if (party_running()) { s_page = p; s_top = 0; s_wiz = -1; } else say("START A PARTY FIRST"); }
+static void page_to(int p) { if (party_running()) { s_page = p; s_top = 0; s_wiz = -1; s_aim_kind = T_NONE; } else say("START A PARTY FIRST"); }
 
 static void send_share(int i)
 {
@@ -2927,13 +2966,25 @@ static bool swipe(int dx, int dy, int col, int row)
     return true;
 }
 
+static bool find_toggle(int kind, int id)
+{
+    const int k = kind == T_MEMBER ? 1 : 2;
+    if (s_snap.find_kind == k && s_snap.find_id == id) { party_find_set(0, 0); say("FIND OFF"); }
+    else { party_find_set(k, id); find_said(); }
+    return true;
+}
+
 static bool touch(int x, int y)
 {
     if (!prof_ready()) return false;
+    if (ls_open_key_hit(x, y)) {
+        if (s_aim_kind == T_SHARE) send_share(s_aim);
+        return true;
+    }
+    if (ls_slide_pick_tap_is_lift(&s_drag)) return true;
     if (ls_tui_is_square()) {
         const int b = ls_btn_hit(x, y);
         if (b >= 0) { if (b) ls_tui_pocket_set(true); else if (party_running()) toggle(); else wiz_open(true); return true; }
-        if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
         for (int i = 0; i < s_nhit; i++)
             if (s_hit[i].kind == T_WIZ && tui_rect_contains(s_hit[i].r, x, y)) { if (s_hit[i].arg >= SQ_MARK) sq_act(s_hit[i].arg); else wiz_act(s_hit[i].arg); return true; }
     }
@@ -2977,13 +3028,7 @@ static bool touch(int x, int y)
         case T_PROF: party_prof_select(h->arg); return true;
         case T_LOBBY: wiz_open(true); return true;
         case T_MEMBER:
-            if (s_snap.find_kind == 1 && s_snap.find_id == h->arg) { party_find_set(0, 0); say("FIND OFF"); }
-            else { party_find_set(1, h->arg); find_said(); }
-            return true;
-        case T_PING:
-            if (s_snap.find_kind == 2 && s_snap.find_id == h->arg) { party_find_set(0, 0); say("FIND OFF"); }
-            else { party_find_set(2, h->arg); find_said(); }
-            return true;
+        case T_PING: return find_toggle(h->kind, h->arg);
         case T_SHARE: send_share(h->arg); return true;
         case T_PTT:
             if (s_ptt_hold) ptt_lift(ms());

@@ -36,6 +36,7 @@ void fm_tone_process(fm_tone_t *s, const float *audio, int n);
 bool fm_tone_receive(fm_tone_t *s, const float *audio, int n, bool carrier, uint16_t required);
 bool fm_tone_matches(uint16_t required, fm_tone_result_t result);
 void fm_tone_label(uint16_t selection, char *out, size_t n);
+uint16_t fm_tone_parse(const char *text);
 uint32_t fm_dcs_word(uint16_t code);
 #ifdef __cplusplus
 }

@@ -16,6 +16,7 @@
  * keypads and text boxes, and the status line.
  */
 #include "ds_ui.h"
+#include "ds_store.h"
 #include "lap_dissect.h"
 #include <stdio.h>
 #include <string.h>
@@ -61,6 +62,7 @@ static void prefs_check(void)
     if (p->trace < DS_TR_ENV || p->trace > DS_TR_LAST) p->trace = DS_TR_ENV;
     if (p->wf > DS_WF_DOTS) p->wf = DS_WF_HQ;
     if (p->live > UI_LIVE_SPECTRUM) p->live = UI_LIVE_WATERFALL;
+    if (p->sort >= PJ_SORTS) p->sort = PJ_BY_TIME;
 }
 
 static void pick_layout(void)
@@ -126,7 +128,9 @@ int ui_row_of(int p, int c, int m)
 
 /* ---- modal boxes ---------------------------------------------------------- */
 
-enum { DLG_NONE = 0, DLG_RENAME_CAP, DLG_RENAME_PROTO, DLG_NAME_FIELD, DLG_FIELD_HEX };
+enum { DLG_NONE = 0, DLG_RENAME_CAP, DLG_RENAME_PROTO, DLG_NAME_FIELD, DLG_FIELD_HEX, DLG_ASK, DLG_CONFIRM };
+static void (*ask_done)(const char *text);
+static void (*confirm_yes)(void);
 static int dlg_h, dlg_kind, dlg_a, dlg_b;
 
 static void dialog_open(int h, int kind, int a, int b)
@@ -143,7 +147,7 @@ static int hexval(char c)
 static void dialogs(void)
 {
     if (dlg_h <= 0) return;
-    char text[96];
+    static char text[256];
     int v = -1;
     const int r = lap_dialog_poll(dlg_h, text, sizeof(text), &v);
     if (r == 0) return;
@@ -174,8 +178,24 @@ static void dialogs(void)
         ds_edit_put(f->start, width, bits);
         break;
     }
+    case DLG_ASK: if (ask_done) ask_done(text); break;
+    case DLG_CONFIRM: if (v == 1 && confirm_yes) confirm_yes(); break;
     default: break;
     }
+}
+
+void ui_ask(const char *prompt, const char *now, int max, void (*done)(const char *text))
+{
+    if (ui_modal()) return;
+    ask_done = done;
+    dialog_open(lap_text_input(prompt, now, max, 0), DLG_ASK, 0, 0);
+}
+
+void ui_confirm(const char *question, void (*yes)(void))
+{
+    if (ui_modal()) return;
+    confirm_yes = yes;
+    dialog_open(lap_confirm(question), DLG_CONFIRM, 0, 0);
 }
 
 bool ui_modal(void)
@@ -699,6 +719,8 @@ void ui_status_line(int x, int y, int w)
 {
     if (w <= 0) return;
     lap_hline(x, y, w, ' ', DS_DIM);
+    const char *busy = st_progress();
+    if (busy) { ds_put(x, y, w, DS_A(LAP_CYAN | LAP_BRIGHT), "%s", busy); return; }
     const ds_note_t *n = ds_note();
     if (!n || !n->text[0]) return;
     /* A "radio is busy" way-out note is stale once LISTEN has the radio
@@ -900,6 +922,25 @@ static void noise_guard(void)
     ds_listen_apply();
 }
 
+/* A project was opened: its settings are the user's, nothing is raised yet.
+   After that the project hears what the user set, not what the guards did. */
+static void project_settings(void)
+{
+    static uint32_t serial;
+    if (serial != ds_project_serial()) {
+        serial = ds_project_serial();
+        trig_base = -1;
+        min_base = len_base = -1;
+        noise_n = 0;
+        reset_capture_view();
+    }
+    ds_listen_cfg_t l = *ds_listen_cfg();
+    if (trig_base >= 0) l.trigger_tenths_db = trig_base;
+    if (min_base >= 0) l.min_us = (uint32_t)min_base;
+    if (len_base >= 0) l.max_ms = (uint16_t)len_base;
+    ds_own_listen(&l);
+}
+
 /* ---- the app -------------------------------------------------------------- */
 
 static void enter(void)
@@ -914,6 +955,7 @@ static void leave(void)
     /* what AUTO TRIGGER changed is never saved as the owner's setting */
     if (trig_base >= 0) ds_listen_cfg()->trigger_tenths_db = trig_base;
     trigger_reset();
+    ds_own_listen(ds_listen_cfg());
     ds_view_free();
     ds_free();
 }
@@ -931,6 +973,7 @@ static void draw(void)
     }
     if(burst.active){burst_draw();return;}
     ds_tick();
+    project_settings();
     if (!ds_receiving_signal()) noise_guard();
     dialogs();
     pick_layout();
@@ -961,6 +1004,6 @@ static bool touch(int col, int row)
 }
 
 LAP_APP(.id = "dissect", .name = "DISSECT", .sub = "take a burst apart and replay",
-        .version = "1.2.2", .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_CYAN,
+        .version = "1.3.0", .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_CYAN,
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

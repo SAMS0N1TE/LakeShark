@@ -23,6 +23,7 @@
    rounded corner. The shared stub pins wide to true; this test needs both, so
    it brings its own. */
 static int g_ch = 17;
+bool ls_tui_cutout(tui_rect *cells) { (void)cells; return false; }   /* no TFT camera hole on the host */
 void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch)
 {
     if (cols) *cols = 160;

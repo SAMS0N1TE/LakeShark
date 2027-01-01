@@ -5,6 +5,7 @@
 #include "ls_braille.h"
 #include "ls_glyph.h"
 #include "ls_tui_ui.h"
+bool ls_tui_cutout(tui_rect *cells) { (void)cells; return false; }   /* no TFT camera hole on the host */
 
 /* These UI services must never be reached by the stateless drawing helpers. */
 int64_t esp_timer_get_time(void) { assert(0); return 0; }

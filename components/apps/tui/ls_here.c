@@ -9,6 +9,7 @@
 #include "ls_app.h"
 #include "ls_quick.h"
 #include "ls_tui_ui.h"
+#include "ls_drag_scroll.h"
 #include "ls_square_list.h"
 #include "ls_textpack.h"
 #include "esp_attr.h"
@@ -28,6 +29,7 @@ LS_PLAIN_STATIC(s_sys);
 static EXT_RAM_BSS_ATTR ls_pack_freq_t s_fq[FMAX];
 static EXT_RAM_BSS_ATTR char s_msg[96];
 static int s_n, s_sel, s_first, s_nf, s_fsel, s_ffirst, s_per = 2, s_rows;
+static ls_slide_pick_t s_slide;
 static bool s_detail;
 static tui_rect s_list;
 int ls_packs_back = -1;
@@ -133,13 +135,6 @@ static void line(tui_surface *sf, tui_rect c, int y, const char *s, uint8_t at)
     if (y >= c.y && y < c.y + c.h) tui_put_str(sf, c, c.x, y, s, at);
 }
 
-static void scroll_to(int sel, int *first, int rows)
-{
-    if (rows < 1) rows = 1;
-    if (sel < *first) *first = sel;
-    if (sel >= *first + rows) *first = sel - rows + 1;
-    if (*first < 0) *first = 0;
-}
 
 static void kinds_text(uint16_t kinds, char *out, size_t n)
 {
@@ -180,11 +175,12 @@ static void empty(tui_surface *sf, tui_rect r, const ls_packs_status_t *st, bool
 
 static void list(tui_surface *sf, tui_rect r, double lat, double lon)
 {
+    ls_open_key(sf, &r, "OPEN", TUI_GREEN);
     s_list = r;
     s_per = ls_tui_compact() || r.h < 8 ? 1 : 2;
     s_rows = r.h / s_per;
     if (s_sel >= s_n) s_sel = s_n ? s_n - 1 : 0;
-    scroll_to(s_sel, &s_first, s_rows);
+    ls_slide_view(&s_slide, r, s_per, &s_first, s_n, s_rows, &s_sel);
     for (int k = 0; k < s_rows && s_first + k < s_n; k++) {
         const int i = s_first + k, y = r.y + k * s_per;
         const ls_pack_sys_t *s = &s_sys[i];
@@ -238,10 +234,11 @@ static void detail(tui_surface *sf, tui_rect r, double lat, double lon)
     }
     tui_hline(sf, r, r.x, y++, r.w, '-', ls_ink(LS_INK_RULE, LS_ATTR_FAINT));
     s_list = tui_rect_make(r.x, y, r.w, r.y + r.h - y);
+    if (s_nf) ls_open_key(sf, &s_list, "TUNE", TUI_GREEN);
     s_per = 1;
     s_rows = s_list.h;
     if (!s_nf) { line(sf, r, y, LS_TEXT(t_here_no_freqs, "No frequencies listed for this one."), LS_ATTR_DIM); return; }
-    scroll_to(s_fsel, &s_ffirst, s_rows);
+    ls_slide_view(&s_slide, s_list, 1, &s_ffirst, s_nf, s_rows, &s_fsel);
     for (int k = 0; k < s_rows && s_ffirst + k < s_nf; k++) {
         const ls_pack_freq_t *f = &s_fq[s_ffirst + k];
         const bool sel = s_ffirst + k == s_fsel;
@@ -406,7 +403,8 @@ bool ls_here_touch(int col, int row)
         return true;
     }
     if (s_detail && s_cfg->site && ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK) == 0) { site(); return true; }
-    if (!tui_rect_contains(s_list, col, row)) return true;
+    if (ls_open_key_hit(col, row)) return ls_here_key(LS_TK_ENTER, 0);
+    if (!tui_rect_contains(s_list, col, row) || ls_slide_pick_tap_is_lift(&s_slide)) return true;
     const int i = (s_detail ? s_ffirst : s_first) + (row - s_list.y) / (s_per ? s_per : 1);
     if (s_detail) { if (i == s_fsel) tune(i); else if (i < s_nf) s_fsel = i; }
     else if (i == s_sel) open_row(i);

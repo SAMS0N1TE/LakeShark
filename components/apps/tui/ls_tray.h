@@ -68,15 +68,15 @@ static inline tui_rect ls_tray_slot(tui_rect pane, ls_tray_grid_t g, int slot, i
 /* The - and + of a level: full blocks, no frame and no black behind the sign. */
 static inline void ls_tray_end(tui_surface *sf,tui_rect block,uint8_t hue,char glyph,int cw)
 {
-    const int middle=(block.w-1)/2;
+    const int middle=(block.w-1)/2, line=block.y+(block.h-1)/2;
     const tui_rect visible=tui_rect_intersect(block,tui_surface_rect(sf));
     for (int y=visible.y;y<visible.y+visible.h;y++) {
         for (int x=visible.x;x<visible.x+visible.w;x++) {
-            const bool text=y==block.y && x==block.x+middle;
+            const bool text=y==line && x==block.x+middle;
             const uint8_t offset=text && !(block.w&1) ? cw/2 : 0;
             sf->back[y*sf->w+x]=(tui_cell){
                 text?glyph:' ',TUI_ATTR(hue,offset),
-                TUI_FACE|TUI_LIT|(text?(TUI_TEXT|TUI_HALF_Y):0)
+                TUI_FACE|TUI_LIT|(text?TUI_TEXT|(block.h&1?0:TUI_HALF_Y):0)
             };
         }
     }

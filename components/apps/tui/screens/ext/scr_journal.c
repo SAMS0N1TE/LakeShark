@@ -50,7 +50,8 @@ static int s_scroll_max;
    finger dragged the list, until a key or a tap moves the selection. */
 static int s_first;
 static bool s_free;
-static ls_drag_scroll_t s_drag, s_text_drag;
+static ls_slide_pick_t s_drag;
+static ls_drag_scroll_t s_text_drag;
 
 static void feedback(bool ok) { snprintf(s_feedback, sizeof(s_feedback), "%s", ok ? "Queued; SD result appears below" : "Request not accepted; try again after pending save"); }
 static void save_text(const char *text) { feedback(ls_field_note(s_edit_id, s_title, text)); }
@@ -929,7 +930,7 @@ static void draw_square(tui_surface *sf, tui_rect a)
 {
     char t[96], when[LS_TIME_STAMP_MAX];
     const tui_rect in = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h);
-    const int end = a.y + a.h - 4;
+    int end = a.y + a.h - 4;
     memset(s_key, 0, sizeof(s_key));
     s_cal.w = 0;
     if (s_selected >= s.journal_count) s_selected = s.journal_count ? s.journal_count - 1 : 0;
@@ -958,20 +959,30 @@ static void draw_square(tui_surface *sf, tui_rect a)
     else if (s.recording) snprintf(t, sizeof(t), "%lu rows", (unsigned long)s.record_rows);
     else snprintf(t, sizeof(t), "off");
     sq_foot(sf, a, 1, 2, 'c', s.recording ? "STOP" : "RECORD", t, s.record_errors ? TUI_RED : s.recording ? TUI_YELLOW : TUI_CYAN, s.recording);
+    if (have && s.journal_count > 1) {      /* one alone has nothing to slide to, and the page needs the rows */
+        tui_rect l = tui_rect_make(a.x, a.y, a.w, end - a.y);
+        ls_open_key(sf, &l, "OPEN", TUI_CYAN);
+        end = l.y + l.h;
+    }
     fact_t fact[FACTS];
     int known = facts_of(&s.sample, fact);
     /* A short list leaves room for the entry chosen: what it was kept with
        beside the same now, and RIGHT NOW keeps what the entry has none of. */
     since_t since[SINCE];
-    int ns = have && 2 * s.journal_count + known + 2 + SINCE <= end - a.y ? since_of(&s_entry.sample, since) : 0;
+    int ns = have ? since_of(&s_entry.sample, since) : 0;
     if (ns) {
+        uint32_t stays = 0;
         int k = 0;
         for (int i = 0; i < known; i++) {
             bool in_it = false;
             for (int j = 0; j < ns; j++) in_it |= !strcmp(fact[i].name, since[j].name);
-            if (!in_it) fact[k++] = fact[i];
+            if (!in_it) { stays |= 1u << i; k++; }
         }
-        known = k;
+        if (2 * (int)s.journal_count + (k ? k + 1 : 0) + ns + 1 > end - a.y) ns = 0;
+        else {
+            known = k;
+            for (int i = k = 0; k < known; i++) if (stays & (1u << i)) fact[k++] = fact[i];
+        }
     }
     const int now_at = known ? end - known - 1 : end, live = ns ? now_at - ns - 1 : now_at;
     if (ns) sq_since(sf, tui_rect_make(in.x, live, in.w, ns + 1), since, ns);
@@ -1004,7 +1015,7 @@ static void draw_square(tui_surface *sf, tui_rect a)
         else if (s_rows && h >= 6) hours_draw(sf, side);
     }
     s_list = tui_rect_make(in.x, a.y, in.w, rows * 2);
-    if (ls_drag_scroll(&s_drag, s_list, 2, &s_first, s.journal_count, rows)) s_free = true;
+    if (ls_slide_list(&s_drag, s_list, 2, &s_first, s.journal_count, rows, &s_selected)) s_free = true;
     if (!s_free && s_selected < s_first) s_first = s_selected;
     if (!s_free && s_selected >= s_first + rows) s_first = s_selected - rows + 1;
     if (s_first > s.journal_count - rows) s_first = s.journal_count - rows;
@@ -1033,8 +1044,9 @@ static bool sq_touch(int col, int row)
     char what = b >= 0 && b < 3 ? DECK[b] : 0;
     for (int i = 0; i < 2 && !what; i++) if (tui_rect_contains(s_key[i], col, row)) what = s_key_do[i];
     if (what) { action((int)(strchr(DO, what) - DO)); return true; }
+    if (ls_open_key_hit(col, row)) { s_free = false; s_detail = true; s_scroll = 0; return true; }
     if (!s_detail && s_cal.w && tui_rect_contains(s_cal, col, row) && row > s_cal.y) { month_tap(col, row); s_free = false; return true; }
-    if (s_detail || !tui_rect_contains(s_list, col, row) || ls_drag_scroll_tap_is_lift(&s_drag)) return true;
+    if (s_detail || !tui_rect_contains(s_list, col, row) || ls_slide_pick_tap_is_lift(&s_drag)) return true;
     const int i = s_first + (row - s_list.y) / 2;
     if (i < s.journal_count) { s_selected = i; s_free = false; s_detail = true; s_scroll = 0; }
     return true;
@@ -1126,7 +1138,7 @@ static void draw(tui_surface *sf, tui_rect a)
         /* A last page that is not full stays where it is under a drag. */
         const int page_first = s_selected / rows * rows;
         const int span = s.journal_count > page_first + rows ? s.journal_count : page_first + rows;
-        if (ls_drag_scroll(&s_drag, s_list, 3, &s_first, span, rows)) s_free = true;
+        if (ls_drag_scroll(&s_drag.drag, s_list, 3, &s_first, span, rows)) s_free = true;
         if (!s_free && (s_selected < s_first || s_selected >= s_first + rows)) s_first = page_first;
         if (s_first > span - rows) s_first = span - rows;
         if (s_first < 0) s_first = 0;
@@ -1231,7 +1243,7 @@ static bool touch(int col, int row)
     }
     if (s_detail) { if(s_touch_nav || ls_drag_scroll_tap_is_lift(&s_text_drag))return true; if(s_sensors)s_sensors=false;else s_detail=false; return true; }
     if (s_sensors || col < s_list.x || col >= s_list.x + s_list.w || row < s_list.y || row >= s_list.y + s_list.h) return true;
-    if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
+    if (ls_slide_pick_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
     s_free = false;
     int index = s_first + (row - s_list.y) / 3;
     if (index < s.journal_count) { if (index == s_selected) { s_detail = true; s_scroll = 0; } s_selected = index; }

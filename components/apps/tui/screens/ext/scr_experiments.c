@@ -5,6 +5,7 @@
 #include "../../ls_tui_screen.h"
 #include "../../ls_slide.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_icons.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_options.h"
@@ -440,10 +441,19 @@ static const char *trial_tag(const ls_experiment_t *e, bool run)
 }
 
 static bool s_rows_up;
+static int s_row_top;
+static ls_slide_pick_t s_drag, s_found_drag;
 static void draw_rows(tui_surface *sf, tui_rect grid, const ls_experiment_t *run, int rh)
 {
-    const int count = ls_exp_count(), most = grid.h / rh * ROW_COLS, w = (grid.w - 1) / ROW_COLS;
-    const int page = most > 0 ? s_sel / most * most : 0;
+    const int count = ls_exp_count(), rows = grid.h / rh, most = rows * ROW_COLS, w = (grid.w - 1) / ROW_COLS;
+    int row = s_sel / ROW_COLS;
+    if (ls_slide_view(&s_drag, grid, rh, &s_row_top, (count + ROW_COLS - 1) / ROW_COLS, rows, &row)) {
+        int sc, sr, c, r;
+        ls_tui_touch_held(&sc, &sr, &c, &r);
+        s_sel = row * ROW_COLS + (c > grid.x + w);
+        if (s_sel >= count) s_sel = count - 1;
+    }
+    const int page = s_row_top * ROW_COLS;
     memset(s_row_hit, 0, sizeof(s_row_hit));
     for (int i = page; i < count && i < page + most && i < LS_EXP_MAX; i++) {
         const ls_experiment_t *e = ls_exp_at(i);
@@ -474,14 +484,19 @@ static void draw_found(tui_surface *sf, tui_rect r)
         for (; at > 0 && s_find[order[at - 1]].us < s_find[i].us; at--) order[at] = order[at - 1];
         order[at] = i;
     }
-    const tui_rect in = xk_plate(sf, r, TUI_YELLOW, "FOUND LAST", NULL, 0);
+    tui_rect in = xk_plate(sf, r, TUI_YELLOW, "FOUND LAST", NULL, 0);
     if (in.h < 1) return;
     if (!n) { xk_put(sf, in, in.x, in.y, LS_ATTR_DIM, "Nothing found since the board started"); return; }
+    if (!s_rows_up) ls_open_key(sf, &in, "OPEN", TUI_GREEN);
     /* Two rows each while there is room: a target for a finger. */
     const int each = in.h >= 2 * n ? 2 : 1;
     const int64_t now = esp_timer_get_time();
+    int top = 0, at = -1;
+    const int fit = in.h / each < n ? in.h / each : n;
+    if (fit && ls_slide_view(&s_found_drag, tui_rect_make(in.x, in.y, in.w, fit * each), each, &top, fit, fit, &at)) s_sel = order[at];
     for (int k = 0; k < n && k < FOUND_MAX && (k + 1) * each <= in.h; k++) {
         const ls_experiment_t *e = ls_exp_at(order[k]);
+        const uint8_t hi = order[k] == s_sel ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, page_hue(e) | TUI_BRIGHT)) : XB(page_hue(e));
         const find_t *f = &s_find[order[k]];
         const tui_rect c = tui_rect_make(in.x, in.y + k * each, in.w, each);
         char age[12];
@@ -489,10 +504,10 @@ static void draw_found(tui_surface *sf, tui_rect r)
         const int w = (int)strlen(age);
         xk_put_r(sf, c, c.x + c.w, c.y, LS_ATTR_DIM, "%s", age);
         if (each > 1) {
-            xk_put(sf, c, c.x, c.y, XB(page_hue(e)), "%s", e->name);
+            xk_put(sf, c, c.x, c.y, hi, "%s", e->name);
             xk_put(sf, c, c.x + 2, c.y + 1, XA(TUI_WHITE), "%s", f->what);
         } else {
-            const int x = xk_put(sf, c, c.x, c.y, XB(page_hue(e)), "%.*s", c.w / 3, e->name) + 1;
+            const int x = xk_put(sf, c, c.x, c.y, hi, "%.*s", c.w / 3, e->name) + 1;
             xk_put(sf, tui_rect_make(x, c.y, c.x + c.w - w - 1 - x, 1), x, c.y, XA(TUI_WHITE), "%s", f->what);
         }
         s_found_hit[k] = c;
@@ -532,7 +547,8 @@ static void draw_list(tui_surface *sf, tui_rect a)
         bool found = false;
         for (int i = 0; i < count && i < LS_EXP_MAX; i++) found |= s_find[i].us != 0;
         const int lines = (count + ROW_COLS - 1) / ROW_COLS, rh = !found && lines * 3 <= grid.h ? 3 : 2, used = lines * rh;
-        draw_rows(sf, grid, run, rh);
+        if (rh < 3) ls_open_key(sf, &grid, "OPEN", TUI_GREEN);
+        draw_rows(sf, tui_rect_make(grid.x, grid.y, grid.w, used < grid.h ? used : grid.h), run, rh);
         if (grid.h - used >= 3) draw_found(sf, tui_rect_make(grid.x, grid.y + used, grid.w, grid.h - used));
         return;
     }
@@ -685,6 +701,8 @@ static bool touch(int x, int y)
     if (i >= 0 && i < s_bar_n) { action(s_bar_keys[i]); return true; }
     const exp_page_t *p = exp_page_of(opened());
     if (p && p->touch && p->touch(x, y)) { s_focus = -1; return true; }
+    if (s_open < 0 && ls_open_key_hit(x, y)) { open_page(s_sel); return true; }
+    if (s_open < 0 && (ls_slide_pick_tap_is_lift(&s_drag) || ls_slide_pick_tap_is_lift(&s_found_drag))) return true;
     if (s_open < 0 && s_rows_hit.w > 0 && tui_rect_contains(s_rows_hit, x, y)) {
         int t = s_rows_up ? -1 : ls_tile_hit(x, y);
         for (int k = 0; s_rows_up && k < LS_EXP_MAX; k++) if (s_row_hit[k].w && tui_rect_contains(s_row_hit[k], x, y)) t = k;

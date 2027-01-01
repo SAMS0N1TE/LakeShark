@@ -51,7 +51,7 @@ assert "lake_map_z14.pmtiles" in g and "rec_2026-11-18_1402.wav" not in g, g
 g = grid("send", "+i")
 assert "rec_2026-11-18_1402.wav" in g and "lake_map_z14.pmtiles" not in g, g
 g = grid("browse", "+b")
-assert "ENTRIES" in g and "ACTIONS" in g, g
+assert "ENTRIES" in g and "SORT" in g, g
 print("PASS legacy locker opens FILES / RECEIVE and both directions are reachable")
 
 # The list has the top of the page in both tall shapes; SEND and RECEIVE are

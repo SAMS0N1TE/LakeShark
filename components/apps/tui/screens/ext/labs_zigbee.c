@@ -30,6 +30,7 @@
 #include "esp_timer.h"
 
 #include "../../ls_tui_ui.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_braille.h"
 #include "../../ls_fieldkit.h"
 #include "../../ls_map_ink.h"
@@ -86,7 +87,9 @@ static bool s_held;                     /* FRAMES: one frame stays put */
 EXT_RAM_BSS_ATTR static ls_zb_frame_t s_frame;
 static tui_rect s_cols, s_nets, s_rows;
 static int s_col_x0, s_col_pitch, s_net_top, s_net_fit;
-static int s_row_back[48], s_nrow;
+static int s_row_back[48], s_nrow, s_row_top;
+static ls_slide_pick_t s_net_drag, s_row_drag;
+static bool s_mark;                     /* the frame held was only slid to: a narrow page keeps its list */
 
 /* Energy: what the receiver reads on a channel whether or not a frame can be
    made of it. The strongest of each visit, scan after scan. */
@@ -409,11 +412,12 @@ static void nets(tui_surface *sf, tui_rect a)
     else snprintf(t, sizeof(t), " HEARD ");
     const tui_rect in = fk_glass(sf, a, t);
     const ls_zb_net_t *on = shown_net();
+    int at = -1;
     sort_nets();
     s_net_fit = in.h / 2;
     s_nets = tui_rect_make(in.x, in.y, in.w, s_net_fit * 2);
-    if (s_net_top > s_w.nnet - s_net_fit) s_net_top = s_w.nnet - s_net_fit;
-    if (s_net_top < 0) s_net_top = 0;
+    for (int k = 0; k < s_w.nnet; k++) if (&s_w.net[s_order[k]] == on) at = k;
+    if (ls_slide_view(&s_net_drag, s_nets, 2, &s_net_top, s_w.nnet, s_net_fit, &at)) pick(on = &s_w.net[s_order[at]]);
     if (!s_w.nnet) {
         int read = 0;
         uint32_t ms = 0;
@@ -574,6 +578,7 @@ static void kinds(tui_surface *sf, tui_rect r)
         if (r.h > 1 && word < r.x + r.w - 8) word += fk_put(sf, r, word, r.y + 1, FK_B(I[i]), r.w >= 40 ? "%lu %s" : "%lu %.3s", (unsigned long)k[i], N[i]) + 2;
     }
 }
+static void hold(int back);
 static void frame_list(tui_surface *sf, tui_rect a)
 {
     char t[96], g[16];
@@ -584,9 +589,19 @@ static void frame_list(tui_surface *sf, tui_rect a)
     s_nrow = 0;
     if (!s_w.nframe) { fk_put(sf, in, in.x, in.y, WHITE, "No frame heard yet"); return; }
     kinds(sf, tui_rect_make(in.x, in.y, in.w, 2));
-    for (int k = 0; k < s_w.nframe && (s_nrow + 1) * 2 <= s_rows.h && s_nrow < 48; k++) {
+    int n = 0, sel = -1;
+    for (int k = 0; k < s_w.nframe; k++) {
         const ls_zb_frame_t *f = ls_zb_back(&s_w, k);
         if (net && !in_net(f, net)) continue;
+        if (s_held && f->ms == s_frame.ms && f->len == s_frame.len && !memcmp(f->psdu, s_frame.psdu, f->len)) sel = n;
+        n++;
+    }
+    if (ls_slide_view(&s_row_drag, s_rows, 2, &s_row_top, n, s_rows.h / 2, &sel))
+        for (int k = 0, i = 0; k < s_w.nframe; k++) if ((!net || in_net(ls_zb_back(&s_w, k), net)) && i++ == sel) { hold(k); s_mark = true; }
+    int skip = s_row_top;
+    for (int k = 0; k < s_w.nframe && (s_nrow + 1) * 2 <= s_rows.h && s_nrow < 48; k++) {
+        const ls_zb_frame_t *f = ls_zb_back(&s_w, k);
+        if ((net && !in_net(f, net)) || skip-- > 0) continue;
         const int y = s_rows.y + s_nrow * 2;
         const bool on = s_held && f->ms == s_frame.ms && f->len == s_frame.len && !memcmp(f->psdu, s_frame.psdu, f->len);
         const tui_rect q = tui_rect_make(in.x, y, in.w, 2);
@@ -825,7 +840,8 @@ static void body(tui_surface *sf, tui_rect r)
             devices(sf, tui_rect_make(r.x, r.y + r.h - dh, r.w, dh), n);
         }
     } else if (tight) {
-        if (s_held) frame_one(sf, r); else frame_list(sf, r);
+        if (s_held && !s_mark) frame_one(sf, r);
+        else { if (s_w.nframe) ls_open_key(sf, &r, "OPEN", TUI_CYAN); frame_list(sf, r); }
     } else if (wide) {
         const int l = r.w * 2 / 5;
         frame_list(sf, tui_rect_make(r.x, r.y, l, r.h));
@@ -957,6 +973,7 @@ static void hold(int back)
     for (int k = 0; back < 0 && k < s_w.nframe; k++) { f = ls_zb_back(&s_w, k); if (!net || in_net(f, net)) break; f = NULL; }
     if (!f) return;
     s_held = true;
+    s_mark = false;
     s_frame = *f;
 }
 /* The frame before or after the one held. */
@@ -1022,6 +1039,8 @@ char labs_zb_touch(int col, int row)
     if (b >= 0 && b < (int)strlen(s_keys)) return s_keys[b];
     const int t = fk_tab_at(s_tab, PG_N, col, row);
     if (t >= 0) { page(t); return 0; }
+    if (ls_open_key_hit(col, row)) { if (s_held) s_mark = false; else hold(-1); return 0; }
+    if (ls_slide_pick_tap_is_lift(&s_net_drag) || ls_slide_pick_tap_is_lift(&s_row_drag)) return 0;
     if (tui_rect_contains(s_nets, col, row)) {
         const int i = s_net_top + (row - s_nets.y) / 2;
         sort_nets();
@@ -1030,7 +1049,7 @@ char labs_zb_touch(int col, int row)
         const int i = (row - s_rows.y) / 2;
         if (i >= s_nrow) return 0;
         const ls_zb_frame_t *f = ls_zb_back(&s_w, s_row_back[i]);
-        if (s_held && f && f->ms == s_frame.ms && !memcmp(f->psdu, s_frame.psdu, f->len)) s_held = false;
+        if (s_held && !s_mark && f && f->ms == s_frame.ms && !memcmp(f->psdu, s_frame.psdu, f->len)) s_held = false;
         else hold(s_row_back[i]);
     } else if (tui_rect_contains(s_cols, col, row) && s_col_pitch > 0 && col >= s_col_x0) {
         const int i = (col - s_col_x0) / s_col_pitch;

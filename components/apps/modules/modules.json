@@ -267,9 +267,11 @@
                "components/apps/tui/ls_catch_ui.c",
                "components/apps/tui/ls_scan_look.c",
                "components/apps/tui/subghz_presses.c",
+               "components/apps/tui/subghz_keys.c", "components/apps/tui/subghz_lib.c",
+               "components/apps/tui/subghz_import.c",
                "app-sdk/lib/lap_press.c", "app-sdk/lib/lap_bits.c"],
       "screens": ["ls_scr_subghz"],
-      "syms": ["ls_scr_subghz_open", "ls_scr_subghz_listen", "ls_scr_subghz_choose_source",
+      "syms": ["ls_scr_subghz_open", "ls_scr_subghz_listen", "ls_scr_subghz_listen_on", "ls_scr_subghz_choose_source",
                "ls_scr_subghz_host", "ls_scr_subghz_show", "ls_scr_rec_replay_file"]
     },
     {
@@ -429,7 +431,7 @@
                "components/apps/tui/rtltcp/rtltcp_core.c", "components/apps/tui/rtltcp/rtltcp_watch.c",
                "components/apps/tui/rtltcp/rtltcp_server.c"],
       "screens": ["ls_scr_rtltcp"],
-      "syms": ["ls_rtltcp_running", "rtltcp_console_command"]
+      "syms": ["ls_rtltcp_running", "rtltcp_console_command", "rtltcp_stop"]
     },
     {
       "_comment": "The voice tray and card player share this module on both storage profiles. The speech task requests it with ls_mod_want.",

@@ -1,5 +1,6 @@
 #include "ls_test.h"
 #include "../../components/apps/tui/screens/ext/scr_radios.c"
+bool ls_tui_cutout(tui_rect *cells) { (void)cells; return false; }   /* no TFT camera hole on the host */
 
 /* The desk's window look (ls_tui_ui.c, ls_tui_screen.c): RADIOS draws its
    desk layout only when the desk ink is on, which it never is here. */

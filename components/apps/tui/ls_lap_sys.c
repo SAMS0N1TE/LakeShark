@@ -312,8 +312,10 @@ static void job_run(job_t *j)
 
 static bool jobs_service(void)
 {
-    for (int i = 0; i < SD_JOBS; i++) {
-        job_t *j = &p4_jobs[i];
+    /* What a closed app left to write goes first: the next one may read it. */
+    for (int i = 0; i < 2 * SD_JOBS; i++) {
+        job_t *j = &p4_jobs[i % SD_JOBS];
+        if (i < SD_JOBS && !__atomic_load_n(&j->orphan, __ATOMIC_ACQUIRE)) continue;
         int expect = JOB_QUEUED;
         if (!__atomic_compare_exchange_n(&j->state, &expect, JOB_RUNNING, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             continue;
@@ -329,14 +331,15 @@ static bool jobs_service(void)
     return false;
 }
 
-/* Screen task, on close: whatever has not started is dropped; a running job
-   finishes on the worker, which then frees its stage itself. */
+/* Screen task, on close: what has not started is dropped, except a write: its
+   data is already here, and it is often the app's last save. That and a running
+   job finish on the worker, which then frees the stage itself. */
 static void jobs_abandon(void)
 {
     for (int i = 0; i < SD_JOBS; i++) {
         job_t *j = &p4_jobs[i];
         int expect = JOB_QUEUED;
-        if (__atomic_compare_exchange_n(&j->state, &expect, JOB_FREE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        if (j->op != OP_WRITE && __atomic_compare_exchange_n(&j->state, &expect, JOB_FREE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             if (j->op == OP_FLUSH) ls_lap_api_flush_release();
             stage_free(j->base);
             j->stage = j->base = NULL;

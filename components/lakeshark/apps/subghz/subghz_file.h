@@ -35,7 +35,7 @@ typedef struct {
     uint16_t preamble_bits;
 
     subghz_cc_fsk_t cc_fsk;
-    bool cc_fsk_valid, cc_custom;
+    bool cc_fsk_valid, cc_custom, cc_ook;
     char custom_module[16];
 
     int      edges;          /* stored in the caller's buffer */

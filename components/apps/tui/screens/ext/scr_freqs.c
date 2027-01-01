@@ -57,7 +57,7 @@ static tui_rect s_list, s_scroll, s_head, s_ruler, s_days;
 /* A finger dragged on the list moves the window on its own; the selection
    stays where it was until a key or a tap moves it, and only then does the
    window go back to following it. */
-static ls_drag_scroll_t s_drag;
+static ls_slide_pick_t s_drag;
 static bool s_free;
 static int64_t s_armed_us;     /* DELETE / LOAD INTO SCANNER asked once */
 static int s_armed;            /* which of them */
@@ -420,7 +420,7 @@ static void list(tui_surface *sf, tui_rect panel, bool wide)
                     s_f.near ? "NEAR lists entries that have a place." : LS_KEYS("ESC clears FIND; tap a filter to change it.", "Tap a filter to change it."), LS_ATTR_DIM);
         return;
     }
-    if (ls_drag_scroll(&s_drag, s_list, s_per, &s_first, s_n, s_rows)) s_free = true;
+    if (ls_slide_list(&s_drag, s_list, s_per, &s_first, s_n, s_rows, &s_sel)) s_free = true;
     if (!s_free) {
         if (s_sel < s_first) s_first = s_sel;
         if (s_sel >= s_first + s_rows) s_first = s_sel - s_rows + 1;
@@ -603,7 +603,7 @@ static void sq_list(tui_surface *sf, tui_rect r)
         tui_put_str(sf, r, r.x + (r.w - (int)strlen(why)) / 2, r.y + r.h / 2 - 1, why, SQ_INK(TUI_WHITE));
         return;
     }
-    if (ls_drag_scroll(&s_drag, r, 2, &s_first, s_n, s_rows)) s_free = true;
+    if (ls_slide_list(&s_drag, r, 2, &s_first, s_n, s_rows, &s_sel)) s_free = true;
     if (!s_free) {
         if (s_sel < s_first) s_first = s_sel;
         if (s_sel >= s_first + s_rows) s_first = s_sel - s_rows + 1;
@@ -1460,7 +1460,7 @@ static bool touch(int col, int row)
         return true;
     }
     if (inside(s_list, col, row)) {
-        if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
+        if (ls_slide_pick_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
         s_free = false;
         const int k = s_first + (row - s_list.y) / (s_per ? s_per : 1);
         if (k >= 0 && k < s_n) {

@@ -461,7 +461,7 @@ void ls_wf_claim(ls_wf_owner_t owner, const char *label)
     }
     static ls_wf_owner_t previous;
     if (owner != LS_WF_OWNER_NONE) {
-        if (owner != previous) s_scope.ready = false;
+        if (owner != previous) { s_scope.ready = false; s_cfg.paused = false; }
         previous = owner;
     }
     s_arrow.h=0;
@@ -1000,7 +1000,11 @@ static void draw_header(tui_surface *sf, tui_rect r, const ls_wf_header_t *heade
     visible_band(&center, &span);
     const uint32_t half = span / 2;
     int left = r.x, right = r.x + r.w;
-    if (s_have_feed && span) {
+    /* A lens in the line: the dial ends left of it, the source begins right of it. */
+    tui_rect lens;
+    const bool cut = ls_tui_cutout(&lens) && r.y >= lens.y && r.y < lens.y + lens.h &&
+                     lens.x > left && lens.x + lens.w < right;
+    if (s_have_feed && span && (!cut || (lens.x - left >= 20 && right - lens.x - lens.w >= 18))) {
         char lo[16], hi[16];
         fmt_mhz(lo, sizeof(lo), center > half ? center - half : 0);
         fmt_mhz(hi, sizeof(hi), UINT32_MAX - center < half ? UINT32_MAX : center + half);
@@ -1022,18 +1026,26 @@ static void draw_header(tui_surface *sf, tui_rect r, const ls_wf_header_t *heade
     int meter_w = right - left - text_w - 1;
     if (meter_w > 9) meter_w = 9;
     const int width = text_w + (meter_w > 0 ? meter_w + 1 : 0);
-    const int x = left + (right - left - width) / 2;
+    int x = left + (right - left - width) / 2, mx = x + digits + 1;
+    if (cut) {
+        x = lens.x - 1 - digits;
+        if (x < left) return;
+        mx = lens.x + lens.w + 1;
+        if (mx + mode_w > right) mode_w = 0;
+        meter_w = right - mx - mode_w - 1;
+        if (meter_w > 9) meter_w = 9;
+    }
     tui_put_str(sf, r, x, r.y, freq, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
     s_header_hz = hz;
     if (mode_w)
-        tui_put_str(sf, r, x + digits + 1, r.y, mode, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, r, mx, r.y, mode, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     if (meter_w > 0) {
         const bool measured = header && header->level_pct >= 0;
         const int level = measured ? header->level_pct : peak_now() * 100 / 255;
         const uint8_t hue = measured ? header->level_colour : TUI_GREEN;
         const int bars = (level * meter_w + 50) / 100;
         for (int i = 0; i < meter_w; i++)
-            tui_put_char(sf, r, x + text_w + 1 + i, r.y, i < bars ? '|' : '.',
+            tui_put_char(sf, r, mx + mode_w + !!mode_w + i, r.y, i < bars ? '|' : '.',
                          TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
     }
     if (header && header->dial_hit) {

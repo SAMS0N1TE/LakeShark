@@ -45,6 +45,8 @@ static const char gain_owner;
 #include "../../ls_radio_panel.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_rfs_run.h"
+#include "../../ls_radio_borrow.h"
+#include "radio/radio_endpoint.h"
 #include "../../ls_rfsim.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskui.h"
@@ -176,15 +178,28 @@ static void file(float h, float level, int64_t us)
 /* --------------------------------------------------------------- source -- */
 
 static const char *src_name(void) { return s_src == SIM_SOURCE ? "SIM FOX" : ls_dfs_name(s_src); }
+static bool s_listen_pending;
 
 static void listen(void)
 {
     s_on = false;
     s_st.status[0] = 0;
-    if (s_src == SIM_SOURCE) { s_on = true; return; }
-    if (ls_rfs_running()) { say(LS_TEXT(t_scr_fox_rf_survey_has_the, "RF SURVEY has the receiver: stop it, or use SIM")); return; }
+    s_listen_pending = false;
+    if (s_src == SIM_SOURCE) {
+        (void)ls_rfs_borrow_dfs(1, false);
+        ls_radio_borrow_leave(LS_BORROW_FOX);
+        s_on = true;
+        return;
+    }
     const char *why = ls_dfs_unavailable(s_src);
     if (why) { say(why); return; }
+    if (!ls_rfs_borrow_dfs(1, true)) { s_listen_pending = true; return; }
+    if (s_src == LS_DFS_RTL || s_src == LS_DFS_HACKRF) {
+        const ls_borrow_result_t state = ls_radio_borrow(s_src == LS_DFS_RTL ? LS_RADIO_ENDPOINT_RTL_USB :
+            LS_RADIO_ENDPOINT_HACKRF_USB, LS_BORROW_FOX, LS_BORROW_DIRECT);
+        if (state == LS_BORROW_PENDING) { s_listen_pending = true; return; }
+        if (state == LS_BORROW_BUSY) { say(LS_TEXT(t_scr_fox_that_receiver_would_not, "That receiver would not start")); return; }
+    } else ls_radio_borrow_leave(LS_BORROW_FOX);
     ls_dfs_set_owner(0, "fox-hunt");
     if (!ls_dfs_select_slot(0, s_src, s_hz)) { say(LS_TEXT(t_scr_fox_that_receiver_would_not, "That receiver would not start")); return; }
     ls_dfs_set_channels(0, &s_hz, 1, 300);
@@ -589,7 +604,7 @@ static void scope_body(tui_surface *sf, tui_rect a, bool fill)
     /* RF SURVEY on the receiver, or an SDR another app holds: who, and a key
        to where it is stopped. A compass nobody set up: a key to it. */
     const char *held = s_on ? strstr(s_st.status, " has the SDR") : NULL;
-    const int hl = held ? (int)(held - s_st.status) : !s_on && s_src != SIM_SOURCE && ls_rfs_running() ? 9 : 0;
+    const int hl = held ? (int)(held - s_st.status) : 0;
     if (hl && ls_radios_open && !s_sw.samples) snprintf(t, sizeof(t), "RADIOS: STOP %.*s", hl > 12 ? 12 : hl, held ? s_st.status : "RF SURVEY");
     else if (s_live.head.state == LS_BRG_HEAD_NOCAL && ls_app_by_id("compass")) { snprintf(t, sizeof(t), "SET UP THE COMPASS"); s_key_compass = true; }
     if (t[0]) {
@@ -1085,6 +1100,7 @@ static const ls_dab_t DAB = { DESK_MENUS, 3, desk_fill, key, NULL, TUI_RED };
 static void draw_content(tui_surface *sf, tui_rect area);
 static void draw(tui_surface *sf, tui_rect area)
 {
+    if (s_listen_pending) listen();
     tui_rect body=ls_rf_aux_begin(area,LS_GAIN_FOX,&gain_owner);
     draw_content(sf,body);
     ls_rf_aux_draw(sf,area);
@@ -1204,6 +1220,9 @@ static void enter(void)
 
 static void leave(void)
 {
+    s_listen_pending = false;
+    ls_radio_borrow_leave(LS_BORROW_FOX);
+    (void)ls_rfs_borrow_dfs(1, false);
     sound_stop();
     if (s_on && s_src != SIM_SOURCE) ls_dfs_stop_slot(0);
     s_on = false;

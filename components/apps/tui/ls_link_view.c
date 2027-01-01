@@ -9,6 +9,7 @@
 #include "ls_ble_names.h"
 #include "ls_braille.h"
 #include "ls_calls.h"
+#include "ls_drag_scroll.h"
 #include "ls_hills.h"
 #include "ls_rterm_log.h"
 
@@ -406,6 +407,8 @@ EXT_RAM_BSS_ATTR static char s_name[DEVS][24];
 static int s_ble_hits, s_heards, s_top, s_rows;
 static uint8_t s_follow[6];
 static bool s_following;
+static ls_slide_pick_t s_ble_drag;
+static int s_ble_mark;                  /* where the one followed has the whole page, the row a finger chose */
 static uint32_t s_act_hid;
 static ls_link_act_t s_act;
 static tui_rect s_act_at, s_back_at;
@@ -634,8 +637,15 @@ void ls_link_ble(tui_surface *sf, tui_rect a, const ls_link_ble_t *b)
     snprintf(t, sizeof(t), "STRENGTH / LAST MINUTE");
     if (top.h >= 6) ble_chart(sf, top, sec, t);
 
+    const bool low = !wide && a.h < 20;
+    if (low) { ls_open_key(sf, &list, "FOLLOW", TUI_CYAN); f = s_ble_mark < s_heards ? s_ble_mark : (s_ble_mark = 0); }
     s_rows = (list.h - 2) / 2;
     if (s_rows < 1) return;
+    if (ls_slide_list(&s_ble_drag, tui_rect_make(list.x + 1, list.y + 1, list.w - 2, s_rows * 2), 2, &s_top, s_heards, s_rows, &f) && f >= 0 && !low) {
+        memcpy(s_follow, s_heard[f].addr, 6);
+        s_following = true;
+    }
+    if (low) s_ble_mark = f;
     if (s_top > s_heards - s_rows) s_top = s_heards - s_rows;
     if (s_top < 0) s_top = 0;
     if (s_heards > s_rows) snprintf(t, sizeof(t), "AROUND / %d-%d OF %d", s_top + 1, s_top + s_rows, s_heards);
@@ -654,6 +664,13 @@ ls_link_act_t ls_link_ble_touch(int col, int row, uint32_t *hid)
 {
     if (s_act && in(s_act_at, col, row)) { if (hid) *hid = s_act_hid; return s_act; }
     if (in(s_back_at, col, row)) { s_following = false; return LS_LINK_TAKEN; }
+    if (ls_open_key_hit(col, row)) {
+        if (s_ble_mark >= s_heards) return LS_LINK_TAKEN;
+        memcpy(s_follow, s_heard[s_ble_mark].addr, 6);
+        s_following = true;
+        return LS_LINK_TAKEN;
+    }
+    if (ls_slide_pick_tap_is_lift(&s_ble_drag)) return LS_LINK_TAKEN;
     for (int i = 0; i < s_ble_hits; i++)
         if (in(s_ble_hit[i].r, col, row)) {
             const uint8_t *addr = s_heard[s_ble_hit[i].ap].addr;

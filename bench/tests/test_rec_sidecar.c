@@ -305,6 +305,34 @@ LS_CASE(format_refuses_a_buffer_that_is_too_small)
     LS_EQ_INT((int)tiny[0], 0);
 }
 
+LS_CASE(capture_moves_and_deletes_with_its_sidecar)
+{
+    if (!fx_setup()) return;
+    char from[160], to[160], meta[160];
+    snprintf(from, sizeof(from), "%s/from.sub", fixture);
+    snprintf(to, sizeof(to), "%s/to.sub", fixture);
+    FILE *capture = fopen(from, "wb");
+    LS_CHECK(capture != NULL);
+    if (!capture) return;
+    fclose(capture);
+    fx_write_raw("from", "{\"freq_hz\":433920000}");
+    fx_write_raw("to", "{\"freq_hz\":1}");
+    LS_EQ_INT(rec_capture_move(from, to, false), -1);
+    LS_EQ_INT(errno, EEXIST);
+    LS_CHECK(!fx_path_is_gone(from));
+    fx_path(meta, sizeof(meta), "to");
+    LS_CHECK(fx_remove_file(meta));
+    LS_EQ_INT(rec_capture_move(from, to, false), 0);
+    LS_CHECK(fx_path_is_gone(from));
+    rec_sidecar_t moved;
+    LS_CHECK(rec_sidecar_read(fixture, "to", &moved));
+    LS_EQ_UINT(moved.freq_hz, 433920000);
+    LS_EQ_INT(rec_capture_remove(to), 0);
+    LS_CHECK(fx_path_is_gone(to));
+    LS_CHECK(fx_path_is_gone(meta));
+    (void)fx_rm_all();
+}
+
 LS_CASE(null_arguments_are_rejected_cleanly)
 {
     /* Defensive: a mis-wired caller must not crash.  Every entry point

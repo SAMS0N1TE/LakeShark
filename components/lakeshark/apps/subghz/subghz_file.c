@@ -91,7 +91,7 @@ static void custom_preset(subghz_file_t *f, const char *p)
     uint8_t bytes[104], regs[47]={0};
     bool seen[47]={0};
     size_t n=0, i=0;
-    f->cc_fsk_valid=false;
+    f->cc_fsk_valid=f->cc_ook=false;
     f->cc_custom=true;
     while (*p) {
         while (isspace((unsigned char)*p)) p++;
@@ -107,8 +107,11 @@ static void custom_preset(subghz_file_t *f, const char *p)
         if (reg>=sizeof(regs) || seen[reg]) goto bad;
         seen[reg]=true; regs[reg]=bytes[i+1]; i+=2;
     }
-    if (i+10!=n || !seen[8] || !seen[16] || !seen[17] ||
-        !seen[18] || !seen[21]) goto bad;
+    if (i+10!=n || !seen[8] || !seen[18]) goto bad;
+    /* ASK/OOK keys the carrier with the edges: the other registers shape a receiver. */
+    f->cc_ook=regs[8]==0x32 && (regs[18]&0x78)==0x30;
+    if (f->cc_ook) return;
+    if (!seen[16] || !seen[17] || !seen[21]) goto bad;
     /* Async serial, 2-FSK, no Manchester or FEC. Other modulation is unsupported. */
     if (regs[8]!=0x32 || (regs[18]&0x78) || (regs[19]&0x80)) return;
     f->cc_fsk=(subghz_cc_fsk_t){regs[16],regs[17],regs[21],regs[12]};
@@ -284,7 +287,8 @@ bool subghz_file_is_ook(const subghz_file_t *f)
 {
     return f && !f->invalid && f->filetype_ok && !strcmp(f->protocol,"RAW") &&
         (!strcmp(f->preset,"FuriHalSubGhzPresetOok650Async") ||
-         !strcmp(f->preset,"FuriHalSubGhzPresetOok270Async")) &&
+         !strcmp(f->preset,"FuriHalSubGhzPresetOok270Async") ||
+         (f->cc_ook && !strcmp(f->preset,"FuriHalSubGhzPresetCustom") && !strcmp(f->custom_module,"CC1101"))) &&
         !f->bitrate && !f->deviation_hz && file_in_policy(f);
 }
 

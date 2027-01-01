@@ -17,6 +17,7 @@
 #include "../../ls_rid_ui.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_slide.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_key_face.h"
 #include "../../ls_desk_appbar.h"
@@ -57,7 +58,10 @@ typedef struct { tui_rect rect; char key; int ap; } hit_t;
 EXT_RAM_BSS_ATTR static hit_t s_hits[HIT_MAX];
 static int s_hit_count, s_tab, s_selected, s_page_size = 3;
 static int s_saved_selected = -1;
-static int s_saved_page_size = 1;
+static int s_saved_page_size = 1, s_saved_top;     /* in rows */
+static bool s_saved_turn;                        /* PREV or NEXT was pressed */
+static bool s_saved_aim;                         /* JOIN is for the saved network picked last */
+static ls_slide_pick_t s_saved_drag;
 static char s_saved_name[33];
 static EXT_RAM_BSS_ATTR ls_wireless_snapshot_t s_view;
 static char s_join_ssid[33], s_note[80];
@@ -480,7 +484,7 @@ static void act(char ch)
     case 'a': s_watch = !s_watch; break;
     case 'r': request(LS_WIRELESS_SAVED, s_saved_selected >= 0 ? s_saved_name : NULL, NULL); break;
     case 'm': ls_keyboard_open_lower("NETWORK NAME", "", 32, ssid_done); break;
-    case 'j': join_ap(s_selected); break;
+    case 'j': if (s_saved_aim) act('r'); else join_ap(s_selected); break;
     case 'd': request(LS_WIRELESS_LEAVE, NULL, NULL); break;
     case 'k':
         if (s_view.saved_count) {
@@ -494,6 +498,7 @@ static void act(char ch)
             int page = (s_saved_selected >= 0 ? s_saved_selected / s_saved_page_size : 0);
             page = (page + pages + (ch == 'n' ? 1 : -1)) % pages;
             s_saved_selected = page * s_saved_page_size;
+            s_saved_turn = true;
             snprintf(s_saved_name, sizeof(s_saved_name), "%s", s_view.saved[s_saved_selected]);
         }
         break;
@@ -679,6 +684,13 @@ static uint8_t level_hue(int rssi)
 }
 static float level_part(int rssi) { return rssi <= -100 ? 0 : rssi >= -30 ? 1 : (rssi + 100) / 70.0f; }
 
+static void saved_pick(int i)
+{
+    s_saved_selected = i;
+    s_saved_aim = true;
+    snprintf(s_saved_name, sizeof(s_saved_name), "%s", s_view.saved[i]);
+}
+
 /* A tap picks a saved network and shows what the second one does. In a
    finger's layout each is a tile of two rows, side by side: its name, and
    how strong the last scan heard it. */
@@ -696,6 +708,20 @@ static void saved_networks(tui_surface *sf, tui_rect a)
     const int page = rows * cols, w = (a.w - 2) / cols;
     s_saved_page_size = page;
     int start = s_saved_selected >= 0 ? s_saved_selected / page * page : 0;
+    if (tall < 3 && !desk) {        /* two rows are less than a finger: one that is held slides through them */
+        const int lines = (s_view.saved_count + cols - 1) / cols;
+        int line_at = s_saved_selected >= 0 ? s_saved_selected / cols : -1;
+        if (s_saved_turn) s_saved_top = s_saved_selected / cols;
+        s_saved_turn = false;
+        if (ls_slide_view(&s_saved_drag, tui_rect_make(a.x + 1, a.y + 1, w * cols, rows * tall), tall, &s_saved_top, lines, rows, &line_at)) {
+            int sc, sr, c, y;
+            ls_tui_touch_held(&sc, &sr, &c, &y);
+            int at = line_at * cols + (cols > 1 && c > a.x + w);
+            if (at >= s_view.saved_count) at = s_view.saved_count - 1;
+            saved_pick(at);
+        }
+        start = s_saved_top * cols;
+    }
     if (!s_view.saved_count) line(sf, a, 1, "No saved networks", LS_ATTR_DIM);
     for (int i = start; i < s_view.saved_count && i < start + page; ++i) {
         const bool connected = s_view.wifi_connected && !strcmp(s_view.saved[i], s_view.ssid), picked = i == s_saved_selected;
@@ -1083,10 +1109,12 @@ static void draw(tui_surface *sf, tui_rect area)
     } else {
         const bool dim = (s_view.busy && !scanning()) || !s_view.wifi_available;
         if (s_view.ap_count) snprintf(found, sizeof(found), "%d FOUND", s_view.ap_count);
-        if (s_selected < s_view.ap_count) snprintf(selected_ap, sizeof(selected_ap), "%.11s", s_view.aps[s_selected].ssid);
+        if (s_saved_selected >= s_view.saved_count) s_saved_aim = false;
+        if (s_saved_aim) snprintf(selected_ap, sizeof(selected_ap), "%.11s", s_saved_name);
+        else if (s_selected < s_view.ap_count) snprintf(selected_ap, sizeof(selected_ap), "%.11s", s_view.aps[s_selected].ssid);
         bar[n++] = (ls_btn_t){"SCAN", found[0] ? found : NULL, 's', scanning(), dim};
         bar[n++] = (ls_btn_t){"WATCH", s_watch ? "10 s" : "OFF", 'a', s_watch, !s_view.wifi_available};
-        bar[n++] = (ls_btn_t){"JOIN", selected_ap[0] ? selected_ap : NULL, 'j', false, dim || !s_view.ap_count};
+        bar[n++] = (ls_btn_t){"JOIN", selected_ap[0] ? selected_ap : NULL, 'j', false, dim || (!s_view.ap_count && !s_saved_aim)};
         /* LEAVE stays live while disconnected: it is how a join that is
            taking too long is called off. */
         bar[n++] = (ls_btn_t){"LEAVE", s_view.wifi_connected ? NULL : "OFF", 'd', false, dim};
@@ -1160,11 +1188,9 @@ static bool touch(int x, int y)
         if (x < hit.rect.x || x >= hit.rect.x + hit.rect.w || y < hit.rect.y || y >= hit.rect.y + hit.rect.h) continue;
         if (hit.ap <= -2) {
             const int pick = -2 - hit.ap;
+            if (ls_slide_pick_tap_is_lift(&s_saved_drag)) return true;
             if (pick == s_saved_selected) act('r');
-            else {
-                s_saved_selected = pick;
-                snprintf(s_saved_name, sizeof(s_saved_name), "%s", s_view.saved[s_saved_selected]);
-            }
+            else saved_pick(pick);
         } else if (hit.ap >= 0) join_ap(hit.ap);
         else if (hit.key == '~') { if (s_tab == TAB_REMOTE) s_show_code = !s_show_code; else s_square = SQ_NEAR; }
         else if (hit.key == '^') s_square = SQ_AIR;
@@ -1174,7 +1200,7 @@ static bool touch(int x, int y)
     }
     if (s_tab == TAB_WIFI) {
         const int ap = ls_link_air_touch(x, y);
-        if (ap >= 0 && ap < s_view.ap_count) { if (ap == s_selected) join_ap(ap); else s_selected = ap; }      /* the first tap picks, the next joins */
+        if (ap >= 0 && ap < s_view.ap_count) { s_saved_aim = false; if (ap == s_selected) join_ap(ap); else s_selected = ap; }      /* the first tap picks, the next joins */
     } else if (s_tab == TAB_BT) {
         uint32_t id = 0;
         const ls_link_act_t what = ls_link_ble_touch(x, y, &id);

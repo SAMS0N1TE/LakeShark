@@ -9,15 +9,17 @@
  *   right      FIELDS: the protocol's fields and their values
  *              SEND: the edit, the radio's settings, what was heard back
  *   bottom     the note, then the F-keys
+ *   whole      FILES: the open project and the others, over the panes
  *
  * A window too narrow for the right column folds FIELDS and SEND into a
  * second tab beside PROTOCOL. Mouse: click picks, double-click opens, drag
  * over bits makes a field, drag on the trace zooms to it, the wheel scrolls
  * or zooms what is under it, the right button opens what can be done
- * there. Keyboard: TAB or 1-5 moves between panes, F10 or ALT the menus,
+ * there. Keyboard: TAB or 1-5 moves between panes, 6 FILES, F10 or ALT the menus,
  * F-keys the main steps, and the handheld's letters work here too.
  */
 #include "ds_pane.h"
+#include "ds_files.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -36,6 +38,9 @@ static pane_trace_t trace;
 static pane_msgs_t msgs;
 static pane_table_t table;
 static ds_box_t f_rows;                 /* FIELDS rows */
+static ds_drag_t f_drag;
+static ui_strip_t f_keys, t_keys, m_keys;        /* under FIELDS, under the table, beside the messages */
+static bool files_on;
 static int f_top, f_vx, f_vw, f_aw;    /* f_aw: the < value > slot, kept short so the arrows stay by the value */
 static int8_t f_of_row[48];
 static bool f_edit;
@@ -68,7 +73,7 @@ enum {
     A_VIEW_HEX, A_VIEW_BITS, A_VIEW_ASC, A_VIEW_NEXT, A_FADE,
     A_TRACE_IQ, A_TRACE_ENV, A_TRACE_FREQ, A_TRACE_SLICED, A_TRACE_WF, A_TRACE_NEXT,
     A_WF_HQ, A_WF_DOTS, A_WF_LOOK, A_LIVE_WF, A_LIVE_SPEC, A_LIVE_FLIP,
-    A_HELP, A_ABOUT, A_MENU,
+    A_HELP, A_ABOUT, A_MENU, A_FILES,
 };
 
 static int field_owner(void)
@@ -86,7 +91,7 @@ static void focus_on(int p)
     }
 }
 
-void desk_signal_view(void) { focus_on(P_SIGNAL); }
+void desk_signal_view(void) { files_on = false; files_leave(); focus_on(P_SIGNAL); }
 
 static void copies_done(double v) { if (v >= 0.0) ds_send_cfg()->repeat = (uint16_t)(v + 0.5); }
 
@@ -139,6 +144,7 @@ static int act_check(int a)
     case A_WF_DOTS: return u->wf == DS_WF_DOTS;
     case A_LIVE_WF: return u->live == UI_LIVE_WATERFALL;
     case A_LIVE_SPEC: return u->live == UI_LIVE_SPECTRUM;
+    case A_FILES: return files_on;
     default: return -1;
     }
 }
@@ -221,6 +227,7 @@ static void act_do(int a)
     case A_HELP: help = 1; break;
     case A_ABOUT: help = 2; break;
     case A_MENU: menu_bar_open(0); break;
+    case A_FILES: files_on = !files_on; files_leave(); ui_tray_close(); break;
     default: break;
     }
 }
@@ -231,6 +238,7 @@ typedef struct { const char *label; const char *key; int act; } mi_t;   /* label
 typedef struct { const char *name; char hot; const mi_t *items; int n; } menu_t;
 
 static const mi_t m_file[] = {
+    { "Project and files", "6", A_FILES },
     { "Open a capture file...", "", A_IMPORT },
     { "Keep capture", "*", A_STAR },
     { "Name capture...", "", A_RENAME_CAP },
@@ -433,6 +441,7 @@ static int bar_title_at(int col, int row)
 /* What can be done where the right button went. */
 static void ctx_open(int col, int row)
 {
+    if (files_on) return;
     ctx_n = 0;
     if (pane_captures_hit(&list, col, row) >= 0) {
         const int i = pane_captures_hit(&list, col, row);
@@ -636,11 +645,13 @@ static void signal_pane(ds_box_t b)
     trace.trace.w = trace.bar.w = 0;
     msgs.n = 0;
     msgs.rows.w = 0;
+    m_keys.n = 0;
     if (!c) { empty_signal(x, y, w, h); return; }
     pane_signal_title(x, y, w);
     y++; h--;
     const int msg_rows = h >= 16 ? 2 : 1;
-    const int est_rows = 2;
+    const int kw = (w >= 50 && h >= 9) || w >= 66 ? 10 : 0;     /* OPEN stands right of the readings */
+    const int est_rows = kw && h >= 9 ? 3 : 2;
     int trace_rows = h - 2 - est_rows - msg_rows;
     if (trace_rows < 3) trace_rows = 3;
     /* a tall pane gives the capture's map and a time ruler a place */
@@ -663,9 +674,14 @@ static void signal_pane(ds_box_t b)
                c->stage == DS_ST_FAILED ? "could not measure it: Capture > Modulation is..., or F5" : "measuring ...");
         return;
     }
-    const int e = pane_estimate(c, x, y, w, h < est_rows ? h : est_rows, false);
+    if (kw && h >= 3 && c->nmsg) {
+        const ui_face_t f = { "OPEN", NULL, '\r', false, ui_cap_proto() < 0 };
+        ui_strip(&m_keys, x + w - kw, y, kw, 3, 1, LAP_YELLOW | LAP_BRIGHT, &f, 1);
+    }
+    const int tw = m_keys.n ? w - kw - 1 : w;
+    const int e = pane_estimate(c, x, y, tw, h < est_rows ? h : est_rows, false);
     y += e; h -= e;
-    if (h > 0) pane_messages(&msgs, c, x, y, w, h, true);
+    if (h > 0) pane_messages(&msgs, c, x, y, tw, h, true);
 }
 
 static void table_pane(ds_box_t b)
@@ -676,6 +692,7 @@ static void table_pane(ds_box_t b)
     const int x = b.x + 1, y = b.y + 1, w = b.w - 2, h = b.h - 2;
     table.rows.w = table.bits.w = 0;
     table.band_y = -1;
+    t_keys.n = 0;
     if (!pr) {
         const ds_cap_t *c = ds_cap(ds_sel());
         pane_empty(x, y, w, h, !c ? "no protocol yet" : c->stage < DS_ST_DONE ? "still measuring" : "no bits in this capture",
@@ -686,16 +703,25 @@ static void table_pane(ds_box_t b)
     pane_table_title(x, y, w);
     table.still = true;
     /* room under the rows: which bits change, and how long the pulses are */
-    const int all = h - 2, rows = ds_proto_rows(p) + 1;
-    const int spare = all - rows - 1 >= 6 ? all - rows - 1 : 0;
+    const int kh = h >= 10 ? 3 : 0, all = h - 2 - kh, rows = ds_proto_rows(p) + 1;
+    const int gap = all - rows >= 7 ? 1 : 0;
+    const int spare = all - rows - gap >= 4 ? all - rows - gap : 0;
     pane_table(&table, x, y + 1, w, spare ? rows : all);
     if (spare) {
-        int at = y + 2 + rows, room = spare;
+        int at = y + 1 + rows + gap, room = spare;
         const int mh = room >= 14 ? room / 2 : room;
         if (pane_moves(x, at, w, mh > 12 ? 12 : mh)) { at += (mh > 12 ? 12 : mh) + 1; room = y + 1 + all - at; }
         if (room >= 6) pane_pulses(ds_cap(ds_sel()), x, at, w, room > 13 ? 13 : room);
     }
-    pane_field_line(x, y + h - 1, w);
+    pane_field_line(x, y + h - 1 - kh, w);
+    if (kh) {
+        const ui_face_t f[4] = {
+            { "OPEN", NULL, '\r', false, rows < 2 }, { "EDIT", NULL, 'e', false, !act_ok(A_EDIT) },
+            { ui_at.anchor >= 0 ? "MARK END" : "FIELD", NULL, 'l', ui_at.anchor >= 0, !act_ok(A_FIELD) },
+            { "REFERENCE", NULL, 'a', pr->ref == ui_at.row, !act_ok(A_REF) },
+        };
+        ui_strip(&t_keys, x, y + h - kh, w, kh, 4, LAP_MAGENTA | LAP_BRIGHT, f, 4);
+    }
 }
 
 static void field_value(const ds_proto_t *pr, int p, int f, bool ed, char *out, size_t cap)
@@ -723,6 +749,7 @@ static void fields_pane(ds_box_t b)
     const int x = b.x + 1, y = b.y + 1, w = b.w - 2, h = b.h - 2;
     f_rows = (ds_box_t){ x, y, w, 0 };
     f_edit = ed;
+    f_keys.n = 0;
     if (!pr) { pane_empty(x, y, w, h, "no protocol yet", "pick a capture"); return; }
     if (!pr->nfield) { pane_empty(x, y, w, h, "no fields yet", "drag over bits, or Find fields"); return; }
     int nw = 6;
@@ -732,8 +759,12 @@ static void fields_pane(ds_box_t b)
     f_vx = x + 3 + nw + 1 + bwid;      /* a space off the border, the swatch, the name */
     f_vw = x + w - f_vx;
     f_aw = f_vw < 14 ? f_vw : 14;
-    const int rows = h - 1;
-    if (ui_at.field >= 0) {
+    const int kh = h >= 6 ? 3 : 0, rows = h - kh;
+    const ds_box_t box = { x, y, w, rows };
+    bool moving;
+    const int on = ui_list_finger(&f_drag, &box, pr->nfield, &f_top, false, &moving);
+    if (on >= 0) ui_at.field = ui_at.card = on;
+    if (ui_list_follow(&f_drag, ui_at.field, moving) && ui_at.field >= 0) {
         if (ui_at.field < f_top) f_top = ui_at.field;
         if (ui_at.field >= f_top + rows) f_top = ui_at.field - rows + 1;
     }
@@ -770,7 +801,14 @@ static void fields_pane(ds_box_t b)
         shown = i + 1;
     }
     f_rows.h = shown;
-    ds_put(x, y + h - 1, w, DS_FAINT, "%s", ed ? "click a value to type; < > step" : "right button: name, kind, remove");
+    if (kh) {
+        const bool none = !act_ok(A_FIELD_NAME);
+        const ui_face_t f[4] = {
+            { "OPEN", NULL, '\r', false, none }, { "NAME", NULL, 'n', false, none },
+            { "TYPE", NULL, 'y', false, none }, { "ERASE", NULL, 'x', false, none },
+        };
+        ui_strip(&f_keys, x, y + h - kh, w, kh, 4, LAP_CYAN | LAP_BRIGHT, f, 4);
+    }
 }
 
 static void build_send_keys(void)
@@ -890,7 +928,7 @@ static void layout(void)
 static void draw_pane(int p)
 {
     switch (p) {
-    case P_CAPS: pane_captures(&list, b_caps.x, b_caps.y, b_caps.w, b_caps.h, frame(P_CAPS)); break;
+    case P_CAPS: pane_captures(&list, b_caps.x, b_caps.y, b_caps.w, b_caps.h, frame(P_CAPS), true); break;
     case P_SIGNAL: signal_pane(b_signal); break;
     case P_TABLE: if (b_table.w > 0) table_pane(b_table); break;
     case P_FIELDS: if (b_fields.w > 0) fields_pane(b_fields); break;
@@ -905,7 +943,7 @@ typedef struct { const char *k, *v; } help_t;
 static const help_t help_keys[] = {
     { "F2", "listen, stop" }, { "F3", "radio" }, { "F4", "frequency" }, { "F5", "measure again" },
     { "F6", "coding" }, { "F7", "field: pick, mark, make" }, { "F8", "edit the row" }, { "F9", "send, cancel" },
-    { "F10 ALT", "menus" }, { "TAB 1-5", "the next pane" }, { ", .", "older, newer" }, { "h", "hex, bits, text" },
+    { "F10 ALT", "menus" }, { "TAB 1-5", "the next pane" }, { "6", "project and files" }, { ", .", "older, newer" }, { "h", "hex, bits, text" },
     { "d", "fade what stays the same" }, { "v V", "signal view" }, { "q", "HQ or dots" }, { "z + - 0", "zoom, all" }, { "*", "keep it" },
     { "o", "all settings" }, { "BACK", "drop a mark, zoom out" },
 };
@@ -949,7 +987,7 @@ static void draw_help(void)
 {
     if (help == 1) { draw_keys_help(); return; }
     static const char *const about[] = {
-        "DISSECT 1.0.1",
+        "DISSECT 1.3.0",
         "takes a burst apart and sends it back",
         "",
         "Its ways of measuring, slicing, decoding and",
@@ -981,7 +1019,7 @@ static void drag_begin(int px, int py, int cw, int ch)
     drag = DRAG_NONE;
     drag_moved = false;
     drag_col0 = drag_col1 = col;
-    if (help || menu_open >= 0) return;
+    if (help || menu_open >= 0 || files_on || ui_tray_up()) return;
     if (ds_in(&table.bits, col, row)) {
         int r;
         int32_t bit;
@@ -993,6 +1031,11 @@ static void drag_begin(int px, int py, int cw, int ch)
 static void drag_move(int col, int row)
 {
     (void)row;
+    if (drag == DRAG_TABLE && ui_picking()) {     /* up or down: it picks rows, and marks nothing */
+        if (drag_moved) ui_at.anchor = -1;
+        drag = DRAG_NONE;
+        drag_moved = false;
+    }
     if (drag == DRAG_NONE || col == drag_col1) return;
     drag_col1 = col;
     if (col != drag_col0) drag_moved = true;
@@ -1085,6 +1128,16 @@ void desk_draw(void)
     skeys_drawn = false;
     window_menus();
     draw_menu_bar();
+    if (files_take_close()) files_on = false;
+    if (files_on) {
+        files_draw(0, 1, W, H - 3, true);
+        ui_status_line(0, H - 2, W);
+        draw_fkeys(H - 1);
+        ui_tray_draw(W / 6, W - W / 6 * 2, H - 2, LAP_BLUE);
+        if (menu_open >= 0) draw_drop(bar_title[menu_open].x, 1, menu_open);
+        if (help) draw_help();
+        return;
+    }
     if (b_table.w <= 0) { table.rows.w = table.bits.w = 0; table.band_y = -1; }
     if (b_fields.w <= 0) f_rows = (ds_box_t){ 0, 0, 0, 0 };
     pane_glass(b_glass.x, b_glass.y, b_glass.w, b_glass.h);
@@ -1095,6 +1148,7 @@ void desk_draw(void)
     if (!three) dock_tabs(b_dock.x, b_dock.y, b_dock.w);
     ui_status_line(0, H - 2, W);
     draw_fkeys(H - 1);
+    ui_tray_draw(0, W / 2, H - 2, LAP_CYAN);
     if (menu_open == M_CTX) draw_drop(ctx_x, ctx_y, M_CTX);
     else if (menu_open >= 0) draw_drop(bar_title[menu_open].x, 1, menu_open);
     if (help) draw_help();
@@ -1135,7 +1189,9 @@ static bool letter(char k)
     case 'x': act_do(A_COPIES); return true;
     case 't': act_do(A_FIELD_VALUE); return true;
     case '*': act_do(A_STAR); return true;
-    case '1': case '2': case '3': case '4': case '5': focus_on(k - '1'); return true;
+    case '1': case '2': case '3': case '4': case '5': if (files_on) act_do(A_FILES); focus_on(k - '1'); return true;
+    case '6': act_do(A_FILES); return true;
+    case 'y': act_do(A_FIELD_TYPE); return true;
     case '0': sig_zoom_all(); return true;
     case '+': case '=': case '-': {
         const int d = k == '-' ? -1 : +1;
@@ -1199,6 +1255,14 @@ bool desk_key(lap_key_t key, char ch)
 {
     if (help) { help = 0; return true; }
     if (menu_open >= 0) return menu_key(key, ch);
+    if (ui_tray_key(key, ch)) return true;
+    if (files_on) {
+        const char k = ch >= 'A' && ch <= 'Z' ? (char)(ch - 'A' + 'a') : ch;
+        if (files_key(key, k)) return true;
+        if (key == LAP_KEY_BACK) { act_do(A_FILES); return true; }
+        if (key == LAP_KEY_CHAR && !(k && strchr("or123456", k))) return true;
+        if (key == LAP_KEY_TAB || key == LAP_KEY_LEFT || key == LAP_KEY_RIGHT) return true;
+    }
     switch (key) {
     case LAP_KEY_F1: act_do(A_HELP); return true;
     case LAP_KEY_F2: act_do(A_LISTEN); return true;
@@ -1277,8 +1341,41 @@ bool desk_key(lap_key_t key, char ch)
 
 /* ---- clicks ----------------------------------------------------------------- */
 
+/* The picked message's row, shown in the table. */
+static void open_message(int m)
+{
+    const int r = ui_row_of(ui_cap_proto(), ds_sel(), m);
+    if (r >= 0) { ui_at.row = r; focus_on(P_TABLE); }
+}
+
+/* The keys drawn in the panes. */
+static bool pane_keys(int col, int row)
+{
+    char k = pane_captures_key(&list, col, row);
+    if (k) {
+        focus_on(k == '\r' ? P_TABLE : P_CAPS);
+        if (k == '6') act_do(A_FILES);
+        return true;
+    }
+    if ((k = ui_strip_hit(&m_keys, col, row)) != 0) { if (k == '\r') open_message(ui_at.msg < 0 ? 0 : ui_at.msg); return true; }
+    if (b_table.w > 0 && (k = ui_strip_hit(&t_keys, col, row)) != 0) {
+        focus_on(P_TABLE);
+        if (k == '\r') { ui_show_row(); focus_on(P_SIGNAL); }
+        else if (k != ' ') (void)letter(k);
+        return true;
+    }
+    if (b_fields.w > 0 && (k = ui_strip_hit(&f_keys, col, row)) != 0) {
+        focus_on(P_FIELDS);
+        if (k == '\r') act_do(f_edit ? A_FIELD_VALUE : A_EDIT);
+        else if (k != ' ') act_do(k == 'n' ? A_FIELD_NAME : k == 'y' ? A_FIELD_TYPE : A_FIELD_DEL);
+        return true;
+    }
+    return false;
+}
+
 bool desk_touch(int col, int row)
 {
+    if (ui_picking()) return true;                          /* the end of a slide through a list */
     if (help) { help = 0; return true; }
     if (lap_millis() - drag_end_ms < 250u) return true;     /* the end of a drag, not a click */
     const uint32_t now = lap_millis();
@@ -1293,6 +1390,7 @@ bool desk_touch(int col, int row)
         menu_close();
         return true;
     }
+    if (ui_tray_touch(col, row)) return true;
     if (row == 0) {
         const int m = bar_title_at(col, row);
         if (m >= 0) { menu_bar_open(m); return true; }
@@ -1310,6 +1408,8 @@ bool desk_touch(int col, int row)
         if (n && n->key) letter(n->key);
         return true;
     }
+    if (files_on) return files_touch(col, row);
+    if (pane_keys(col, row)) return true;
     for (int i = 0; i < 2; i++) if (ds_in(&b_tab[i], col, row)) { dock_tab = i; focus_on(i ? P_FIELDS : P_TABLE); return true; }
     /* the captures */
     const int ci = pane_captures_hit(&list, col, row);
@@ -1335,10 +1435,7 @@ bool desk_touch(int col, int row)
         const int m = pane_messages_hit(&msgs, col, row);
         if (m >= 0) {
             ui_at.msg = m;
-            if (dbl) {
-                const int r = ui_row_of(ui_cap_proto(), ds_sel(), m);
-                if (r >= 0) { ui_at.row = r; focus_on(P_TABLE); }
-            }
+            if (dbl) open_message(m);
         }
         return true;
     }

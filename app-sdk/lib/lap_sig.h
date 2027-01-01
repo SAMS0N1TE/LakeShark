@@ -88,6 +88,12 @@ typedef struct {
     uint8_t chirp_sf;           /* LAP_SIG_CHIRP: spreading factor 5..12 */
     uint8_t chirp_up;           /* LAP_SIG_CHIRP: 1 up-chirps, 0 down */
     uint16_t segments;          /* parts over the noise the estimate saw */
+    int16_t leak;               /* OOK whose spaces hold a weak carrier that a limiting receiver
+                                   makes as strong as the marks: leak_times its phase from
+                                   theirs, Q15 of pi. The phase is sliced then, 0 slices the
+                                   strength. */
+    uint8_t leak_times;         /* 2, for transmitters whose marks come up either way round;
+                                   1 when the leak is half a turn from every mark */
 } lap_sig_params_t;
 /* Estimates everything from one capture, URH's AutoInterpretation.estimate
    step for step: noise level (quietest 1 percent chunks), segments over it,
@@ -124,6 +130,15 @@ int lap_sig_estimate_level(const int8_t *iq, uint32_t pairs, uint32_t rate_hz,
 int lap_sig_estimate_begin(const int8_t *iq, uint32_t pairs, uint32_t rate_hz,
                            float floor_power, uint32_t noise_sq, lap_sig_ws_t *ws);
 int lap_sig_estimate_step(lap_sig_ws_t *ws, uint32_t pairs, lap_sig_params_t *out);
+
+/* A recording of something whose modulation and clock are known, such as what
+   this board just sent: p->mod and p->sps go in and only the slicing is
+   looked for (center, noise_sq, tolerance), which holds up where a receiver
+   is overloaded and an estimate from nothing does not. LAP_SIG_OK when the
+   edges keep that clock, with sps and baud as measured; LAP_SIG_EUNSURE when
+   they do not, and then sps and baud stay as given. */
+int lap_sig_estimate_known(const int8_t *iq, uint32_t pairs, uint32_t rate_hz,
+                           float floor_power, lap_sig_ws_t *ws, lap_sig_params_t *p);
 
 /* ---- demodulation and slicing --------------------------------------------- */
 

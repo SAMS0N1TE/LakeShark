@@ -86,7 +86,7 @@ static bool s_src[WD_KINDS] = { true, true, true, true, true, true, true };
 static int s_pace = WD_PACE_NORMAL, s_units, s_only_fix;
 static int s_filter, s_sort, s_sel, s_top, s_rows_shown;
 static int s_sel_dev = -1;           /* the device the selection is on, kept across re-sorts */
-static ls_drag_scroll_t s_drag;
+static ls_slide_pick_t s_drag;
 static tui_rect s_bar;               /* the list's scroll bar */
 static EXT_RAM_BSS_ATTR char s_say[64];               /* a one-line answer to the last key (MAP with nothing to show) */
 static uint32_t s_say_ms;
@@ -2051,7 +2051,10 @@ static void list_rows(tui_surface *sf, tui_rect lr, uint32_t now, tui_rect dr)
     /* A finger dragged up or down carries the list (the selection stays in
        view); otherwise the list follows the selection. */
     const int last_top = s_norder > s_rows_shown ? s_norder - s_rows_shown : 0;
-    if (ls_drag_scroll(&s_drag, s_list, 1, &s_top, s_norder, s_rows_shown)) {
+    int at = s_sel;
+    bool scrolled;
+    if (ls_slide_pick(&s_drag, s_list, 1, &s_top, s_norder, s_rows_shown, &at, &scrolled)) sel_set(at);
+    else if (scrolled) {
         if (s_sel < s_top) sel_set(s_top);
         else if (s_sel >= s_top + s_rows_shown) sel_set(s_top + s_rows_shown - 1);
     } else {
@@ -2786,7 +2789,7 @@ static void draw(tui_surface *sf, tui_rect a)
     memset(s_pt, 0, sizeof(s_pt));
     const int64_t t0 = esp_timer_get_time();
     hint_line(real_ms());
-    draw_frame(sf, ls_key_clear_camera(a));
+    draw_frame(sf, a);
     const int64_t t1 = esp_timer_get_time();
     if (t1 - t0 < WDPERF_SLOW_US || real_ms() - said_ms < 1000) return;
     said_ms = real_ms();
@@ -2946,7 +2949,7 @@ static bool touch(int x, int y)
                 return true;
             }
         }
-        if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
+        if (ls_slide_pick_tap_is_lift(&s_drag)) return true;
         /* A tap on the scroll bar pages to that part of the list. */
         if (s_bar.h > 0 && y >= s_bar.y && y < s_bar.y + s_bar.h && x >= s_bar.x) {
             sel_set((y - s_bar.y) * s_norder / s_bar.h);

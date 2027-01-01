@@ -44,7 +44,7 @@ static bool s_open, s_free, s_mine;     /* its page is up; the list was moved by
 static uint32_t s_change;
 static bool s_unheard;                  /* peaks of the sweeps that no visit has heard are listed too */
 static bool s_built;
-static ls_drag_scroll_t s_drag;
+static ls_slide_pick_t s_drag;
 static tui_rect s_list, s_air;
 
 static void say(const char *t) { snprintf(s_say, sizeof(s_say), "%s", t); s_say_us = esp_timer_get_time(); }
@@ -262,7 +262,10 @@ static void list(tui_surface *sf, tui_rect r)
                        v.busy ? "reading" : v.trouble ? v.trouble : v.via ? "nothing found yet" : "no signals yet");
         return;
     }
-    if (ls_drag_scroll(&s_drag, r, 2, &s_first, s_n, s_rows)) s_free = true;
+    if (ls_slide_list(&s_drag, r, 2, &s_first, s_n, s_rows, &s_sel)) {
+        pick(s_sel);
+        s_free = true;
+    }
     if (!s_free) {
         if (s_sel < s_first) s_first = s_sel;
         if (s_sel >= s_first + s_rows) s_first = s_sel - s_rows + 1;
@@ -590,7 +593,9 @@ static void draw_square(tui_surface *sf, tui_rect a, const ln_row_t *r)
     if (!s_open || !r) {
         title_line(sf, tui_rect_make(in.x, a.y, in.w, 1));
         const int h = in.h - 1 >= 16 ? 5 : 0;
-        list(sf, tui_rect_make(in.x, a.y + 1, in.w, in.h - 1 - h));
+        tui_rect l = tui_rect_make(in.x, a.y + 1, in.w, in.h - 1 - h);
+        if (s_n) ls_open_key(sf, &l, "OPEN", HUE);
+        list(sf, l);
         if (h) air(sf, tui_rect_make(in.x, keys - h + 1, in.w, h - 1));
         bar(sf, tui_rect_make(a.x + 1, keys, a.w - 2, 4), 1, SQ_LIST_KEYS, 5);
         return;
@@ -652,7 +657,8 @@ static void draw(tui_surface *sf, tui_rect a)
     const int h = a.h >= 60 ? 12 : a.h >= 40 ? 8 : 0;
     title_line(sf, tui_rect_make(a.x + 1, a.y, a.w - 2, 1));
     if (h) air(sf, box(sf, tui_rect_make(a.x, a.y + 1, a.w, h), "BANDS", TUI_GREEN));
-    const tui_rect l = tui_rect_make(a.x, a.y + 1 + h, a.w, a.h - 9 - h);
+    tui_rect l = tui_rect_make(a.x, a.y + 1 + h, a.w, a.h - 9 - h);
+    if (s_n) ls_open_key(sf, &l, "OPEN", HUE);
     ls_panel_box(sf, l, "SIGNALS", HUE);
     list(sf, tui_rect_make(l.x + 1, l.y + 1, l.w - 2, l.h - 2));
     sorts(sf, tui_rect_make(a.x, a.y + a.h - 8, a.w, 4));
@@ -687,12 +693,13 @@ static bool key(ls_tk_t k, char c)
 
 static bool touch(int x, int y)
 {
+    if (ls_open_key_hit(x, y)) { s_focus = -1; return key(LS_TK_ENTER, 0); }
     int i = ls_btn_hit_slot(x, y, LS_BTN_SLOT_SCREEN);
     if (i >= 0) { if (i < s_nkeys && ls_btn_enabled(LS_BTN_SLOT_SCREEN, i)) act(s_keys[i]); return true; }
     i = ls_btn_hit_slot(x, y, LS_BTN_SLOT_QUICK);
     if (i >= 0 && s_air.y >= 0) { sort_by(i); return true; }
     if (tui_rect_contains(s_list, x, y) && s_n) {
-        if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
+        if (ls_slide_pick_tap_is_lift(&s_drag)) return true;
         const int k = s_first + (y - s_list.y) / 2;
         if (k < s_n) { pick(k); s_open = true; s_focus = -1; }
         return true;

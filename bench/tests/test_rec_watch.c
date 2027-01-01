@@ -640,6 +640,48 @@ LS_CASE(fsk_packet_takes_a_slot_from_a_full_catalog)
     LS_CHECK(kept);
 }
 
+/* 2027-01-01, T-Display-P4: sixteen decoded 24-bit codes held every slot, and
+   a 12-bit CAME remote, ten frames a press, ranked as noise: each press was
+   counted as lost and READ showed nothing. */
+LS_CASE(a_remote_of_any_length_takes_a_slot_from_a_full_catalog)
+{
+    memset(&catalog, 0, sizeof(catalog));
+    for (int i = 0; i < REC_WATCH_SLOTS; i++) {
+        int32_t p[100];
+        frame24(p, 0xA53C00u + (unsigned)i, 300);
+        frame24(p + 50, 0xA53C00u + (unsigned)i, 300);
+        LS_CHECK(rec_watch_observe(&catalog, 433920000u, p, 100, 1, 100 + i, 50, 0, NULL) >= 0);
+    }
+    int32_t came[260];
+    int n = 0;
+    for (int f = 0; f < 10; f++) {
+        came[n++] = 320 + f % 3 * 9;                    /* a receiver's own jitter */
+        for (int b = 11; b >= 0; b--) {
+            const bool one = 0xA55 >> b & 1;
+            came[n++] = one ? -640 : -320;
+            came[n++] = (one ? 320 : 640) + f % 2 * 7;
+        }
+        came[n++] = -15040;
+    }
+    bool novel = false;
+    const int slot = rec_watch_observe(&catalog, 433920000u, came, n - 1, 1, 5000, 50, 0, &novel);
+    LS_CHECK_MSG(slot >= 0, "a press of a 12-bit remote was lost");
+    LS_CHECK(novel);
+    LS_EQ_INT(rec_watch_observe(&catalog, 433920000u, came, n - 1, 1, 6000, 50, 0, NULL), slot);
+    /* Noise still takes nothing: no frame of it comes twice, gaps or not. */
+    unsigned x = 12345;
+    for (int t = 0; t < 200; t++) {
+        int32_t p[120];
+        for (int i = 0; i < 120; i++) {
+            x = x * 1103515245u + 12345u;
+            const int v = 40 + (int)(x >> 16) % 900;
+            p[i] = i & 1 ? (i % 24 == 23 ? -15000 : -v) : v;
+        }
+        LS_EQ_INT(rec_watch_observe(&catalog, 433920000u, p, 119, 1, 7000 + (uint64_t)t, 50, 0, NULL), -1);
+    }
+    LS_EQ_UINT(catalog.record[slot].event.count, 2);
+}
+
 /* 2026-12-21, T-Display-P4 keyboard: sixteen archived SX1262 packets, each
    heard once, held every slot. The CC1101 captured 187 bursts and all of
    them were lost, so READ stayed empty. A radio with fewer than its share

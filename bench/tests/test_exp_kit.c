@@ -17,6 +17,17 @@ uint8_t ls_ink_tab[LS_INK_COUNT];
 bool ls_ink_on;
 void ls_ink_keep(tui_rect r) { (void)r; }
 bool ls_dui_desk(void) { return false; }
+/* No finger on the list: the chosen row stays in its window (test_slide_pick has the rest). */
+bool ls_slide_view(ls_slide_pick_t *p, tui_rect list, int row_cells, int *first, int total, int visible, int *sel)
+{
+    (void)p; (void)list; (void)row_cells;
+    if (*sel >= *first + visible) *first = *sel - visible + 1;
+    if (*sel < *first) *first = *sel;
+    if (*first > total - visible) *first = total - visible;
+    if (*first < 0) *first = 0;
+    return false;
+}
+bool ls_tui_touch_held(int *sc, int *sr, int *c, int *r) { (void)sc; (void)sr; (void)c; (void)r; return false; }
 tui_rect ls_dui_group(tui_surface *sf, tui_rect r, const char *caption) { (void)sf; (void)caption; return r; }
 int ls_dui_key(tui_surface *sf, tui_rect clip, int x, int y, const char *label, bool on, bool off, uint8_t hue, tui_rect *hit)
 {

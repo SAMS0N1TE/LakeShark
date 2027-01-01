@@ -189,7 +189,7 @@ class CellReviewTest(unittest.TestCase):
         # 140 on three carriers is one line of 139's tower, and what is hours old stands apart.
         self.assertRegex(text, r'B13 751\.0 +B5 875\.5 +B5 886\.5')
         self.assertLess(text.index(' 301 '), text.index('HEARD EARLIER'))
-        self.assertLess(text.index('HEARD EARLIER'), text.index(' 322 '))
+        self.assertLess(text.index('HEARD EARLIER'), text.index('B71 622.0'))
         self.assertNotIn('xxx', text)
         # A tap on a mast picks it; with a page open it turns to that cell's.
         picked = self.render('sites-tap', {**sites, 'CELL_STATE': 'done'}, ('-x', '10:16'))

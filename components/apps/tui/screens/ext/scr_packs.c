@@ -70,7 +70,7 @@ static float reach_km(void) { return ls_units_imperial() ? MI[s_km_i] * 1.609344
 /* Fingers: the list scrolls under a drag (s_lfree: the cursor may be off
    screen until a key moves it); the globe turns under one, and zooms by its
    [+] [-] keys. A drag's lift is not a tap. */
-static ls_drag_scroll_t s_ldrag;
+static ls_slide_pick_t s_ldrag;
 static bool s_lfree;
 static struct { bool held, moved; float lat0, lon0; int64_t lift_us; } s_gd;
 static tui_rect s_zin, s_zout;
@@ -496,8 +496,24 @@ static void legend(tui_surface *sf, tui_rect r, int y)
     }
 }
 
+/* What ENTER does to the row chosen: a country with states unfolds, a pack is marked. */
+static void mark_key(tui_surface *sf, tui_rect *r)
+{
+    if (!s_nu || s_cur >= s_nvis) return;
+    const unit_t *u = &s_u[s_vis[s_cur].u];
+    ls_open_key(sf, r, s_vis[s_cur].head ? strcmp(s_open, u->cc) ? "OPEN" : "CLOSE" : u->sel ? "UNMARK" : "MARK", TUI_CYAN);
+}
+static void carried(void)
+{
+    const int was = s_cur;
+    if (!ls_slide_list(&s_ldrag, s_list, s_per, &s_first, s_nvis, s_rows, &s_cur)) return;
+    s_lfree = true;
+    if (s_cur != was) aim();
+}
+
 static void tree(tui_surface *sf, tui_rect r, const ls_packs_status_t *st)
 {
+    mark_key(sf, &r);
     if (s_nu && r.h >= 8) {
         legend(sf, r, r.y);
         r.y++; r.h--;
@@ -515,7 +531,7 @@ static void tree(tui_surface *sf, tui_rect r, const ls_packs_status_t *st)
     }
     s_per = ls_tui_compact() || r.h < 10 ? 1 : 2;
     s_rows = r.h / s_per;
-    if (s_rows > 0 && ls_drag_scroll(&s_ldrag, r, s_per, &s_first, s_nvis, s_rows)) s_lfree = true;
+    if (s_rows > 0) carried();
     if (!s_lfree) {
         if (s_cur < s_first) s_first = s_cur;
         if (s_cur >= s_first + s_rows) s_first = s_cur - s_rows + 1;
@@ -810,10 +826,12 @@ static void draw_square(tui_surface *sf, tui_rect a, const ls_packs_status_t *st
     }
 
     if (list) {
-        s_list = tui_rect_make(a.x + 1, a.y + th, a.w - 2, (end - a.y - th) / 2 * 2);
+        tui_rect l = tui_rect_make(a.x, a.y + th, a.w, end - a.y - th);
+        mark_key(sf, &l);
+        s_list = tui_rect_make(a.x + 1, l.y, a.w - 2, l.h / 2 * 2);
         s_per = 2;
         s_rows = s_list.h / 2;
-        if (ls_drag_scroll(&s_ldrag, s_list, 2, &s_first, s_nvis, s_rows)) s_lfree = true;
+        carried();
         if (!s_lfree) {
             if (s_cur < s_first) s_first = s_cur;
             if (s_cur >= s_first + s_rows) s_first = s_cur - s_rows + 1;
@@ -1119,6 +1137,7 @@ static bool touch(int col, int row)
         if (r == LS_DUI_NONE) return true;
     }
 #endif
+    if (ls_open_key_hit(col, row)) return key(LS_TK_ENTER, 0);
     if (ls_tui_is_square()) {
         for (int i = 0; i < 2; i++) if (tui_rect_contains(s_sq_key[i], col, row)) {
             if (s_sq_do[i] == 'c') { for (int u = 0; u < s_nu; u++) s_u[u].sel = 0; ls_globe_refill(); }
@@ -1141,7 +1160,7 @@ static bool touch(int col, int row)
         return true;
     }
     if (tui_rect_contains(s_list, col, row) && s_nvis) {
-        if (ls_drag_scroll_tap_is_lift(&s_ldrag)) return true;     /* the end of a scroll, not a pick */
+        if (ls_slide_pick_tap_is_lift(&s_ldrag)) return true;     /* the end of a scroll, not a pick */
         const int v = s_first + (row - s_list.y) / (s_per ? s_per : 1);
         if (v < s_nvis) { s_cur = v; toggle(v); aim(); }
         return true;

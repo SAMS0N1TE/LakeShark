@@ -1540,7 +1540,7 @@ static void draw_acars_square(tui_surface *sf, tui_rect a)
     }
     snprintf(b, sizeof(b), "%d %s", page_count(), page_count() == 1 ? "message" : "messages");
     snprintf(good, sizeof(good), "%lu good  %lu bad", (unsigned long)st->n_delivered, (unsigned long)st->n_bad_crc);
-    ls_sq_list_draw(&s_acars, sf, a, b, good, TUI_CYAN, page_count(), acars_row, "no message yet");
+    ls_sq_list_draw(&s_acars, sf, a, b, good, TUI_CYAN, page_count(), acars_row, "no message yet", &s_pv.sel);
 }
 static bool acars_square_touch(int col, int row)
 {
@@ -4334,11 +4334,6 @@ static void draw_body(tui_surface *sf, tui_rect area)
     }
     const int limit=square || ls_tui_is_wide() ? 10 : 19;
     ls_rf_begin(&tray,area,picture,limit);
-    tui_rect hole;
-    if (tray.enabled && ls_tui_cutout(&hole) && !ls_tui_is_wide() && hole.y+hole.h>area.y) {
-        area.h-=hole.y+hole.h-area.y;
-        area.y=hole.y+hole.h;
-    }
     if (tray.enabled) area.h--;
     s_picture_bottom = tray.boundary;
     if (!tray.depth && !tray.moving) step_follow();
@@ -4502,7 +4497,6 @@ static void draw_page(tui_surface *sf, tui_rect area)
         return;
     }
     if (ls_tui_is_square() && s_page == 0) { draw_square(sf, area); return; }
-    area=ls_key_clear_camera(area);
     /* The desk lays out as landscape does, at one row a bar. */
     const bool compact = ls_tui_compact();
     const bool square = ls_tui_is_square();

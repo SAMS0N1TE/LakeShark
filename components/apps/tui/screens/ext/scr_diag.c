@@ -2619,7 +2619,7 @@ static void draw(tui_surface *sf, tui_rect area)
     s_dk_on = !s_boot_log && ls_tui_compact() && area.w >= 78 && area.h >= 20;
     if (s_dk_on) s_page_nav = false;
 #endif
-    if (s_page_nav) area = ls_btn_page_bar(sf, ls_key_clear_camera(area), pages);
+    if (s_page_nav) area = ls_btn_page_bar(sf, area, pages);
     if (s_boot_log) {
         snprintf(s_hint, sizeof(s_hint), "J diagnostics  K options  T choose boot  E next warning");
         ls_scr_bootlog.draw(sf, area);

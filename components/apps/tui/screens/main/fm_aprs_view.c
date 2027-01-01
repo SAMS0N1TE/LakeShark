@@ -27,6 +27,7 @@ static EXT_RAM_BSS_ATTR int rows[APRS_STATIONS];
 static bool detail;
 static bool words;                  /* the messages page instead of the stations */
 static tui_rect list, buttons, chart_at;
+static ls_slide_pick_t s_drag;
 static int zoom;                    /* steps closer than "all of them" */
 static fm_chart_t chart;
 static EXT_RAM_BSS_ATTR double places[APRS_STATIONS][2];
@@ -234,7 +235,7 @@ static void draw_list(tui_surface *sf, tui_rect r, const aprs_options_t *o, int6
     }
     const int capacity = in.h / ROW_H;
     if (capacity < 1) return;
-    start = selected >= capacity ? selected - capacity + 1 : 0;
+    (void)ls_slide_view(&s_drag, in, ROW_H, &start, row_count, capacity, &selected);
     for (int i = start; i < row_count && i - start < capacity; ++i) {
         const aprs_packet_t *p = &stations[rows[i]];
         const int y = in.y + ROW_H * (i - start);
@@ -391,7 +392,7 @@ static void draw_square(tui_surface *sf, tui_rect a, int count, int64_t now)
     const int64_t last = aprs_store_last_heard();
     if (last > 0) ls_sq_ago(last, ago, sizeof(ago));
     snprintf(b, sizeof(b), "%d %s", row_count, row_count == 1 ? "station" : "stations");
-    ls_sq_list_draw(&s_sq, sf, a, b, ago, TUI_GREEN, row_count, sq_row, "no packet yet");
+    ls_sq_list_draw(&s_sq, sf, a, b, ago, TUI_GREEN, row_count, sq_row, "no packet yet", &selected);
 }
 
 void fm_aprs_draw(tui_surface *sf, tui_rect a)
@@ -488,6 +489,7 @@ bool fm_aprs_touch(int col, int row)
         return true;
     }
     if (!detail && tui_rect_contains(list, col, row)) {
+        if (ls_slide_pick_tap_is_lift(&s_drag)) return true;
         const int i = start + (row - list.y) / ROW_H;
         if (i >= 0 && i < row_count) { if (i == selected) open(); else selected = i; }
         return true;

@@ -240,6 +240,79 @@ LS_CASE(lriq_ook_packets_split_gaps_and_preserve_long_pulses)
     LS_EQ_UINT(s.edge,5);LS_EQ_UINT(s.remaining,0);
 }
 
+/* A light's remote: 35 bits at 403 us, 58 ms a frame. Each goes out whole,
+   every change within a chip of where it was, and the gaps as recorded. */
+LS_CASE(lriq_ook_long_remote_frame_is_one_packet)
+{
+    static int32_t p[220];
+    int n=0;
+    for(int f=0;f<3;f++)for(int b=0;b<36;b++) {
+        const bool one=(0x2D5A3C96Bull>>b)&1;
+        p[n++]=one?1209:403;
+        p[n++]=b==35?-6500:one?-403:-1209;
+    }
+    const uint32_t chip=rec_ook_chip_us(p,(size_t)n,255);
+    LS_CHECK(chip>20 && chip<=403/6);
+    rec_ook_packet_t s={.chip_us=chip};
+    uint8_t out[255];uint32_t gap;
+    for(int f=0;f<3;f++) {
+        const size_t first=s.edge,bits=rec_ook_packet(&s,p,(size_t)n,out,sizeof(out),&gap);
+        LS_EQ_UINT(gap,6500);LS_EQ_UINT(s.edge,first+72);
+        uint32_t at=0;size_t bit=0;
+        for(size_t i=first;i+1<s.edge;i++) {
+            const int on=p[i]>0;
+            while(bit<bits && ((out[bit/8]>>(7-bit%8))&1)==on)bit++;
+            at+=(uint32_t)abs(p[i]);
+            LS_CHECK((uint32_t)abs((int)(bit*chip)-(int)at)<=chip);
+        }
+        LS_EQ_UINT(bit,bits);
+    }
+    LS_EQ_UINT(s.edge,n);
+    /* A short frame keeps the fine chip. */
+    LS_EQ_UINT(rec_ook_chip_us(p,40,255),20);
+}
+/* The same light's OFF as an RTL-SDR reads it: 32 bits of 400 and 1200 us and
+   a closing pulse, 51.6 ms. At 20 us a chip the packet was full 40.8 ms in,
+   inside bit 26's pulse when that bit is a one and in its space when it is a
+   zero, so one button broke and another did not. */
+LS_CASE(lriq_ook_light_remote_bit_26_is_never_cut)
+{
+    for(int bit26=0;bit26<2;bit26++) {
+        int32_t p[65];
+        for(int b=0;b<32;b++) {
+            const bool one=b==25?bit26:b%3==0;
+            p[b*2]=one?1200:400;
+            p[b*2+1]=one?-400:-1200;
+        }
+        p[64]=400;
+        uint8_t out[255];uint32_t gap;
+        rec_ook_packet_t old={0};
+        LS_EQ_UINT(rec_ook_packet(&old,p,65,out,sizeof(out),&gap),2040);
+        LS_EQ_INT(p[old.edge]>0,bit26);                  /* what it was */
+        rec_ook_packet_t s={.chip_us=rec_ook_chip_us(p,65,255)};
+        const size_t bits=rec_ook_packet(&s,p,65,out,sizeof(out),&gap);
+        LS_EQ_UINT(s.edge,65);LS_EQ_UINT(gap,0);
+        LS_CHECK((uint32_t)abs((int)(bits*s.chip_us)-51600)<=s.chip_us);
+    }
+}
+/* One too long for any chip is parted at a space, never inside a pulse. */
+LS_CASE(lriq_ook_endless_code_parts_at_a_space)
+{
+    static int32_t p[600];
+    for(int i=0;i<600;i++)p[i]=i%2?i%10==9?-900:-300:300;
+    rec_ook_packet_t s={.chip_us=rec_ook_chip_us(p,600,255)};
+    uint8_t out[255];uint32_t gap;uint64_t sent=0,whole=0;int packets=0;
+    for(int i=0;i<600;i++)whole+=(uint64_t)abs(p[i]);
+    while(s.edge<600 && packets<20) {
+        sent+=rec_ook_packet(&s,p,600,out,sizeof(out),&gap)*s.chip_us+gap;
+        packets++;
+        LS_CHECK(s.edge==600 || p[s.edge]>0);
+        if(s.edge<600)LS_EQ_UINT(gap,900);
+    }
+    LS_CHECK(packets>1 && packets<8);
+    LS_CHECK(sent+2000>whole && sent<whole+2000);
+}
+
 LS_CASE(lriq_file_rejects_corrupt_headers_hex_and_extra_samples)
 {
     const char *path="test-lriq-bad.sub";

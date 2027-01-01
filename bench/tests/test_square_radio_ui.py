@@ -27,7 +27,7 @@ def grid(app, script="", **env):
 
 # SUB-GHZ: the home names the radio and the last capture; READ listens at once.
 g = grid("subghz")
-assert "RTL-SDR OOK" in g and "LAST 433.920" in g and "READ" in g and "ANALYZER" in g, g
+assert "RTL-SDR OOK" in g and "LAST 433.920" in g and "READ" in g and "ANALYZE" in g, g
 assert "LIVE" in grid("subghz", LSSIM_SUBGHZ_LIVE="1")
 assert "LISTENING" in grid("subghz", "8:19,~4")
 assert "CAPTURE #" in grid("subghz", "20:12,~2")
@@ -122,8 +122,8 @@ g = grid("wardrive", clear + "," + left)
 assert "SORT" in g and "loudest at" in g, g
 assert "OPEN WI-FI" in grid("wardrive", "+3," + clear + ",8:24,~2,8:24,~2")
 assert "BY KIND" in grid("wardrive", ",".join([clear, left, left]))
-assert "5-9 of 10" in grid("wardrive", "+4," + clear + ",S20:20>20:12,~3")
-assert "FLIPPER ZERO" in grid("wardrive", "+4," + clear + ",S20:20>20:12,~3,10:18,~3")
+assert "5-7 of 10" in grid("wardrive", "+4," + clear + ",S20:16>20:8,~3")
+assert "FLIPPER ZERO" in grid("wardrive", "+4," + clear + ",S20:16>20:6,~3,10:16,~3")
 g = grid("wardrive", "+4," + clear + ",+a,~3")
 assert "TEST" in g and "BANNER+BUZZ" in g and "10 on" in g, g
 assert "9 on" in grid("wardrive", "+4," + clear + ",+a,~3,6:3,~3")

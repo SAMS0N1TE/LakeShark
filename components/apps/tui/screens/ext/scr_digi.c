@@ -30,7 +30,10 @@
 #include "../../ls_slide.h"
 #include "../../ls_square_tune.h"
 #include "../../ls_radio_select.h"
+#include "../../ls_radio_borrow.h"
 #include "lakeshark_backend.h"
+#include "radio_endpoint.h"
+#include "apps/fm/fm_state.h"
 #include "fm_hf.h"
 #include "digi_engine.h"
 #include "digi_ftx_tables.h"
@@ -62,7 +65,7 @@ static const char *far_unit(void) { return ls_units_imperial() ? "mi" : "km"; }
 EXT_RAM_BSS_ATTR static digi_view_t s_v;
 static uint32_t s_seen;
 static int s_scroll;
-static ls_drag_scroll_t s_drag;   /* a finger carrying the decode list */
+static ls_slide_pick_t s_drag;   /* a finger carrying the decode list */
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
 static uint32_t s_sel_seq;
@@ -177,7 +180,7 @@ static void note_arrivals(void)
     uint32_t top = s_v.row[0].seq;
     if (s_seen && top > s_seen) {
         if (s_scroll) s_scroll += (int)(top - s_seen);
-        if (s_drag.held) s_drag.start_first += (int)(top - s_seen);
+        if (s_drag.drag.held) s_drag.drag.start_first += (int)(top - s_seen);
     }
     s_seen = top;
 }
@@ -190,7 +193,44 @@ static bool on_dial(void)
     const uint64_t hz = lakeshark_fm_get_freq();
     return s_v.source == DIGI_SRC_RADIO && (hz == s_v.dial_hz || hz == digi_band_dial(s_v.band, s_v.mode));
 }
-static bool follows(void) { digi_view(&s_v); return on_dial(); }
+static bool s_dial_pending, s_dial_taken;
+static struct { uint32_t hz; fm_mode_t mode; int demod, rit; bool locked; } s_dial_before;
+
+static void borrow_dial(void)
+{
+    if (!s_dial_pending) return;
+    const uint32_t hz = (uint32_t)digi_band_dial(digi_band_index(), digi_mode());
+    const ls_rsel_radio_t radio = ls_rsel_hears(LS_RSEL_FM, hz, false);
+    if (radio != LS_RSEL_SDR_RTL && radio != LS_RSEL_SDR_HACKRF) return;
+    const ls_borrow_result_t ready = ls_radio_borrow(radio == LS_RSEL_SDR_HACKRF ?
+        LS_RADIO_ENDPOINT_HACKRF_USB : LS_RADIO_ENDPOINT_RTL_USB, LS_BORROW_DIGI, LS_BORROW_FM);
+    if (ready != LS_BORROW_READY) return;
+    s_dial_pending = false;
+    s_dial_taken = true;
+    s_dial_before.hz = lakeshark_fm_get_freq();
+    s_dial_before.mode = FM.mode;
+    s_dial_before.demod = fm_hf_get()->demod;
+    s_dial_before.rit = fm_hf_get()->rit_hz;
+    s_dial_before.locked = lakeshark_fm_frequency_locked();
+    fm_hf_tune(hz, FM_HF_USB);
+}
+
+static void return_dial(void)
+{
+    s_dial_pending = false;
+    if (s_dial_taken && ls_radio_borrow_active(LS_BORROW_DIGI)) {
+        fm_hf_set_demod(s_dial_before.demod);
+        fm_hf_set_rit(s_dial_before.rit);
+        lakeshark_fm_frequency_lock(false);
+        lakeshark_fm_set_mode(s_dial_before.mode);
+        (void)lakeshark_fm_set_freq(s_dial_before.hz);
+        lakeshark_fm_frequency_lock(s_dial_before.locked);
+    }
+    s_dial_taken = false;
+    ls_radio_borrow_leave(LS_BORROW_DIGI);
+}
+
+static bool follows(void) { digi_view(&s_v); return s_dial_taken || on_dial(); }
 static void take_along(bool follow)
 {
     const uint64_t dial = digi_band_dial(digi_band_index(), digi_mode());
@@ -287,7 +327,10 @@ static void act(int a)
 {
     const bool follow = follows();
     switch (a) {
-    case A_RUN: if (digi_running()) digi_stop(); else digi_start(); break;
+    case A_RUN:
+        if (digi_running()) { digi_stop(); return_dial(); }
+        else { digi_start(); s_dial_pending = !ls_tui_is_square(); }
+        break;
     case A_BAND: digi_set_band((digi_band_index() + 1) % digi_band_count()); break;
     case A_MODE: digi_set_mode((digi_mode_t)((digi_mode() + 1) % DIGI_MODE_COUNT)); break;
     case A_TEST:
@@ -312,6 +355,7 @@ static void enter(void)
     s_station = false;
     /* Opening the app is asking what is being heard: start listening. */
     if (!digi_running()) digi_start();
+    s_dial_pending = !ls_tui_is_square();
 }
 
 /* Leaving is the end of it, as opening was the start: the decoder held
@@ -319,6 +363,7 @@ static void enter(void)
 static void leave(void)
 {
     if (digi_running()) digi_stop();
+    return_dial();
 }
 
 /* ---- drawing --------------------------------------------------------------------- */
@@ -573,7 +618,14 @@ static void list(tui_surface *sf, tui_rect r)
              w - (wide ? 30 : 29), "MESSAGE", far_unit());
     tui_put_str(sf, r, x, y++, hdr, LS_ATTR_FAINT);
     /* A finger moving up shows older decodes, down newer; a row per cell. */
-    ls_drag_scroll(&s_drag, tui_rect_make(r.x + 1, y, r.w - 2, y_end - y), 1, &s_scroll, s_v.n, 1);
+    /* All of them in sight: a finger only chooses. */
+    const int vis = y_end - y, at_y = y, all = !s_scroll && s_last_drawn >= s_v.n - 1 ? 1 : s_v.n + vis - 1;
+    int at = 0;
+    bool scrolled;
+    if (ls_slide_pick(&s_drag, tui_rect_make(r.x + 1, y, r.w - 2, vis), 1, &s_scroll, all > 1 ? all : vis, vis, &at, &scrolled)) {
+        at = s_row_of_y[at_y + at - s_scroll];
+        if (at >= 0 && at < s_v.n) s_sel_seq = s_v.row[at].seq;
+    }
     if (s_scroll > s_v.n - 1) s_scroll = s_v.n - 1;
     if (s_scroll < 0) s_scroll = 0;
     uint32_t prev_slot = s_scroll ? s_v.row[s_scroll - 1].slot_utc : 0;
@@ -745,7 +797,7 @@ static int list_need(void)
     uint32_t prev = 0;
     for (int i = s_scroll; i < s_v.n; ++i)
         if (s_v.row[i].slot_utc != prev) { dividers++; prev = s_v.row[i].slot_utc; }
-    return 2 + 1 + (s_v.n - s_scroll) + dividers;
+    return 2 + 1 + (s_v.n - s_scroll) + dividers + (ls_tui_compact() ? 0 : 4);      /* and OPEN */
 }
 
 /* One tower of bricks, 4 columns: "[=]" and a blue side, a cap on top. */
@@ -947,14 +999,15 @@ static bool s_sq_where;
 static tui_rect s_sq_fix, s_sq_bar;
 static ls_sq_key_t s_sq_key[4];
 static int s_sq_n;
+static int s_sq_band, s_sq_band_from = -1;      /* the band chosen in that list, and the one set then */
 static bool s_sq_bands;                 /* no radio and nothing heard: the bands, to choose from */
 static int64_t s_sq_asked_us;           /* LISTEN pressed: the audio takes a moment */
 
 static void sq_listen(void)
 {
     if (!digi_running()) digi_start();
-    lakeshark_select_fm();
-    fm_hf_tune((uint32_t)s_v.dial_hz, FM_HF_USB);
+    if (s_dial_taken) fm_hf_tune((uint32_t)s_v.dial_hz, FM_HF_USB);
+    else { s_dial_pending = true; borrow_dial(); }
     s_sq_asked_us = now_us();
 }
 static void sq_picked(ls_rsel_radio_t got) { (void)got; digi_view(&s_v); sq_listen(); }
@@ -1103,11 +1156,18 @@ static void draw_square(tui_surface *sf, tui_rect a)
     else snprintf(state, sizeof(state), live ? "%d last slot" : "", s_v.last_decodes);
     s_sq_bands = !live && !s_v.n;
     if (s_sq_bands) {
+        if (s_sq_band_from != digi_band_index()) s_sq_band = s_sq_band_from = digi_band_index();
+        s_sq.open = "SET BAND";
         snprintf(title, sizeof(title), "%d BANDS", digi_band_count());
-        ls_sq_list_draw(&s_sq, sf, r, title, digi_mode_name(s_v.mode), TUI_CYAN, digi_band_count(), sq_band_row, "");
+        ls_sq_list_draw(&s_sq, sf, r, title, digi_mode_name(s_v.mode), TUI_CYAN, digi_band_count(), sq_band_row, "", &s_sq_band);
         return;
     }
-    ls_sq_list_draw(&s_sq, sf, r, title, state[0] ? state : NULL, TUI_GREEN, s_v.n, sq_row, "none yet");
+    int pick = sel_index();
+    if (pick < 0) pick = 0;
+    const int was = pick;
+    s_sq.open = NULL;
+    ls_sq_list_draw(&s_sq, sf, r, title, state[0] ? state : NULL, TUI_GREEN, s_v.n, sq_row, "none yet", &pick);
+    if (pick != was) s_sel_seq = s_v.row[pick].seq;
 }
 
 static bool sq_swipe(int dx, int dy, int col, int row)
@@ -1169,6 +1229,7 @@ static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_GREEN
 
 static void draw(tui_surface *sf, tui_rect area)
 {
+    borrow_dial();
     digi_view(&s_v);
     note_arrivals();
     if (ls_tui_is_square()) { draw_square(sf, area); return; }
@@ -1247,7 +1308,10 @@ static void draw(tui_surface *sf, tui_rect area)
     DIGI_ART(h, head(sf, h));
     if (show_band) DIGI_ART(b, band(sf, b));
     if (s_station) station(sf, l);
-    else list(sf, l);
+    else {
+        if (s_v.running && s_v.n) ls_open_key(sf, &l, "OPEN", TUI_CYAN);
+        list(sf, l);
+    }
     note_line(sf, l);
     s_list_r = l;
 #if LS_TUI_HAS_COMPACT
@@ -1326,9 +1390,14 @@ static bool touch(int col, int row)
     if (ls_df_on(&DESK)) i = -1;     /* no handheld bar in a desk window */
 #endif
     if (i >= 0 && i < 4) { act(s_station ? STATION_ACT[i] : BAR_ACT[i]); return true; }
+    if (ls_open_key_hit(col, row)) {
+        if (sel_index() < 0) sel_move(0);
+        s_station = true;
+        return true;
+    }
     if (s_station) return tui_rect_contains(s_list_r, col, row);
     if (tui_rect_contains(s_list_r, col, row) && s_v.n) {
-        if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
+        if (ls_slide_pick_tap_is_lift(&s_drag)) return true;
         const int hit = row >= 0 && row < (int)(sizeof(s_row_of_y) / sizeof(s_row_of_y[0])) ? s_row_of_y[row] : -1;
         if (hit >= 0 && hit < s_v.n) {
             if (s_v.row[hit].seq == s_sel_seq) s_station = true;

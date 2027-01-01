@@ -4,6 +4,7 @@
 #include "ls_key_face.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -13,6 +14,7 @@
 #include "esp_attr.h"
 #include "ls_box.h"
 #include "ls_deskui.h"
+#include "ls_drag_scroll.h"
 #include "ls_slide.h"
 
 /* Shared out of line: avoid duplicating corner clipping at every label. */
@@ -832,12 +834,14 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
     int cell_w = bar.w / per_row;
     if (cell_w > BTN_MAX_W) cell_w = BTN_MAX_W;
     if (cell_w < 3 || row_h < 1) return;
+    int lens_left = 0, lens_down = 0;
 
     for (int i = 0; i < n && i < MAX_HITS; i++) {
-        const int r = i / per_row, c = i % per_row;
+        const int r = i / per_row;
+        int c = i % per_row, first = r * per_row;
         if (r >= rows) break;
 
-        const int count = n - r * per_row < per_row ? n - r * per_row : per_row;
+        int count = n - r * per_row < per_row ? n - r * per_row : per_row;
         /* Full-width transport rows respect their own rounded corners.
            The bottom row must not shrink every row above it. */
         int row_x=bar.x,row_w=bar.w;
@@ -855,14 +859,31 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
             cell_w=row_w/count;
             if(cell_w<3)continue;
         }
+        if (!c) {
+            int text[MAX_HITS], lines=1;
+            for (int k=0; k<count && k<MAX_HITS; k++) {
+                const ls_btn_t *b=&btn[first+k];
+                const int lab=b->label ? (int)strlen(b->label) : 0, val=b->value ? (int)strlen(b->value) : 0;
+                text[k]=row_h==3 && val ? lab+1+val : lab>val ? lab : val;
+                if (val && row_h>3) lines=2;
+            }
+            lens_left=count<=MAX_HITS ? ls_lens_keys(tui_rect_make(row_x,bar.y+r*row_h,row_w,row_h),count,text,lines,&lens_down) : 0;
+        }
+        int key_w=cell_w;
+        if (lens_left) {
+            const int was=c;
+            const tui_rect side=ls_lens_side(tui_rect_make(row_x,bar.y,row_w,row_h),lens_left,&count,&c);
+            row_x=side.x; row_w=side.w;
+            first+=was-c;
+            if (key_w>row_w/count) key_w=row_w/count;
+        }
         /* Cells are even unless a word needs more than its share: then the
            buttons with room to spare lend columns to the ones without. */
         int cw[MAX_HITS];
-        const int first = r * per_row;
-        for (int k = 0; k < count && k < MAX_HITS; k++) cw[k] = cell_w;
+        for (int k = 0; k < count && k < MAX_HITS; k++) cw[k] = key_w;
         /* A button is capped at BTN_MAX_W, which can leave the row short of
            the bar: that slack goes to the words first. */
-        int free_cols = row_w - count * cell_w;
+        int free_cols = row_w - count * key_w;
         if (free_cols < 0) free_cols = 0;
         for (int pass = 0; pass < MAX_HITS * 4; pass++) {
             int needy = -1, donor = -1, best = 0;
@@ -895,8 +916,20 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
         const tui_rect tile = ls_key_slot(tui_rect_make(row_x, bar.y+r*row_h,row_w,row_h),count,c);
         const int x0 = tabs ? tile.x : row_x + (row_w - (used - 1)) / 2 + xoff;
         const int y0 = bar.y + r * row_h;
-        const int w = tabs ? tile.w+1 : c < MAX_HITS ? cw[c] : cell_w;
+        const int w = tabs ? tile.w+1 : c < MAX_HITS ? cw[c] : key_w;
         const int h = row_h;
+        /* Beside the lens a key is as wide as its words need, and the columns
+           left over are shared out, so none has to be cut short. */
+        tui_rect lens_box = {0};
+        if (lens_left && panel) {
+            int spare = row_w + 1, x = row_x;
+            for (int k = 0; k < count; k++) spare -= button_want(&btn[first + k], row_h) - 1;
+            if (spare >= 0) for (int k = 0; k <= c; k++) {
+                const int kw = button_want(&btn[first + k], row_h) - 1 + spare / count + (k < spare % count);
+                lens_box = tui_rect_make(x, y0, kw - 1, h);
+                x += kw;
+            }
+        }
 #if LS_HAS_SLIDES
         ls_btn_note_visible(btn[i].label);
 #endif
@@ -938,15 +971,17 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
                            ? (lit ? TUI_ATTR(TUI_BLACK, hue) : TUI_ATTR(TUI_WHITE | TUI_BRIGHT, hue))
                            : TUI_ATTR(btn[i].dim ? LS_DIM_FG : (TUI_WHITE | TUI_BRIGHT), TUI_BLACK);
 
-        tui_rect box = tui_rect_make(x0, y0, w - 1, h);
+        tui_rect box = lens_box.w ? lens_box : tui_rect_make(x0, y0, w - 1, h);
         if (panel && box.w >= 4) {
-            const int split=ls_key_split(row_w,count,c);
+            const int split=lens_box.w ? 0 : ls_key_split(row_w,count,c);
             char label[48], value[48];
             fit_label(label, sizeof(label), btn[i].label, ls_key_room(box,split) - !!btn[i].badge);
             if (btn[i].badge && strlen(label) + 1 < sizeof(label)) strcat(label, "*");
             fit_label(value, sizeof(value), btn[i].value, ls_key_room(box,split));
+            ls_key_down = lens_down;
             ls_key_paint_frame(sf, box, label, value, hue, lit && !btn[i].dim && !radio,
                                corner ? "corner" : "app", split, radio);
+            ls_key_down = 0;
             goto record_hit;
         }
         if (tabs && box.w>=4) {
@@ -960,9 +995,11 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
                 fit_label(word+nlabel+1,sizeof(word)-nlabel-1,btn[i].value,room-nlabel-1);
             }
             if (btn[i].badge && strlen(word)+1<sizeof(word)) strcat(word,"*");
+            ls_key_down=lens_down;
             ls_key_paint_frame(sf,box,word,NULL,hue,lit && !btn[i].dim && !radio,
                                corner ? "corner" : slot==LS_BTN_SLOT_SCREEN ? "card" : "page",
                                split,radio);
+            ls_key_down=0;
             goto record_hit;
         }
         if (plain) tui_fill(sf, box, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
@@ -1022,7 +1059,7 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
            lettering a row high - onto the top edge for the tightest boxes. */
         const int inner_y = h >= 3 ? box.y + 1 : box.y;
         const int inner_h = h >= 3 ? h - 2 : h;
-        const int ly = inner_y + (inner_h - lines) / 2;
+        const int ly = inner_y + (inner_h - lines) / 2 + lens_down;
         const int lx = box.x + (box.w - lw) / 2;
         /* A space either side: the field under the lettering is texture, and
            a word butting into it loses its first and last letter. */
@@ -1403,8 +1440,116 @@ void ls_layout_key(const char *kind, tui_rect r, int x, int y, int n, int x2, in
 }
 #endif
 
+/* ---- a list of small rows under a finger (ls_drag_scroll.h) ---- */
+
+static int64_t s_pick_us;
+static tui_rect s_open;
+
+bool ls_slide_pick_lately(void) { return s_pick_us && esp_timer_get_time() - s_pick_us < 250000; }
+
+bool ls_slide_pick_run(ls_slide_pick_t *p, tui_rect list, int row_cells, int *first,
+                       int total, int visible, int *sel, bool *scrolled)
+{
+    const int64_t now = esp_timer_get_time();
+    int sc, sr, c, r;
+    *scrolled = false;
+    if (row_cells < 1) row_cells = 1;
+    if (visible < 1) visible = 1;
+    if (!ls_tui_touch_held(&sc, &sr, &c, &r) || (!p->drag.held && !tui_rect_contains(list, sc, sr))) {
+        p->picking = false;
+        *scrolled = ls_drag_scroll(&p->drag, list, row_cells, first, total, visible);   /* it notes the lift */
+        return false;
+    }
+    if (!p->drag.held) { p->picking = false; p->down_us = p->step_us = now; }
+    const int over = r < list.y ? -1 : (r - list.y) / row_cells;     /* -1 and visible: past an end */
+    int at = over < 0 ? 0 : over >= visible ? visible - 1 : over;
+    if (!p->picking) {
+        const int dr = abs(r - sr), was = (sr - list.y) / row_cells;
+        if (r == sr && !p->drag.moved) p->step_us = now;
+        const bool rested = p->step_us - p->down_us >= LS_SLIDE_REST_US;
+        if (p->drag.moved || total < 1 || !(rested || total <= visible)) {
+            *scrolled = ls_drag_scroll(&p->drag, list, row_cells, first, total, visible);
+            return false;
+        }
+        if (!p->drag.held) { p->drag.held = true; p->drag.start_first = *first; }
+        p->drag.seen_us = now;
+        /* a swipe sideways, or a tap that is not quite still */
+        if (abs(c - sc) > 2 * dr || over == was || (dr < 2 && !rested)) return false;
+        p->picking = p->drag.moved = true;
+        p->step_us = 0;
+    }
+    p->drag.seen_us = s_pick_us = now;
+    const int last = total > visible ? total - visible : 0;
+    const int way = visible > 1 ? (at == visible - 1) - !at : (r > sr) - (r < sr);
+    if (!way) p->step_us = 0;
+    else if (!p->step_us) p->step_us = now;
+    else if (now - p->step_us >= LS_SLIDE_STEP_US) {
+        p->step_us = now - p->step_us < 2 * LS_SLIDE_STEP_US ? p->step_us + LS_SLIDE_STEP_US : now;
+        *first += way;
+    }
+    if (*first > last) *first = last;
+    if (*first < 0) *first = 0;
+    at += *first;
+    *sel = at < total ? at : total > 0 ? total - 1 : 0;
+    return true;
+}
+
+bool ls_slide_view(ls_slide_pick_t *p, tui_rect list, int row_cells, int *first,
+                   int total, int visible, int *sel)
+{
+    bool scrolled;
+    const bool picked = ls_slide_pick_run(p, list, row_cells, first, total, visible, sel, &scrolled);
+    /* On glass with no keys a row that moved by itself does not bring back a
+       list that was scrolled away from it. */
+    const bool away = ls_tui_is_square() && (p->seen < *first || p->seen >= *first + visible);
+    if (!picked && !scrolled && !away && (*sel != p->seen || visible != p->seen_rows)) {
+        if (*sel < *first) *first = *sel;
+        if (*sel >= *first + visible) *first = *sel - visible + 1;
+    }
+    p->seen = *sel;
+    p->seen_rows = visible;
+    if (*first > total - visible) *first = total - visible;
+    if (*first < 0) *first = 0;
+    return picked;
+}
+
+bool ls_slide_lines(ls_slide_pick_t *p, tui_rect area, int *line, int *step)
+{
+    int first = 1, at = 0;
+    bool scrolled;
+    const bool on = ls_slide_pick_run(p, area, 1, &first, area.h + 2, area.h, &at, &scrolled);
+    /* nothing to scroll by hand here: any finger that moves chooses */
+    if (p->drag.held && !p->picking) p->step_us = p->down_us + LS_SLIDE_REST_US;
+    *line = area.y + at - first;
+    *step = first - 1;
+    return on;
+}
+
+void ls_open_key(tui_surface *sf, tui_rect *list, const char *label, uint8_t hue)
+{
+    int ch = 17;
+    ls_tui_geometry(NULL, NULL, NULL, &ch);
+    if (ch < 1) ch = 17;
+    int h = (52 + ch - 1) / ch;             /* 44 px of key and the painter's margins */
+    if (h < 3) h = 3;
+    if (ls_tui_compact() || list->h < h + 2) return;
+    list->h -= h;
+    s_open = tui_rect_make(list->x, list->y + list->h, list->w, h);
+    const int pad = ls_tui_corner_pad(s_open.y + h - 1);
+    if (s_open.x < pad) { s_open.w -= pad - s_open.x; s_open.x = pad; }
+    if (s_open.x + s_open.w > sf->w - pad) s_open.w = sf->w - pad - s_open.x;
+    label = ls_tr(label);
+#if LS_HAS_SLIDES
+    ls_btn_note_visible(label);
+#endif
+    ls_key_face(sf, s_open, label, NULL, hue | TUI_BRIGHT, false, "page");
+}
+
+bool ls_open_key_hit(int col, int row) { return tui_rect_contains(s_open, col, row); }
+
 void ls_btn_clear_hits(void)
 {
+    s_open = (tui_rect){0};
 #ifdef LSSIM_AIR
     if (getenv("LSSIM_LAYOUT")) {
         int cw, ch, ox, oy;
@@ -1472,11 +1617,23 @@ int ls_btn_key(char ch, const ls_btn_t *btn, int n)
 
 /* ------------------------------------------------------------------- tiles */
 
+/* Rows the first tiles are taller by, so that their pictures begin below a
+   lens that reaches into them. */
+int ls_tile_lead(tui_rect area)
+{
+    tui_rect h;
+    if (!ls_tui_cutout(&h) || h.y > area.y || h.x <= area.x || h.x + h.w >= area.x + area.w) return 0;
+    const int lead = h.y + h.h - area.y - 1;
+    return lead > 0 ? lead : 0;
+}
+
 void ls_tile_grid(tui_surface *sf, tui_rect area, const ls_tile_t *tile,
                   int n, int sel)
 {
     hit_clear(s_tile_hit, &s_tile_n);
     s_tile_cols = s_tile_rows = 0;
+    const int lead = ls_tile_lead(area);
+    area.h -= lead;
     if (!sf || n <= 0 || area.w < 12 || area.h < 4) return;
 
     /* A tile is 14 columns and 7 rows at its most comfortable - an
@@ -1551,8 +1708,8 @@ void ls_tile_grid(tui_surface *sf, tui_rect area, const ls_tile_t *tile,
         const int c = i % cols, r = i / cols;
         if (r >= rows) break;
         const int x0 = area.x + pad_x + c * tw;
-        const int y0 = area.y + pad_y + r * th;
-        const int w = tw - 1, h = th - 1;
+        const int y0 = area.y + pad_y + r * th + (r ? lead : 0);
+        const int w = tw - 1, h = th - 1 + (r ? 0 : lead);
         if (w < 6 || h < 3) continue;
 
         const bool sel_now = (i == sel);
@@ -1583,7 +1740,7 @@ void ls_tile_grid(tui_surface *sf, tui_rect area, const ls_tile_t *tile,
         /* The contents sit in the middle of the tile. */
 
         int text_h = (tile[i].name ? 1 : 0) + (tile[i].sub ? 1 : 0);
-        const int interior = h - 2;              /* rows between the borders */
+        const int interior = h - 2 - (r ? 0 : lead);   /* rows between the borders, clear of a lens */
         const char *tile_name = ls_tr(tile[i].name);
         const char *tile_sub = ls_tr(tile[i].sub);
         /* A name that folds keeps both its lines: on a short tile the picture
@@ -1595,8 +1752,8 @@ void ls_tile_grid(tui_surface *sf, tui_rect area, const ls_tile_t *tile,
         if (icon_h < 0) icon_h = 0;
         if (icon_h > LS_ICON_ROWS) icon_h = LS_ICON_ROWS;
 
-        int top = box.y + 1 + (interior - (icon_h + text_h)) / 2;
-        if (top < box.y + 1) top = box.y + 1;
+        int top = (interior - (icon_h + text_h)) / 2;
+        top = box.y + 1 + (r ? 0 : lead) + (top > 0 ? top : 0);
 
         int text_y = top;
         if (icon_h > 0) {

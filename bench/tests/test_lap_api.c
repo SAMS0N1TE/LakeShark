@@ -435,6 +435,20 @@ int main(void) {
         j = lap_sd_remove("lap-sd/f.txt");
         ls_lap_sys_service();
         assert(lap_sd_poll(j) == 0);
+        /* A write still waiting when the app closes is the app's last save: it lands. */
+        assert(lap_sd_size("lap-sd/x") >= 0);
+        {
+            assert(lap_sd_write("lap-sd/last.txt", 0, write_data, 10) >= 0);
+            ls_lap_api_callback(false);
+            ls_lap_sys_end();
+            while (ls_lap_sys_service()) {}
+            ls_lap_api_callback(true);
+            char got[16] = "";
+            FILE *f = fopen("lap-sd/last.txt", "rb");
+            assert(f && fread(got, 1, sizeof(got), f) == 10 && !memcmp(got, write_data, 10));
+            fclose(f);
+            assert(remove("lap-sd/last.txt") == 0);
+        }
         /* Five jobs do not fit in four slots; closing drops what is queued. */
         for (int i = 0; i < 4; i++)
             assert(lap_sd_size("lap-sd/x") >= 0);

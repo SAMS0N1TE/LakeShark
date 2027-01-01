@@ -151,6 +151,7 @@ bool ls_lora_hw_launch_begin(void);
 bool ls_lora_hw_load_begin(void);
 bool ls_lora_hw_stream_begin(void);
 void ls_lora_hw_stream_write(uint32_t first, uint32_t second, unsigned bytes);
+bool ls_lora_hw_stream_busy(void);          /* BUSY, for that interrupt */
 void ls_lora_hw_stream_end(void);
 bool ls_lora_hw_capture_active(void);
 uint32_t ls_lora_hw_capture_hz(void);

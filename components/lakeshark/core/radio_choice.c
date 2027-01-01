@@ -57,10 +57,20 @@ const char *ls_rsel_gain_field(const char *app_name)
 
 const char *ls_rsel_sdr_endpoint(ls_rsel_job_t job)
 {
-    const ls_rsel_radio_t r = ls_rsel_saved(job);
+    const ls_rsel_radio_t r = ls_rsel_receiver_choice(job);
     if (r == LS_RSEL_SDR_RTL && plugged(LS_RADIO_ENDPOINT_RTL_USB)) return LS_RADIO_ENDPOINT_RTL_USB;
     if (r == LS_RSEL_SDR_HACKRF && plugged(LS_RADIO_ENDPOINT_HACKRF_USB)) return LS_RADIO_ENDPOINT_HACKRF_USB;
     if (plugged(LS_RADIO_ENDPOINT_RTL_USB)) return LS_RADIO_ENDPOINT_RTL_USB;
     if (plugged(LS_RADIO_ENDPOINT_HACKRF_USB)) return LS_RADIO_ENDPOINT_HACKRF_USB;
     return NULL;
 }
+
+#ifdef ESP_PLATFORM
+ls_rsel_radio_t ls_rsel_receiver_choice(ls_rsel_job_t job)
+{
+    const char *ls_radio_borrow_endpoint(ls_rsel_job_t) __attribute__((weak));
+    const char *borrowed = ls_radio_borrow_endpoint ? ls_radio_borrow_endpoint(job) : NULL;
+    if (borrowed) return !strcmp(borrowed, LS_RADIO_ENDPOINT_HACKRF_USB) ? LS_RSEL_SDR_HACKRF : LS_RSEL_SDR_RTL;
+    return ls_rsel_saved(job);
+}
+#endif

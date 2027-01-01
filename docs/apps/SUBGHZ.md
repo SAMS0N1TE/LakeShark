@@ -10,7 +10,7 @@ do not know: a Flipper's Sub-GHz app on a large touch screen.
 
 ## What it does
 
-SUB-GHZ opens on a menu of five large items, the way a Flipper's Sub-GHz app
+SUB-GHZ opens on a menu of large items, the way a Flipper's Sub-GHz app
 does. Each opens a page with one main key, the frequency as a key to tap,
 and what was heard:
 
@@ -18,9 +18,10 @@ and what was heard:
 |---|---|---|
 | READ | 1 | Listen on one frequency. A remote it knows is decoded and listed; tap one to SEND or SAVE it |
 | RECORD RAW | 2 | Keep the next burst as a `.sub` file, whatever it is, and replay it |
-| SAVED | 3 | Caught patterns, and `.sub` files on the SD card: SEND, SAVE, RENAME, DELETE |
+| SAVED | 3 | Caught patterns and the library of `.sub` files on the SD card: browse, search, import, send, save as, rename, move, delete |
 | FREQUENCY ANALYZER | 4 | Find the frequency of a remote you do not know. LISTEN HERE hands it to READ |
 | SETTINGS | 5 | Every setting in one list. Each page also has a SETTINGS key with only its own |
+| REMOTES | 8 | Remotes you build yourself, with your own keys |
 
 A beginner needs only the first four and never has to open SETTINGS: every
 setting has a default that works.
@@ -70,9 +71,9 @@ keys.
 **A capture**
 
 - SEND (T, or ENTER) transmits it once, at the power set in SETTINGS; + and - change the power.
-- SAVE (E) writes it to the card as a Flipper `.sub` file.
+- SAVE (E) asks for a name and a folder and writes a Flipper `.sub` file.
 - MORE (Q): SEND AT... (pick the power for this send), PIN or UNPIN, and JOURNAL (a note with GPS and time).
-- ON THE AIR draws the packet as it goes out: preamble, sync word, length, data and CRC, each in its own colour, filling at the packet's real airtime. A burst that is not a packet shows as its edges. While READ listens, the packet it just heard shows the same way for a few seconds.
+- ON THE AIR draws the send as it goes out and stays until DISMISS. A packet shows preamble, sync word, length, data and CRC, each in its own colour; any other burst shows its pulses with their lengths. Swipe along the wave or the strip under it to move through the signal, and ZOOM (Z) takes a closer look. SETTINGS > Send view picks TRACE, RAINBOW or TX + READ, which draws what READ hears the same way.
 - The PULSE INSPECTOR shows its first 48 edges; tap the trace to read one pulse. SETTINGS > Pulse inspector turns it off.
 - BACK returns to the list it was opened from. A capture opened from READ goes on listening.
 
@@ -86,9 +87,37 @@ keys.
 
 **SAVED**
 
-- Caught patterns first, then the `.sub` files on the card (the newest 48). Tap one to open it.
-- A caught pattern opens as a capture, above.
-- A file opens with SEND (T), RENAME (N) and DELETE (X). DELETE asks first. + and - set the power, LEFT and RIGHT walk its pulses.
+- The top level lists caught patterns first, then FAVOURITES, RECENTLY SENT, ALL SIGNALS and IMPORT, then your folders and the files beside them. Tap one to open it.
+- VIEW (V) switches between TILES and ROWS, and the choice is kept. A folder tile has an emblem picked from its name (garage, doorbell, car, light, fan, pager, weather, remote and more), the name and the number of signals in it, subfolders included. A file shows its frequency, modulation, protocol and size, with the date, or the reason this radio cannot send it in red.
+- Inside a folder the line above the list is its path. Tap any part of it to go up to that level; BACK goes up one.
+- SEARCH (/) goes through everything below the open folder by file name, folder name and frequency. Several words narrow it down, so `garage 868` finds 868 MHz files in garage folders.
+- ORDER (S) sorts by newest, oldest, name, frequency, protocol or size. FILTER (Y) keeps one band, one protocol, RAW or key files, or only what this radio can send.
+- The `...` key acts on one entry: SAVE AS, PIN, ADD TO REMOTE and SEND for a caught pattern; FAVOURITE, RENAME, MOVE TO FOLDER, DELETE, ADD TO REMOTE and SEND for a file; RENAME, MOVE TO FOLDER and DELETE for a folder with everything in it.
+- NEW FOLDER makes one. SELECT marks several files to move or delete together.
+- SAVE AS asks for a name, then the folder. A new folder can be made on the way.
+- A file opens with SEND (T), RENAME (N), DELETE (X) and a star for FAVOURITES. DELETE asks first. + and - set the power, LEFT and RIGHT walk its pulses. A key file shows its protocol, number of bits and key.
+- Renaming or moving a file keeps the remotes that send it working.
+
+**IMPORT** (the tile in SAVED)
+
+- Pick a folder on the card, or a `.zip` as GitHub's Download ZIP gives it. IMPORT first reads it and shows the number of files and folders, the size, the files per band and protocol, how many this radio can send, how many the library already has and how much room it needs.
+- NAME sets the folder it goes into. START brings it in with its folder tree. PAUSE holds it, STOP ends it and keeps what has arrived. The import keeps running while you use other pages or other apps.
+- A folder on the card is moved into the library. A `.zip` is unpacked and stays on the card.
+- Files with the same content as one in the library are skipped, and a file whose name is taken gets `_2` after its name. Nothing is overwritten.
+- After a power cut the unfinished import is the first row of the page. Opening it continues with the missing files.
+- Only `.sub` files are imported. Entries that point outside the target folder are left out.
+
+**Key files**
+
+Flipper key files hold a code instead of recorded pulses. SEND builds the pulses for these fixed-code protocols: Princeton, SMC5326, CAME, Nice FLO, Holtek, Holtek_HT12X, GateTX, Ansonic, Doitrand, Linear, LinearDelta3, Clemsa, BETT, Intertechno_V3, MegaCode, Hormann HSM, Dooya, Cham_Code and BinRAW. Rolling-code files (KeeLoq, Star Line, Nice FloR-S, Somfy, Security+ and others) are shown with their facts and marked ROLLING CODE. They cannot be sent, because the receiver accepts each code once.
+
+**REMOTES**
+
+- NEW REMOTE: give it a name, then ADD KEY and choose a saved signal. ADD TO REMOTE on any signal in SAVED does it from there.
+- EDIT opens a key's own settings: label, colour, width and height, how often it is sent and the pause between, the power, and up to four signals sent one after the other. Keys can be moved, copied and removed, and an empty space sets groups apart.
+- The remote has a name, a colour and 1 to 4 columns, and holds up to 32 keys.
+- Tap a key to send it. What goes out is drawn under the keys.
+- A remote is a text file on the card, so it can be copied to another board together with its `.sub` files.
 
 **FREQUENCY ANALYZER**
 
@@ -168,18 +197,22 @@ analyzer stops CATCH.
 
 | Key | Does | Where |
 |---|---|---|
-| 1 to 5 | READ, RECORD RAW, SAVED, FREQUENCY ANALYZER, SETTINGS | everywhere |
+| 1 to 5, 8 | READ, RECORD RAW, SAVED, FREQUENCY ANALYZER, SETTINGS, REMOTES | everywhere |
 | ESC, B | BACK: to the list, to the menu; on the menu, leave SUB-GHZ | everywhere |
 | W | START or STOP listening; goes to READ (on the analyzer: BAND) | everywhere |
 | F | FREQUENCY | everywhere |
 | ENTER | Open the selected capture, detection or file; on a capture, SEND | lists |
 | T | SEND | READ, a capture, a file |
-| E | SAVE as `.sub` | a capture |
+| E | SAVE AS `.sub` | a capture |
 | Q | MORE | a capture |
 | N, X | RENAME, DELETE | a file |
 | + and - | TX power | all but the analyzer |
 | D | RECORD or STOP; goes to RECORD RAW | RTL-SDR, HackRF, LR2021 |
 | V | Recorder view (on the analyzer: swap chart and list) | RTL-SDR, HackRF, LR2021 |
+| V, /, S, Y | VIEW, SEARCH, ORDER, FILTER | SAVED |
+| . | The `...` menu of the selected entry | SAVED |
+| M, G, D | SELECT, then MOVE and DELETE what is marked | SAVED |
+| I, N, X | START or PAUSE, NAME, STOP | IMPORT |
 | N | START or STOP the sweep; goes to the analyzer | everywhere but a file |
 | U | Chart: bars or waterfall | analyzer |
 | L | LEARN start or stop; goes to READ | LoRa chip |
@@ -192,7 +225,7 @@ R stays RADIO, as in every app, so RECORD is D, the key READ RAW had.
 
 ## What the screen shows
 
-- **Menu**: the five items, each with what it is for and, on the right, what it is doing now.
+- **Menu**: the items, each with what it is for and, on the right, what it is doing now.
 - **Banner** (READ, and the other pages while their job runs): LOADING, STOPPED, LISTENING, NO RECEIVER, SENDING, LEARNING (with the seconds left), RECORDING, SWEEPING or TUNING, and the frequency, which spins to a new value and lights up after LISTEN HERE. The second line shows time listening, captures and how many were heard, or the detections while a sweep runs.
 - **READ list**: the frequency and what was heard (the device, the decoded code, or a repeating, cut-short or unknown burst) with how often it was heard; under it the radio, when (this boot or an earlier one) and the capture number. The frame flashes green when LEARN has set the receiver.
 - **PULSE INSPECTOR** (on a capture): the first 48 edges as HIGH and LOW, with TRUNCATED, OOK24 VERIFIED, REPEAT MATCH or RAW CANDIDATE.
@@ -205,7 +238,9 @@ R stays RADIO, as in every app, so RECORD is D, the key READ RAW had.
 - A pattern match is not a device identity. List legend (i) explains the list.
 - SEND appears for CC1101 and LoRa chip captures. Power is -9 to +10 dBm (-10 to +10 dBm on the CC1101), or up to +22 dBm on the LoRa chip with TX limits on UNLOCKED. Replay works in 300 to 348, 387 to 464 and 779 to 928 MHz, for 6 to 4096 edges up to 10 seconds.
 - A JOURNAL note carries the GPS fix from when you kept it, not from when the pattern was first heard.
-- SAVED shows the newest 48 `.sub` files.
+- The library holds up to 24,000 files in 4,000 folders, with paths up to 191 characters. Its index is in `subghz/.lib` on the card and is rebuilt when it is missing or damaged.
+- The first visit after a large import reads every new file once and shows the count as it goes. Later visits load the index and then check the folders in the background.
+- A zip archive has to be smaller than 4 GB.
 - Check your local rules before transmitting.
 
 ## More guides

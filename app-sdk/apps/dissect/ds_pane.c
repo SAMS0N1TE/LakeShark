@@ -1,5 +1,7 @@
 /* DISSECT panes both front ends lay out (see ds_pane.h). */
 #include "ds_pane.h"
+#include "ds_files.h"
+#include "ds_store.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -135,6 +137,7 @@ const char *pane_listen_state(void)
     const lap_burst_status_t *st = ds_listen_status();
     if (!st) return ds_rx_radio() < 0 ? "NO RADIO" : "OFF";
     if (st->state < 0) return "STOPPED";
+    if (ds_listen_wait()) return "WAITING";
     switch (st->state) {
     case LAP_BURST_OPENING: return "OPENING";
     case LAP_BURST_LISTENING: return "LISTENING";
@@ -154,6 +157,9 @@ void pane_glass(int x, int y, int w, int h)
     const ds_listen_cfg_t *l = ds_listen_cfg();
     char title[48];
     snprintf(title, sizeof(title), "%s%s%s", rx ? rx->info.name : ds_rx_radio() < 0 ? "" : "NO RADIO", rx || ds_rx_radio() >= 0 ? "  " : "", pane_listen_state());
+    /* nothing measured until the radio runs: no level, and the gain it will ask for */
+    const bool opening = st && st->state == LAP_BURST_OPENING;
+    if (opening) st = NULL;
     lap_ui_bezel(x, y, w, h, title);
     int r = lap_ui_frequency(x + 1, y + 1, w - 2, h - 2, st ? st->center_hz : l->center_hz, NULL);
     if (r <= y + 1) r = y + 2;
@@ -252,7 +258,7 @@ void pane_glass(int x, int y, int w, int h)
     } else if (sp_h >= 1 && have_spec == bins && st) {
         ds_draw_spectrum(x + 1, r, w - 2, sp_h, spec, held, bins, floor_db - 6.0f, floor_db + 54.0f, trig_db);
     } else if (sp_h >= 1) {
-        const char *why = !rx ? "no radio that captures bursts" : !st ? "not listening" : "waiting for the first spectrum";
+        const char *why = !rx ? "no radio that captures bursts" : ds_listen_wait() ? ds_listen_wait() : !st && !opening ? "not listening" : "waiting for the first spectrum";
         glass_idle(x + 1, r, w - 2, sp_h, why);
     }
     /* the noise guard says what it did, on the glass's top line, for a while */
@@ -295,28 +301,44 @@ static void empty_list(int x, int y, int w, int h)
     ds_put(centred(x, w, b), ay + 7, w, DS_DIM, "%s", b);
 }
 
-void pane_captures(pane_list_t *L, int x, int y, int w, int h, uint8_t frame)
+void pane_captures(pane_list_t *L, int x, int y, int w, int h, uint8_t frame, bool files)
 {
-    char title[40];
-    snprintf(title, sizeof(title), "CAPTURES %d", ds_caps());
+    char title[48];
+    if (st_folder()[0]) snprintf(title, sizeof(title), "CAPTURES %d  %.*s", ds_caps(), w > 20 ? w - 20 : 0, st_open_project()->name);
+    else snprintf(title, sizeof(title), "CAPTURES %d", ds_caps());
     lap_box(x, y, w, h, title, frame);
     const int n = ds_caps();
     const int lx = x + 1, ly = y + 1, lw = w - 2;
     int lh = h - 2;
     L->shape.w = 0;
+    L->keys.n = 0;
+    if (lh >= 6 && lw >= 24) {
+        const ds_cap_t *c = ds_cap(ds_sel());
+        const ui_face_t f[4] = {
+            { "OPEN", NULL, '\r', false, !c }, { "KEEP", NULL, '*', c && (c->mark & DS_MARK_STAR), !c },
+            { "MORE", NULL, 'z', false, !c }, { "FILES", NULL, '6', false, false },
+        };
+        const int kh = lh >= 18 ? 4 : 3;
+        lh -= kh;
+        const int in = lw >= 40;                /* clear of the frame where there is room */
+        ui_strip(&L->keys, lx + in, ly + lh, lw - 2 * in, kh, files ? 4 : 3, LAP_CYAN | LAP_BRIGHT, f, files ? 4 : 3);
+    }
     /* room to spare: the picked burst drawn under the rows */
     const int want = n < 6 ? 6 : n < lh / 2 ? n : lh / 2;
     if (n && ds_sel() >= 0 && lw >= 30 && lh - want >= 6) {
         const int sh = lh - want - 1 < 12 ? lh - want - 1 : 12;
-        L->shape = (ds_box_t){ lx, y + h - 1 - sh, lw, sh };
+        L->shape = (ds_box_t){ lx, ly + lh - sh, lw, sh };
         lh -= sh + 1;
     }
     L->rows = (ds_box_t){ lx, ly, lw, lh };
     if (lw <= 2 || lh <= 0) return;
     if (!n) { empty_list(lx, ly, lw, lh); return; }
     const int smax = n > lh ? n - lh : 0;
-    const bool moving = lap_scroll_follow(&L->drag, &L->top, smax, ly, ly + lh);
-    if (!moving) {          /* keep the selection in view */
+    bool moving;
+    const int on = ui_list_finger(&L->drag, &L->rows, n, &L->top, false, &moving);
+    if (on >= 0 && n - 1 - on != ds_sel()) { *ds_follow() = false; ui_select_cap(n - 1 - on); }
+    const ds_cap_t *picked = ds_cap(ds_sel());
+    if (ui_list_follow(&L->drag, picked ? (int32_t)picked->id : -1, moving)) {
         const int d = ds_sel() >= 0 ? n - 1 - ds_sel() : 0;
         if (d < L->top) L->top = d;
         if (d >= L->top + lh) L->top = d - lh + 1;
@@ -342,6 +364,15 @@ void pane_captures(pane_list_t *L, int x, int y, int w, int h, uint8_t frame)
         ds_put(s.x + 1 + k, s.y - 1, s.w - 2 - k, DS_DIM, "%s  %s ", ds_dur(c->meta.pairs, c->meta.rate_hz), ds_mhz(c->meta.center_hz + (uint64_t)(int32_t)c->sig.offset_hz));
         if (!ds_shape(s.x, s.y, s.w, s.h, ds_sel(), 0, UINT32_MAX)) ds_put(s.x + 2, s.y + s.h / 2, s.w - 4, DS_FAINT, "samples not in memory");
     }
+}
+
+char pane_captures_key(const pane_list_t *L, int col, int row)
+{
+    const char k = ui_strip_hit(&L->keys, col, row);
+    if (k == '*') ds_cap_star(ds_sel(), !(ds_cap(ds_sel())->mark & DS_MARK_STAR));
+    else if (k == 'z') files_capture_tray();
+    else return k;
+    return ' ';
 }
 
 int pane_captures_hit(const pane_list_t *L, int col, int row)
@@ -846,18 +877,30 @@ void pane_messages(pane_msgs_t *M, const ds_cap_t *c, int x, int y, int w, int h
     M->n = 0;
     if (!c || w <= 0 || h <= 0) return;
     const uint8_t ink = ds_mod_ink(c->sig.mod);
+    if (M->of != c->id) { M->of = c->id; M->top = 0; ui_list_stop(&M->drag); }
     if (!chips) {
-        for (int r = 0; r < h && r < c->nmsg && r < DS_MSG_MAX; r++) {
+        const int all = c->nmsg < DS_MSG_MAX ? c->nmsg : DS_MSG_MAX;
+        bool moving;
+        const int on = ui_list_finger(&M->drag, &M->rows, all, &M->top, false, &moving);
+        if (on >= 0) ui_at.msg = on;
+        else if (ui_list_follow(&M->drag, ui_at.msg, moving) && ui_at.msg >= 0) {
+            if (ui_at.msg < M->top) M->top = ui_at.msg;
+            if (ui_at.msg >= M->top + h) M->top = ui_at.msg - h + 1;
+        }
+        if (M->top > all - h) M->top = all - h;
+        if (M->top < 0) M->top = 0;
+        for (int k = 0; k < h && M->top + k < all; k++) {
+            const int r = M->top + k;
             const lap_sig_msg_t *g = &c->msg[r];
             const bool sel = r == ui_at.msg;
             const int ok = c->crc_ok[r];
             char line[64];
             snprintf(line, sizeof(line), "%2d %8s %5lu raw %4u bits %-3s", r + 1, ds_dur(g->start_pair, c->meta.rate_hz),
                      (unsigned long)g->nbits, (unsigned)c->dlen[r], ok == 1 ? "ok" : ok == 0 ? "BAD" : "");
-            const int used = ds_put(x, y + r, w, sel ? LAP_ATTR(LAP_BLACK, ink) : DS_A(ink), "%s", line);
+            const int used = ds_put(x, y + k, w, sel ? LAP_ATTR(LAP_BLACK, ink) : DS_A(ink), "%s", line);
             if (c->same_as[r] != r && used + 12 <= w)
-                ds_put(x + used, y + r, w - used, sel ? LAP_ATTR(LAP_BLACK, ink) : DS_FAINT, " same as %d", c->same_as[r] + 1);
-            M->cx[r] = (int16_t)x; M->cy[r] = (int16_t)(y + r); M->cw[r] = (int16_t)w;
+                ds_put(x + used, y + k, w - used, sel ? LAP_ATTR(LAP_BLACK, ink) : DS_FAINT, " same as %d", c->same_as[r] + 1);
+            M->cx[r] = (int16_t)x; M->cy[r] = (int16_t)(y + k); M->cw[r] = (int16_t)w;
             M->n = r + 1;
         }
         return;
@@ -880,12 +923,14 @@ void pane_messages(pane_msgs_t *M, const ds_cap_t *c, int x, int y, int w, int h
         M->n = m + 1;
         cx += cw + 1;
     }
+    int fc, fr;
+    if (ui_finger_over(&M->drag, &M->rows, &fc, &fr)) { const int m = pane_messages_hit(M, fc, fr); if (m >= 0) ui_at.msg = m; }
 }
 
 int pane_messages_hit(const pane_msgs_t *M, int col, int row)
 {
     if (!ds_in(&M->rows, col, row)) return -1;
-    for (int m = 0; m < M->n; m++)
+    for (int m = M->chips ? 0 : M->top; m < M->n; m++)
         if (row == M->cy[m] && col >= M->cx[m] && col < M->cx[m] + M->cw[m]) return m;
     return -1;
 }
@@ -949,8 +994,10 @@ void pane_table(pane_table_t *T, int x, int y, int w, int h)
     const int by = y + 1, bh = h - 1;
     if (ui_at.row >= rows) ui_at.row = rows ? rows - 1 : 0;
     const int smax = rows > bh ? rows - bh : 0;
-    const bool moving = !T->still && lap_scroll_follow(&T->drag, &ui_at.top, smax, by, by + bh);
-    if (!moving) {
+    bool moving;
+    const int on = ui_list_finger(&T->drag, &T->rows, rows, &ui_at.top, T->still, &moving);
+    if (on >= 0 && on != ui_at.row) tbl_pick(on, -1);
+    if (ui_list_follow(&T->drag, ui_at.row, moving)) {
         if (ui_at.row < ui_at.top) ui_at.top = ui_at.row;
         if (ui_at.row >= ui_at.top + bh) ui_at.top = ui_at.row - bh + 1;
     }
@@ -1079,9 +1126,17 @@ void pane_row_fields(int x, int y, int w, int h)
     int nw = 6;
     for (int f = 0; f < pr->nfield; f++) { const int l = (int)strlen(ds_field_label(pr, f)); if (l > nw) nw = l; }
     if (nw > 12) nw = 12;
-    /* keep the picked field in view */
-    rf_first = 0;
-    if (ui_at.field >= rows) rf_first = ui_at.field - rows + 1;
+    static ds_drag_t drag;
+    const ds_box_t box = { x, y + 1, w, rows };
+    bool moving;
+    const int on = ui_list_finger(&drag, &box, pr->nfield, &rf_first, false, &moving);
+    if (on >= 0) ui_at.field = on;
+    else if (ui_list_follow(&drag, ui_at.field, moving) && ui_at.field >= 0) {
+        if (ui_at.field < rf_first) rf_first = ui_at.field;
+        if (ui_at.field >= rf_first + rows) rf_first = ui_at.field - rows + 1;
+    }
+    if (rf_first > pr->nfield - rows) rf_first = pr->nfield - rows;
+    if (rf_first < 0) rf_first = 0;
     const int vx = x + 2 + nw + 1 + 8;
     int shown = 0;
     for (int i = 0; i < rows && rf_first + i < pr->nfield; i++) {
@@ -1492,7 +1547,14 @@ void pane_tx_line(int x, int y, int w)
     if (c->sig.mod == LAP_SIG_FSK) xx += ds_put(xx, y, x1 - xx, DS_DIM, "+-%s ", ds_hzs(c->sig.deviation_hz, false));
     char pw[12];
     snprintf(pw, sizeof(pw), "%d dBm", s->power_dbm);
-    if (x1 - xx >= (int)strlen(pw)) ds_put(xx, y, x1 - xx, DS_DIM, "%s", pw);   /* whole or not at all */
+    if (x1 - xx < (int)strlen(pw)) return;      /* whole or not at all */
+    xx += ds_put(xx, y, x1 - xx, DS_DIM, "%s", pw);
+    uint16_t copies, gap;
+    char many[24];
+    if (send_busy() || !ds_send_plan(ds_edit_cap(), -1, &copies, &gap)) return;
+    if (copies > 1) snprintf(many, sizeof(many), "  x%u, %u ms apart", (unsigned)copies, (unsigned)gap);
+    else snprintf(many, sizeof(many), "  x1");
+    if (x1 - xx >= (int)strlen(many)) ds_put(xx, y, x1 - xx, DS_DIM, "%s", many);
 }
 
 void pane_verdict(int x, int y, int w, int h)
@@ -1565,7 +1627,9 @@ void pane_verdict(int x, int y, int w, int h)
     }
     if (st->verdict == DS_CHECK_SILENT) {
         if (rr < last) ds_put(tx0, rr++, tw0, DS_ALARM, "%s heard nothing", ck ? ck->info.name : "");
-        if (rr < last) ds_put(tx0, rr++, tw0, DS_DIM, "closer, more POWER, or check TRIM");
+        if (rr < last && st->next_gain >= 0)
+            ds_put(tx0, rr++, tw0, DS_DIM, "had %d dB gain, next has %d dB", st->check_gain / 10, st->next_gain / 10);
+        else if (rr < last) ds_put(tx0, rr++, tw0, DS_DIM, "closer, more POWER, or check TRIM");
         return;
     }
     if (rr < last) ds_put(tx0, rr++, tw0, DS_TEXT, "%u/%u copies heard", (unsigned)st->heard, (unsigned)copies);
@@ -1584,7 +1648,10 @@ void pane_verdict(int x, int y, int w, int h)
         }
     }
     if (st->check_errors && st->check_level_tenths_dbfs >= -10 && rr < last)
-        ds_put(tx0, rr++, tw0, DS_WARN, "clipped: less GAIN or POWER");
+    {
+        if (st->next_gain >= 0) ds_put(tx0, rr++, tw0, DS_WARN, "clipped: next has %d dB gain", st->next_gain / 10);
+        else ds_put(tx0, rr++, tw0, DS_WARN, "clipped: less GAIN or POWER");
+    }
     if (st->first_error >= 0 && rr < last) {
         const ds_cap_t *c = ds_cap(st->cap);
         const ds_proto_t *p = c ? ds_proto(c->proto) : NULL;

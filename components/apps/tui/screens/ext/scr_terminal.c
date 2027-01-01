@@ -67,7 +67,8 @@ EXT_RAM_BSS_ATTR static uint16_t s_name[NAMES_MAX];
 EXT_RAM_BSS_ATTR static struct { tui_rect r; int16_t name; } s_pick_hit[160];
 static int      s_name_n, s_pick_n, s_grid_top;
 static bool     s_grid;                        /* the commands are up in place of the output */
-static ls_drag_scroll_t s_grid_drag;
+static ls_slide_pick_t s_grid_drag;
+static int s_grid_sel, s_grid_name = -1;       /* the command a finger slid to, and its name */
 static tui_rect s_run_hit;
 
 /* WATCH runs the last command again and again and lights what changed since
@@ -259,7 +260,7 @@ static void action(int i)
 {
     switch (i) {
     case 0: s_grid = false; open_keys(); break;
-    case 1: s_grid = !s_grid; s_grid_top = 0; break;
+    case 1: s_grid = !s_grid; s_grid_top = s_grid_sel = 0; break;
     case 2: watch_toggle(); break;
     case 3: save_text(); break;
     case 4: s_watch = false; ls_term_clear(); s_back = 0; break;
@@ -448,18 +449,26 @@ static bool name_fits(int i) { return !strncmp(s_names + s_name[i], s_in, strlen
 /* Every command that starts with what is typed, two rows each to be pressed. */
 static void grid_draw(tui_surface *sf, tui_rect r)
 {
-    const int cols = r.w / 15 > 0 ? r.w / 15 : 1, fit = r.h / 2;
     int n = 0;
     s_pick_n = 0;
+    s_grid_name = -1;
     for (int i = 0; i < s_name_n; i++) n += name_fits(i);
-    const int rows = (n + cols - 1) / cols;
-    (void)ls_drag_scroll(&s_grid_drag, r, 2, &s_grid_top, rows, fit);
-    if (s_grid_top > rows - fit) s_grid_top = rows - fit;
-    if (s_grid_top < 0) s_grid_top = 0;
+    if (n) ls_open_key(sf, &r, "TAKE IT", TUI_GREEN);
+    const int cols = r.w / 15 > 0 ? r.w / 15 : 1, fit = r.h / 2, rows = (n + cols - 1) / cols;
+    if (s_grid_sel >= n) s_grid_sel = 0;
+    int at = s_grid_sel / cols;
+    if (ls_slide_view(&s_grid_drag, r, 2, &s_grid_top, rows, fit, &at)) {
+        int sc, sr, c, y;
+        ls_tui_touch_held(&sc, &sr, &c, &y);
+        c = c < r.x ? 0 : (c - r.x) * cols / r.w;
+        s_grid_sel = at * cols + (c < cols ? c : cols - 1);
+        if (s_grid_sel >= n) s_grid_sel = n - 1;
+    }
     if (!n) tui_put_str(sf, r, r.x, r.y, "no command starts with that", LS_ATTR_DIM);
     for (int i = 0, k = -1; i < s_name_n; i++) {
         if (!name_fits(i)) continue;
         k++;
+        if (k == s_grid_sel) s_grid_name = i;
         const int row = k / cols - s_grid_top, c = k % cols;
         if (row < 0 || row >= fit) continue;
         const tui_rect f = tui_rect_make(r.x + r.w * c / cols, r.y + row * 2, r.w * (c + 1) / cols - r.w * c / cols - 1, 2);
@@ -468,7 +477,7 @@ static void grid_draw(tui_surface *sf, tui_rect r)
         if ((k / cols + c) % 2 == 0) ls_fill_dither(sf, f, LS_DITHER_LIGHT, hue);
         tui_put_char(sf, f, f.x, f.y, '|', A(hue | TUI_BRIGHT, TUI_BLACK));
         tui_put_char(sf, f, f.x, f.y + 1, '|', A(hue | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, f, f.x + 2, f.y, s, A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, f, f.x + 2, f.y, s, k == s_grid_sel && !ls_tui_compact() ? ls_ink(LS_INK_SELECT, A(TUI_BLACK, hue | TUI_BRIGHT)) : A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
         if (s_pick_n < (int)(sizeof(s_pick_hit) / sizeof(s_pick_hit[0]))) { s_pick_hit[s_pick_n].r = f; s_pick_hit[s_pick_n++].name = (int16_t)i; }
     }
     if (rows > fit)
@@ -555,7 +564,7 @@ static void sq_grid_draw(tui_surface *sf, tui_rect r)
     s_sq_jumps = rows * 3 > r.h ? SQ_JUMPS : 0;
     if (s_sq_jumps) { r.y += 3; r.h -= 3; }
     const int fit = r.h / 3, last = rows > fit ? rows - fit : 0;
-    (void)ls_drag_scroll(&s_grid_drag, r, 3, &s_grid_top, rows, fit);
+    (void)ls_drag_scroll(&s_grid_drag.drag, r, 3, &s_grid_top, rows, fit);
     if (s_grid_top > last) s_grid_top = last;
     if (s_grid_top < 0) s_grid_top = 0;
     int on = 0;
@@ -662,7 +671,7 @@ static bool sq_touch(int x, int y)
         return true;
     }
     if (s_grid) {
-        const bool lift = ls_drag_scroll_tap_is_lift(&s_grid_drag);
+        const bool lift = ls_slide_pick_tap_is_lift(&s_grid_drag);
         for (int i = 0; i < s_sq_jumps && !lift; i++)
             if (tui_rect_contains(s_sq_jump[i], x, y)) { s_grid_top = s_sq_jump_to[i]; return true; }
         for (int i = 0; i < s_pick_n && !lift; i++)
@@ -899,9 +908,10 @@ static bool touch(int x, int y)
     int i = ls_btn_hit(x, y);
     if (i >= 0 && i < s_bar_n) { action(i); return true; }
     if (s_run_hit.w && tui_rect_contains(s_run_hit, x, y)) { if (s_in[0]) run(s_in); return true; }
+    if (ls_open_key_hit(x, y)) { if (s_grid && s_grid_name >= 0) take_name(s_grid_name); return true; }
     for (int k = 0; k < s_pick_n; k++)
         if (tui_rect_contains(s_pick_hit[k].r, x, y)) {
-            if (!ls_drag_scroll_tap_is_lift(&s_grid_drag)) take_name(s_pick_hit[k].name);
+            if (!ls_slide_pick_tap_is_lift(&s_grid_drag)) take_name(s_pick_hit[k].name);
             return true;
         }
     if (s_grid) return true;

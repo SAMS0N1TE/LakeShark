@@ -1533,8 +1533,9 @@ static void draw_square(tui_surface *sf, tui_rect a) {
     if (h > 0) live->card_draw(sf, tui_rect_make(a.x, a.y, a.w, h));
     a.y += h; a.h -= h;
   }
+  sq.open = "PLAY";
   ls_sq_list_draw(&sq, sf, a, talk ? filter ? "none like that" : "none recorded" : title, state, live ? live->hue & 7 : TUI_CYAN, row_count, sq_row,
-                  talk ? "" : filter ? "none like that" : "none yet");
+                  talk ? "" : filter ? "none like that" : "none yet", &selected);
   if (talk) {
     a.y++; a.h--;
     const int most = live->strip_draw && live->strip_rows && a.h > 3 ? live->strip_rows(a.w, a.h, true) : 0;

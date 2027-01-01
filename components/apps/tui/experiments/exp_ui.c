@@ -461,7 +461,7 @@ void xk_scope_mark(tui_surface *sf, const xk_scope_t *s, double bearing, double 
 
 /* ----------------------------------------------------------------- list -- */
 
-void xk_list_fit(tui_surface *sf, xk_list_t *l, tui_rect r, int count, int rowh, uint8_t hue)
+bool xk_list_fit(tui_surface *sf, xk_list_t *l, tui_rect r, int count, int rowh, uint8_t hue)
 {
     l->count = count;
     l->rowh = rowh;
@@ -476,16 +476,16 @@ void xk_list_fit(tui_surface *sf, xk_list_t *l, tui_rect r, int count, int rowh,
         const int y = r.y + r.h - 2, w = r.w / 3;
         l->up = tui_rect_make(r.x, y, w, 2);
         l->down = tui_rect_make(r.x + r.w - w, y, w, 2);
-        const bool more = (l->sel / rows + 1) * rows < count;
-        ls_plate_key(sf, l->up, l->up, "UP", hue, false, l->sel >= rows);
+        const bool more = l->first + rows < count;
+        ls_plate_key(sf, l->up, l->up, "UP", hue, false, l->first > 0);
         ls_plate_key(sf, l->down, l->down, "DOWN", hue, false, more);
         char t[32];
-        snprintf(t, sizeof(t), "%d of %d", l->sel / rows + 1, (count + rows - 1) / rows);
+        snprintf(t, sizeof(t), "%d of %d", (l->first + rows - 1) / rows + 1, (count + rows - 1) / rows);
         xk_put_c(sf, tui_rect_make(r.x, y, r.w, 1), y, LS_ATTR_DIM, "%s", t);
     }
     l->rows = rows;
-    l->first = l->sel / rows * rows;
     l->hit = tui_rect_make(r.x, r.y, r.w, rows * rowh < r.h ? rows * rowh : r.h);
+    return ls_slide_view(&l->slide, l->hit, rowh, &l->first, count, rows, &l->sel);
 }
 
 bool xk_list_row(const xk_list_t *l, int i, tui_rect *out)
@@ -522,14 +522,15 @@ bool xk_list_move(xk_list_t *l, ls_tk_t k)
 bool xk_list_touch(xk_list_t *l, int x, int y)
 {
     if (l->up.w && tui_rect_contains(l->up, x, y)) {
-        if (l->first >= l->rows) l->sel = l->first - l->rows;
+        if (l->first) l->sel = l->first = l->first > l->rows ? l->first - l->rows : 0;
         return true;
     }
     if (l->down.w && tui_rect_contains(l->down, x, y)) {
-        if (l->first + l->rows < l->count) l->sel = l->first + l->rows;
+        if (l->first + l->rows < l->count) l->sel = l->first += l->rows;
         return true;
     }
     if (!l->hit.w || !tui_rect_contains(l->hit, x, y)) return false;
+    if (ls_slide_pick_tap_is_lift(&l->slide)) return true;
     const int i = l->first + (y - l->hit.y) / l->rowh;
     if (i < l->count) l->sel = i;
     return true;

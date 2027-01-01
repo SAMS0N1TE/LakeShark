@@ -15,6 +15,8 @@ bool ls_scr_rec_replay_file(const char *path,const subghz_file_t *file,const int
    when the operator asked for another file - the host decides what that
    means. */
 bool ls_rec_player_load(const char *path,const subghz_file_t *file,const int32_t *edges);
+/* The same for a file that is only looked at: nothing can send it. */
+bool ls_rec_player_show(const char *path,const subghz_file_t *file,const int32_t *edges);
 int ls_rec_player_view(const subghz_file_t **file,const int32_t **edges,int *n,int *pick);
 void ls_rec_player_select(int pick);
 bool ls_rec_player_on_cc(void);

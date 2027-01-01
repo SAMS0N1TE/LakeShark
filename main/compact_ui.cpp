@@ -418,7 +418,7 @@ static TouchSample touch_snapshot()
 static ls_touch_mailbox_t<TouchSample, TOUCH_EDGES> s_touch_events;
 static struct {
     const ls_app_t *app;
-    int screen, turn, w, h;
+    int screen, turn, w, h, edge;
     bool enabled;
     unsigned generation;
     unsigned cue;
@@ -728,7 +728,6 @@ static void touch_task(void *)
             if (!ok && missed && !sample.pressed && was) path.motion.cancelled=true;
             sample.motion=path.motion;
         }
-        const bool dark = display_ctl_off() || display_ctl_dimmed();
 #if LS_HAS_SLIDES
         const bool slide_owns = s_lead;
 #else
@@ -753,10 +752,11 @@ static void touch_task(void *)
         int x = sample.x, y = sample.y;
         ls_back_upright(s_back_input.turn, s_back_input.w, s_back_input.h, &x, &y);
         /* The top and bottom corners stay with the pull-down and tray. */
-        const bool eligible = s_back_input.enabled && !dark && !slide_owns &&
+        /* A dimmed screen is still read: the swipe lights it and goes back. */
+        const bool eligible = s_back_input.enabled && !display_ctl_off() && !slide_owns &&
             s_back_input.generation == back_generation &&
             (!first || (y >= LS_BACK_EDGE && y < s_back_input.h - LS_BACK_EDGE));
-        const ls_back_result_t result = ls_back_path_sample(&back_path, first, sample.pressed,
+        const ls_back_result_t result = ls_back_path_zone(&back_path, s_back_input.edge, first, sample.pressed,
             eligible, invalid, x, y, now);
         if (result == LS_BACK_ACCEPT) {
             /* Presses waiting for a previous view must never hit its successor. */
@@ -861,6 +861,12 @@ static bool tui_touch_source(int *x, int *y, bool *pressed)
     return true;
 }
 
+/* The M5's 480 px are twice as coarse as a T-Display's glass. */
+static int touch_back_edge(int w, int h)
+{
+    return w == h ? LS_BACK_EDGE : LS_BACK_EDGE_FINE;
+}
+
 /* Publish UI ownership at the frame boundary. The sampler only reads this
    snapshot, including its orientation, and never calls an app or the router. */
 static void touch_back_publish(bool running)
@@ -893,6 +899,7 @@ static void touch_back_publish(bool running)
         s_back_input.turn = turn;
         s_back_input.w = w;
         s_back_input.h = h;
+        s_back_input.edge = touch_back_edge(w, h);
         s_back_input.enabled = enabled;
     }
     portEXIT_CRITICAL(&s_touch_lock);

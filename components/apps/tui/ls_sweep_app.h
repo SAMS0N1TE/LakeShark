@@ -121,6 +121,7 @@ void ls_sweep_settings_get(ls_sweep_settings_t *out);
 bool ls_sweep_settings_set(const ls_sweep_settings_t *in);
 void ls_sweep_settings_load(void);
 void ls_sweep_start(bool on);
+void ls_sweep_temporary(bool on);
 bool ls_sweep_pending(void);
 void ls_sweep_runtime_status(bool running, const char *status);
 /* status.running without the lock: safe from any task, never waits. */

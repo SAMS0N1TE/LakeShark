@@ -1,4 +1,5 @@
 #include "ds_core.h"
+#include "ds_store.h"
 #include "lap_dissect.h"
 
 #include <math.h>
@@ -13,6 +14,7 @@
 #define DS_MEMORY_LIMIT (3584u * 1024u)   /* of the 4 MiB app cap: I/Q + one 1 MB lap_sig workspace + bits, 512 KB spare */
 #define DS_FILES "/sdcard/apps_data/dissect/files"
 #define DS_CAPDIR DS_FILES "/caps"
+#define DS_PREF_FOLDER 40        /* settings prefs: the project open last, PJ_FOLDER bytes */
 
 typedef struct {
     ds_cap_t cap;
@@ -20,6 +22,8 @@ typedef struct {
     uint32_t align[DS_MSG_MAX];
     uint32_t level;              /* live: mean power of the loud stretch (IQ8 units), 0 unknown */
     bool save_iq, save_info, persisted, reload, iq_written, iq_touched, live, bundled;
+    bool want_keep;              /* imported into a project: kept once it is read */
+    bool from_card;              /* read from the card, not heard now */
     int8_t move_to;              /* -2 automatic, -1 new, otherwise chosen protocol */
 } capture_t;
 
@@ -30,6 +34,7 @@ typedef struct {
     uint32_t ref_id;
     uint16_t ref_msg;
     bool find, refresh;
+    bool stored;                /* its fields came from the card: they stay until a new burst joins */
 } protocol_t;
 
 typedef struct {
@@ -60,6 +65,7 @@ static uint32_t settings_at;
 static bool settings_retry;
 static ds_listen_cfg_t applied;
 static int listening, importing;
+static bool import_keep;         /* the running import goes into the project */
 static lap_burst_status_t listen_status;
 static uint32_t last_overflows;
 /* LISTEN stays on until the owner stops it: when the board ends the session
@@ -100,6 +106,8 @@ static ds_send_status_t send_status;
 #define PK_MAX_BITS 2328u
 #define PK_PAYLOAD 255u
 
+typedef struct { uint32_t errors, columns, copies; int32_t first; } check_look_t;
+
 static struct {
     lap_bits_config_t cfg;
     lap_packet_config_t pk;     /* by_packet sends */
@@ -117,7 +125,23 @@ static struct {
     uint32_t bandwidth;
     bool resume, keep, preamble;
     uint8_t read_stage;
+    /* On/off keying goes out several copies to a send, the gap as zero chips */
+    uint32_t copy_bits, gap_chips;
+    uint16_t join, rest;        /* copies in one send; copies left for a last, shorter one */
+    uint32_t again;             /* when that one goes (ms), 0 none waits */
+    int before;                 /* the handle it follows */
+    uint32_t air_us;            /* what the earlier sends took */
+    bool own_gain, clipped;
+    /* How the check's recording is sliced: as it was read by itself, and as
+       the clock that was sent would have it. */
+    lap_sig_params_t slice, known;
+    bool retry;
+    check_look_t first_look;
 } tx;
+/* What the last checks taught about the gain a USB tuner needs next to this
+   sender, on top of check_gain_for(), and the step that overloaded it. Kept
+   for as long as the radio is. */
+static struct { int8_t radio; int16_t step, loud; } check_gain = {.radio = -1};
 
 static void post(uint8_t level, const char *message, char key, const char *label)
 {
@@ -132,6 +156,9 @@ static void post(uint8_t level, const char *message, char key, const char *label
 void ds_tell(uint8_t level, const char *text) { post(level, text, 0, NULL); }
 
 static capture_t *entry(int i) { return i >= 0 && i < ncaps ? captures[i] : NULL; }
+static pj_proto_t *project_match(const capture_t *e);
+static void revive(int p, const pj_proto_t *k);
+static bool near_to(const capture_t *e, uint8_t mod, float baud, uint64_t center);
 static protocol_t *protocol(int i) { return i >= 0 && i < nprotos ? &protocols[i] : NULL; }
 
 static int index_of(const capture_t *e)
@@ -170,7 +197,8 @@ static void recount(int p)
         q->nmsg += c->nmsg;
     }
     q->ref = (int16_t)(ref < 0 ? 0 : ref);
-    z->find = true;
+    if (!z->stored) z->find = true;
+    z->refresh = true;
 }
 
 static void remove_empty_protocol(int p)
@@ -245,7 +273,7 @@ static bool evict(const capture_t *protect, bool for_slot)
 {
     for (int i = 0; i < ncaps; ++i) {
         capture_t *e = captures[i];
-        if (e == protect || e == reader.entry || (e->cap.mark & DS_MARK_STAR)) continue;
+        if (e == protect || e == reader.entry || e->want_keep || (e->cap.mark & DS_MARK_STAR)) continue;
         if (for_slot || i != selected || follow) {
             forget(i);
             return true;
@@ -319,9 +347,33 @@ static bool scratch(size_t bytes, const capture_t *protect)
     return true;
 }
 
+/* The oldest kept capture nobody is looking at leaves memory. It stays on the
+   card and in its project, and loads again when it is opened. */
+static bool unload(void)
+{
+    for (int i = 0; i < ncaps; ++i) {
+        const capture_t *e = captures[i];
+        if (!e->persisted || e->save_iq || e->save_info || e->reload || (e->cap.mark & DS_MARK_SAVING) ||
+            (e->cap.stage != DS_ST_DONE && e->cap.stage != DS_ST_FAILED) ||
+            i == selected || e == reader.entry || e == edit.entry || i == send_status.cap) continue;
+        forget(i);
+        return true;
+    }
+    return false;
+}
+
+/* Room in the list: kept captures give way first while they hold more than
+   half of it, so new ones are not pushed out by what the card has anyway. */
+static bool make_room(void)
+{
+    int kept = 0;
+    for (int i = 0; i < ncaps; ++i) kept += captures[i]->persisted;
+    return (kept > DS_CAP_MAX / 2 && unload()) || evict(NULL, true) || unload();
+}
+
 static capture_t *new_capture(uint32_t id)
 {
-    if (ncaps == DS_CAP_MAX && !evict(NULL, true)) return NULL;
+    if (ncaps == DS_CAP_MAX && !make_room()) return NULL;
     capture_t *e = slots;
     while (e->cap.id) ++e;
     memset(e, 0, sizeof(*e));
@@ -486,6 +538,13 @@ static void find_rx(void)
         }
 }
 
+const char *ds_listen_wait(void)
+{
+    if (!want_listen || listening > 0 || tx.resume || tx_busy()) return NULL;
+    const ds_radio_t *r = ds_radio(settings.rx);
+    return r && r->info.why[0] ? r->info.why : NULL;
+}
+
 int ds_listen_start(void)
 {
     if (listening > 0 || tx.resume) return 0;
@@ -502,6 +561,7 @@ int ds_listen_start(void)
         listen_retry_at = lap_millis() + LISTEN_RETRY_MS;
         listen_status = (lap_burst_status_t){.size = sizeof(listen_status), .version = 1,
             .radio = settings.rx, .center_hz = cfg.center_hz, .state = LAP_BURST_OPENING};
+        refresh_radios();       /* who has it, for the screen */
         return 0;
     }
     if (h < 0) { want_listen = false; return radio_note(settings.rx, h, "could not start listening"); }
@@ -650,6 +710,7 @@ static void arrivals(int h, uint32_t bandwidth)
     c->meta = m;
     e->live = h == listening;
     e->bundled = e->live && signal.active;
+    e->want_keep = h == importing && import_keep;
     e->bandwidth = bandwidth;
     c->pairs = m.pairs > DS_PAIRS_MAX ? DS_PAIRS_MAX : m.pairs;
     if (c->pairs < m.pairs) c->mark |= DS_MARK_PARTIAL;
@@ -681,9 +742,11 @@ static float trigger_floor(const lap_burst_meta_t *m);
    so the end of a capture is quieter than the air. Read whole, that mix of
    levels looked like on/off keying (an FSK packet came out "OOK 100k" or
    "unreadable"), while a capture the packet filled read right. So a live
-   capture is cut to its loudest stretch over the trigger floor first. */
+   capture is cut to its loudest stretch over the trigger floor first. The
+   trigger has already held on through every pause shorter than its HANG: a
+   remote's copies some 11 ms apart are one stretch, not the longest of six. */
 #define TRIM_BLOCK_US 500u
-#define TRIM_GAP_US   10000u    /* this long under the floor ends the stretch */
+#define TRIM_GAP_MS   10u       /* this long under the floor ends the stretch, or HANG and a little */
 #define TRIM_MIN_US   2000u     /* shorter than this is not worth cutting to */
 
 static void trim_to_signal(capture_t *e)
@@ -695,7 +758,8 @@ static void trim_to_signal(capture_t *e)
     const uint32_t bp = (uint32_t)((uint64_t)rate * TRIM_BLOCK_US / 1000000u);
     const uint32_t nb = bp ? c->pairs / bp : 0;
     if (nb < 8) return;
-    const uint32_t gap = TRIM_GAP_US / TRIM_BLOCK_US, need = TRIM_MIN_US / TRIM_BLOCK_US;
+    const uint32_t hang = settings.listen.hang_ms + 2u;
+    const uint32_t gap = (hang > TRIM_GAP_MS ? hang : TRIM_GAP_MS) * 1000u / TRIM_BLOCK_US, need = TRIM_MIN_US / TRIM_BLOCK_US;
     const float over = 2.0f * floor * (float)bp;    /* 3 dB over the floor, summed */
     uint32_t best_a = 0, best_b = 0, best_n = 0, a = 0, last = 0, n = 0;
     uint64_t energy = 0, best_energy = 0;
@@ -790,15 +854,16 @@ static int start_protocol(const capture_t *e, int guess)
     return i;
 }
 
-static bool matches(const capture_t *e, const ds_proto_t *p)
+static bool near_to(const capture_t *e, uint8_t mod, float baud, uint64_t center)
 {
     uint64_t hz = carrier(&e->cap);
-    uint64_t distance = hz > p->center_hz ? hz - p->center_hz : p->center_hz - hz;
+    uint64_t distance = hz > center ? hz - center : center - hz;
     uint32_t limit = e->bandwidth / 20;
     if (limit < 25000) limit = 25000;
-    return p->mod == e->cap.sig.mod && distance <= limit &&
-           fabsf(e->cap.sig.baud - p->baud) <= 0.03f * p->baud;
+    return mod == e->cap.sig.mod && distance <= limit && fabsf(e->cap.sig.baud - baud) <= 0.03f * baud;
 }
+
+static bool matches(const capture_t *e, const ds_proto_t *p) { return near_to(e, p->mod, p->baud, p->center_hz); }
 
 static lap_sig_msgs_t raw_set(ds_cap_t *c)
 {
@@ -826,12 +891,16 @@ static void attach(capture_t *e)
         }
     }
     if (p < 0) {
+        /* -2: nothing in memory fits, but the project may know it */
+        const pj_proto_t *known = p == -2 ? project_match(e) : NULL;
         c->proto = -1;
         remove_empty_protocol(old);
         p = start_protocol(e, guess_chain(c));
+        if (known) revive(p, known);
         c->proto = (int8_t)(p < 0 ? -1 : p);
     } else {
         c->proto = (int8_t)p;
+        if (!e->from_card) protocol(p)->stored = false;
         if (old != p) remove_empty_protocol(old);
     }
 }
@@ -862,7 +931,7 @@ static void apply_override(ds_cap_t *c)
         p->sps = (float)c->meta.rate_hz / o->baud;
         p->have |= LAP_SIG_HAVE_SPS;
     }
-    if (o->center != INT16_MIN) { p->center = o->center; p->have |= LAP_SIG_HAVE_CENTER; }
+    if (o->center != INT16_MIN) { p->center = o->center; p->leak = 0; p->have |= LAP_SIG_HAVE_CENTER; }
     if (o->tolerance) { p->tolerance = o->tolerance; p->have |= LAP_SIG_HAVE_TOL; }
     if (o->noise_sq) { p->noise_sq = o->noise_sq; p->have |= LAP_SIG_HAVE_NOISE; }
     if (o->pause_symbols) p->pause_symbols = o->pause_symbols;
@@ -1233,6 +1302,7 @@ int ds_proto_find_fields(int p)
 {
     protocol_t *z = protocol(p);
     if (!z) return DS_EINVAL;
+    z->stored = false;
     z->find = true;
     return 0;
 }
@@ -1514,8 +1584,67 @@ static uint32_t encoded_size(const lap_sig_chain_t *chain, uint32_t n)
     return n;
 }
 
-static int prepare_send(int ci, int m, lap_bits_config_t *cfg, const uint8_t **bits, char *why, size_t cap)
+#define RUN_GAP_US  200000u     /* the next copy of a held button starts within this */
+#define AUTO_COPIES 5u          /* for a capture that holds one copy and no more were heard */
+#define AUTO_GAP_CHIPS 31u      /* the pause the common fixed-code remotes leave */
+#define JOIN_MAX_MS 900u        /* the LR2021's longest upload; the check reads 1 s */
+
+typedef struct {
+    uint32_t gap_chips;
+    uint16_t join;              /* copies that fit one send, 1 = one send each */
+} send_plan_t;
+
+/* A held button reaches the list as one capture a copy when its pause is
+   longer than HANG. Follow the same message from capture to capture, both
+   ways from this one. Returns the copies in that run, *gap_us their shortest
+   spacing (a copy that was missed must not stretch it). */
+static unsigned held_run(const capture_t *e, int msg, uint32_t *gap_us)
 {
+    const ds_cap_t *c = &e->cap;
+    const uint32_t n = c->dlen[msg], rate = c->meta.rate_hz;
+    unsigned copies = 1;
+    *gap_us = UINT32_MAX;
+    if (!e->live || !rate || !c->dec || (c->mark & DS_MARK_CHECK)) return 1;
+    for (int back = 0; back < 2; ++back) {
+        uint64_t at = c->meta.start_us +
+                      (uint64_t)(back ? c->msg[msg].start_pair : c->msg[msg].end_pair) * 1000000u / rate;
+        for (bool found = true; found && copies < 64u;) {
+            uint64_t next = 0;
+            uint32_t gap = RUN_GAP_US + 1u;
+            found = false;
+            for (int i = 0; i < ncaps; ++i) {
+                const ds_cap_t *o = &captures[i]->cap;
+                /* The same rate and tuning stand for the same radio. */
+                if (!captures[i]->live || o->stage != DS_ST_DONE || !o->dec || (o->mark & DS_MARK_CHECK) ||
+                    o->meta.rate_hz != rate || o->meta.center_hz != c->meta.center_hz) continue;
+                for (int j = 0; j < o->nmsg; ++j) {
+                    if (o->dlen[j] != n || memcmp(o->dec + o->dfirst[j], c->dec + c->dfirst[msg], n)) continue;
+                    const uint64_t start = o->meta.start_us + (uint64_t)o->msg[j].start_pair * 1000000u / rate;
+                    const uint64_t end = o->meta.start_us + (uint64_t)o->msg[j].end_pair * 1000000u / rate;
+                    if (back ? end > at || at - end >= gap : start < at || start - at >= gap) continue;
+                    gap = (uint32_t)(back ? at - end : start - at);
+                    next = back ? start : end;
+                    found = true;
+                }
+            }
+            if (!found) break;
+            at = next;
+            ++copies;
+            if (gap < *gap_us) *gap_us = gap;
+        }
+    }
+    return copies;
+}
+
+static uint32_t ms_chips(uint32_t ms, uint32_t bitrate)
+{
+    return (uint32_t)(((uint64_t)ms * bitrate + 999u) / 1000u);
+}
+
+static int prepare_send(int ci, int m, lap_bits_config_t *cfg, send_plan_t *plan,
+                        const uint8_t **bits, char *why, size_t cap)
+{
+    *plan = (send_plan_t){.join = 1};
     if (signal.receive_only || (entry(ci) && entry(ci)->bundled)) {
         snprintf(why, cap, "receive-only capture");
         return DS_ECANTSEND;
@@ -1594,26 +1723,69 @@ static int prepare_send(int ci, int m, lap_bits_config_t *cfg, const uint8_t **b
             }
             previous = i;
         }
+        uint32_t run_us = UINT32_MAX;
+        const bool ook = cfg->modulation == LAP_BITS_OOK;
+        if (ook && copies < 2) {
+            copies = held_run(entry(ci), msg, &run_us);
+            if (copies < 2) copies = AUTO_COPIES;
+        }
         if (!cfg->repeat) cfg->repeat = copies ? (uint16_t)copies : 1;
         if (cfg->gap_ms == UINT16_MAX) {
-            if (!ngap) { gaps = c->msg[msg].pause_pairs; ngap = 1; }
-            uint64_t ms = c->meta.rate_hz ? (gaps * 1000u / ngap + c->meta.rate_hz / 2u) / c->meta.rate_hz : 0;
-            cfg->gap_ms = (uint16_t)(ms > 10000u ? 10000u : ms);
-        }
-    }
+            if (!ngap) {
+                /* After the last message comes only the end of the capture. */
+                const int before = !ook || msg + 1 < c->nmsg ? msg : msg - 1;
+                gaps = before >= 0 ? c->msg[before].pause_pairs : 0;
+                ngap = 1;
+            }
+            uint64_t us = c->meta.rate_hz ? gaps * 1000000u / ngap / c->meta.rate_hz : 0;
+            if (ook && !us) {
+                /* The capture ended, so the pause was longer than HANG. */
+                uint32_t chips = ms_chips(settings.listen.hang_ms + 1u, cfg->bitrate);
+                if (chips < AUTO_GAP_CHIPS) chips = AUTO_GAP_CHIPS;
+                us = run_us != UINT32_MAX ? run_us : (uint64_t)chips * 1000000u / cfg->bitrate;
+            }
+            plan->gap_chips = (uint32_t)((us * cfg->bitrate + 500000u) / 1000000u);
+            us = (us + 500u) / 1000u;
+            cfg->gap_ms = (uint16_t)(us > 10000u ? 10000u : us);
+        } else plan->gap_chips = ms_chips(cfg->gap_ms, cfg->bitrate);
+    } else plan->gap_chips = ms_chips(cfg->gap_ms, cfg->bitrate);
     if (cfg->repeat > 64 || cfg->gap_ms > 10000) {
         snprintf(why, cap, "too many copies or too long a gap");
         return DS_EINVAL;
     }
+    /* A receiver wants the copies at the remote's own spacing, and a radio
+       that loads each copy afresh cannot keep it. */
+    if (cfg->modulation == LAP_BITS_OOK && cfg->repeat > 1 && plan->gap_chips) {
+        const uint32_t step = cfg->nbits + plan->gap_chips;
+        uint32_t most = (uint32_t)((uint64_t)cfg->bitrate * JOIN_MAX_MS / 1000u) & ~7u;
+        if (most > limit) most = limit;
+        uint32_t join = (most + plan->gap_chips) / step;
+        if (join > DS_MSG_MAX) join = DS_MSG_MAX;
+        if (join > cfg->repeat) join = cfg->repeat;
+        if (join > 1) plan->join = (uint16_t)join;
+    }
     return 0;
+}
+
+bool ds_send_plan(int c, int m, uint16_t *copies, uint16_t *gap_ms)
+{
+    char why[64];
+    lap_bits_config_t cfg;
+    send_plan_t plan;
+    const uint8_t *bits;
+    if (prepare_send(c, m, &cfg, &plan, &bits, why, sizeof(why)) < 0) return false;
+    *copies = cfg.repeat;
+    *gap_ms = cfg.gap_ms;
+    return true;
 }
 
 const char *ds_send_blocked(int c, int m)
 {
     static char why[64];
     lap_bits_config_t cfg;
+    send_plan_t plan;
     const uint8_t *bits;
-    return prepare_send(c, m, &cfg, &bits, why, sizeof(why)) < 0 ? why : NULL;
+    return prepare_send(c, m, &cfg, &plan, &bits, why, sizeof(why)) < 0 ? why : NULL;
 }
 
 static void free_check_iq(void)
@@ -1647,7 +1819,8 @@ int ds_send(int c, int m)
     char why[64];
     const uint8_t *bits;
     lap_bits_config_t cfg;
-    int r = prepare_send(c, m, &cfg, &bits, why, sizeof(why));
+    send_plan_t plan;
+    int r = prepare_send(c, m, &cfg, &plan, &bits, why, sizeof(why));
     if (r < 0) {
         post(DS_NOTE_WARN, why, r == DS_EBUSY || r == DS_ENORADIO ? 'r' : 0, "RADIO");
         return r;
@@ -1656,6 +1829,16 @@ int ds_send(int c, int m)
     const uint32_t n = m < 0 ? edit.n : e->cap.dlen[m];
     memset(&tx, 0, sizeof(tx));
     tx.cfg = cfg;
+    tx.copy_bits = cfg.nbits;
+    tx.gap_chips = plan.gap_chips;
+    tx.join = plan.join;
+    if (plan.join > 1) {
+        tx.cfg.nbits = plan.join * (cfg.nbits + plan.gap_chips) - plan.gap_chips;
+        tx.cfg.repeat = cfg.repeat / plan.join;
+        tx.rest = cfg.repeat % plan.join;
+        /* Further apart than the check's HANG, so each send is a burst. */
+        if (tx.cfg.gap_ms <= 9980u) tx.cfg.gap_ms += 20u;
+    }
     tx.sig = e->cap.sig;
     tx.chain = *chain_for(&e->cap);
     const lap_sig_field_t *a = anchor(ds_proto(e->cap.proto));
@@ -1673,7 +1856,7 @@ int ds_send(int c, int m)
         .cap = (int16_t)c, .msg = (int16_t)m, .nbits = cfg.nbits, .modulation = cfg.modulation,
         .frequency_hz = cfg.frequency_hz, .bitrate = cfg.bitrate, .deviation_hz = cfg.deviation_hz,
         .repeat = cfg.repeat, .gap_ms = cfg.gap_ms, .queued_ms = lap_millis(),
-        .first_error = -1, .check_cap = -1,
+        .first_error = -1, .check_cap = -1, .check_gain = -1, .next_gain = -1,
     };
     tx.deadline = send_status.queued_ms + 1500u;
     return 0;
@@ -1697,6 +1880,60 @@ static bool expired(uint32_t at) { return (int32_t)(lap_millis() - at) >= 0; }
 #ifdef DISSECT_SIM_TEST
 static unsigned sim_test_stage, sim_test_shown;
 static bool sim_test_started, sim_test_loaded;
+
+/* What a tuner hands over beside a loud sender: the marks flattened at the
+   top, its DC loop pulled along and let go slowly, and the sender's leftover
+   carrier standing in the spaces. */
+static void sim_test_heard(void)
+{
+    const char *which = getenv("DISSECT_SIM_CASE");
+    if (!which || strcmp(which, "loud") || !tx.iq || send_status.modulation != LAP_BITS_OOK) return;
+    uint32_t top = 1, from = tx.pairs, end = 0;
+    for (uint32_t i = 0; i < 2u * tx.pairs; ++i) if ((uint32_t)abs(tx.iq[i]) > top) top = (uint32_t)abs(tx.iq[i]);
+    for (uint32_t i = 0; i < tx.pairs; ++i) {
+        if (abs(tx.iq[2u * i]) + abs(tx.iq[2u * i + 1u]) <= (int)top / 2) continue;
+        if (from == tx.pairs) from = i;
+        end = i + 1u;
+    }
+    float loop[2] = {0.0f, 0.0f}, left[2] = {1.0f, 0.0f}, turn[2] = {1.0f, 0.0f};
+    for (uint32_t i = 0; i < tx.pairs; ++i) {
+        float x = 10.0f * tx.iq[2u * i] / (float)top, y = 10.0f * tx.iq[2u * i + 1u] / (float)top;
+        if (x * x + y * y >= 16.0f) {           /* a mark: where its carrier is, and how it turns */
+            const float size = sqrtf(x * x + y * y), re = x / size, im = y / size;
+            turn[0] += (re * left[0] + im * left[1] - turn[0]) / 64.0f;
+            turn[1] += (im * left[0] - re * left[1] - turn[1]) / 64.0f;
+            left[0] = re;
+            left[1] = im;
+        } else if (i >= from && i < end) {
+            const float size = sqrtf(turn[0] * turn[0] + turn[1] * turn[1]);
+            x = (left[0] * turn[0] - left[1] * turn[1]) / size;
+            y = (left[0] * turn[1] + left[1] * turn[0]) / size;
+            left[0] = x;
+            left[1] = y;
+        }
+        const float size = sqrtf(x * x + y * y), gain = size > 0.0f ? tanhf(size) / size : 0.0f;
+        x *= gain;
+        y *= gain;
+        loop[0] += (x - loop[0]) / 250.0f;
+        loop[1] += (y - loop[1]) / 250.0f;
+        tx.iq[2u * i] = (int8_t)lrintf(90.0f * (x - 0.5f * loop[0]));
+        tx.iq[2u * i + 1u] = (int8_t)lrintf(90.0f * (y - 0.5f * loop[1]));
+    }
+    tx.meta.peak_tenths_dbfs = -30;
+}
+
+/* The bits as they are handed to the radio, for the test to take apart. */
+static void sim_test_sent(void)
+{
+    lap_log("dissect sent nbits %lu repeat %u rest %u bitrate %lu", (unsigned long)tx.cfg.nbits,
+            tx.cfg.repeat, tx.rest, (unsigned long)tx.cfg.bitrate);
+    const uint32_t bytes = (tx.cfg.nbits + 7u) / 8u;
+    for (uint32_t at = 0; at < bytes; at += 48) {
+        char line[97] = "";
+        for (uint32_t n = 0; n < 48 && at + n < bytes; ++n) snprintf(line + 2 * n, 3, "%02X", tx.packed[at + n]);
+        lap_log("dissect chips %s", line);
+    }
+}
 #endif
 
 /* Split send bits (one per byte) into what an FSK packet engine sends:
@@ -1745,6 +1982,70 @@ static void packet_send(void)
     send_status.state = DS_TX_SENDING;
 }
 
+/* The gain for a USB tuner beside the sender, tenths of a dB: its AGC is set
+   for weak signals and near 30 dB clipped at 0 dBm, while 0 dB heard nothing
+   of -9 dBm. 15 dB up to -9 dBm, falling to none at +5 dBm. */
+static int check_gain_for(int power_dbm)
+{
+    return power_dbm <= -9 ? 150 : power_dbm >= 5 ? 0 : (5 - power_dbm) * 150 / 14;
+}
+
+#define CHECK_GAIN_UP   150     /* after a check that heard nothing */
+#define CHECK_GAIN_DOWN 100     /* after one that was overloaded; not the same step, or it swings */
+#define CHECK_LOUD      (-40)   /* tenths of a dBFS: a tuner this full is overloaded, clipped or not */
+#define CHECK_GAIN_ANY  INT16_MAX
+
+static int check_gain_now(const ds_radio_t *r, int radio, int power_dbm)
+{
+    if (check_gain.radio != radio) {
+        check_gain.radio = (int8_t)radio;
+        check_gain.step = 0;
+        check_gain.loud = CHECK_GAIN_ANY;
+    }
+    const int top = r->info.gain_max > 0 && r->info.gain_max < 450 ? r->info.gain_max : 450;
+    const int gain = check_gain_for(power_dbm) + check_gain.step;
+    return gain < 0 ? 0 : gain > top ? top : gain;
+}
+
+/* After the send: what the next check should use, -1 when it stays. */
+static int check_gain_learn(const ds_radio_t *r, int radio, int power_dbm, bool silent, bool loud)
+{
+    const int was = check_gain_now(r, radio, power_dbm);
+    const int16_t step = check_gain.step;
+    if (!silent && !loud) return -1;
+    /* From the gain it really had, so a limit does not pile up steps. */
+    const int had = was - check_gain_for(power_dbm);
+    if (loud) {
+        check_gain.loud = (int16_t)had;
+        check_gain.step = (int16_t)(had - CHECK_GAIN_DOWN);
+    } else {
+        /* Up, but not to what was too much. Silence right under that says the
+           radios have moved apart, and then it no longer counts. */
+        const int under = check_gain.loud - CHECK_GAIN_DOWN / 2;
+        if (had >= under) check_gain.loud = CHECK_GAIN_ANY;
+        check_gain.step = (int16_t)(had + CHECK_GAIN_UP >= check_gain.loud ? under : had + CHECK_GAIN_UP);
+    }
+    const int next = check_gain_now(r, radio, power_dbm);
+    if (next == was) { check_gain.step = step; return -1; }
+    return next;
+}
+
+static int send_bits_now(void)
+{
+    int h = lap_tx_bits(send_status.radio, &tx.cfg, tx.packed);
+    if (h < 0) {
+        const char *reason = h == LAP_RX_EBUSY ? "sending radio is busy" :
+                             h == LAP_IO_EPOWER ? "power is outside the radio range" :
+                             h == LAP_IO_ESIZE ? "message is too long for the radio" :
+                             h == LAP_RX_ERANGE ? "send settings are outside radio range" : "radio could not send";
+        send_failed(h, reason);
+        return h;
+    }
+    tx.handle = h;
+    send_status.state = DS_TX_SENDING;
+    return h;
+}
+
 static void arm_send(void)
 {
     int ck = send_status.check_radio;
@@ -1766,16 +2067,19 @@ static void arm_send(void)
         cfg.bandwidth_hz = 0;
         cfg.min_us = 0;
         cfg.hang_ms = 12;
+        /* Joined copies are one burst: a receiver busy with the end of one
+           would miss the start of the next. */
+        if (tx.join > 1 && send_status.gap_ms > 8u)
+            cfg.hang_ms = (uint16_t)(send_status.gap_ms > 496u ? 500u : send_status.gap_ms + 4u);
         cfg.flags = LAP_BURST_ONLY_TX;
-        /* The sender is on this board. A USB tuner's AGC is set for weak
-           signals and overloaded on it (RTL at 0 dBm: clipped, bits lost);
-           its least gain still hears the send well above the floor. */
         const ds_radio_t *cr = ds_radio(ck);
-        if (cfg.gain_tenths_db == LAP_GAIN_AUTO && cr &&
-            (cr->info.kind == LAP_RADIO_KIND_RTL || cr->info.kind == LAP_RADIO_KIND_HACKRF))
-            cfg.gain_tenths_db = 0;
+        tx.own_gain = cfg.gain_tenths_db == LAP_GAIN_AUTO && cr &&
+            (cr->info.kind == LAP_RADIO_KIND_RTL || cr->info.kind == LAP_RADIO_KIND_HACKRF);
+        if (tx.own_gain)
+            cfg.gain_tenths_db = send_status.check_gain = (int16_t)check_gain_now(cr, ck, tx.cfg.power_dbm);
         uint64_t duration = ((uint64_t)(tx.cfg.nbits + 16u) * 1000u + tx.cfg.bitrate - 1) / tx.cfg.bitrate;
-        if (duration + 30u > cfg.max_ms) cfg.max_ms = (uint16_t)(duration > 1970u ? 2000u : duration + 30u);
+        duration += cfg.hang_ms + 18u;
+        if (duration > cfg.max_ms) cfg.max_ms = (uint16_t)(duration > 2000u ? 2000u : duration);
         int h = lap_burst_start(ck, &cfg);
         if (h == LAP_RX_EBUSY && !expired(tx.deadline)) return;
         if (h < 0) { send_failed(h, "could not start the check radio"); return; }
@@ -1795,7 +2099,7 @@ static void arm_send(void)
     lap_sig_ws_t code = {code_tmp, sizeof(code_tmp)};
     int n = lap_sig_code(&tx.chain, false, tx.expected, tx.expected_n, raw_tmp,
                          LAP_BITS_MAX, &code, NULL);
-    if (n < 0 || (uint32_t)n != tx.cfg.nbits) { send_failed(n < 0 ? n : DS_ECANTSEND, "could not make the send bits"); return; }
+    if (n < 0 || (uint32_t)n != tx.copy_bits) { send_failed(n < 0 ? n : DS_ECANTSEND, "could not make the send bits"); return; }
     const ds_radio_t *sender = ds_radio(send_status.radio);
     if (sender && sender->by_packet) {
         const char *why = packet_split(raw_tmp, (uint32_t)n);
@@ -1804,18 +2108,16 @@ static void arm_send(void)
         packet_send();
         return;
     }
-    lap_sig_pack(raw_tmp, (uint32_t)n, tx.packed, sizeof(tx.packed));
-    int h = lap_tx_bits(send_status.radio, &tx.cfg, tx.packed);
-    if (h < 0) {
-        const char *reason = h == LAP_RX_EBUSY ? "sending radio is busy" :
-                             h == LAP_IO_EPOWER ? "power is outside the radio range" :
-                             h == LAP_IO_ESIZE ? "message is too long for the radio" :
-                             h == LAP_RX_ERANGE ? "send settings are outside radio range" : "radio could not send";
-        send_failed(h, reason);
-        return;
+    for (unsigned k = 1; k < tx.join; ++k) {
+        uint8_t *to = raw_tmp + k * ((uint32_t)n + tx.gap_chips);
+        memset(to - tx.gap_chips, 0, tx.gap_chips);
+        memcpy(to, raw_tmp, (uint32_t)n);
     }
-    tx.handle = h;
-    send_status.state = DS_TX_SENDING;
+    lap_sig_pack(raw_tmp, tx.cfg.nbits, tx.packed, sizeof(tx.packed));
+#ifdef DISSECT_SIM_TEST
+    sim_test_sent();
+#endif
+    send_bits_now();
 }
 
 static void keep_heard(void)
@@ -1838,39 +2140,96 @@ static void keep_heard(void)
     send_status.check_cap = (int16_t)index_of(e);
 }
 
+/* Line bits of one copy against what was sent: the wrong ones, *len the bits
+   compared (0 when it does not decode), *first_bit the first wrong one. */
+static uint32_t compare_copy(const uint8_t *line, uint32_t nbits, uint32_t *len, int32_t *first_bit)
+{
+    lap_sig_ws_t code = {code_tmp, sizeof(code_tmp)};
+    int count = lap_sig_code(&tx.chain, true, line, nbits, dec_tmp, DS_BIT_MAX, &code, NULL);
+    *len = 0;
+    *first_bit = -1;
+    if (count <= 0) return 0;
+    uint32_t n = (uint32_t)count, offset = 0, wanted = tx.sync_at, wrong = 0;
+    if (tx.sync_n) {
+        bool preamble = tx.preamble;
+        uint32_t start = preamble ? wanted - tx.sync_n : wanted;
+        uint32_t pos = find_pattern(dec_tmp, n, tx.expected + start, tx.sync_n, start);
+        if (pos != UINT32_MAX) offset = pos + (preamble ? tx.sync_n : 0);
+        else if (wanted < n) offset = wanted;
+    }
+    uint32_t expected = tx.expected_n - wanted, heard = n - offset;
+    *len = expected > heard ? expected : heard;
+    for (uint32_t bit = 0; bit < *len; ++bit) {
+        if (bit >= expected || bit >= heard || tx.expected[wanted + bit] != dec_tmp[offset + bit]) {
+            if (!wrong) *first_bit = (int32_t)(wanted + bit);
+            ++wrong;
+        }
+    }
+    return wrong;
+}
+
+/* Read the recording's clock and carrier, for display and to slice it. What
+   was sent is known, so its clock is measured close to that; another one is
+   reported only when the sent one does not fit. */
+static void measure_check(uint32_t rate)
+{
+    ds_send_status_t *s = &send_status;
+    const float floor = trigger_floor(&tx.meta);
+    lap_sig_params_t measured = {0};
+    const bool strength = tx.sig.mod == LAP_SIG_OOK || tx.sig.mod == LAP_SIG_ASK;
+    tx.first_look = (check_look_t){0};
+    tx.slice = tx.sig;
+    tx.slice.leak = 0;
+    tx.slice.baud = (float)s->bitrate;
+    tx.slice.sps = (float)rate / (float)s->bitrate;
+    tx.slice.tolerance = tx.slice.sps >= 1.0f ? (uint16_t)fminf((float)tx.slice.tolerance, tx.slice.sps * 0.25f) : 0;
+    if (tx.slice.mod == LAP_SIG_FSK) tx.slice.center = 0;
+    tx.known = tx.slice;
+    const bool keeps = lap_sig_estimate_known(tx.iq, tx.pairs, rate, floor, &ws, &tx.known) == LAP_SIG_OK;
+    const float baud = tx.known.baud;
+    tx.known.baud = tx.slice.baud;
+    tx.known.sps = tx.slice.sps;
+
+    lap_sig_estimate_floor(tx.iq, tx.pairs, rate, floor, &ws, &measured);
+    const bool same = (measured.have & LAP_SIG_HAVE_SPS) && fabsf(measured.baud - tx.slice.baud) <= 0.03f * tx.slice.baud;
+    if (!s->check_bits) {
+        s->check_level_tenths_dbfs = tx.meta.peak_tenths_dbfs;
+        s->check_offset_hz = (float)(int32_t)((int64_t)tx.meta.center_hz - (int64_t)s->frequency_hz) + measured.offset_hz;
+        s->check_baud = same || !keeps ? measured.baud : baud;
+    }
+    if (measured.have & LAP_SIG_HAVE_NOISE) tx.slice.noise_sq = measured.noise_sq;
+    tx.retry = false;
+    if (!strength) return;
+    if (same && (measured.mod == LAP_SIG_OOK || measured.mod == LAP_SIG_ASK)) {
+        tx.slice.center = measured.center;
+        tx.slice.offset_hz = measured.offset_hz;
+        tx.slice.leak = measured.leak;
+        tx.slice.leak_times = measured.leak_times;
+        tx.retry = true;
+    } else tx.slice = tx.known;
+}
+
 static void compare_check(void)
 {
     ds_send_status_t *s = &send_status;
-    lap_sig_params_t measured = {0};
-    lap_sig_params_t p = tx.sig;
     lap_sig_msgs_t msg = {0};
     lap_sig_msg_t slices[DS_MSG_MAX];
     uint32_t rate = tx.meta.rate_hz;
     if (scratch(lap_sig_ws_need(tx.pairs), entry(s->cap))) {
-        /* Read clock and carrier for display. Keep the sent clock and
-           modulation for slicing; the receiving gain and LO can differ. */
         if (tx.read_stage == 2) {
-            lap_sig_estimate_floor(tx.iq, tx.pairs, rate, trigger_floor(&tx.meta), &ws, &measured);
-            if (!s->check_bits) {
-                s->check_level_tenths_dbfs = tx.meta.peak_tenths_dbfs;
-                s->check_offset_hz = (float)(int32_t)((int64_t)tx.meta.center_hz - (int64_t)s->frequency_hz) + measured.offset_hz;
-                s->check_baud = measured.baud;
-            }
-            if ((p.mod == LAP_SIG_OOK || p.mod == LAP_SIG_ASK) &&
-                (measured.have & LAP_SIG_HAVE_CENTER)) tx.sig.center = measured.center;
-            if (measured.have & LAP_SIG_HAVE_NOISE) tx.sig.noise_sq = measured.noise_sq;
+#ifdef DISSECT_SIM_TEST
+            sim_test_heard();
+#endif
+            measure_check(rate);
             tx.read_stage = 3;
             return;
         }
-        p.sps = (float)rate / (float)s->bitrate;
-        p.tolerance = p.baud > 0.0f && p.sps >= 1.0f ?
-                      (uint16_t)fminf((float)p.tolerance, p.sps * 0.25f) : 0;
-        if (p.mod == LAP_SIG_FSK) p.center = 0;
         msg = (lap_sig_msgs_t){slices, 0, DS_MSG_MAX, raw_tmp, 0, DS_BIT_MAX, NULL};
-        lap_sig_demod(tx.iq, tx.pairs, rate, &p, &ws, &msg);
+        lap_sig_demod(tx.iq, tx.pairs, rate, &tx.slice, &ws, &msg);
     }
-    uint32_t errors = UINT32_MAX, columns = 0;
-    int32_t first = -1;
+    uint32_t errors = UINT32_MAX, columns = 0, copies = 0;
+    uint32_t all_errors = 0, all_columns = 0;
+    int32_t first = -1, all_first = -1;
     uint32_t lead = s->have_result ? s->result.lead_bits : 0;
     for (uint32_t i = 0; i < msg.nmsg; ++i) {
         const lap_sig_msg_t *m = &msg.msg[i];
@@ -1882,29 +2241,46 @@ static void compare_check(void)
             if (!memcmp(msg.bit + m->first_bit, preamble, sizeof(preamble))) prefix = sizeof(preamble);
         }
         if (m->nbits <= prefix) continue;
-        lap_sig_ws_t code = {code_tmp, sizeof(code_tmp)};
-        int count = lap_sig_code(&tx.chain, true, msg.bit + m->first_bit + prefix, m->nbits - prefix,
-                                 dec_tmp, DS_BIT_MAX, &code, NULL);
-        if (count <= 0) continue;
-        uint32_t n = (uint32_t)count, offset = 0, wanted = tx.sync_at;
-        if (tx.sync_n) {
-            bool preamble = tx.preamble;
-            uint32_t start = preamble ? wanted - tx.sync_n : wanted;
-            uint32_t pos = find_pattern(dec_tmp, n, tx.expected + start, tx.sync_n, start);
-            if (pos != UINT32_MAX) offset = pos + (preamble ? tx.sync_n : 0);
-            else if (wanted < n) offset = wanted;
-        }
-        uint32_t expected = tx.expected_n - wanted, heard = n - offset;
-        uint32_t len = expected > heard ? expected : heard, wrong = 0;
-        int32_t first_bit = -1;
-        for (uint32_t bit = 0; bit < len; ++bit) {
-            if (bit >= expected || bit >= heard || tx.expected[wanted + bit] != dec_tmp[offset + bit]) {
-                if (!wrong) first_bit = (int32_t)(wanted + bit);
-                ++wrong;
+        /* Joined copies with a gap too short to end a message come as one. */
+        bool split = true;
+        for (uint32_t at = prefix; split && at < m->nbits; at += tx.copy_bits + tx.gap_chips) {
+            uint32_t take = m->nbits - at, len = 0;
+            int32_t first_bit = -1;
+            split = tx.join > 1 && take > tx.copy_bits + tx.gap_chips / 2u;
+            if (split) take = tx.copy_bits;
+            const uint32_t wrong = compare_copy(msg.bit + m->first_bit + at, take, &len, &first_bit);
+            if (!len) continue;
+            if (wrong < errors) { errors = wrong; columns = len; first = first_bit; }
+            /* A scrap is not a copy; half of one is, with its errors. */
+            if (tx.join > 1 && 2u * take >= tx.copy_bits) {
+                ++copies;
+                all_errors += wrong;
+                all_columns += len;
+                if (all_first < 0) all_first = first_bit;
             }
         }
-        if (len && wrong < errors) { errors = wrong; columns = len; first = first_bit; }
     }
+    if (copies) { errors = all_errors; columns = all_columns; first = all_first; }
+    /* Wrong bits may be wrong slicing: look again at the level the sent clock
+       gives, and go by the better of the two. */
+    if (tx.retry && (!columns || errors)) {
+        tx.retry = false;
+        tx.first_look = (check_look_t){errors, columns, copies, first};
+        tx.slice = tx.known;
+        return;
+    }
+    if (tx.first_look.columns && (!columns || copies < tx.first_look.copies ||
+        (copies == tx.first_look.copies && (uint64_t)errors * tx.first_look.columns >= (uint64_t)tx.first_look.errors * columns))) {
+        errors = tx.first_look.errors;
+        columns = tx.first_look.columns;
+        copies = tx.first_look.copies;
+        first = tx.first_look.first;
+    }
+    tx.first_look = (check_look_t){0};
+    /* Nearly all the bits at the clock that was sent: that was the clock. */
+    if (errors < columns / 10u && fabsf(s->check_baud - (float)s->bitrate) > 0.03f * (float)s->bitrate)
+        s->check_baud = (float)s->bitrate;
+    if (tx.join > 1) s->heard += (uint16_t)(copies ? copies : 1u);
     if (columns) {
         s->check_bits += columns;
         s->check_errors += errors;
@@ -1922,9 +2298,14 @@ static void finish_send(void)
     if (s->check_radio >= 0) {
         s->verdict = !s->heard ? DS_CHECK_SILENT : !s->check_bits ? DS_CHECK_UNREAD :
                      s->check_errors ? DS_CHECK_ERRORS : tx.unread ? DS_CHECK_UNREAD : DS_CHECK_SAME;
+        const ds_radio_t *cr = ds_radio(s->check_radio);
+        if (tx.own_gain && cr)
+            s->next_gain = (int16_t)check_gain_learn(cr, s->check_radio, tx.cfg.power_dbm,
+                s->verdict == DS_CHECK_SILENT, s->heard &&
+                (tx.clipped || s->check_level_tenths_dbfs >= CHECK_LOUD));
         if (s->verdict == DS_CHECK_SILENT) snprintf(s->why, sizeof(s->why), "check radio heard nothing");
         if (s->verdict == DS_CHECK_UNREAD) snprintf(s->why, sizeof(s->why), "could not read the burst");
-        if (s->verdict == DS_CHECK_ERRORS && s->check_level_tenths_dbfs >= -10)
+        if (s->verdict == DS_CHECK_ERRORS && s->check_level_tenths_dbfs >= CHECK_LOUD)
             snprintf(s->why, sizeof(s->why), "too loud for the check radio");
     }
     end_check();
@@ -1949,6 +2330,10 @@ static bool send_tick(void)
             if (expired(tx.pk_again)) packet_send();
             return true;
         }
+        if (tx.again) {                         /* before the last, shorter send */
+            if (expired(tx.again)) { tx.again = 0; send_bits_now(); }
+            return true;
+        }
         lap_io_status_t status;
         int r = lap_tx_status(tx.handle, &status);
         if (r < 0 || status.state == LAP_IO_FAILED || status.state == LAP_IO_CANCELLED) {
@@ -1962,6 +2347,16 @@ static bool send_tick(void)
         }
         if (status.state == LAP_IO_DONE) {
             s->have_result = !packet && lap_tx_bits_result(tx.handle, &s->result) == 0;
+            if (s->have_result) s->result.airtime_us += tx.air_us;
+            if (tx.rest) {
+                tx.air_us = s->have_result ? s->result.airtime_us : 0;
+                tx.before = tx.handle;
+                tx.cfg.nbits = tx.rest * (tx.copy_bits + tx.gap_chips) - tx.gap_chips;
+                tx.cfg.repeat = 1;
+                tx.rest = 0;
+                tx.again = (lap_millis() + tx.cfg.gap_ms) | 1u;
+                return true;
+            }
             if (tx.listener <= 0) finish_send();
             else {
                 s->state = DS_TX_HEARING;
@@ -1983,8 +2378,9 @@ static bool send_tick(void)
     }
     lap_burst_meta_t meta;
     if (tx.listener > 0 && lap_burst_next(tx.listener, &meta) == 1) {
-        if (meta.tx == tx.handle && meta.pairs) {
-            ++s->heard;
+        if ((meta.tx == tx.handle || (tx.before && meta.tx == tx.before)) && meta.pairs) {
+            if (tx.join <= 1) ++s->heard;
+            if (meta.flags & LAP_BURST_CLIPPED) tx.clipped = true;
             tx.meta = meta;
             tx.pairs = meta.pairs > DS_PAIRS_MAX ? DS_PAIRS_MAX : meta.pairs;
             tx.offset = 0;
@@ -1994,12 +2390,12 @@ static bool send_tick(void)
         }
         return true;
     }
-    if (s->state == DS_TX_HEARING && (s->heard >= tx.cfg.repeat || expired(tx.deadline))) finish_send();
+    if (s->state == DS_TX_HEARING && (s->heard >= s->repeat || expired(tx.deadline))) finish_send();
     return false;
 }
 
 enum {
-    FILE_IDLE, FILE_DATA, FILE_APPDIR, FILE_FILES, FILE_CAPDIR, FILE_LIST, FILE_LOAD_INFO, FILE_LOAD_IQ,
+    FILE_IDLE, FILE_DATA, FILE_APPDIR, FILE_FILES, FILE_CAPDIR, FILE_LOAD_INFO, FILE_LOAD_IQ,
     FILE_SAVE_IQ, FILE_SAVE_INFO, FILE_REMOVE_INFO, FILE_REMOVE_IQ, FILE_EXPORT,
     FILE_IMPORT_COPY, FILE_IMPORT_STAGE, FILE_IMPORT_CLEAN, FILE_BUNDLE_START
 };
@@ -2014,8 +2410,9 @@ static struct {
     struct { uint32_t id; bool bundled; } remove[DS_CAP_MAX];
     unsigned nremove, nload, iload;
     bool ready, bundled;
-    lap_sd_entry_t list[256];
     struct { uint32_t id; bool bundled; } load[DS_CAP_MAX];
+    uint32_t want_open;         /* a capture the user opened that is not in memory */
+    uint32_t held_since;        /* a project request waits for unsaved captures */
     char text[4096];
     uint8_t iq_chunk[2u * DS_CHUNK_PAIRS];
     struct {
@@ -2041,7 +2438,7 @@ static capture_t *entry_id(uint32_t id)
 
 static void cap_path(char *path, size_t cap, uint32_t id, const char *extension)
 {
-    snprintf(path, cap, DS_CAPDIR "/%lu.%s", (unsigned long)id, extension);
+    snprintf(path, cap, "%s/%lu.%s", st_dir(), (unsigned long)id, extension);
 }
 
 /* Names are quoted as hex so arbitrary UI text cannot create sidecar records. */
@@ -2243,7 +2640,8 @@ static bool read_sidecar(capture_t *e, int count)
     c->proto = (int8_t)pidx;
     c->mark |= DS_MARK_STAR;
     c->stage = DS_ST_ESTIMATE;
-    e->persisted = e->reload = true;
+    e->persisted = e->reload = e->from_card = true;
+    if (read_fields && protocols[pidx].proto.nfield) protocols[pidx].stored = true;
     recount(pidx);
     return true;
 }
@@ -2261,7 +2659,12 @@ int ds_cap_delete(int i)
 {
     capture_t *e = entry(i);
     if (!e) return DS_EINVAL;
-    if ((e->persisted || e->iq_touched) && !queue_remove(e)) return DS_EBUSY;
+    if (e->persisted || e->iq_touched) {
+        if (st_busy()) { post(DS_NOTE_WARN, "still busy with the card", 0, NULL); return DS_EBUSY; }
+        if (!queue_remove(e)) return DS_EBUSY;
+        pj_drop(st_open_project(), e->cap.id);
+        st_touch();
+    }
     forget(i);
     return 0;
 }
@@ -2277,6 +2680,10 @@ int ds_cap_star(int i, bool on)
     }
     char t[64];
     const unsigned long id = (unsigned long)e->cap.id;
+    if (st_busy()) {
+        post(DS_NOTE_WARN, "still busy with the card", 0, NULL);
+        return DS_EBUSY;
+    }
     if (on) {
         if (e->bundled && e->cap.stage != DS_ST_DONE && e->cap.stage != DS_ST_FAILED) {
             post(DS_NOTE_INFO, "wait for DISSECT to finish measuring", 0, NULL);
@@ -2562,6 +2969,7 @@ static bool sub_capture(const sub_info_t *s, const int32_t *edge, uint32_t a, ui
         .floor_tenths_dbfs = -361, .peak_tenths_dbfs = -85,
     };
     e->live = false;
+    e->want_keep = import_keep;
     e->bandwidth = rate;
     lap_time_t now = {0};
     lap_time(&now);
@@ -2618,7 +3026,7 @@ static void end_import(const char *message, uint8_t level)
     post(level, message, 0, NULL);
 }
 
-int ds_import(void)
+static int start_import(bool keep)
 {
     if (importing > 0 || files.import.picker > 0 || files.import.stream > 0 || files.import.clean)
         return DS_EBUSY;
@@ -2626,10 +3034,29 @@ int ds_import(void)
                                     .title = "Pick a .sub file or a recording"};
     int h = lap_file_picker(&cfg);
     if (h < 0) { post(DS_NOTE_WARN, "could not open the file picker", 0, NULL); return h; }
+    import_keep = keep;
     files.import.picker = h;
     files.import.offset = 0;
     snprintf(files.import.name, sizeof(files.import.name), "import-%lu.iq", (unsigned long)lap_millis());
     return 0;
+}
+
+int ds_import(void) { return start_import(false); }
+int ds_import_keep(void) { return start_import(true); }
+
+/* Imported captures are kept one after another, each once it is read. */
+static int unkept_imports(void)
+{
+    int n = 0;
+    for (int i = 0; i < ncaps; ++i) {
+        capture_t *e = captures[i];
+        if (!e->want_keep) continue;
+        if (e->cap.stage > DS_ST_READING && e->cap.iq && !st_busy()) {
+            e->want_keep = false;
+            (void)ds_cap_star(i, true);
+        } else ++n;
+    }
+    return n;
 }
 
 static void import_tick(void)
@@ -2704,20 +3131,259 @@ static void import_tick(void)
     else post(DS_NOTE_INFO, "cutting bursts from the file", 0, NULL);
 }
 
-static void load_list(int n)
+/* ---- projects: what ds_store.c needs from here --------------------------- */
+
+static uint32_t project_serial;
+static ds_listen_cfg_t own_listen;      /* without what AUTO TRIGGER added */
+
+uint32_t ds_project_serial(void) { return project_serial; }
+void ds_own_listen(const ds_listen_cfg_t *l) { own_listen = *l; }
+
+static pj_proto_t *project_match(const capture_t *e)
 {
-    for (int i = 0; i < n; ++i) {
-        char *at = files.list[i].name;
-        char *end;
-        unsigned long id = strtoul(at, &end, 10);
-        const bool bundled = !strcmp(end, ".lsc");
-        if (files.list[i].dir || !id || id >= UINT32_MAX || end == at || (!bundled && strcmp(end, ".txt"))) continue;
-        if ((uint32_t)id > next_id) next_id = (uint32_t)id;
-        if (files.nload == DS_CAP_MAX) continue;
-        unsigned j = files.nload++;
-        while (j && files.load[j - 1].id > id) { files.load[j] = files.load[j - 1]; --j; }
-        files.load[j].id = (uint32_t)id;
-        files.load[j].bundled = bundled;
+    pj_t *p = st_open_project();
+    for (int i = 0; st_ready() && i < p->nprotos; ++i) {
+        pj_proto_t *k = &p->proto[i];
+        if (proto_id(k->id) < 0 && near_to(e, k->mod, (float)k->baud_milli / 1000.0f, k->center_hz)) return k;
+    }
+    return NULL;
+}
+
+/* Protocol p becomes the project's: its name, coding and fields. */
+static void revive(int p, const pj_proto_t *k)
+{
+    protocol_t *z = protocol(p);
+    if (!z) return;
+    ds_proto_t *q = &z->proto;
+    z->id = k->id;
+    if (z->id > next_proto_id) next_proto_id = z->id;
+    snprintf(q->name, sizeof(q->name), "%s", k->name);
+    q->mod = k->mod;
+    q->baud = (float)k->baud_milli / 1000.0f;
+    q->center_hz = k->center_hz;
+    q->chain_pick = k->pick;
+    z->guess = LAP_SIG_CHAINS[k->guess];
+    q->chain = LAP_SIG_CHAINS[k->pick >= 0 ? k->pick : k->guess];
+    q->nfield = 0;
+    q->manual = 0;
+    for (int f = 0; f < k->nfield; ++f)
+        if (valid_field(&k->field[f])) insert_field(q, &k->field[f], k->field_name[f], (k->manual >> f) & 1);
+    z->stored = q->nfield > 0;
+    z->find = !z->stored;
+    z->refresh = true;
+}
+
+static void mirror_proto(pj_t *p, int i)
+{
+    static pj_proto_t k;
+    const protocol_t *z = &protocols[i];
+    const ds_proto_t *q = &z->proto;
+    if (z->find || !q->center_hz) return;      /* still finding its fields */
+    memset(&k, 0, sizeof(k));
+    k.id = z->id;
+    k.mod = q->mod;
+    k.baud_milli = baud_milli(q->baud);
+    k.center_hz = q->center_hz;
+    k.pick = q->chain_pick;
+    for (int c = 0; c < LAP_SIG_CHAINS_N; ++c) if (!strcmp(LAP_SIG_CHAINS[c].name, z->guess.name)) k.guess = (int8_t)c;
+    snprintf(k.name, sizeof(k.name), "%s", q->name);
+    k.nfield = q->nfield;
+    k.manual = q->manual;
+    for (int f = 0; f < q->nfield; ++f) {
+        k.field[f] = q->field[f];
+        k.field[f].score = 0.0f;
+        snprintf(k.field_name[f], sizeof(k.field_name[f]), "%s", q->field_name[f]);
+    }
+    pj_proto_t *old = pj_proto(p, z->id);
+    if (!old) {
+        bool kept = pj_proto_worked(&k);
+        for (int c = 0; c < ncaps && !kept; ++c) kept = captures[c]->cap.proto == i && captures[c]->persisted;
+        if (!kept || !(old = pj_proto_slot(p, z->id))) return;
+    }
+    if (!memcmp(old, &k, sizeof(k))) return;
+    *old = k;
+    st_touch();
+}
+
+/* The open project follows what is in memory. */
+static void mirror(pj_t *p)
+{
+    if (!st_ready()) return;
+    if (!signal.active && !signal.request_hz && !signal.receive_only) {
+        pj_listen_t l;
+        memset(&l, 0, sizeof(l));
+        const ds_listen_cfg_t *o = &own_listen;
+        l.center_hz = o->center_hz; l.bandwidth_hz = o->bandwidth_hz; l.gain_tenths_db = o->gain_tenths_db;
+        l.trigger_tenths_db = o->trigger_tenths_db; l.pre_ms = o->pre_ms; l.hang_ms = o->hang_ms;
+        l.max_ms = o->max_ms; l.min_us = o->min_us;
+        const ds_radio_t *rx = ds_radio(settings.rx);
+        snprintf(l.radio, sizeof(l.radio), "%s", rx ? rx->info.name : p->listen.radio);
+        if (l.center_hz && memcmp(&l, &p->listen, sizeof(l))) { p->listen = l; st_touch(); }
+        char *const f = (char *)settings.prefs + DS_PREF_FOLDER;
+        if (strncmp(f, st_folder(), PJ_FOLDER)) { memset(f, 0, PJ_FOLDER); snprintf(f, PJ_FOLDER, "%s", st_folder()); }
+    }
+    for (int i = 0; i < ncaps; ++i) {
+        const capture_t *e = captures[i];
+        const ds_cap_t *c = &e->cap;
+        const bool kept = e->persisted && (c->mark & DS_MARK_STAR);
+        pj_cap_t *k = pj_cap(p, c->id);
+        if (kept && (!k || (k->flags & PJ_RAM)) && pj_kept(p) >= PJ_CAPS) continue;
+        if (!k) {
+            k = pj_add(p, c->id);
+            if (!k) continue;
+            k->flags = PJ_RAM;
+            lap_time_t now = {0};
+            lap_time(&now);
+            if (now.synced && now.unix > 0 && c->got_ms) k->when = (uint32_t)now.unix;
+        }
+        const pj_cap_t was = *k;
+        k->flags = (uint8_t)((k->flags & PJ_STAR) | (kept ? 0 : PJ_RAM) | (e->bundled ? PJ_BUNDLE : 0));
+        memset(k->name, 0, sizeof(k->name));
+        snprintf(k->name, sizeof(k->name), "%s", c->name);
+        k->center_hz = c->meta.center_hz;
+        k->rate_hz = c->meta.rate_hz;
+        k->pairs = c->pairs;
+        if (c->stage == DS_ST_DONE) {
+            k->mod = c->sig.mod;
+            k->baud_milli = baud_milli(c->sig.baud);
+            k->offset_hz = (int32_t)c->sig.offset_hz;
+            k->bits = c->ndec;
+        }
+        if (memcmp(&was, k, sizeof(was)) && !(was.flags & k->flags & PJ_RAM)) st_touch();
+    }
+    for (int i = p->ncaps - 1; i >= 0; --i)
+        if ((p->cap[i].flags & PJ_RAM) && !entry_id(p->cap[i].id)) pj_drop(p, p->cap[i].id);
+    for (int i = 0; i < nprotos; ++i) mirror_proto(p, i);
+}
+
+/* The project closes. Unkept captures exist nowhere else, so they stay in
+   the list and come along. */
+static void project_leave(void)
+{
+    for (int i = ncaps - 1; i >= 0; --i) {
+        capture_t *e = captures[i];
+        if (e->persisted) { forget(i); continue; }
+        e->cap.mark &= ~(DS_MARK_STAR | DS_MARK_SAVING);
+        e->save_iq = e->save_info = e->iq_written = e->iq_touched = false;
+    }
+    files.nload = files.iload = 0;
+    files.want_open = 0;
+}
+
+static void project_load(const pj_cap_t *k)
+{
+    if (files.iload == files.nload) files.iload = files.nload = 0;
+    if (files.nload == DS_CAP_MAX) return;
+    files.load[files.nload].id = k->id;
+    files.load[files.nload++].bundled = (k->flags & PJ_BUNDLE) != 0;
+}
+
+static void project_opened(pj_t *p)
+{
+    files.ready = true;
+    ++project_serial;
+    /* the newest ones; the rest load when they are opened */
+    int from = p->ncaps;
+    for (int room = DS_CAP_MAX - ncaps; from > 0 && room > 0; --room) --from;
+    for (int i = from; i < p->ncaps; ++i) project_load(&p->cap[i]);
+    const pj_listen_t *l = &p->listen;
+    if (l->center_hz && !signal.receive_only && !signal.request_hz) {
+        ds_listen_cfg_t *o = &settings.listen;
+        o->center_hz = l->center_hz; o->bandwidth_hz = l->bandwidth_hz; o->gain_tenths_db = l->gain_tenths_db;
+        o->trigger_tenths_db = l->trigger_tenths_db; o->pre_ms = l->pre_ms; o->hang_ms = l->hang_ms;
+        o->max_ms = l->max_ms; o->min_us = l->min_us;
+        int rx = -1;
+        for (int i = 0; i < nradios; ++i)
+            if (radios[i].can_listen && !strncmp(radios[i].info.name, l->radio, sizeof(l->radio) - 1)) rx = i;
+        if (rx >= 0 && rx != settings.rx) ds_set_rx_radio(rx);
+        else if (ds_listening()) ds_listen_apply();
+    }
+    own_listen = settings.listen;
+}
+
+static void project_gone(uint32_t id)
+{
+    const capture_t *e = entry_id(id);
+    if (e) forget(index_of(e));
+}
+
+static void project_added(uint32_t id)
+{
+    const pj_cap_t *k = pj_cap(st_open_project(), id);
+    if (k && ncaps + (int)(files.nload - files.iload) < DS_CAP_MAX) project_load(k);
+}
+
+static uint32_t project_new_id(void) { return ++next_id; }
+static void project_seen_id(uint32_t id) { if (id > next_id) next_id = id; }
+
+static const st_hooks_t project_hooks = {
+    mirror, project_leave, project_opened, project_gone, project_added, project_new_id, project_seen_id, ds_tell,
+};
+
+int ds_cap_by_id(uint32_t id) { const capture_t *e = entry_id(id); return e ? index_of(e) : -1; }
+
+int ds_cap_open(uint32_t id)
+{
+    const capture_t *e = entry_id(id);
+    follow = false;
+    if (e) {
+        selected = index_of(e);
+        signal.show = true;
+        return 0;
+    }
+    const pj_cap_t *k = pj_cap(st_open_project(), id);
+    if (!k || (k->flags & PJ_RAM)) return DS_EINVAL;
+    files.want_open = id;
+    post(DS_NOTE_INFO, "opening it from the card", 0, NULL);
+    return 0;
+}
+
+int ds_proto_by_id(uint32_t id) { return proto_id(id); }
+uint32_t ds_proto_id(int p) { const protocol_t *z = protocol(p); return z ? z->id : 0; }
+
+/* Nothing of the open project waits to be written. */
+static bool card_settled(void)
+{
+    if (files.nremove) return false;
+    for (int i = 0; i < ncaps; ++i) {
+        const capture_t *e = captures[i];
+        if ((e->cap.mark & DS_MARK_STAR) && (e->save_iq || e->save_info)) return false;
+    }
+    return true;
+}
+
+/* The notes beside the samples could not be read (the power went while they
+   were written): the project knows enough to read the samples again. */
+static bool from_project(capture_t *e)
+{
+    const pj_cap_t *k = pj_cap(st_open_project(), e->cap.id);
+    if (!k || e->bundled || !k->center_hz || !k->rate_hz || !k->pairs || k->pairs > DS_PAIRS_MAX) return false;
+    ds_cap_t *c = &e->cap;
+    c->meta = (lap_burst_meta_t){.size = sizeof(c->meta), .version = 1, .center_hz = k->center_hz,
+                                 .rate_hz = k->rate_hz, .pairs = k->pairs};
+    c->over = (ds_override_t){.center = INT16_MIN};
+    c->pairs = k->pairs;
+    c->proto = -1;
+    c->mark = DS_MARK_STAR;
+    c->stage = DS_ST_ESTIMATE;
+    snprintf(c->name, sizeof(c->name), "%s", k->name);
+    e->persisted = e->reload = e->save_info = e->from_card = true;
+    return true;
+}
+
+/* What the project says about a loaded capture is newer than its own notes,
+   which are not rewritten while it is out of memory. */
+static void adopt(capture_t *e, int protos_before)
+{
+    pj_t *p = st_open_project();
+    const pj_cap_t *k = pj_cap(p, e->cap.id);
+    if (k && k->name[0] && !(k->flags & PJ_BARE) && strcmp(k->name, e->cap.name)) {
+        snprintf(e->cap.name, sizeof(e->cap.name), "%s", k->name);
+        e->save_info = true;
+    }
+    if (nprotos > protos_before) {
+        const pj_proto_t *z = pj_proto(p, protocols[nprotos - 1].id);
+        if (z) revive(nprotos - 1, z);
     }
 }
 
@@ -2729,20 +3395,31 @@ static void file_result(int r)
     case FILE_DATA: files.state = FILE_APPDIR; return;
     case FILE_APPDIR: files.state = FILE_FILES; return;
     case FILE_FILES: files.state = FILE_CAPDIR; return;
-    case FILE_CAPDIR: files.state = FILE_LIST; return;
-    case FILE_LIST:
-        if (ok) load_list(r);
-        files.ready = true;
+    case FILE_CAPDIR: {
+        char first[PJ_FOLDER];
+        snprintf(first, sizeof(first), "%.*s", PJ_FOLDER - 1, (const char *)settings.prefs + DS_PREF_FOLDER);
+        st_start(&project_hooks, signal.receive_only ? "" : first);
         break;
+    }
     case FILE_LOAD_INFO:
         if (ok && !e && (e = new_capture(files.id)) != NULL) {
             e->bundled = files.bundled;
             if (files.bundled)
                 r = r == DS_BUNDLE_HEAD ? (int)strnlen(files.text, sizeof(files.text)) : 0;
-            if (!read_sidecar(e, r)) {
+            const int before = nprotos;
+            if (read_sidecar(e, r)) adopt(e, before);
+            else if (!from_project(e)) {
                 forget(index_of(e));
                 e = NULL;
-            } else if (selected < 0) selected = index_of(e);
+            }
+            if (e && selected < 0) selected = index_of(e);
+        }
+        if (files.want_open == files.id) {
+            files.want_open = 0;
+            if (e) {
+                selected = index_of(e);
+                signal.show = true;
+            } else post(DS_NOTE_WARN, "could not read that capture", 0, NULL);
         }
         if (signal.open_id == files.id && files.bundled) {
             signal.open_id = 0;
@@ -2795,8 +3472,9 @@ static void file_result(int r)
         if (e) {
             e->cap.mark &= ~DS_MARK_SAVING;
             if (ok && (uint32_t)r == files.count && (e->cap.mark & DS_MARK_STAR)) {
+                const bool again = e->persisted;     /* its details, written once more */
                 e->persisted = true;
-                post(DS_NOTE_GOOD, "capture kept on the card", 0, NULL);
+                if (!again) post(DS_NOTE_GOOD, "capture kept on the card", 0, NULL);
             } else if (!ok || (uint32_t)r != files.count) post(DS_NOTE_WARN, "could not save capture details", 0, NULL);
         }
         break;
@@ -2892,15 +3570,24 @@ static int export_job(const char *path)
 
 static void choose_file_work(void)
 {
+    if (!st_ready()) return;
     if (files.nremove) {
         files.state = FILE_REMOVE_INFO;
         files.id = files.remove[0].id;
         return;
     }
-    if (signal.open_id) {
+    /* other apps know their captures by the folder Unsorted has */
+    if (signal.open_id && !st_folder()[0]) {
         files.state = FILE_LOAD_INFO;
         files.id = signal.open_id;
         files.bundled = true;
+        return;
+    }
+    if (files.want_open) {
+        const pj_cap_t *k = pj_cap(st_open_project(), files.want_open);
+        files.state = FILE_LOAD_INFO;
+        files.id = files.want_open;
+        files.bundled = k && (k->flags & PJ_BUNDLE);
         return;
     }
     if (files.iload < files.nload) {
@@ -2973,8 +3660,17 @@ static bool file_tick(void)
         file_result(r);
         return copied;
     }
-    if (files.state == FILE_IDLE) choose_file_work();
-    char path[112];
+    if (files.state == FILE_IDLE) {
+        /* A project request goes before loading the rest of the old one, but
+           not before what has to be saved there: 4 s, and it goes anyway. */
+        bool go = card_settled();
+        if (!st_busy() || go) files.held_since = lap_millis();
+        else if (lap_millis() - files.held_since > 4000u) go = true;
+        if (st_running() || (st_busy() && go)) return st_tick(true);
+        choose_file_work();
+        if (files.state == FILE_IDLE) return st_tick(go);
+    }
+    char path[128];
     capture_t *e = entry_id(files.id);
     int r;
     switch (files.state) {
@@ -2982,7 +3678,6 @@ static bool file_tick(void)
     case FILE_APPDIR: r = lap_sd_mkdir("/sdcard/apps_data/dissect"); break;
     case FILE_FILES: r = lap_sd_mkdir(DS_FILES); break;
     case FILE_CAPDIR: r = lap_sd_mkdir(DS_CAPDIR); break;
-    case FILE_LIST: r = lap_sd_list(DS_CAPDIR, files.list, sizeof(files.list) / sizeof(*files.list)); break;
     case FILE_LOAD_INFO:
         cap_path(path, sizeof(path), files.id, files.bundled ? "lsc" : "txt");
         r = lap_sd_read(path, 0, files.text, files.bundled ? DS_BUNDLE_HEAD : sizeof(files.text) - 1);
@@ -3095,6 +3790,7 @@ static void listen_tick(void)
             /* the radio is coming back from someone else (mesh, a board
                app): keep LISTEN on and ask again, never give up on it */
             if (h != LAP_RX_EBUSY) lap_log("dissect listen retry r %d", h);
+            refresh_radios();
             listen_retry_at = lap_millis() + (h == LAP_RX_EBUSY ? LISTEN_RETRY_MS : 2u * LISTEN_RETRY_MS);
         } else if (++listen_fails <= LISTEN_FAILS_MAX) {
             /* the board's radio list may have moved under the saved index:
@@ -3160,7 +3856,8 @@ static void signal_tick(void)
         ds_listen_stop();
         post(DS_NOTE_WARN, "no complete burst in 15 seconds", 0, NULL);
     }
-    if (!files.ready || !signal.request_hz) return;
+    if ((signal.request_hz || signal.open_id) && st_ready() && st_folder()[0] && !st_busy()) (void)st_open("");
+    if (!files.ready || !signal.request_hz || st_folder()[0]) return;
 
     const uint32_t hz = signal.request_hz;
     signal.request_hz = 0;
@@ -3186,6 +3883,70 @@ static void signal_tick(void)
 }
 
 #ifdef DISSECT_SIM_TEST
+/* Copies and gaps: one frame alone, a capture with copies in it, a button
+   held through several captures, then numbers the user set. */
+static void sim_test_copies(void)
+{
+    static const struct { uint32_t bits; uint16_t repeat, gap_ms; } set[] = {
+        {0, 0, UINT16_MAX}, {1, 0, UINT16_MAX}, {2, 0, UINT16_MAX}, {0, 7, 20}, {0, 40, UINT16_MAX}, {0, 3, 1}, {0, 1, 0},
+    };
+    static unsigned at;
+    static bool sent, learned;
+    if (!learned) {
+        learned = true;
+        ds_radio_t tuner = {.info = {.kind = LAP_RADIO_KIND_RTL, .gain_max = 496}};
+        const int first = check_gain_now(&tuner, 5, -9);
+        const int up = check_gain_learn(&tuner, 5, -9, true, false);
+        const int up2 = check_gain_learn(&tuner, 5, -9, true, false);
+        const int up3 = check_gain_learn(&tuner, 5, -9, true, false);
+        const int down = check_gain_learn(&tuner, 5, -9, false, true);
+        const int good = check_gain_learn(&tuner, 5, -9, false, false);
+        const int kept = check_gain_now(&tuner, 5, -9);
+        /* silence after that: up again, but not to what was too much, unless it goes on */
+        const int again = check_gain_learn(&tuner, 5, -9, true, false);
+        const int apart = check_gain_learn(&tuner, 5, -9, true, false);
+        const int loud = check_gain_now(&tuner, 6, 22), floor = check_gain_learn(&tuner, 6, 22, false, true);
+        lap_log("dissect gain %d %d %d %d by power, %d up %d %d %d down %d stays %d %d, silent %d %d, loud %d %d",
+                check_gain_for(-17), check_gain_for(-9), check_gain_for(-2), check_gain_for(5),
+                first, up, up2, up3, down, good, kept, again, apart, loud, floor);
+        check_gain.radio = -1;
+    }
+    if (sent) {
+        if (tx_busy() || tx.resume) return;
+        lap_log("dissect heard baud %u sent %lu level %d", (unsigned)send_status.check_baud,
+                (unsigned long)send_status.bitrate, send_status.check_level_tenths_dbfs);
+        lap_log("dissect copies %u state %u verdict %u errors %lu bits %lu heard %u of %u gap %u air %lu %s", at,
+                send_status.state, send_status.verdict, (unsigned long)send_status.check_errors,
+                (unsigned long)send_status.check_bits, send_status.heard, send_status.repeat, send_status.gap_ms,
+                (unsigned long)send_status.result.airtime_us, send_status.why);
+        sent = false;
+        ++at;
+    }
+    if (at >= sizeof(set) / sizeof(set[0]) || lap_millis() < 2500u) return;
+    /* kinds in the order they came: one frame, copies inside, held */
+    int cap = -1;
+    unsigned same = 0;
+    for (int i = ds_caps() - 1; i >= 0; --i) {
+        const ds_cap_t *c = ds_cap(i);
+        if (c->stage != DS_ST_DONE || (c->mark & DS_MARK_CHECK) || !c->nmsg) continue;
+        const uint8_t *bits;
+        /* the first two bits of the code name the kind, a wide pulse is a one */
+        if (ds_msg_raw(i, 0, &bits) < 8) continue;
+        const uint32_t kind = bits[1] * 2u + bits[5];
+        if (kind == set[at].bits) { cap = i; ++same; }
+    }
+    if (!same || (set[at].bits == 2 && same < 3)) return;
+    radios[1].send_max_bits = 2040;     /* as on the LR2021 */
+    settings.send.repeat = set[at].repeat;
+    settings.send.gap_ms = set[at].gap_ms;
+    uint16_t copies = 0, gap = 0;
+    const bool plan = ds_send_plan(cap, 0, &copies, &gap);
+    const int r = ds_send(cap, 0);
+    lap_log("dissect copies %u send %d plan %d x%u gap %u msgs %d start %lu", at, r, plan, copies, gap,
+            ds_cap(cap)->nmsg, (unsigned long)ds_cap(cap)->meta.start_us);
+    sent = true;
+}
+
 static void sim_test(void)
 {
     const ds_radio_t *a = ds_radio(0), *b = ds_radio(1);
@@ -3194,6 +3955,8 @@ static void sim_test(void)
         sim_test_started = ds_set_rx_radio(0) == 0 && ds_set_tx_radio(1) == 0 && ds_listen_start() == 0;
         return;
     }
+    const char *which = getenv("DISSECT_SIM_CASE");
+    if (which && (!strcmp(which, "copies") || !strcmp(which, "loud"))) { sim_test_copies(); return; }
     if (sim_test_stage == 0) {
         int ook = -1, fsk = -1;
         for (int i = 0; i < ds_caps(); ++i) {
@@ -3266,6 +4029,7 @@ void ds_init(void)
     };
     settings_t saved;
     if (lap_settings_get("dissect", &saved, sizeof(saved)) == sizeof(saved)) settings = saved;
+    own_listen = settings.listen;
     settings_written = settings;
     settings_job = -1;
     settings_at = lap_millis();
@@ -3291,6 +4055,7 @@ void ds_init(void)
 
 void ds_tick(void)
 {
+    static uint32_t mirrored_at;
     uint32_t now = lap_millis();
     if (!nradios || now - radio_at >= 1000u) {
         refresh_radios();
@@ -3311,7 +4076,7 @@ void ds_tick(void)
             stop_session(&importing);
             end_import(r >= 0 && import_status.state >= 0 ? "file imported" : "could not read I/Q from the file",
                        r >= 0 && import_status.state >= 0 ? DS_NOTE_GOOD : DS_NOTE_WARN);
-        } else if (import_status.waiting) {
+        } else if (import_status.waiting && unkept_imports() < 3) {
             arrivals(importing, import_status.bandwidth_hz);
             goto end;
         }
@@ -3324,8 +4089,13 @@ void ds_tick(void)
         arrivals(listening, listen_status.bandwidth_hz);
         goto end;
     }
+    (void)unkept_imports();
     if (!file_tick()) run_analysis();
 end:
+    if (now - mirrored_at >= 100u) {
+        mirrored_at = now;
+        mirror(st_open_project());
+    }
     refresh_work();
 #ifdef DISSECT_SIM_TEST
     sim_test();
@@ -3342,6 +4112,8 @@ void ds_free(void)
     if (files.import.job > 0) lap_storage_cancel(files.import.job);
     if (files.import.stream > 0) lap_stream_close(files.import.stream);
     if (files.import.scope > 0) lap_file_scope_close(files.import.scope);
+    mirror(st_open_project());
+    st_stop();
     settings.last_id = next_id;
     settings.last_proto_id = next_proto_id;
     lap_settings_set("dissect", &settings, sizeof(settings));

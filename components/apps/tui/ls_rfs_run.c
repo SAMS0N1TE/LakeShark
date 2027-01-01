@@ -260,6 +260,15 @@ void ls_rfs_view(ls_rfs_view_t *out)
 }
 
 bool ls_rfs_running(void) { return s_view.running; }
+static unsigned s_dfs_borrowers;
+bool ls_rfs_borrow_dfs(unsigned who, bool take)
+{
+    lock();
+    if (take) s_dfs_borrowers |= who;
+    else s_dfs_borrowers &= ~who;
+    unlock();
+    return !take || !ls_dfs_owned_by("rfsurvey");
+}
 bool ls_rfs_busy(void) { return s_view.running || s_view.replaying || s_view.busy || s_req != REQ_NONE || s_list_req; }
 
 void ls_rfs_files_refresh(void) { s_list_req = true; ls_field_start(); }
@@ -984,6 +993,21 @@ void ls_rfs_step(void)
     }
     if (r.on) replay_step();
     if (!w.on) return;
+    const ls_dfs_t survey_dfs = dfs_of(w.set.src);
+    if (survey_dfs != LS_DFS_COUNT) {
+        lock(); const bool borrowed = s_dfs_borrowers != 0; unlock();
+        if (borrowed) {
+            if (w.dfs != LS_DFS_COUNT) source_release();
+            return;
+        }
+        if (w.dfs == LS_DFS_COUNT) {
+            if (ls_dfs_any_active()) return;
+            ls_dfs_set_owner(0, "rfsurvey");
+            if (!ls_dfs_select_slot(0, survey_dfs, w.set.plan.ch[w.group * GROUP].hz)) return;
+            w.dfs = survey_dfs;
+            group_apply();
+        }
+    }
     switch (w.set.src) {
     case LS_RFS_SRC_SWEEP: take_sweep(); break;
     case LS_RFS_SRC_LR_IQ: take_lr(); break;

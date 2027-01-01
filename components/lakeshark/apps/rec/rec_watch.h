@@ -81,6 +81,7 @@ static inline bool rec_source_can_replay(rec_source_t source)
 }
 #include "subghz_pwm.h"
 #include "subghz_nrz.h"
+#include "subghz_file.h"
 
 typedef struct { uint32_t value; uint16_t repeats, unit_us; } rec_ook24_t;
 int rec_watch_filter_pulses(int32_t *pulse,int edges,uint32_t min_us);
@@ -320,6 +321,8 @@ bool rec_watch_fsk_set(const rec_fsk_mod_t *in);
 bool rec_watch_request_pin(uint32_t id, bool pin);
 bool rec_watch_request_export(uint32_t id);
 bool rec_watch_request_named_export(uint32_t id,const char *name);
+/* And into a folder that exists, NULL where REC keeps its own. */
+bool rec_watch_request_export_to(uint32_t id,const char *name,const char *dir);
 void rec_watch_submit_card(uint32_t hz,const int32_t *pulse,int edges,int peak,int reason,
                            const rec_fsk_mod_t *mod);
 
@@ -431,7 +434,12 @@ bool rec_watch_scan_catch(uint32_t hz);
 /* Send a .sub file once on the SX1262, on the storage worker. Only files
    that carry FSK settings can be sent; the result lands in
    rec_watch_last_result(). False when the worker is busy or WATCH is on. */
+#define REC_REPLAY_PATH 192
 bool rec_watch_request_replay_file(const char *path, int dbm);
+/* A file with no pulses in it, a Flipper key file: SUB-GHZ builds them and
+   leaves `f` as a RAW file would be. NULL before its code leaves memory. */
+typedef bool (*rec_expand_fn)(const char *path, subghz_file_t *f, int32_t *edges, int cap, char *line, size_t line_len);
+void rec_watch_set_expander(rec_expand_fn fn);
 /* The last export, replay or sweep result, for a screen that is not SUB-GHZ. */
 const char *rec_watch_last_result(void);
 /* Atomic replay-only busy/result snapshot; includes queued work. */

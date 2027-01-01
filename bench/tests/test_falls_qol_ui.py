@@ -42,7 +42,7 @@ def button(text, label):
 
 def chip_retry(flags, name):
     """A failed start says so, and RETRY is quicker than the source's own next try."""
-    env = dict(chip, LSSIM_LR_CHIP_CRC="1")
+    env = dict(chip, LSSIM_LR_CHIP_CRC="2")     # the simulator starts it once before the page does
     text = grid(name, *flags, "-x", "~2", **env)
     assert "LoRa scan failed" in text, text
     n, line = next((n, l) for n, l in rows(text) if "RETRY" in l)
@@ -50,7 +50,7 @@ def chip_retry(flags, name):
     assert "LoRa scan failed" in waited, waited
     live = grid(name + "-live", *flags, "-x", f"~2,{line.index('RETRY') + 2}:{n},~3", **env)
     assert re.search(r"(?m)^ *\d+ +433\.795 +433\.920000 LR2021 .* +434\.045 *$", live) and "RETRY" not in live, live
-    assert live.count("lssim: LR chip center") == 2, live
+    assert live.count("lssim: LR chip center") == 3, live
 
 
 def tray(name, flags, swipe):

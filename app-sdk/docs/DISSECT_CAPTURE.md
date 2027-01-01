@@ -15,7 +15,42 @@ Use CAPTURE with your own test signal or a public broadcast. The row can be on t
 | METERS | Use RADIO and OPTIONS for the existing ERT receiver controls. | ERT measurements carry utility telemetry. Scan also rotates across centers. |
 | DIGI | Use the existing band and mode controls or open the receiver separately. | The band control selects a USB dial reference. FT8 and FT4 carry directed exchanges, and WSPR slots exceed the burst wait. |
 
-Use **OPTIONS > KEEP CAPTURE** or `*` after measurement. Wait for `capture kept on the card` before leaving. Desktop’s **SD Card** folder opens the numbered `.lsc` in `apps_data/dissect/files/caps/` directly in DISSECT. Keep the file in that folder for Desktop reopening. Copies can be read by tools using the format below. Existing pairs of `.txt` and `.iq` still appear in DISSECT’s capture list.
+Use **OPTIONS > KEEP CAPTURE** or `*` after measurement. Wait for `capture kept on the card` before leaving. Desktop’s **SD Card** folder opens the numbered `.lsc` in `apps_data/dissect/files/caps/` directly in DISSECT. Keep the file in that folder for Desktop reopening. Copies can be read by tools using the format below. Existing pairs of `.txt` and `.iq` still appear in DISSECT’s capture list. A capture moved to another project leaves that folder, and the Desktop link no longer finds it.
+
+## Projects and files
+
+The **FILES** page (`5`, or `6` and **File > Project and files** in the sideways layout) lists what the open project holds: its groups, the captures in them, and its protocols. Captures that are only in memory are dim until KEEP writes them to the card. They belong to no project and stay in the list when another project is opened.
+
+| Key | What it does |
+| --- | --- |
+| OPEN | Shows a capture on SIGNAL, folds or unfolds a group, goes to a capture of a protocol |
+| NAME, NOTE, STAR | The number stays beside the name. With several selected, each gets the name and a number of its own. |
+| MOVE, COPY | To a group or another project, or to a new one |
+| EXPORT | Writes the samples to `exports/` for URH and other tools. An existing file is never overwritten. |
+| DELETE | Asks first. Deleting a group keeps its captures. |
+| SORT | Time, name, frequency or modulation |
+| GROUP | Adds a group |
+| SELECT | Marks several captures, by tapping them or with the space bar |
+| IMPORT | Reads a `.sub` file or an LSR2 recording from the shared folders of the card and keeps its bursts in the project |
+| PROJECTS | OPEN, NEW, SAVE AS, NAME, NOTES and DELETE for whole projects, the latest first |
+
+On a small square screen OPEN and MORE are under the list, and MORE has the other keys.
+
+A project keeps its captures and their order, groups, notes, protocols with their fields, and the radio, frequency, bandwidth, gain, trigger and burst timing. Opening it restores them. DISSECT starts with the project that was open last. Captures kept by earlier versions are the project **Unsorted**, in the folder they were already in. Up to 32 captures are in memory at once. The others are read from the card when they are opened. A project lists up to 120 kept captures and the PROJECTS page up to 24 projects.
+
+In every list of short rows, a finger held on a row for a quarter of a second selects, and the selection follows it as it moves. The list scrolls when the finger is at its first or last row. Lifting the finger opens nothing. In a list that fits its window, any drag up or down selects.
+
+### Project files
+
+| Path below `apps_data/dissect/files/` | Holds |
+| --- | --- |
+| `caps/` | The project Unsorted |
+| `projects/<folder>/` | Every other project. The folder takes the name the project was made with and keeps it when the project is renamed. |
+| `exports/` | `<name>-<kHz>kHz-<rate>k.complex16s`, signed 8-bit I and Q |
+
+A capture is `<number>.iq` with `<number>.txt`, or one `<number>.lsc`. `project.a` and `project.b` are two generations of the project file. A save writes the older one, so a power cut leaves the other whole. DISSECT reads the newest one whose last line matches.
+
+The project file is UTF-8 text. The first line is `DSPROJ1 <generation>`. Lines start with `name`, `note`, `holds`, `listen`, `group`, `protocol`, `field` or `capture`, and the last is `end <length> <crc32>` over everything before it. Captures in the folder that the project file does not name are added to the project when it opens.
 
 ## SDK and file format
 

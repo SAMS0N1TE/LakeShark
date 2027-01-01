@@ -28,21 +28,30 @@ FILES uses no radio itself. REPLAY opens the capture in SUB-GHZ, which uses the 
 
 Open **HOME > RADIO > FILES**.
 
-### Buttons along the top
+One tap on a row opens it: a folder, a capture, a text file, or the file's own
+page. The `...` key at the end of a row opens ACTIONS for it without opening it.
+
+### Keys in the list
 
 | Button | Key | Does |
 |---|---|---|
-| UP / BACK (FOLDER or LIST) | U, Backspace or Esc | Up one folder, or back to the list from a file |
-| OPEN (FOLDER or FILE) | O or Enter | Open the selected folder or file |
-| ACTIONS (FOLDER or FILE) | A | What can be done with it |
+| UP / BACK | U, Backspace or Esc | Up one folder; at the top of the card, leave FILES |
+| OPEN | O or Enter | Open the selected row |
 | SORT | S | Choose the order |
-| OPTIONS (SHOW / GO TO) | M | Filter, jump to a folder, refresh, card space |
+| OPTIONS | M | Filter, jump to a folder, refresh, card space |
+| SEND | B | Send the file to your locker, which a web browser opens |
+| RECEIVE | I | Get files from the locker onto the card |
 
-- Up / Down move through the list, or scroll an open file.
-- Left / Right or Tab move between the top buttons. Enter presses the highlighted one.
-- Touch: tap a row to select it, tap it again to open it.
-- In portrait, and in the text view, a bottom bar adds PREV PAGE, NEXT PAGE and BACK.
-- At the top of the card, BACK leaves FILES. If SUB-GHZ sent you here to pick a file, BACK returns to SUB-GHZ.
+A opens ACTIONS for the selected row. Up / Down move through the list.
+
+### Keys on a file
+
+Every file has a page with what it is, and the actions as keys: the main one
+first (REPLAY for a capture, PLAY for sound, OPEN IN MAP for a map), then
+RENAME, DELETE, BACK, PREV FILE, NEXT FILE and ACTIONS. A capture also has
+FLIPPER, sound has COPY TO MUSIC, and other files have LOCKER.
+
+If SUB-GHZ sent you here to pick a file, BACK at the top returns to SUB-GHZ.
 
 ### SORT
 
@@ -53,10 +62,12 @@ Folders always come first. Files can be sorted by NAME, NEWEST (the default), OL
 The list depends on the file:
 
 - **SEND TO FLIPPER** (`.sub` only): copies the capture to the REC folder on the card. On the Flipper it appears under LakeShark > FILES. A name already in use gets a number added.
-- **OPEN CAPTURE / REPLAY** (`.sub`, from the list): loads the capture, then shows the actions again.
+- **OPEN CAPTURE / REPLAY** (`.sub`, from the list): opens the capture's page.
 - **REPLAY** (`.sub`, in the capture view): opens it in SUB-GHZ. OOK captures use the CC1101, CC1101 FSK captures use the CC1101 in FSK, and other FSK captures use the LoRa radio.
 - **REPLAY REFUSED** or **REPLAY UNAVAILABLE**: shown with the reason when a capture cannot be replayed.
 - **VIEW AS TEXT**: shows the file as written.
+- **COPY TO MUSIC**, **MOVE TO MUSIC**, **PLAY** (sound files).
+- **SEND TO LOCKER**: sends it over Wi-Fi to your locker.
 - **INFO**: type, exact size, modified date and folder.
 - **RENAME**: type a new name. Normal FAT name rules apply.
 - **DELETE**: asks first. A folder can be deleted only when it is empty. A deleted file cannot be brought back.
@@ -76,7 +87,7 @@ M or the OPTIONS button opens the list. BACK goes up one level.
 
 ## What the screen shows
 
-**List.** The current folder path at the top left and the sort and filter at the top right. Folders are yellow, `.sub` captures green, other files white. Each row shows the date and size. The panel title shows how many entries are listed.
+**List.** The path along the top ("CARD / subghz") and the sort and filter at the right. Each row has a picture of its type, the name, what it is in plain words, and the size and date; a folder says how many files and folders it holds. A `.sub` shows its frequency. At the top of the card a bar shows how full it is.
 
 **Capture view** (`.sub`):
 
@@ -84,7 +95,8 @@ M or the OPTIONS button opens the list. BACK goes up one level.
 - Modulation: OOK, or 2-FSK with baud rate, deviation and sync word.
 - Number of edges and the length of the capture.
 - DECODE: the decoded value when the pulses match a known encoding, or "no known encoding".
-- WHOLE CAPTURE: the entire recording drawn row by row. `#` means the carrier was on, `_` off.
+- ONE COPY: one press of the code as a wave, wrapped over several rows, and how long it lasts.
+- WHOLE RECORDING: everything in the file on one strip.
 - PULSE LENGTH: how long the marks and spaces are, on a doubling scale.
 
 **Text view.** The file a page at a time, with the byte range in the title. Characters the screen cannot draw show as `?`.
@@ -92,7 +104,7 @@ M or the OPTIONS button opens the list. BACK goes up one level.
 ## Tips and limits
 
 - Text view opens `.txt`, `.csv`, `.gpx`, `.json`, `.log`, `.md`, `.ini`, `.cfg`, `.nmea` and `.sub`.
-- Other files show their name and size, with no viewer. Images are listed but not previewed.
+- Other files show their facts and first bytes.
 - Captures and copies are limited to 1 MB.
 - A folder shows up to 256 entries. A larger folder shows the first 256 in the chosen order.
 - Files whose names start with a dot are hidden.

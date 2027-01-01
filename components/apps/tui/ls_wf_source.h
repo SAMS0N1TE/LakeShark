@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "radio_choice.h"
 #include "ls_waterfall.h"
 
 #ifdef __cplusplus
@@ -97,6 +98,9 @@ const char *ls_wf_source_blocked(ls_wf_src_t src);
 /* Start whatever this source needs, and select it. */
 
 bool ls_wf_source_start(ls_wf_src_t src);
+void ls_wf_source_sdr(ls_rsel_radio_t radio);
+bool ls_wf_source_wide_sdr(void);
+bool ls_wf_source_sdr_lent(void);          /* FALLS runs a receiver on a dongle of its own choice */
 
 /* WHERE to point the radio, which is a different question per radio. */
 

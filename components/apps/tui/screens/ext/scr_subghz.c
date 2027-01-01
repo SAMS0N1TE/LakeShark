@@ -3,8 +3,11 @@ static const char gain_owner;
 #include "subghz_card.h"
 #include "square_key.h"
 #include "../../subghz_presses.h"
+#include "../../subghz_lib.h"
+#include "../../subghz_import.h"
 #include "rec_lr_iq.h"
 #include "rec_sidecar.h"
+#include "subghz_remote.h"
 #include "ls_board.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_slide.h"
@@ -19,6 +22,8 @@ static const char gain_owner;
 #include "../../ls_app.h"
 #include "../../ls_freqs.h"
 #include "../../ls_radio_select.h"
+#include "../../ls_radio_borrow.h"
+#include "radio/radio_endpoint.h"
 #include "../../ls_action_signal.h"
 #include "../../ls_options.h"
 #include "../../ls_motion.h"
@@ -55,6 +60,7 @@ static const char gain_owner;
 #include <stdatomic.h>
 #ifdef ESP_PLATFORM
 #include "ff.h"
+#include "esp_vfs_fat.h"
 #include "ls_sdcard.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -77,6 +83,7 @@ static bool source_takes_the_mesh(void);
 static bool hit_flash_on(void);
 static void raw_monitor_stop(void);
 static uint8_t signal_ink(uint8_t hue);
+static uint64_t pulse_us(int32_t edge);
 static int signal_badge(tui_surface *sf,tui_rect r,int x,int y,const char *label,uint8_t hue);
 static void frequency_hero(tui_surface *sf,tui_rect r,uint32_t hz);
 static EXT_RAM_BSS_ATTR rec_watch_status_t s;
@@ -171,7 +178,8 @@ static tui_rect det_pager;
 /* A finger dragged on a list moves its window by itself and leaves the
    selection where it was; a key or a tap that moves the selection puts the
    window back on it. One pair per list: detections, captures, SAVED. */
-static ls_drag_scroll_t det_drag,read_drag,saved_drag;
+static ls_slide_pick_t det_drag;
+static ls_drag_scroll_t read_drag,saved_drag;
 static bool det_free,read_free,saved_free;
 static int read_first;
 /* The paged lists can stand on a last page that runs past the end; a drag
@@ -188,7 +196,11 @@ static int setup_item;
    this was written. */
 static uint32_t source_frequency[REC_SOURCE_COUNT]={433920000,433920000,433920000};
 /* The capture source as the RADIO picker counts it, and its name there. */
-static ls_rsel_radio_t source_radio(void) { return rec_source_radio(rec_watch_source()); }
+static ls_rsel_radio_t tune_radio=LS_RSEL_NONE;
+static rec_source_t tune_old_source;
+static uint32_t tune_old_hz;
+static ls_rsel_radio_t source_radio(void)
+{ return tune_radio!=LS_RSEL_NONE ? tune_radio : rec_source_radio(rec_watch_source()); }
 static bool lr_ook(void)
 {
     return rec_watch_source()==REC_SOURCE_SX1262 && lr_wf_available() &&
@@ -273,6 +285,8 @@ static int learn_window;
 /* The sessions this screen started, which are the ones it stops when their
    page is left. A WATCH started from the console is the console's. */
 static bool watch_mine, scan_mine;
+static bool watch_pending, catch_pending, catch_borrowed, catch_return_watch;
+static int64_t watch_until;
 static bool learn_mine;        /* the running learn was started here        */
 static bool learn_resume;      /* WATCH was on when LEARN took the radio    */
 static int64_t learn_since;
@@ -561,6 +575,54 @@ static bool source_takes_the_mesh(void)
 /* The four a remote is nearly always on, first; then the two VHF ones. */
 static const double bands[]={315.000,433.920,868.350,915.000,152.600,155.000};
 static bool watch_set(bool on);
+static struct {
+    bool active, lr_fsk, lr_raw;
+    rec_source_t source;
+    ls_rsel_radio_t radio;
+    uint32_t hz, bw, span;
+    int mod, thresh, gap, pulse, edges;
+    rec_fsk_mod_t fsk;
+} watch_before;
+
+static bool watch_change_begin(void)
+{
+    if(watch_before.active || watch_pending || rec_mine || rec_watch_iq_status(NULL,0))return false;
+    if(!rec_watch_enabled())return true;
+    watch_before.source=rec_watch_source();watch_before.radio=ls_rsel_saved(LS_RSEL_SUBGHZ_READ);
+    watch_before.hz=rec_get_freq();watch_before.mod=rec_get_mod();
+    watch_before.lr_fsk=rec_watch_lr_fsk();watch_before.lr_raw=rec_watch_lr_raw();
+    rec_watch_fsk_get(&watch_before.fsk);
+    watch_before.thresh=rec_get_thresh();watch_before.gap=rec_get_gap_ms();
+    watch_before.pulse=rec_get_min_pulse();watch_before.edges=rec_get_min_edges();
+    watch_before.bw=rec_get_bw();watch_before.span=rec_get_max_span();
+    if(!rec_watch_enable(false))return false;
+    rec_disarm_only();
+    watch_before.active=true;
+    return true;
+}
+
+static bool watch_change_end(bool applied)
+{
+    if(!watch_before.active)return applied;
+    if(applied && watch_set(true)) {
+        if(!watch_pending)watch_before.active=false;
+        return true;
+    }
+    watch_before.active=false;
+    watch_pending=false;
+    (void)rec_watch_select_source(watch_before.source);
+    (void)settings_set_radio_choice(LS_RSEL_SUBGHZ_READ,watch_before.radio==LS_RSEL_NONE?-1:(int)watch_before.radio);
+    (void)rec_set_freq(watch_before.hz);
+    rec_set_mod(watch_before.mod);
+    (void)rec_watch_set_lr_fsk(watch_before.lr_fsk);
+    (void)rec_watch_set_lr_raw(watch_before.lr_raw);
+    (void)rec_watch_fsk_set(&watch_before.fsk);
+    rec_set_thresh(watch_before.thresh);rec_set_gap_ms(watch_before.gap);
+    rec_set_min_pulse(watch_before.pulse);rec_set_min_edges(watch_before.edges);
+    rec_set_bw(watch_before.bw);rec_set_max_span(watch_before.span);
+    (void)watch_set(true);
+    return false;
+}
 static bool retune_watch(uint32_t hz)
 {
     if(!rec_watch_retune_nowait(hz))return false;
@@ -599,17 +661,18 @@ static void peer_done(int i)
 static void setup_value(double value)
 {
     static const double low[]={0,2,4,10,6},high[]={255,2000,10000,30000,4096};
-    if(rec_watch_enabled()) {LS_SNPUTS(t_scr_subghz_stop_watch_before_changing, feedback, sizeof(feedback), "Stop WATCH before changing capture setup");return;}
     if(setup_item<0 || setup_item>4 || !isfinite(value) || value<low[setup_item] || value>high[setup_item]) {
         LS_SNPUTS(t_scr_subghz_value_outside_the_displayed, feedback, sizeof(feedback), "Value outside the displayed range");return;
     }
-    rec_disarm();
+    if(!watch_change_begin())return;
+    rec_disarm_only();
     int n=(int)(value+.5);
     if(setup_item==0)rec_set_thresh(n);
     else if(setup_item==1)rec_set_gap_ms(n);
     else if(setup_item==2)rec_set_min_pulse(n);
     else if(setup_item==3)rec_set_max_span((uint32_t)n*1000);
     else rec_set_min_edges(n);
+    watch_change_end(true);
 }
 /* What the SX1262 listens with. The other sources time edges and have no
    modulation to set; this one demodulates, and a receiver pointed at the
@@ -620,7 +683,6 @@ static void fsk_value(double value)
 {
     static const double low[]={600,600,5,8,0};
     static const double high[]={300000,200000,467,1024,4294967295.0};
-    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first (W)");return;}
     if(fsk_item<0 || fsk_item>4 || !isfinite(value) ||
        value<low[fsk_item] || value>high[fsk_item]) {
         LS_SNPUTS(t_scr_subghz_value_outside_the_displayed, feedback, sizeof(feedback), "Value outside the displayed range");return;
@@ -633,7 +695,10 @@ static void fsk_value(double value)
     case 3: m.preamble_bits=(uint16_t)(value+.5); break;
     default: m.sync_word=(uint32_t)value; break;
     }
-    if(!rec_watch_fsk_set(&m)) {
+    if(!watch_change_begin())return;
+    const bool applied=rec_watch_fsk_set(&m);
+    watch_change_end(applied);
+    if(!applied) {
         LS_SNPUTS(t_scr_subghz_refused_check_the_rate, feedback, sizeof(feedback), "Refused - check the rate and deviation");
         return;
     }
@@ -644,11 +709,13 @@ static void fsk_value(double value)
 }
 static void fsk_done(int i)
 {
-    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first (W)");return;}
     if(i==5) {
         const rec_fsk_mod_t d={.bitrate=4800,.deviation_hz=25000,
             .sync_word=0x2DD42DD4u,.preamble_bits=32,.bandwidth_khz=59};
-        snprintf(feedback,sizeof(feedback),"%s",rec_watch_fsk_set(&d)?"Defaults restored":"Defaults refused");
+        if(!watch_change_begin())return;
+        const bool applied=rec_watch_fsk_set(&d);
+        watch_change_end(applied);
+        snprintf(feedback,sizeof(feedback),"%s",applied?"Defaults restored":"Defaults refused");
         return;
     }
     if(i<0 || i>4)return;
@@ -684,10 +751,11 @@ static void fsk_setup_open(void)
 }
 static void setup_done(int i)
 {
-    if(rec_watch_enabled()) {LS_SNPUTS(t_scr_subghz_stop_watch_before_changing, feedback, sizeof(feedback), "Stop WATCH before changing capture setup");return;}
     if(i==5) {
-        rec_disarm();rec_set_thresh(0);rec_set_gap_ms(30);rec_set_min_pulse(40);
+        if(!watch_change_begin())return;
+        rec_disarm_only();rec_set_thresh(0);rec_set_gap_ms(30);rec_set_min_pulse(40);
         rec_set_max_span(8000000);rec_set_min_edges(6);rec_set_bw(0);
+        if(!watch_change_end(true))return;
         LS_SNPUTS(t_scr_subghz_capture_defaults_restored, feedback, sizeof(feedback), "Capture defaults restored");return;
     }
     if(i<0 || i>4)return;
@@ -736,14 +804,12 @@ static const char *disabled_reason(char c)
        is the compartment this screen is trying not to be. */
     case 'n': return rec_watch_scan_busy()?NULL:
                      learning?"Stop LEARN before sweeping (L)":NULL;
-    case 's': return watching?"Stop WATCH before changing capture settings (W)":
-                     rec_watch_scan_busy()?"Stop SCAN before changing capture settings (N)":
+    case 's': return rec_watch_scan_busy()?"Stop SCAN before changing capture settings (N)":
                      learning?"Stop LEARN before changing capture settings (L)":
                      rec_watch_source()==REC_SOURCE_CC1101?
                      "CC1101 capture settings are fixed":
                      NULL;
-    case 'r': return watching?"Stop WATCH before changing source (W)":
-                     learning?"Stop LEARN before changing source (L)":NULL;
+    case 'r': return learning?"Stop LEARN before changing source (L)":NULL;
     case 'p': return s.count?NULL:"Nothing captured yet";
     case 'j': return s.count?NULL:"Nothing captured yet";
     case 'e': return !s.count?"Nothing captured yet":
@@ -784,7 +850,27 @@ static void iq_view_stop(void)
 { if (s_iq_view) { ls_wf_source_release(); s_iq_view = false; } }
 
 static void action(char c);
+/* READ listens as soon as it opens. The list of captures comes off the card
+   first, which takes seconds on a full one: the start waits for it. */
+static bool read_when_ready;
+static void read_listen(void)
+{
+    read_when_ready=!s.ready && !rec_watch_enabled();
+    if(!read_when_ready && !rec_watch_enabled() && !disabled_reason('w'))action('w');
+}
 static bool go_back(void);
+static bool rem_action(char c);
+static bool imp_action(char c);
+static bool imp_up(void);
+static void lib_key(char c);
+static bool lib_all_marked(void);
+static void rem_scan(void);
+static void rem_save(void);
+static void rem_stop(void);
+static char rem_path[112];
+static int saved_more_w;         /* the ... key at the end of each row */
+static void more_key(tui_surface *sf,tui_rect row,int w,uint8_t hue,const char *face,bool lit);
+static void mid_key(tui_surface *sf,tui_rect r,int slot,const char *label,char c,uint8_t hue);
 
 /* A picker returns the index it was added at, and these lists are built
    conditionally - a capture that cannot be replayed has no REPLAY row - so
@@ -858,8 +944,11 @@ static void tx_power_step(int d, bool wrap)
     ls_rec_player_set_power(n);
     snprintf(feedback, sizeof(feedback), "TX power %s, %+d dBm", TX_STEP_NAME(n), tx_face_dbm());
 }
+static bool on_player(void);
+static char player_why[72];               /* why the file on its page cannot be sent */
 static const char *tx_blocked(void)
 {
+    if (on_player() && player_why[0]) return player_why;
     if (rec_watch_scan_busy()) return "Stop SCAN before sending (N)";
     if (rec_watch_learn_busy()) return "Stop LEARN before sending (L)";
     if (rec_mine) return "Stop RECORD before sending";
@@ -874,16 +963,25 @@ static void tx_finish(void)
     if (tx_resume && !rec_watch_enabled()) watch_set(true);
 }
 static char tx_result[160];
-static bool air_mode,air_tx_open,air_rx_open,air_visible;
+/* What a SEND is drawn with: the plain trace, ON THE AIR, or ON THE AIR for
+   what READ hears too. */
+enum { AIR_OFF, AIR_SEND, AIR_BOTH };
+static uint8_t air_mode=AIR_SEND;
+static bool air_tx_open,air_rx_open,air_visible;
 static bool tx_sent_ok(void) { return !strncmp(tx_result, "Sent", 4); }
-static char pending_file[160];
+static char pending_file[SGL_PATH];
+static char sent_file[SGL_PATH];           /* what is on the air, for RECENTLY SENT */
+static void lib_sent_file(const char *path);
 static void tx_pump(void)
 {
     if (tx_pend_kind) {
         const bool queued = tx_pend_kind == 1 ? rec_watch_request_replay(tx_pend_id, tx_pend_dbm)
                                               : tx_pend_kind == 2 ? ls_rec_player_play() :
                                                 rec_watch_request_replay_file(pending_file,tx_pend_dbm);
-        if (queued) { tx_pend_kind = 0; tx_waiting = true; }
+        if (queued) {
+            snprintf(sent_file, sizeof(sent_file), "%s", tx_pend_kind == 2 ? ls_rec_player_path() : tx_pend_kind == 3 ? pending_file : "");
+            tx_pend_kind = 0; tx_waiting = true;
+        }
         else if (esp_timer_get_time() > tx_pend_until) {
             tx_pend_kind = 0;
             snprintf(tx_result,sizeof(tx_result),"Radio busy - press SEND again");
@@ -899,6 +997,7 @@ static void tx_pump(void)
            the clock whatever happened. */
         rec_watch_replay_status(tx_result, sizeof(tx_result));
         if (tx_result[0]) snprintf(feedback, sizeof(feedback), "%.*s", (int)sizeof(feedback) - 1, tx_result);
+        if (sent_file[0] && tx_sent_ok()) lib_sent_file(sent_file);
         tx_finish();
     }
 }
@@ -908,7 +1007,7 @@ static bool tx_take_radio(void)
     const char *no = tx_blocked();
     if (no) { snprintf(feedback, sizeof(feedback), "%s", no); return false; }
     tx_result[0] = 0;
-    air_tx_open = air_mode;
+    air_tx_open = air_mode!=AIR_OFF;
     {   /* What is on the air from here on is this press's. */
         static EXT_RAM_BSS_ATTR rec_air_t was;
         air_tx_press = rec_watch_air(true, &was) ? was.seq : 0;
@@ -1118,6 +1217,7 @@ static void hits_table(tui_surface *sf, tui_rect r)
              "MHz", "dBm", "over", "seen", "last");
     tui_put_str(sf, r, r.x, r.y + 1, line, LS_ATTR_DIM);
 
+    ls_open_key(sf,&r,"OPEN",TUI_CYAN);
     const int64_t now = esp_timer_get_time();
     det_row_h=r.h>=26 && r.w<r.h*2?3:2;
     const bool paging=n>(r.h-3)/det_row_h;
@@ -1126,9 +1226,10 @@ static void hits_table(tui_surface *sf, tui_rect r)
     if(det_sel>=n)det_sel=n-1;
     if(det_sel<0)det_sel=0;
     if(!det_free)det_first=rows>0?det_sel/rows*rows:0;
-    if(rows>0 && n>rows &&
-       ls_drag_scroll(&det_drag,tui_rect_make(r.x,r.y+2,r.w,rows*det_row_h),det_row_h,&det_first,
-                      drag_span(&det_drag,det_first,n,rows),rows))det_free=true;
+    if(rows>0 &&
+       ls_slide_list(&det_drag,tui_rect_make(r.x,r.y+2,r.w,rows*det_row_h),det_row_h,&det_first,
+                     drag_span(&det_drag.drag,det_first,n,rows),rows,&det_sel))det_free=true;
+    if(det_sel>=n)det_sel=n-1;
     if(det_first>=n)det_first=n-1;
     if(det_first<0)det_first=0;
     det_rows=tui_rect_make(r.x,r.y+2,r.w,(rows<n-det_first?rows:n-det_first)*det_row_h);
@@ -1804,13 +1905,33 @@ static void sweep_stop(void) { scan_stop_asked=true; rec_watch_scan_stop(); }
  * replaces. A sweep lets go asynchronously; listen_pending carries the
  * frequency across until it has. */
 static const char *listen_from = "the analyzer";
-static void listen_here(uint32_t hz)
+static bool tune_only_pending;
+static void tune_here(uint32_t hz)
+{
+    if(!rec_set_freq(hz)) {
+        LS_SNPUTS(t_scr_subghz_frequency_refused_by_selected, feedback, sizeof(feedback), "Frequency refused by selected receiver");
+        return;
+    }
+    source_frequency[rec_watch_source()]=hz;
+    snprintf(feedback,sizeof(feedback),"Tuned to %.4f MHz",hz/1e6);
+}
+static void handoff_here(uint32_t hz,bool listen)
 {
     if (!hz) return;
-    if (band_catch || ls_catch_running()) { ls_catch_stop(); band_catch = false; }
+    if (band_catch || ls_catch_running()) { ls_catch_stop(); band_catch = false; catch_return_watch=false; }
     if (rec_watch_learn_busy()) { snprintf(feedback, sizeof(feedback), "Stop LEARN first (L)"); return; }
     if (rec_mine) { snprintf(feedback, sizeof(feedback), "Stop RECORD first (D)"); return; }
     sweep_hits = false;
+    if(!listen) {
+        if(rec_watch_enabled() && !watch_set(false))return;
+        if(rec_watch_scan_busy()) {
+            sweep_stop();
+            listen_pending=hz;
+            tune_only_pending=true;
+        } else tune_here(hz);
+        return;
+    }
+    tune_only_pending=false;
     if (rec_watch_scan_busy()) {
         /* The runtime starts WATCH itself when READ's radio is the one that
            swept; listen_pending starts it for any other. */
@@ -1828,7 +1949,7 @@ static void listen_here(uint32_t hz)
         }
     } else {
         if (rec_watch_enabled() && rec_get_freq() != hz && !watch_set(false)) {
-            LS_SNPUTS(t_scr_subghz_stop_watch_before_retuning, feedback, sizeof(feedback), "Stop WATCH before retuning");
+            snprintf(feedback,sizeof(feedback),"Receiver busy or frequency outside range");
             return;
         }
         if (rec_get_freq() != hz && !rec_set_freq(hz)) {
@@ -1851,6 +1972,7 @@ static void listen_here(uint32_t hz)
     ls_fresh_bump(&handoff);
     snprintf(feedback, sizeof(feedback), "Listening on %.4f MHz, from %s", hz / 1e6, listen_from);
 }
+static void listen_here(uint32_t hz) { handoff_here(hz,true); }
 
 /* ZOOM IN: look closer, a narrow sweep centred on it, where nearly every
    burst lands. Asked mid-sweep, the running one is stopped and this one
@@ -1890,22 +2012,13 @@ static void detection_done(int index)
             snprintf(feedback, sizeof(feedback), "DISSECT is unavailable");
         break;
     case 'T':
-        if (rec_watch_scan_busy() || rec_watch_enabled()) {
-            LS_SNPUTS(t_scr_subghz_stop_the_sweep_or, feedback, sizeof(feedback), "Stop the sweep or WATCH before tuning");
-            return;
-        }
-        if(!rec_set_freq(hz)) {
-            LS_SNPUTS(t_scr_subghz_frequency_refused_by_selected, feedback, sizeof(feedback), "Frequency refused by selected receiver");return;
-        }
-        source_frequency[rec_watch_source()]=hz;
-        sweep_hits = false;
-        snprintf(feedback, sizeof(feedback), "Tuned to %.4f MHz", hz / 1e6);
+        handoff_here(hz,false);
         break;
     case 'N':
         zoom_start(hz);
         break;
     case 'F':
-        ls_freqs_offer(hz, "OOK", NULL, "subghz", feedback, sizeof(feedback));
+        ls_freqs_offer(hz, ls_freq_mode_name(LS_FM_UNKNOWN), NULL, "subghz", feedback, sizeof(feedback));
         break;
     default: break;
     }
@@ -2332,29 +2445,32 @@ bool ls_scr_subghz_choose_source(ls_rsel_radio_t radio)
     const rec_source_t want=rec_source_of_radio(radio);
     const rec_source_t now=rec_watch_source();
     if(want>=REC_SOURCE_COUNT)return false;
-    if(want==now){ls_rsel_set(LS_RSEL_SUBGHZ_READ,radio);return true;}
-    if(rec_watch_enabled() || rec_watch_scan_busy() || rec_watch_learn_busy() || rec_mine || rec_watch_replay_status(NULL,0)) {
-        ls_rsel_set(LS_RSEL_SUBGHZ_READ,rec_source_radio(now));
+    if(radio==source_radio()){tune_radio=LS_RSEL_NONE;ls_rsel_set(LS_RSEL_SUBGHZ_READ,radio);return true;}
+    if(rec_watch_scan_busy() || rec_watch_learn_busy() || rec_mine || rec_watch_replay_status(NULL,0)) {
         LS_SNPRINTF(t_scr_subghz_stop_s_before_changing, feedback,sizeof(feedback),"Stop %s before changing source",
-            rec_watch_enabled()?"WATCH":rec_watch_scan_busy()?"SCAN":rec_watch_learn_busy()?"LEARN":rec_mine?"RECORD":"replay");
+            rec_watch_scan_busy()?"SCAN":rec_watch_learn_busy()?"LEARN":rec_mine?"RECORD":"replay");
         return false;
     }
+    if(!watch_change_begin())return false;
     raw_monitor_stop();
     source_frequency[now]=rec_get_freq();
-    rec_disarm();
+    rec_disarm_only();
     if(rec_watch_select_source(want)) {
+        tune_radio=LS_RSEL_NONE;
         ls_rsel_set(LS_RSEL_SUBGHZ_READ,radio);
         if(!rec_set_freq(source_frequency[want]))rec_set_freq(433920000u);
+        if(want!=REC_SOURCE_RTL)ls_radio_borrow_leave(LS_BORROW_READ);
+        if(!watch_change_end(true))return false;
         LS_SNPRINTF(t_scr_subghz_s_selected_watch_starts, feedback,sizeof(feedback),"%s selected; WATCH starts capture",source_name());
         return true;
     }
-    ls_rsel_set(LS_RSEL_SUBGHZ_READ,rec_source_radio(now));
+    watch_change_end(false);
     snprintf(feedback,sizeof(feedback),"%s would not start",ls_rsel_name(radio));
     return false;
 }
 static void source_done(ls_rsel_radio_t radio) { (void)ls_scr_subghz_choose_source(radio); }
 uint32_t ls_scr_subghz_raw_hz(void);
-static void source_open(void) { ls_rsel_open_capture(LS_RSEL_SUBGHZ_READ,source_done,ls_scr_subghz_raw_hz()); }
+static void source_open(void) { ls_rsel_open_current(LS_RSEL_SUBGHZ_READ,source_radio(),source_done,ls_scr_subghz_raw_hz()); }
 
 /* BAND's radio. Only the LoRa chip sweeps there, so the list is there to
    say so for the rest; choosing it changes nothing. */
@@ -2403,11 +2519,14 @@ typedef enum {
     PG_MENU,       /* the places, as large items                          */
     PG_READ,       /* listen on one frequency, decode what is known       */
     PG_RAW,        /* RECORD RAW: keep one burst as a .sub                */
-    PG_SAVED,      /* what was caught, and the .sub files on the card     */
+    PG_SAVED,      /* what was caught, and the library of .sub files      */
     PG_BAND,       /* FREQUENCY ANALYZER: the sweep, and CATCH            */
     PG_DETAIL,     /* one capture: SEND, SAVE, MORE                       */
     PG_PLAYER,     /* one file: SEND, RENAME, DELETE                      */
     PG_RECORD,     /* REC's level meter and trigger, full size - expert   */
+    PG_REMOTES,    /* the remotes somebody put together                   */
+    PG_REMOTE,     /* one of them: its keys, and EDIT                     */
+    PG_IMPORT,     /* a folder or a .zip on the card, into SAVED          */
 } sg_page_t;
 static sg_page_t page;
 /* The pages that listen to the level while nothing else has the radio: RECORD
@@ -2488,17 +2607,16 @@ uint32_t ls_scr_subghz_raw_hz(void)
     return rec_get_freq();
 }
 
-/* SAVED: the caught patterns first, then the .sub files on the card. */
+/* The newest recordings, for RECORD RAW and its SEND. SAVED has the library. */
 #define SAVED_FILES_MAX 48
 /* freq_hz, mod and proto come from the file's own header (saved_header);
    hdr says it was read. mtime is the time the file is listed by (saved_when). */
 typedef struct {
-    char path[112]; char name[48]; uint32_t size; long mtime;
+    char path[SGL_PATH]; char name[48]; uint32_t size; long mtime;
     uint32_t freq_hz; char mod[6]; char proto[24]; bool hdr;
 } saved_file_t;
 static EXT_RAM_BSS_ATTR saved_file_t saved_file[SAVED_FILES_MAX];
 static int saved_files, saved_sel;
-static bool saved_truncated;
 static tui_rect saved_list;
 static int saved_first;
 
@@ -2515,49 +2633,36 @@ static int saved_cmp(const void *a,const void *b)
 }
 /* One list of files, filled by a scan: the screen's own (saved_file), or the
    one the background scan builds (saved_next) and the screen takes whole. */
-typedef struct { saved_file_t *f; int n; bool truncated; saved_file_t after; } saved_list_t;
-static saved_file_t saved_after;
+typedef struct { saved_file_t *f; int n; bool truncated; } saved_list_t;
+/* Folders are kept under here. */
+#ifndef SUBGHZ_CARD
+#define SUBGHZ_CARD "/sdcard"
+#endif
+#define SAVED_ROOT SUBGHZ_CARD "/subghz"
+#define SGR_DIR SUBGHZ_CARD "/subghz_remote"
+#ifdef _WIN32
+#include <direct.h>
+#define card_mkdir(p) _mkdir(p)
+#else
+#define card_mkdir(p) mkdir(p,0775)
+#endif
 static void saved_keep(saved_list_t *l,const saved_file_t *c)
 {
     /* Full: the newest 48 across every folder, not the first 48 the card
        happens to return. Stopping at the first 48 hid a whole folder, and
        the file just copied on with it. */
-    if(l->after.path[0] && saved_cmp(c,&l->after)<=0)return;
     if(l->n<SAVED_FILES_MAX){l->f[l->n++]=*c;return;}
     l->truncated=true;
     int old=0;
     for(int i=1;i<l->n;i++)if(saved_cmp(&l->f[i],&l->f[old])>0)old=i;
     if(saved_cmp(c,&l->f[old])<0)l->f[old]=*c;
 }
-/* LS-1247: when a LakeShark recording was made, from its name: the
-   "_2026-11-24T19-34-04Z" ls_time_render_filename puts there is UTC and
-   exact. The card's date is the board's local time at the write, and a
-   recording made before the zone was set (the LR board's, made in UTC) read
-   five hours late from it - and sorted above newer ones, so SEND on RECORD
-   RAW could send the wrong one. False: the name holds no such time. */
-static bool name_stamp(const char *name,time_t *out)
-{
-    for(const char *p=strchr(name,'_');p;p=strchr(p+1,'_')) {
-        int y,mo,d,h,mi,sec;
-        char z=0;
-        if(sscanf(p+1,"%4d-%2d-%2dT%2d-%2d-%2d%c",&y,&mo,&d,&h,&mi,&sec,&z)!=7 || z!='Z')continue;
-        if(y<2020 || mo<1 || mo>12 || d<1 || d>31 || h>23 || mi>59 || sec>60)continue;
-        /* Days since 1970 (Howard Hinnant's days_from_civil, as ls_tz.c). */
-        const int yy=y-(mo<=2);
-        const long era=yy/400,yoe=yy-era*400;
-        const long doy=(153*(mo+(mo>2?-3:9))+2)/5+d-1;
-        const long days=era*146097+yoe*365+yoe/4-yoe/100+doy-719468;
-        *out=(time_t)days*86400+h*3600+mi*60+sec;
-        return true;
-    }
-    return false;
-}
 /* The time a file is listed, sorted and dated by: its name's, else the
    card's. Set once per scan, with no read of the file. */
 static void saved_when(saved_file_t *c)
 {
-    time_t t;
-    if(name_stamp(c->name,&t))c->mtime=(long)t;
+    uint32_t t;
+    if(sgl_stamp(c->name,&t))c->mtime=(long)t;
 }
 /* A path that does not fit could not be opened again; skip it rather than
    list a name that leads nowhere. */
@@ -2615,8 +2720,8 @@ static void saved_scan_dir(saved_list_t *l,const char *dir)
     struct dirent *e;
     saved_file_t c;
     while((e=readdir(d))!=NULL) {
-        if(!saved_entry(&c,dir,e->d_name))continue;
         struct stat st;
+        if(!saved_entry(&c,dir,e->d_name))continue;
         if(stat(c.path,&st)==0){c.size=(uint32_t)st.st_size;c.mtime=(long)st.st_mtime;}
         else {c.size=0;c.mtime=0;}
         saved_when(&c);
@@ -2682,8 +2787,8 @@ static int saved_scan_all(saved_list_t *l,const saved_file_t *known,int kn,bool 
 {
     l->n=0;l->truncated=false;
     const char *rec=rec_dir();
-    saved_scan_dir(l,rec);
-    if(!rec || strcmp(rec,"/sdcard/subghz"))saved_scan_dir(l,"/sdcard/subghz");
+    if(rec && strcmp(rec,SAVED_ROOT))saved_scan_dir(l,rec);
+    saved_scan_dir(l,SAVED_ROOT);
     qsort(l->f,(size_t)l->n,sizeof(l->f[0]),saved_cmp);
     return saved_headers(l,known,kn,read);
 }
@@ -2713,9 +2818,10 @@ static void saved_reload(void)
 {
     const int kn=saved_files;
     memcpy(saved_known,saved_file,(size_t)kn*sizeof(saved_file[0]));
-    saved_list_t l={.f=saved_file,.after=saved_after};
+    static EXT_RAM_BSS_ATTR saved_list_t l;
+    l=(saved_list_t){.f=saved_file};
     saved_owed=saved_scan_all(&l,saved_known,kn,SAVED_UI_READS)>0;
-    saved_files=l.n;saved_truncated=l.truncated;
+    saved_files=l.n;
     saved_gen++;
 }
 
@@ -2750,17 +2856,19 @@ static bool sg_on_card(const char *path)
 }
 static BaseType_t sg_file_task(TaskFunction_t fn,const char *name,bool card)
 {
-    if(card)return xTaskCreatePinnedToCoreWithCaps(fn,name,6144,NULL,2,NULL,tskNO_AFFINITY,
+    if(card)return xTaskCreatePinnedToCoreWithCaps(fn,name,10240,NULL,2,NULL,tskNO_AFFINITY,
                                                    MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     return ls_flash_task_create(fn,name,6144,NULL,2,NULL,tskNO_AFFINITY);
 }
 #endif
+#include "subghz_emblems.h"
+#include "subghz_library.h"
 static void saved_refresh(void)
 {
+    lib_touched();
     if(atomic_load(&saved_next_state)!=0){saved_again=true;return;}
 #ifdef ESP_PLATFORM
     saved_next_gen=saved_gen;
-    saved_next_list.after=saved_after;
     saved_next_kn=saved_files;
     memcpy(saved_next_known,saved_file,(size_t)saved_files*sizeof(saved_file[0]));
     atomic_store(&saved_next_state,-1);
@@ -2785,22 +2893,17 @@ static void saved_poll(void)
     /* The player holds a file of this list open; its page keeps it. */
     if(page==PG_PLAYER)return;
     if(saved_next_gen==saved_gen) {
-        char sel_path[sizeof(saved_file[0].path)]="",raw_path[sizeof(sel_path)]="";
-        if(saved_sel>=s.count && saved_sel-s.count<saved_files)
-            snprintf(sel_path,sizeof(sel_path),"%s",saved_file[saved_sel-s.count].path);
+        char raw_path[sizeof(saved_file[0].path)]="";
         if(raw_sel>=0 && raw_sel<saved_files)snprintf(raw_path,sizeof(raw_path),"%s",saved_file[raw_sel].path);
         memcpy(saved_file,saved_next,(size_t)saved_next_list.n*sizeof(saved_file[0]));
-        saved_files=saved_next_list.n;saved_truncated=saved_next_list.truncated;
+        saved_files=saved_next_list.n;
         saved_gen++;
         int i;
-        if(sel_path[0] && (i=saved_find(sel_path))>=0)saved_sel=s.count+i;
         if(raw_path[0] && (i=saved_find(raw_path))>=0)raw_sel=i;
     }
     atomic_store(&saved_next_state,0);
     if(saved_again){saved_again=false;saved_refresh();}
 }
-static int saved_total(void){return s.count+saved_files;}
-
 /* One line of a list row: the left text, and the right text against the
    right edge. The left one is cut a space short of the right one, so a long
    name never covers a date or a size. */
@@ -2880,20 +2983,25 @@ static void file_row(const saved_file_t *f,char *top,size_t tn,char *top_r,size_
 static EXT_RAM_BSS_ATTR subghz_file_t player_sub;
 static EXT_RAM_BSS_ATTR int32_t player_edges[PLAYER_EDGES];
 static EXT_RAM_BSS_ATTR char player_line[SUBGHZ_FILE_LINE_BYTES];
+static bool on_player(void) { return page==PG_PLAYER; }
+static EXT_RAM_BSS_ATTR sgk_key_t player_key;    /* a key file's; its bits are 0 for a recording */
 static bool load_player(const char *path)
 {
+    player_why[0]=0;
     if(!ls_rec_player_load(path,&player_sub,player_edges)) {
-        const char *why=subghz_tx_refusal(player_sub.freq_hz,0,
-            (size_t)player_sub.edges_total,player_sub.span_us);
-        if(why && !ls_rec_player_busy()) {
-            snprintf(feedback,sizeof(feedback),"Replay refused: %s",why);
+        if(ls_rec_player_busy()){snprintf(feedback,sizeof(feedback),"A replay is still sending");return false;}
+        const char *key=player_key.proto[0]?sgk_refusal(&player_key):NULL;
+        const char *why=subghz_tx_refusal(player_sub.freq_hz,0,(size_t)player_sub.edges_total,player_sub.span_us);
+        if(key)snprintf(player_why,sizeof(player_why),"%s",key);
+        else if(player_sub.invalid)snprintf(player_why,sizeof(player_why),"Malformed or oversized .sub data");
+        else if(why)snprintf(player_why,sizeof(player_why),"Replay refused: %s",why);
+        else if(!player_sub.filetype_ok || strcmp(player_sub.protocol,"RAW"))snprintf(player_why,sizeof(player_why),"Replay requires a RAW .sub file");
+        else snprintf(player_why,sizeof(player_why),"Unsupported or incomplete modulation preset");
+        /* Its page says what it is and why it stays there. */
+        if(!player_sub.filetype_ok || !player_sub.freq_hz || !ls_rec_player_show(path,&player_sub,player_edges)) {
+            snprintf(feedback,sizeof(feedback),"%s",player_why);
             return false;
         }
-        snprintf(feedback,sizeof(feedback),"%s",ls_rec_player_busy()?"A replay is still sending":
-                 player_sub.invalid?"Malformed or oversized .sub data":
-                 !player_sub.filetype_ok || strcmp(player_sub.protocol,"RAW")?"Replay requires a RAW .sub file":
-                 "Unsupported or incomplete modulation preset");
-        return false;
     }
     ls_rec_player_set_power(tx_step);
     return true;
@@ -2967,16 +3075,23 @@ static void player_iq_pulses(const char *path)
         player_sub.edges=rec_lr_iq_pulses(iq,bytes,player_edges,PLAYER_EDGES);
     heap_caps_free(iq);
 }
+static bool player_read(const char *path)
+{
+    memset(&player_key,0,sizeof(player_key));
+    if(!subghz_file_load(path,&player_sub,player_edges,PLAYER_EDGES,player_line,sizeof(player_line)))return false;
+    if(!player_sub.edges_total && !player_sub.invalid && !subghz_file_is_iq(&player_sub))
+        (void)sgk_load(path,&player_sub,&player_key,player_edges,PLAYER_EDGES,player_line,sizeof(player_line));
+    player_iq_pulses(path);
+    return true;
+}
 #ifdef ESP_PLATFORM
 static atomic_int file_load_state;
-static char file_load_path[160];
+static char file_load_path[SGL_PATH];
 static sg_page_t file_load_from,file_load_page;
 static void file_load_task(void *arg)
 {
     (void)arg;
-    const bool ok=subghz_file_load(file_load_path,&player_sub,player_edges,PLAYER_EDGES,
-                                   player_line,sizeof(player_line));
-    if(ok)player_iq_pulses(file_load_path);
+    const bool ok=player_read(file_load_path);
     atomic_store(&file_load_state,ok?1:2);
     vTaskDeleteWithCaps(NULL);
 }
@@ -2995,8 +3110,7 @@ static void file_show(const char *path,sg_page_t from)
     }
     atomic_store(&file_load_state,0);
 #else
-    if (subghz_file_load(path,&player_sub,player_edges,PLAYER_EDGES,player_line,sizeof(player_line))) {
-        player_iq_pulses(path);
+    if (player_read(path)) {
         file_show_loaded(path,from);
         return;
     }
@@ -3020,89 +3134,464 @@ static void file_open(int i)
 {
     if (i>=0 && i<saved_files) file_show(saved_file[i].path,page==PG_RAW?PG_RAW:PG_SAVED);
 }
+static void rem_add_signal(const char *path);
+static void save_as_open(uint32_t id,void (*then)(const char *path));
+static void imp_open(void);
+static const char *path_name(const char *path);
 static void saved_open(void)
 {
-    if(saved_sel<s.count){pick_at(saved_sel);capture_open();return;}
-    file_open(saved_sel-s.count);
+    int at=0;
+    char path[SGL_PATH];
+    switch(saved_item(saved_sel,&at)) {
+    case IT_CAPTURE:
+        pick_at(at);
+        if(saved_picking && picked())save_as_open(picked()->id,rem_add_signal);
+        else capture_open();
+        break;
+    case IT_PLACE:
+        if(at==PL_IMPORT){imp_open();break;}
+        lib_plain();lib_go();lib_place=(uint8_t)at;
+        break;
+    case IT_FOLDER:
+        if(lib_folder_path(at,path,sizeof(path)))saved_cd(path);
+        break;
+    case IT_FILE:
+        if(saved_marking)lib_mark_set((uint16_t)at,!lib_marked((uint16_t)at));
+        else if(!lib_file_path(at,path,sizeof(path)))break;
+        else if(saved_picking)rem_add_signal(path);
+        else file_show(path,PG_SAVED);
+        break;
+    default: break;
+    }
+}
+static void tx_path(const char *path,bool iq)
+{
+    if (!tx_take_radio()) return;
+    snprintf(pending_file,sizeof(pending_file),"%s",path);
+    ls_mixrf_status_t mix;ls_mixrf_snapshot(&mix);
+    tx_pend_dbm=tx_dbm(mix.cc && !iq?REC_SOURCE_CC1101:REC_SOURCE_SX1262);
+    tx_pend_kind=3;
+    snprintf(feedback,sizeof(feedback),"Sending %.48s...",path_name(path));
+    tx_pump();
 }
 static void tx_file(int i)
 {
-    if (i<0 || i>=saved_files || !tx_take_radio()) return;
-    snprintf(pending_file,sizeof(pending_file),"%s",saved_file[i].path);
-    ls_mixrf_status_t mix;ls_mixrf_snapshot(&mix);
-    tx_pend_dbm=tx_dbm(mix.cc && strcmp(saved_file[i].proto,"LR2021_IQ")?REC_SOURCE_CC1101:REC_SOURCE_SX1262);
-    tx_pend_kind=3;
-    snprintf(feedback,sizeof(feedback),"Sending %.48s...",saved_file[i].name);
-    tx_pump();
+    if (i>=0 && i<saved_files) tx_path(saved_file[i].path,!strcmp(saved_file[i].proto,"LR2021_IQ"));
 }
-static void file_renamed(const char *text)
+static const char *lib_why(int id);
+/* A file of the library: what is known to be refused is not tried. */
+static void tx_lib(int id)
 {
-    if (!text) return;
-    char name[41];int n=0;
-    for (const char *c=text;*c && n<40;c++)
+    char path[SGL_PATH];
+    if(!lib_file_path(id,path,sizeof(path)))return;
+    const char *why=lib_why(id);
+    if(why){snprintf(feedback,sizeof(feedback),"Not sent: %s",why);return;}
+    sgl_lock();
+    const bool iq=sgl_model()->file[id].mod==SGM_IQ;
+    sgl_unlock();
+    tx_path(path,iq);
+}
+static void lib_sent_file(const char *path)
+{
+    lib_open();
+    sgl_sent(path);
+    lib_kick();
+}
+/* ------------------------------------------------------------ ORGANIZING */
+
+static bool capture_what(int k,char *out,size_t n);
+/* A name a card takes: letters, digits, - and _. A space becomes a _. */
+static bool card_name(const char *text,char *name,size_t size)
+{
+    size_t n=0;
+    for (const char *c=text;*c && n+1<size;c++)
         if ((*c>='a' && *c<='z') || (*c>='A' && *c<='Z') || (*c>='0' && *c<='9') || *c=='-' || *c=='_')
             name[n++]=*c;
         else if (*c==' ') name[n++]='_';
     name[n]=0;
-    if (!n) {snprintf(feedback,sizeof(feedback),"A name needs letters or digits");return;}
-    if (page==PG_DETAIL) {
-        named_capture=card.capture;
-        snprintf(capture_name,sizeof(capture_name),"%s",name);
+    if (!n) snprintf(feedback,sizeof(feedback),"A name needs letters or digits");
+    return n>0;
+}
+static const char *path_name(const char *path)
+{
+    const char *slash=strrchr(path,'/');
+    return slash?slash+1:path;
+}
+static void path_stem(const char *path,char *out,size_t size)
+{
+    snprintf(out,size,"%s",path_name(path));
+    const size_t n=strlen(out);
+    if(n>4 && out[n-4]=='.')out[n-4]=0;
+}
+/* A .sub goes with what REC wrote beside it. Nothing is ever written over. */
+static bool file_move(const char *from,const char *to)
+{
+    if(rec_capture_move(from,to,false)!=0)return false;
+    (void)sgr_repath(SGR_DIR,from,to);           /* the remotes that send it */
+    sgl_moved(from,to);
+    return true;
+}
+/* dir/stem.sub, or dir/stem_2.sub and so on where that one is taken. */
+static bool free_path(const char *dir,const char *stem,char *out,size_t size)
+{
+    struct stat st;
+    for(int i=1;i<100;i++) {
+        const int n=i==1?snprintf(out,size,"%s/%s.sub",dir,stem):snprintf(out,size,"%s/%s_%d.sub",dir,stem,i);
+        if(n>=(int)size)return false;
+        if(stat(out,&st)!=0)return true;
+    }
+    return false;
+}
+
+/* Work on the card for as many files as were picked, on its own task: each
+   one is a few searches of a folder. */
+#define ORG_MAX 4000
+static char (*org_path)[SGL_PATH];         /* org_n of them, or one folder */
+static int org_n,org_room;
+static volatile int org_ok,org_at;
+static char org_dest[SGL_PATH];
+static bool org_erase,org_folder;
+static _Atomic int org_state;      /* 0 idle, -1 at work, 1 done */
+static bool org_space(int n)
+{
+    if(n<=org_room)return true;
+    heap_caps_free(org_path);
+    org_path=heap_caps_malloc((size_t)n*sizeof(*org_path),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    org_room=org_path?n:0;
+    return org_path!=NULL;
+}
+/* A folder with all that is in it. `path` is worked in, and is the folder's again after. */
+static bool erase_tree(char *path,size_t size,int depth)
+{
+    const size_t n=strlen(path);
+    DIR *d=depth<24?opendir(path):NULL;
+    if(!d)return false;
+    bool ok=true;
+    for(struct dirent *e;(e=readdir(d))!=NULL;) {
+        if(!strcmp(e->d_name,".") || !strcmp(e->d_name,".."))continue;
+        if(n+1+strlen(e->d_name)>=size){ok=false;continue;}
+        path[n]='/';strcpy(path+n+1,e->d_name);
+        if(unlink(path)==0)org_at++;
+        else if(!erase_tree(path,size,depth+1))ok=false;
+        path[n]=0;
+    }
+    closedir(d);
+    return rmdir(path)==0 && ok;
+}
+/* A folder into another one, under its own name or the next free one. */
+static bool folder_move(const char *from)
+{
+    char to[SGL_PATH],a[SGL_PATH+1],b[SGL_PATH+1];
+    struct stat st;
+    const size_t n=strlen(from);
+    if(!strncmp(org_dest,from,n) && (!org_dest[n] || org_dest[n]=='/'))return false;      /* into itself */
+    for(int i=1;i<100;i++) {
+        const int len=i==1?snprintf(to,sizeof(to),"%s/%s",org_dest,path_name(from)):snprintf(to,sizeof(to),"%s/%s_%d",org_dest,path_name(from),i);
+        if(len>=(int)sizeof(to))return false;
+        if(stat(to,&st)!=0)break;
+    }
+    if(rename(from,to)!=0)return false;
+    snprintf(a,sizeof(a),"%s/",from);snprintf(b,sizeof(b),"%s/",to);
+    (void)sgr_repath(SGR_DIR,a,b);
+    sgl_moved(from,to);
+    return true;
+}
+static void org_work(void)
+{
+    org_ok=org_at=0;
+    if(org_folder) {
+        static EXT_RAM_BSS_ATTR char path[SGL_PATH+SGL_NAME];
+        snprintf(path,sizeof(path),"%s",org_path[0]);
+        org_ok=org_erase?erase_tree(path,sizeof(path),0):folder_move(org_path[0]);
+        if(org_erase)sgl_gone(org_path[0]);
+        sgl_check_all();
         return;
     }
-    const char *from=ls_rec_player_path();
-    const char *slash=strrchr(from,'/');
-    if (!slash) return;
-    char to[160];
-    if (snprintf(to,sizeof(to),"%.*s/%s.sub",(int)(slash-from),from,name)>=(int)sizeof(to)) {
+    sgl_batch(true);
+    for(int i=0;i<org_n;i++) {
+        char to[SGL_PATH+16],stem[SGL_NAME];
+        org_at=i;
+        if(org_erase) {
+            if(rec_capture_remove(org_path[i])==0){org_ok++;sgl_gone(org_path[i]);}
+            continue;
+        }
+        const char *name=path_name(org_path[i]);
+        const size_t dl=strlen(org_dest);
+        if((size_t)(name-org_path[i])==dl+1 && !strncmp(org_path[i],org_dest,dl)){org_ok++;continue;}   /* there already */
+        path_stem(org_path[i],stem,sizeof(stem));
+        if(free_path(org_dest,stem,to,SGL_PATH) && file_move(org_path[i],to))org_ok++;
+    }
+    sgl_batch(false);
+}
+#ifdef ESP_PLATFORM
+static void org_task(void *arg)
+{
+    (void)arg;
+    org_work();
+    atomic_store(&org_state,1);
+    vTaskDeleteWithCaps(NULL);
+}
+#endif
+static void org_start(void)
+{
+    if(!org_n)return;
+    atomic_store(&org_state,-1);
+    saved_marking=false;lib_unmark();
+    snprintf(feedback,sizeof(feedback),org_erase?"Deleting...":"Moving...");
+#ifdef ESP_PLATFORM
+    if(sg_file_task(org_task,"sg_org",sg_on_card(org_path[0]))==pdPASS)return;
+#endif
+    org_work();
+    atomic_store(&org_state,1);
+}
+static bool org_busy(void)
+{
+    if(!atomic_load(&org_state) && !tx_busy())return false;
+    snprintf(feedback,sizeof(feedback),atomic_load(&org_state)?"Still at work on the card":"Wait for the send to finish");
+    return true;
+}
+static void (*save_then)(const char *);
+static char save_path[SGL_PATH];
+static uint32_t save_path_id;              /* the capture that file came from */
+static bool save_waiting;
+/* What is done on the card, said and shown. */
+static void org_poll(void)
+{
+    if(save_waiting && !s.exporting) {
+        struct stat st;
+        save_waiting=false;
+        const bool ok=stat(save_path,&st)==0;
+        void (*then)(const char *)=save_then;
+        save_then=NULL;
+        if(ok)snprintf(feedback,sizeof(feedback),"Saved %.60s",path_name(save_path));
+        else snprintf(feedback,sizeof(feedback),"%.79s",s.export_status);
+        saved_gen++;saved_refresh();
+        if(ok && then)then(save_path);
+    }
+    if(atomic_load(&org_state)==-1) {
+        if(org_folder && org_erase)snprintf(feedback,sizeof(feedback),"Deleting... %d files gone",org_at);
+        else if(org_n>20)snprintf(feedback,sizeof(feedback),"%s %d of %d",org_erase?"Deleting":"Moving",org_at+1,org_n);
+    }
+    if(atomic_load(&org_state)!=1)return;
+    atomic_store(&org_state,0);
+    const char *word=org_erase?"Deleted":"Moved";
+    if(org_folder)snprintf(feedback,sizeof(feedback),!org_ok?"The card did not take all of it":org_erase?"Deleted %.40s":"Moved %.40s",path_name(org_path[0]));
+    else if(org_ok<org_n)snprintf(feedback,sizeof(feedback),"%s %d of %d, the card refused the rest",word,org_ok,org_n);
+    else if(org_erase)snprintf(feedback,sizeof(feedback),"Deleted %d file%s",org_n,org_n==1?"":"s");
+    else snprintf(feedback,sizeof(feedback),"Moved %d to %.48s",org_n,strcmp(org_dest,SAVED_ROOT)?path_name(org_dest):"SAVED");
+    if(last_raw[0]) {struct stat st;if(stat(last_raw,&st)!=0)last_raw[0]=0;}
+    saved_gen++;
+    saved_refresh();
+}
+
+/* A folder to put something in, a level at a time: this one, those in it
+   (one with folders of its own opens), or a new one. */
+#define PICK_DIRS 44
+static EXT_RAM_BSS_ATTR uint16_t pick_dir[PICK_DIRS];
+static EXT_RAM_BSS_ATTR char pick_in[SGL_PATH],last_folder[SGL_PATH];
+static char pick_title[24];
+static int pick_dirs,pick_from;
+static bool pick_last,pick_more;
+static void (*pick_dir_done)(const char *dir);
+static void pick_level(const char *dir,int from);
+static void org_folder_named(const char *text)
+{
+    char name[41],dir[SGL_PATH];
+    void (*done)(const char *)=pick_dir_done;
+    pick_dir_done=NULL;
+    if(!text || !card_name(text,name,sizeof(name)))return;
+    const char *in=done?pick_in:saved_dir[0]?saved_dir:SAVED_ROOT;
+    struct stat st;
+    (void)card_mkdir(SAVED_ROOT);
+    if(snprintf(dir,sizeof(dir),"%s/%s",in,name)>=(int)sizeof(dir)-50){snprintf(feedback,sizeof(feedback),"That name is too long");return;}
+    if(stat(dir,&st)==0 && !done){snprintf(feedback,sizeof(feedback),"There is a folder %s already",name);return;}
+    if(stat(dir,&st)!=0 && card_mkdir(dir)!=0){snprintf(feedback,sizeof(feedback),"No folder made: is a card in?");return;}
+    snprintf(feedback,sizeof(feedback),"New folder %s",name);
+    if(done)done(dir);
+    else {saved_gen++;saved_refresh();}
+}
+static void org_new_folder(void (*done)(const char *dir))
+{
+    pick_dir_done=done;
+    ls_keyboard_open("NEW FOLDER","",40,org_folder_named);
+}
+static void org_folder_picked(int i)
+{
+    void (*done)(const char *)=pick_dir_done;
+    char dir[SGL_PATH];
+    if(i<0 || !done)return;
+    if(!i--){pick_dir_done=NULL;snprintf(last_folder,sizeof(last_folder),"%s",pick_in);done(pick_in);return;}
+    if(pick_last && !i--){pick_dir_done=NULL;snprintf(dir,sizeof(dir),"%s",last_folder);done(dir);return;}
+    if(!i--){org_new_folder(done);return;}
+    if(i<pick_dirs) {
+        sgl_lock();
+        const bool ok=pick_dir[i]<sgl_model()->folders && sgl_folder_path(sgl_model(),pick_dir[i],dir,sizeof(dir));
+        const bool deeper=ok && sgl_model()->folder[pick_dir[i]].child!=SGL_NONE;
+        sgl_unlock();
+        if(!ok)return;
+        if(deeper){pick_level(dir,0);return;}
+        pick_dir_done=NULL;snprintf(last_folder,sizeof(last_folder),"%s",dir);
+        done(dir);
+        return;
+    }
+    if(pick_more && i==pick_dirs){snprintf(dir,sizeof(dir),"%s",pick_in);pick_level(dir,pick_from+PICK_DIRS-2);}
+}
+static void pick_back(void)
+{
+    char up[SGL_PATH];
+    if(pick_from){snprintf(up,sizeof(up),"%s",pick_in);pick_level(up,pick_from>PICK_DIRS-2?pick_from-(PICK_DIRS-2):0);return;}
+    snprintf(up,sizeof(up),"%.*s",(int)(path_name(pick_in)-pick_in)-1,pick_in);
+    pick_level(up,0);
+}
+static void pick_level(const char *dir,int from)
+{
+    char label[LS_PICKER_TEXT],count[32];
+    snprintf(pick_in,sizeof(pick_in),"%s",dir);
+    const bool top=!strcmp(pick_in,SAVED_ROOT);
+    pick_dirs=0;pick_from=from;pick_more=false;
+    ls_picker_open(pick_title,org_folder_picked);
+    if(!top || from)ls_picker_back(pick_back);
+    snprintf(label,sizeof(label),"%.31s",top?"SAVED":path_name(pick_in));
+    /* The list puts plain rows before the ones that open or act, and these
+       three belong at its top: no kind for them. */
+    ls_picker_add(label,top?"Top level":"Right here");
+    struct stat st;
+    pick_last=top && !from && last_folder[0] && strcmp(last_folder,SAVED_ROOT) && stat(last_folder,&st)==0;
+    if(pick_last) {
+        snprintf(label,sizeof(label),"%.31s",path_name(last_folder));
+        ls_picker_add(label,"Last used");
+    }
+    ls_picker_add("NEW FOLDER","Name one");
+    static EXT_RAM_BSS_ATTR sgl_view_t v;
+    sgl_query_t q={.what=SGV_FOLDER};
+    sgl_lock();
+    const sgl_model_t *m=sgl_model();
+    const uint16_t d=m->folders?sgl_folder_at(pick_in):SGL_NONE;
+    q.folder=d;
+    if(d!=SGL_NONE && sgl_view(&v,&q))
+        for(int i=from;i<v.folders;i++) {
+            if(pick_dirs>=PICK_DIRS-2){pick_more=true;break;}
+            const sgl_folder_t *f=&m->folder[v.id[i]];
+            int in=0;
+            for(uint16_t c=f->child;c!=SGL_NONE && in<9999;c=m->folder[c].next)in++;
+            snprintf(label,sizeof(label),"%.31s",m->names+f->name);
+            if(in)snprintf(count,sizeof(count),"%d folder%s",in,in==1?"":"s");
+            else snprintf(count,sizeof(count),"%d file%s",f->total,f->total==1?"":"s");
+            if(!ls_picker_add(label,count))break;
+            if(in)ls_picker_as(LS_PICK_OPEN);
+            pick_dir[pick_dirs++]=v.id[i];
+        }
+    sgl_unlock();
+    sgl_view_free(&v);
+    if(pick_more){ls_picker_add("MORE FOLDERS",NULL);ls_picker_as(LS_PICK_OPEN);}
+}
+static void org_pick_folder(const char *title,void (*done)(const char *dir))
+{
+    pick_dir_done=done;
+    snprintf(pick_title,sizeof(pick_title),"%s",title);
+    lib_open();
+    pick_level(SAVED_ROOT,0);
+}
+
+/* SAVE AS: a name, then a folder. */
+static uint32_t save_id;
+static char save_name[41];
+static void save_to(const char *dir)
+{
+    char stem[SGL_NAME];
+    (void)card_mkdir(SAVED_ROOT);
+    if(!free_path(dir,save_name,save_path,sizeof(save_path))){snprintf(feedback,sizeof(feedback),"That name is too long");return;}
+    path_stem(save_path,stem,sizeof(stem));
+    if(!rec_watch_request_export_to(save_id,stem,dir)) {
+        LS_SNPUTS(t_scr_subghz_export_busy_or_pattern, feedback, sizeof(feedback), "Export busy or pattern unavailable");
+        return;
+    }
+    named_capture=save_path_id=save_id;
+    snprintf(capture_name,sizeof(capture_name),"%s",stem);
+    snprintf(feedback,sizeof(feedback),"Saving %.60s.sub",stem);
+    s.exporting=save_waiting=true;
+}
+static void save_named(const char *text)
+{
+    if(!text || !card_name(text,save_name,sizeof(save_name)))return;
+    org_pick_folder("SAVE IN",save_to);
+}
+static void save_as_open(uint32_t id,void (*then)(const char *path))
+{
+    const int i=capture_index(id);
+    if(i<0){snprintf(feedback,sizeof(feedback),"Capture is no longer in the archive");return;}
+    char base[48],what[64];
+    struct stat st;
+    if(then && save_path_id==id && !save_waiting && stat(save_path,&st)==0){then(save_path);return;}   /* saved already */
+    save_id=id;save_then=then;
+    if(named_capture==id)snprintf(base,sizeof(base),"%s",capture_name);
+    else if(capture_what(i,what,sizeof(what)) || s.decoded[i].repeats)snprintf(base,sizeof(base),"%.40s",what);
+    else snprintf(base,sizeof(base),"%s %.0f MHz %lu",s.event[i].deviation_hz?"FSK":"OOK",s.event[i].frequency/1e6,(unsigned long)id);
+    ls_keyboard_open("SAVE AS",base,40,save_named);
+}
+
+/* RENAME: a file's or a folder's, or the name a capture will be saved by. */
+static char rename_from[SGL_PATH];
+static void file_renamed(const char *text)
+{
+    if (!text) return;
+    char name[81];
+    if (!card_name(text,name,sizeof(name)))return;
+    if (!rename_from[0]) {
+        named_capture=card.capture;
+        snprintf(capture_name,sizeof(capture_name),"%.40s",name);
+        return;
+    }
+    const char *from=rename_from;
+    const int dl=(int)(path_name(from)-from);
+    const bool file=is_sub(from);
+    char to[SGL_PATH];
+    if (snprintf(to,sizeof(to),"%.*s%s%s",dl,from,name,file?".sub":"")>=(int)sizeof(saved_file[0].path)) {
         snprintf(feedback,sizeof(feedback),"That name is too long");
         return;
     }
     if (!strcmp(to,from)) return;
     struct stat st;
-    const size_t old_len=strlen(from), new_len=strlen(to);
-    char old_meta[176],new_meta[176];
-    snprintf(old_meta,sizeof(old_meta),"%.*s%s",(int)old_len-4,from,REC_SIDECAR_EXT);
-    snprintf(new_meta,sizeof(new_meta),"%.*s%s",(int)new_len-4,to,REC_SIDECAR_EXT);
-    const bool sidecar=stat(old_meta,&st)==0;
-    if (stat(to,&st)==0 || (sidecar && (stat(new_meta,&st)==0 || rename(old_meta,new_meta)!=0))) {
-        snprintf(feedback,sizeof(feedback),"Could not rename to %s.sub",name);
+    if (file?!file_move(from,to):stat(to,&st)==0 || rename(from,to)!=0) {
+        snprintf(feedback,sizeof(feedback),"Could not rename to %.50s%s",name,file?".sub":"");
         return;
     }
-    if (rename(from,to)!=0) {
-        if (sidecar) (void)rename(new_meta,old_meta);
-        snprintf(feedback,sizeof(feedback),"Could not rename to %s.sub",name);
-        return;
+    if (!file) {
+        sgl_moved(from,to);
+        char a[SGL_PATH+1],b[SGL_PATH+1];
+        snprintf(a,sizeof(a),"%s/",from);snprintf(b,sizeof(b),"%s/",to);
+        (void)sgr_repath(SGR_DIR,a,b);
     }
     if (!strcmp(from,last_raw)) snprintf(last_raw,sizeof(last_raw),"%s",to);
-    ls_rec_player_rename(to);
+    if (!strcmp(from,ls_rec_player_path())) ls_rec_player_rename(to);
     saved_gen++;
     saved_refresh();
-    snprintf(feedback,sizeof(feedback),"Renamed to %s.sub",name);
+    snprintf(feedback,sizeof(feedback),"Renamed to %.60s%s",name,file?".sub":"");
+}
+static void rename_open(const char *path)
+{
+    char base[81];
+    if (org_busy()) return;
+    snprintf(rename_from,sizeof(rename_from),"%s",path);
+    path_stem(path,base,sizeof(base));
+    ls_keyboard_open("RENAME",base,80,file_renamed);
 }
 static void file_rename_open(void)
 {
+    if (page!=PG_DETAIL) {rename_open(ls_rec_player_path());return;}
     if (tx_busy()) {snprintf(feedback,sizeof(feedback),"Wait for the send to finish");return;}
-    char base[48]="";
-    if (page==PG_DETAIL) {
-        if (capture_index(card.capture)<0) return;
-        if (named_capture==card.capture) snprintf(base,sizeof(base),"%s",capture_name);
-    } else {
-        const char *path=ls_rec_player_path();
-        const char *slash=strrchr(path,'/');
-        snprintf(base,sizeof(base),"%s",slash?slash+1:path);
-        const size_t n=strlen(base);
-        if (n>4) base[n-4]=0;
-    }
-    ls_keyboard_open("RENAME",base,40,file_renamed);
+    if (capture_index(card.capture)<0) return;
+    rename_from[0]=0;
+    ls_keyboard_open("RENAME",named_capture==card.capture?capture_name:"",40,file_renamed);
 }
+
 static void file_delete_done(int index)
 {
     if (index!=0) return;
     const char *path=ls_rec_player_path();
-    const char *slash=strrchr(path,'/');
-    char name[48];snprintf(name,sizeof(name),"%s",slash?slash+1:path);
-    const bool ok=unlink(path)==0;
+    char name[48];snprintf(name,sizeof(name),"%s",path_name(path));
+    const bool ok=rec_capture_remove(path)==0;
+    if (ok) sgl_gone(path);
     if (ok && !strcmp(last_raw,path)) last_raw[0]=0;
     card.info=false;
     (void)go_back();
@@ -3115,8 +3604,166 @@ static void file_delete_open(void)
     if(tx_busy()){snprintf(feedback,sizeof(feedback),"Wait for the send to finish");return;}
     ls_picker_open("DELETE THIS FILE?",file_delete_done);
     ls_picker_add("DELETE",NULL);
+    ls_picker_as(LS_PICK_ERASE);
     ls_picker_add("KEEP IT","Go back");
     ls_picker_select(1);
+}
+
+/* The files MOVE and DELETE act on: the marked ones, else the one whose
+   menu was open. */
+static char one_path[SGL_PATH];
+static bool one_folder;
+static bool org_take(void)
+{
+    if(org_busy())return false;
+    org_n=0;org_folder=false;
+    if(saved_marking) {
+        if(!lib_marks){snprintf(feedback,sizeof(feedback),"Tap the files first");return false;}
+        if(lib_marks>ORG_MAX){snprintf(feedback,sizeof(feedback),"%d at a time is the most",ORG_MAX);return false;}
+        if(!org_space(lib_marks)){snprintf(feedback,sizeof(feedback),"Not enough memory for that many");return false;}
+        sgl_lock();
+        for(uint32_t i=0;i<sgl_model()->files && org_n<lib_marks;i++)
+            if(lib_marked((uint16_t)i) && !(sgl_model()->file[i].flags&SGF_DEAD) && sgl_file_path(sgl_model(),(uint16_t)i,org_path[org_n],SGL_PATH))org_n++;
+        sgl_unlock();
+    } else if(one_path[0] && org_space(1)) {
+        snprintf(org_path[0],SGL_PATH,"%s",one_path);
+        org_n=1;org_folder=one_folder;
+    }
+    return org_n>0;
+}
+static void org_move_to(const char *dir)
+{
+    if(!org_take())return;
+    snprintf(org_dest,sizeof(org_dest),"%s",dir);
+    org_erase=false;
+    org_start();
+}
+static void org_move_open(void)
+{
+    if(org_take())org_pick_folder("MOVE TO",org_move_to);
+}
+static void org_delete_done(int index)
+{
+    if(index!=0 || !org_take())return;
+    org_erase=true;
+    org_start();
+}
+static void org_delete_open(void)
+{
+    if(!org_take())return;
+    char title[48];
+    int in=0;
+    if(org_folder) {
+        sgl_lock();
+        const uint16_t d=sgl_folder_at(org_path[0]);
+        if(d!=SGL_NONE)in=sgl_model()->folder[d].total;
+        sgl_unlock();
+    }
+    if(org_n==1)snprintf(title,sizeof(title),"DELETE %.32s?",path_name(org_path[0]));
+    else snprintf(title,sizeof(title),"DELETE %d FILES?",org_n);
+    ls_picker_open(title,org_delete_done);
+    char all[40]="For good";
+    if(in)snprintf(all,sizeof(all),"With %d file%s, for good",in,in==1?"":"s");
+    ls_picker_add("DELETE",all);
+    ls_picker_as(LS_PICK_ERASE);
+    ls_picker_add("KEEP","Go back");
+    ls_picker_select(1);
+}
+
+static void rem_add_from(const char *path);
+static uint32_t one_capture;
+static bool one_star,folder_here;           /* the menu is of the folder the page is in */
+static void saved_menu_done(int index);
+static void saved_menu_done(int index)
+{
+    if(index<0 || index>=menu_n)return;
+    int at=0;
+    const int kind=saved_item(saved_sel,&at);
+    switch(menu_id[index]) {
+    case 'O': action('O'); break;
+    case 'T': action('t'); break;
+    case 'S': save_as_open(one_capture,NULL); break;
+    case 'P': (void)rec_watch_request_pin(one_capture,!s.event[at].pinned); break;
+    case 'N': rename_open(one_path); break;
+    case 'G': org_move_open(); break;
+    case 'D': org_delete_open(); break;
+    case 'V': if(kind==IT_FILE){sgl_favourite((uint16_t)at,!one_star);lib_kick();} break;
+    case 'R':
+        if(kind==IT_CAPTURE)save_as_open(one_capture,rem_add_from);
+        else rem_add_from(one_path);
+        break;
+    default: break;
+    }
+}
+static int menu_kind;
+static void saved_menu_list(int kind,const char *title,int at)
+{
+    menu_kind=kind;menu_n=0;
+    ls_picker_open(title,saved_menu_done);
+    if(!folder_here){menu_add('O',"OPEN",NULL);ls_picker_as(LS_PICK_OPEN);}
+    if(kind!=IT_FOLDER){menu_add('T',"SEND",NULL);ls_picker_as(LS_PICK_DO);}
+    if(kind==IT_CAPTURE) {
+        menu_add('S',"SAVE AS","Name it");
+        menu_add('P',s.event[at].pinned?"UNPIN":"PIN","Keep it");
+    } else {
+        if(kind==IT_FILE)menu_add('V',one_star?"NO FAVOURITE":"FAVOURITE",NULL);
+        menu_add('N',"RENAME",NULL);
+        menu_add('G',"MOVE TO FOLDER",NULL);
+    }
+    if(kind!=IT_FOLDER)menu_add('R',"ADD TO REMOTE","A key that sends it");
+    if(kind!=IT_CAPTURE){menu_add('D',"DELETE",NULL);ls_picker_as(LS_PICK_ERASE);}
+}
+/* The folder the page is in. */
+static void folder_menu_open(void)
+{
+    char title[64];
+    snprintf(one_path,sizeof(one_path),"%s",saved_dir);
+    one_folder=folder_here=true;one_star=false;
+    snprintf(title,sizeof(title),"FOLDER %.48s",path_name(one_path));
+    saved_menu_list(IT_FOLDER,title,0);
+}
+static void saved_menu_open(int i)
+{
+    folder_here=false;
+    int at=0;
+    const int kind=saved_item(i,&at);
+    if(kind==IT_NONE)return;
+    char title[64],what[64];
+    if(kind==IT_CAPTURE) {
+        pick_at(at);
+        at=capture_index(pick_id);
+        if(at<0)return;
+        one_capture=pick_id;one_path[0]=0;
+        capture_what(at,what,sizeof(what));
+        snprintf(title,sizeof(title),"#%lu %.40s",(unsigned long)one_capture,what);
+    } else if(kind==IT_PLACE)return;
+    else {
+        one_folder=kind==IT_FOLDER;
+        if(!(one_folder?lib_folder_path(at,one_path,sizeof(one_path)):lib_file_path(at,one_path,sizeof(one_path))))return;
+        snprintf(title,sizeof(title),"%s%.48s",one_folder?"FOLDER ":"",path_name(one_path));
+        one_star=!one_folder && sgl_model()->file[at].flags&SGF_FAV;
+    }
+    saved_menu_list(kind,title,at);
+}
+/* BACK inside SAVED: out of the marks, out of a folder, out of a pick. */
+static bool saved_up(void)
+{
+    if(saved_marking){saved_marking=false;lib_unmark();return true;}
+    if(lib_place || lib_q.text[0] || lib_filtered()){lib_plain();lib_go();return true;}
+    if(saved_dir[0]) {
+        char up[sizeof(saved_dir)],left[SGL_PATH];
+        snprintf(left,sizeof(left),"%s",saved_dir);
+        snprintf(up,sizeof(up),"%.*s",(int)(path_name(saved_dir)-saved_dir)-1,saved_dir);
+        saved_cd(strcmp(up,SAVED_ROOT)?up:"");
+        lib_follow();
+        sgl_lock();
+        const uint16_t d=sgl_folder_at(left);
+        sgl_unlock();
+        for(int i=0;i<lib_v.folders;i++)if(lib_v.id[i]==d)saved_sel=saved_base()+i;
+        return true;
+    }
+    if(saved_picking){go(PG_REMOTE);return true;}
+    return false;
 }
 static void tx_here(void)
 {
@@ -3129,8 +3776,13 @@ static void tx_here(void)
     }
     case PG_SAVED:
         if(!saved_total()){snprintf(feedback,sizeof(feedback),"Nothing saved yet");break;}
-        if(saved_sel<s.count){pick_at(saved_sel);tx_capture(picked());}
-        else tx_file(saved_sel-s.count);
+        {
+            int at=0;
+            const int kind=saved_item(saved_sel,&at);
+            if(kind==IT_CAPTURE){pick_at(at);tx_capture(picked());}
+            else if(kind==IT_FILE)tx_lib(at);
+            else snprintf(feedback,sizeof(feedback),"Pick a signal to send");
+        }
         break;
     case PG_RECORD: case PG_RAW:
         saved_reload();
@@ -3148,6 +3800,9 @@ static void tx_here(void)
 }
 static bool watch_release(void)
 {
+    watch_before.active=false;
+    watch_pending=false;
+    ls_radio_borrow_leave(LS_BORROW_READ);
     if(!rec_watch_stop_nowait())return false;
     /* Not rec_disarm: it stops WATCH again and waits up to 1.5 s for the
        stop just queued, which froze the screen on every STOP. */
@@ -3157,11 +3812,38 @@ static bool watch_release(void)
 }
 static bool watch_set(bool on)
 {
+    if(on && rec_watch_source()==REC_SOURCE_RTL) {
+        const int64_t now=esp_timer_get_time();
+        if(!watch_pending)watch_until=now+5000000;
+        const char *endpoint=source_radio()==LS_RSEL_SDR_HACKRF ? LS_RADIO_ENDPOINT_HACKRF_USB : LS_RADIO_ENDPOINT_RTL_USB;
+        const ls_borrow_result_t state=ls_radio_borrow(endpoint,LS_BORROW_READ,LS_BORROW_REC);
+        watch_pending=state==LS_BORROW_PENDING;
+#ifdef ESP_PLATFORM
+        if(state==LS_BORROW_READY) {
+            rec_hub_status_t rx;
+            rec_get_hub_status(&rx);
+            watch_pending=!rx.receiver_streaming;
+        }
+#endif
+        if(watch_pending) {
+            if(now<watch_until)return true;
+            watch_pending=false;
+            return false;
+        }
+        if(state!=LS_BORROW_READY)return false;
+    }
+    if(!on){watch_pending=false;ls_radio_borrow_leave(LS_BORROW_READ);}
     if(!rec_watch_enable(on))return false;
-    if(on && rec_watch_source()==REC_SOURCE_RTL){ls_tui_radio_want("REC");rec_arm_request();}
+    if(on && rec_watch_source()==REC_SOURCE_RTL)rec_arm_request();
     else if(!on)rec_disarm_only();
     watch_mine=on;
     return true;
+}
+
+static void catch_return(void)
+{
+    ls_radio_borrow_leave(LS_BORROW_CATCH);
+    if(catch_return_watch){catch_return_watch=false;(void)watch_set(true);}
 }
 
 /* RECORD, in place: what READ RAW was, without the page.
@@ -3237,6 +3919,7 @@ static void record_toggle(void)
         }
     } else {
         card_arm();
+        ls_tui_radio_want("REC");
 #ifdef ESP_PLATFORM
         rec_arm_capture_card();
 #else
@@ -3336,6 +4019,9 @@ static void action(char c)
 {
     if(!key_keeps_iq(c))iq_view_stop();
     if(monitors(page))raw_monitor_stop();
+    if(rem_action(c))return;
+    if(page==PG_IMPORT && imp_action(c))return;
+    if(page==PG_SAVED && c=='v'){lib_key(c);return;}
     feedback[0]=0;
     feedback_undo=false;
     if(retune_pending && c=='w') {
@@ -3364,9 +4050,11 @@ static void action(char c)
                      rec_watch_learn_busy()?"LEARN":"send");
             return;
         }
+        if(watch_pending){watch_release();card.waiting=false;return;}
         bool on=!rec_watch_enabled();
         /* The key's STOP does not wait for the radio to come free. */
         if(!on && rec_watch_stop_nowait()) {
+            ls_radio_borrow_leave(LS_BORROW_READ);
             rec_disarm_only();watch_mine=false;tx_paused_watch=false;card.waiting=false;
         } else if(!on) {
             const char *why=rec_watch_error();snprintf(feedback,sizeof(feedback),"%s",why && *why?why:"Could not stop - try again");
@@ -3479,16 +4167,22 @@ static void action(char c)
         file_rename_open();
     } else if(c=='X') {
         file_delete_open();
+    } else if(c=='F') {
+        org_new_folder(NULL);
+    } else if(c=='M') {
+        saved_marking=!saved_marking;
+        lib_unmark();
+    } else if(c=='J') {
+        const bool all=lib_all_marked();
+        for(int i=lib_v.folders;i<lib_v.n;i++)lib_mark_set(lib_v.id[i],!all);
+    } else if(c=='G') {
+        org_move_open();
+    } else if(c=='D') {
+        org_delete_open();
+    } else if(c=='.') {
+        saved_menu_open(saved_sel);
     } else if(c=='O') {
         saved_open();
-    } else if(c=='[' || c==']') {
-        if (atomic_load(&saved_next_state) || (c==']' && (!saved_truncated || !saved_files))) return;
-        if (c=='[') saved_after.path[0]=0;
-        else saved_after=saved_file[saved_files-1];
-        saved_sel=saved_after.path[0]?s.count:0;
-        saved_first=saved_sel;saved_free=false;
-        saved_gen++;
-        saved_refresh();
     } else if(c=='U') {
         saved_reload();
         LS_SNPRINTF(t_scr_subghz_d_file_s_on, feedback,sizeof(feedback),"%d file%s on the card",saved_files,saved_files==1?"":"s");
@@ -3509,7 +4203,7 @@ static void action(char c)
         snprintf(feedback,sizeof(feedback),"Already saved as a .sub file");
     } else if(c=='e' && selected<s.count) {
         const uint32_t id=s.event[selected].id;
-        if(!rec_watch_request_named_export(id,named_capture==id?capture_name:NULL)) LS_SNPUTS(t_scr_subghz_export_busy_or_pattern, feedback, sizeof(feedback), "Export busy or pattern unavailable");
+        save_as_open(id,NULL);
     } else if(c=='j' && selected<s.count) {
         const rec_watch_event_t *e=&s.event[selected];
         char title[48],text[480];
@@ -3541,11 +4235,16 @@ static void action(char c)
         if(LS_LR_EDITION){snprintf(feedback,sizeof(feedback),"CATCH needs the USB port: 'board usb on'");return;}
         /* CATCH is BAND's other way of finding a transmitter, so it starts
            there, and lets go of the sweep and WATCH as SCAN does. */
-        if(page!=PG_BAND)go(PG_BAND);
+        if(catch_pending){catch_pending=false;catch_return();return;}
         if(!ls_catch_running()) {
+            catch_return_watch=watch_mine && rec_watch_enabled();
+            (void)ls_radio_borrow(LS_RADIO_ENDPOINT_RTL_USB,LS_BORROW_CATCH,LS_BORROW_DIRECT);
+            if(page!=PG_BAND)go(PG_BAND);
             if(rec_watch_scan_busy())sweep_stop();
-            if(rec_watch_enabled())watch_set(false);
+            if(rec_watch_enabled() && rec_watch_source()!=REC_SOURCE_RTL)watch_set(false);
             band_catch=true;
+            catch_pending=true;
+            return;
         }
         ls_catch_toggle();
 #endif
@@ -3580,9 +4279,9 @@ static void read_stop(void)
 {
     if(learn_mine && rec_watch_learn_busy())rec_watch_scan_stop();
     learn_mine=false;learn_resume=false;learn_since=0;
-    if(retune_pending || (watch_mine && rec_watch_enabled()))watch_release();
+    if(watch_pending || retune_pending || (watch_mine && rec_watch_enabled()))watch_release();
     retune_pending=0;
-    watch_mine=false;tx_paused_watch=false;
+    watch_mine=false;tx_paused_watch=false;read_when_ready=false;
     listen_pending=0;
 }
 static void raw_stop(void)
@@ -3601,7 +4300,10 @@ static void band_stop(void)
 {
     iq_live=false;iq_view_stop();
     if(ls_catch_running())ls_catch_stop();
+    catch_pending=catch_borrowed=false;
+    catch_return();
     band_catch=false;
+    if(tune_only_pending){tune_only_pending=false;listen_pending=0;}
     scan_next=-1;zoom_next=0;scan_took_watch=false;scan_wait_until=0;
     /* A sweep being handed to READ is already stopping, to a frequency. */
     if(scan_mine && rec_watch_scan_busy() && !listen_pending && !rec_watch_learn_busy())sweep_stop();
@@ -3609,8 +4311,9 @@ static void band_stop(void)
 }
 static sg_page_t page_parent(sg_page_t p)
 {
-    return p==PG_DETAIL || p==PG_PLAYER?detail_from:p==PG_RECORD?PG_RAW:PG_MENU;
+    return p==PG_DETAIL || p==PG_PLAYER?detail_from:p==PG_IMPORT?PG_SAVED:p==PG_RECORD?PG_RAW:p==PG_REMOTE?PG_REMOTES:PG_MENU;
 }
+static void rem_leave(sg_page_t to);
 static void go(sg_page_t p)
 {
     static bool w16_seen;                 /* its first sweep is of the band its antenna is for */
@@ -3618,22 +4321,31 @@ static void go(sg_page_t p)
     /* The full recorder view is the SDR's meters: RECORD RAW has the rest. */
     if(p==PG_RECORD && ls_tui_is_square() && rec_watch_source()!=REC_SOURCE_RTL)p=PG_RAW;
     if(p!=page) {
+        rem_leave(p);
         air_tx_open=false;
-        air_rx_open=p==PG_READ;
+        air_rx_open=p==PG_READ && air_mode==AIR_BOTH;
         if(page==PG_BAND)band_stop();
         if(monitors(page))raw_monitor_stop();
         if(p==PG_MENU || p==PG_SAVED)card.waiting=false;
         if(raw_group(page) && !raw_group(p))raw_stop();
         if(read_group(page) && !read_group(p) && !(page==PG_READ && p==PG_DETAIL))read_stop();
         feedback[0]=0;feedback_undo=false;
+        saved_marking=false;lib_unmark();
+        if(p!=PG_SAVED && p!=PG_PLAYER && p!=PG_DETAIL) {
+            saved_picking=false;
+            if(!lib_top())saved_cd("");
+        }
     }
     button_focus=-1;button_slot=0;
     if(p==PG_SAVED && page!=PG_PLAYER && page!=PG_DETAIL) {
-        saved_after.path[0]=0;saved_gen++;
+        lib_open();lib_stale=true;
         saved_refresh();saved_sel=0;saved_free=false;saved_new=false;
     }
-    if(p==PG_RAW && page!=PG_PLAYER){saved_after.path[0]=0;saved_gen++;saved_refresh();}
+    if(p==PG_RAW && page!=PG_PLAYER){saved_gen++;saved_refresh();}
     if(p==PG_RECORD)ls_rec_tools_enter();
+    /* Opening a capture used up the wait for the next one: back on READ, a
+       receiver that is on (or is coming back after a SEND) opens it again. */
+    if(p==PG_READ && page!=PG_READ && (rec_watch_enabled() || tx_paused_watch || listen_pending || retune_pending))card_arm();
     page=p;
     if(p==PG_BAND && !rec_watch_scan_busy() && s.scan_result[0])
         snprintf(feedback,sizeof(feedback),"%s",s.scan_result);
@@ -3646,18 +4358,22 @@ static void go(sg_page_t p)
    receiver: OOK off its I/Q, or 2-FSK. */
 static uint32_t listen_in;
 static int8_t listen_in_fsk = -1;      /* 1 FSK, 0 OOK, -1 as it is */
+static ls_rsel_radio_t listen_in_radio=LS_RSEL_NONE;
 static int64_t listen_in_since;
 #define LISTEN_IN_US 20000000
-bool ls_scr_subghz_listen(uint32_t hz, const char *mode)
+bool ls_scr_subghz_listen_on(uint32_t hz, const char *mode, ls_rsel_radio_t radio)
 {
     for(int i=0;i<ls_app_count();i++)
         if(!strcmp(ls_app_at(i)->id,"subghz")) {
             listen_in=hz;listen_in_since=0;
+            listen_in_radio=radio;
             listen_in_fsk=!mode?-1:!strcmp(mode,"FSK")?1:!strcmp(mode,"OOK")?0:-1;
             ls_app_open(i);return true;
         }
     return false;
 }
+bool ls_scr_subghz_listen(uint32_t hz, const char *mode)
+{ return ls_scr_subghz_listen_on(hz,mode,LS_RSEL_NONE); }
 static int open_pending;
 void ls_scr_subghz_show(int which);
 extern const ls_tui_screen_t ls_scr_subghz;
@@ -3689,9 +4405,13 @@ static void enter(void)
     button_focus=-1;button_slot=0;rec_watch_screen_front(true);rec_watch_start();ls_field_start();ls_field_watch(true);ls_catch_enter();
     /* The capture source is the truth for READ's RADIO button. */
     ls_rsel_track(LS_RSEL_SUBGHZ_READ,source_radio);
+    saved_dir[0]=0;lib_plain();saved_marking=saved_picking=false;
+    atomic_store(&lib_halt,false);
+    rec_watch_set_expander(lib_expand);
     feedback[0]=0;page=PG_MENU;menu_sel=0;menu_cursor=false;pick_follow=true;
     /* The menu's cards say how many recordings and files there are. */
     saved_refresh();
+    rem_path[0]=0;rem_stop();rem_scan();
     expert_load();
     source_fallback();
     if(ls_tui_is_square())feedback[0]=0;   /* its home names the radio */
@@ -3710,10 +4430,16 @@ static void leave(void)
     band_stop();waterfall_free();
     raw_stop();
     read_stop();
+    rem_stop();rem_save();
     /* A FREQS hand-off still waiting for the receiver is for this visit. */
     listen_in=0;listen_in_since=0;
     rec_watch_screen_left();
+    if(tune_radio!=LS_RSEL_NONE) {
+        tune_radio=LS_RSEL_NONE;
+        if(rec_watch_select_source(tune_old_source))(void)rec_set_freq(tune_old_hz);
+    }
     ls_field_watch(false);
+    lib_leave();
 }
 
 /* ------------------------------------------------------------ the chrome */
@@ -3733,6 +4459,7 @@ static void banner(tui_surface *sf,tui_rect *a,const rec_hub_status_t *rx,uint8_
    letter, which there is no keyboard for. */
 static const char *key_note(const ls_btn_t *b,char *out,size_t n)
 {
+    if(page==PG_IMPORT)return b->value;
     switch(b->key) {
     case 'f': snprintf(out,n,"%.3f",rec_get_freq()/1e6); return out;
     case 'W': return b->value;
@@ -3752,10 +4479,10 @@ static const char *key_note(const ls_btn_t *b,char *out,size_t n)
 static void page_keys(tui_surface *sf,tui_rect *a,const char *back,const ls_btn_t *side,int ns,
                       const ls_btn_t *primary,bool with_banner)
 {
-    ls_btn_t row[6];
+    ls_btn_t row[8];
     int m=0;
     row[m++]=(ls_btn_t){"BACK",back,'b',false,false};
-    for(int i=0;i<ns && m<5;i++)row[m++]=side[i];
+    for(int i=0;i<ns && m<7-(primary!=NULL);i++)row[m++]=side[i];
     controls_drawn=ns+(primary?1:0);
     if(ls_tui_is_square() && a->h>=14) {
         const uint8_t main_hue=page==PG_RAW?TUI_RED:TUI_GREEN;
@@ -3777,7 +4504,7 @@ static void page_keys(tui_surface *sf,tui_rect *a,const char *back,const ls_btn_
                        k[i]->dim?TUI_BLUE:main_key?main_hue:i?TUI_CYAN:TUI_YELLOW,k[i]->on);
         }
         const int keys_h=n?SQUARE_KEY_H:0;
-        if(primary && m<6)row[m++]=*primary;
+        if(primary && m<8)row[m++]=*primary;
         if(!ls_tui_keys_shown())   /* a value that only names its key */
             for(int i=0;i<m;i++)if(row[i].value && row[i].value[0] && !row[i].value[1])row[i].value=NULL;
         ls_btn_bar_raised_slot(sf,tui_rect_make(a->x,a->y,a->w,0),row,m,-1,LS_BTN_SLOT_SCREEN);
@@ -3878,7 +4605,7 @@ static ls_btn_t freq_key(void)
 
 /* ------------------------------------------------------------------ MENU */
 
-#define MENU_N 6
+#define MENU_N 7
 /* Each place as SET draws its cards: its own colour, its own picture, what
    it is for, and how it stands now. */
 static const struct { const char *name,*what,*brief; sg_page_t to; uint8_t hue; int icon; } MENU[MENU_N]={
@@ -3887,8 +4614,10 @@ static const struct { const char *name,*what,*brief; sg_page_t to; uint8_t hue; 
     {"SAVED","Captures and .sub files","Captures, .sub",PG_SAVED,TUI_YELLOW,LS_ICON_FILES},
     {"FREQUENCY ANALYZER","Find a remote's frequency","Find the frequency",PG_BAND,TUI_MAGENTA,LS_ICON_SWEEP},
     {"SETTINGS","Radio, TX power, expert","Radio, TX, expert",PG_MENU,TUI_BLUE,LS_ICON_GEAR},
-    {"LAST CAPTURE","Open its capture card","Open capture",PG_DETAIL,TUI_CYAN,LS_ICON_SUBGHZ},
+    {"LAST CAPTURE","Its capture card","Open capture",PG_DETAIL,TUI_CYAN,LS_ICON_SUBGHZ},
+    {"REMOTES","Build your own from saved signals","Build your own",PG_REMOTES,TUI_MAGENTA,LS_ICON_NONE},
 };
+#define MENU_KEY(i) ((i)==6?8:(i)+1)     /* 7 is the 2.4 GHz burst */
 static tui_rect menu_hit[MENU_N+1];     /* and a square face's RADIO */
 static void draw_menu_square(tui_surface *sf,tui_rect a);
 static const ls_opt_ctx_t *subghz_options(void);
@@ -3901,10 +4630,10 @@ static void menu_open(int i)
     else if(MENU[i].to==PG_MENU)action('o');
     else {
         go(MENU[i].to);
-        /* On a square face READ is one tap: it listens at once. */
-        if(i==0 && ls_tui_is_square() && !rec_watch_enabled() && !disabled_reason('w'))action('w');
+        if(i==0)read_listen();
     }
 }
+static int rem_listed;
 /* The card's lines under its name: how this place stands right now. */
 /* A card narrower than the full sentences (landscape's three across) says
    the same in fewer words rather than losing the ends of them. */
@@ -3928,6 +4657,9 @@ static int menu_facts(int i,char out[3][64],bool brief)
         snprintf(out[0],64,brief?"around %.3f":"sweeps around %.3f MHz",rec_get_freq()/1e6);
         snprintf(out[1],64,brief?"finds go to READ":"then hands the find to READ");
         return 2;
+    case 6:
+        snprintf(out[0],64,rem_listed==1?"1 remote":"%d remotes",rem_listed);
+        return 1;
     case 5:
         snprintf(out[0],64,"%s",last_raw[0] || s.count?"Ready":"Nothing captured yet");
         return 1;
@@ -3941,12 +4673,17 @@ static int menu_facts(int i,char out[3][64],bool brief)
    name in its colour, its picture, what it is for, how it stands, and a
    '>' for "this opens". Running, the chip on the right says what it is
    doing; chosen with the keys, the card is shaded in its colour. */
+static void menu_icon(tui_surface *sf,tui_rect in,int x,int y,int i,uint8_t ink)
+{
+    if(MENU[i].icon!=LS_ICON_NONE){ls_icon_draw(sf,in,x,y,MENU[i].icon,ink);return;}
+    emblem_dots(sf,in,x,y,REMOTES_ART[0],LS_ICON_COLS*2,LS_ICON_ROWS*3,MENU[i].hue);
+}
 static void menu_item(tui_surface *sf,tui_rect r,int i,const char *state,bool on,bool focus)
 {
     const uint8_t hue=MENU[i].hue,hi=(uint8_t)(hue|TUI_BRIGHT);
     ls_panel_box(sf,r,NULL,focus || on?hi:hue);
     char line[64];
-    if(ls_tui_keys_shown())snprintf(line,sizeof(line)," %d %s ",i+1,MENU[i].name);
+    if(ls_tui_keys_shown())snprintf(line,sizeof(line)," %d %s ",MENU_KEY(i),MENU[i].name);
     else snprintf(line,sizeof(line)," %s ",MENU[i].name);
     tui_put_str(sf,r,r.x+1,r.y,line,ls_ink(LS_INK_CAPTION,TUI_ATTR(TUI_BLACK,hi)));
     if(r.h>=3)tui_put_char(sf,r,r.x+r.w-2,r.y+r.h/2,'>',ls_ink_hue(TUI_ATTR(hi,TUI_BLACK)));
@@ -3960,10 +4697,10 @@ static void menu_item(tui_surface *sf,tui_rect r,int i,const char *state,bool on
     }
     int tx=in.x+1,ty=in.y,tw=in.w-1,th=in.h;
     if(in.h>=LS_ICON_ROWS && in.w>=LS_ICON_COLS+20) {
-        ls_icon_draw(sf,in,in.x+1,in.y+(in.h-LS_ICON_ROWS)/2,MENU[i].icon,ls_ink_hue(TUI_ATTR(hi,TUI_BLACK)));
+        menu_icon(sf,in,in.x+1,in.y+(in.h-LS_ICON_ROWS)/2,i,ls_ink_hue(TUI_ATTR(hi,TUI_BLACK)));
         tx=in.x+LS_ICON_COLS+3;tw=in.x+in.w-tx;
     } else if(in.h>=LS_ICON_ROWS+3 && in.w>=LS_ICON_COLS+2) {
-        ls_icon_draw(sf,in,in.x+(in.w-LS_ICON_COLS)/2,in.y,MENU[i].icon,ls_ink_hue(TUI_ATTR(hi,TUI_BLACK)));
+        menu_icon(sf,in,in.x+(in.w-LS_ICON_COLS)/2,in.y,i,ls_ink_hue(TUI_ATTR(hi,TUI_BLACK)));
         ty=in.y+LS_ICON_ROWS;th=in.h-LS_ICON_ROWS;
     }
     if(tw<6 || th<1)return;
@@ -3975,6 +4712,8 @@ static void menu_item(tui_surface *sf,tui_rect r,int i,const char *state,bool on
     /* The text block is centred on the picture, as it is on SET's cards. */
     const int lines=1+nf<th?1+nf:th;
     int y=ty+(th-lines)/2;
+    tui_rect lens;
+    while(ls_tui_cutout(&lens) && y>=lens.y && y<lens.y+lens.h && lens.x+lens.w>tx && lens.x<tx+tw && y+lines<ty+th)y++;
     const tui_rect clip=tui_rect_make(tx,ty,tw,th);
     const char *desc=brief?MENU[i].brief:MENU[i].what;
     if((int)strlen(desc)<=tw)tui_put_str(sf,clip,tx,y++,desc,LS_ATTR_DIM);
@@ -4012,7 +4751,7 @@ static void draw_menu_desk(tui_surface *sf,tui_rect a)
         const bool on=i==menu_sel && menu_cursor;
         const uint8_t band=ls_dui_line(sf,menu_hit[i],on,true);
         const uint8_t hue=MENU[i].hue;
-        snprintf(line,sizeof(line),"%d %s",i+1,MENU[i].name);
+        snprintf(line,sizeof(line),"%d %s",MENU_KEY(i),MENU[i].name);
         tui_put_str(sf,in,in.x+1,y,line,band?band:ls_ink_hue(TUI_ATTR(hue|TUI_BRIGHT,TUI_BLACK)));
         if(ww)tui_put_str(sf,tui_rect_make(in.x+1+nw,y,ww-1,1),in.x+1+nw,y,MENU[i].what,band?band:LS_ATTR_DIM);
         const int nf=menu_facts(i,facts,false);
@@ -4055,8 +4794,8 @@ static void draw_menu(tui_surface *sf,tui_rect a)
         NULL};
     const bool on[MENU_N]={s.enabled || rec_watch_learn_busy(),rec_mine,false,sweeping || ls_catch_running(),false};
     for(int i=0;i<MENU_N;i++) {
-        const int c=i%cols,r=i/cols;
-        menu_hit[i]=ls_key_slot(tui_rect_make(body.x,body.y+r*(ih+gap),body.w,ih),cols,c);
+        const int c=i%cols,r=i/cols,across=r<rows-1?cols:MENU_N-r*cols;   /* the last row fills its width */
+        menu_hit[i]=ls_key_slot(tui_rect_make(body.x,body.y+r*(ih+gap),body.w,ih),across,c);
         if(menu_hit[i].y+ih>body.y+body.h){menu_hit[i]=tui_rect_make(0,0,0,0);continue;}
         menu_item(sf,menu_hit[i],i,state[i],on[i],i==menu_sel && menu_cursor);
     }
@@ -4074,6 +4813,32 @@ static const uint8_t AIR_HUE[]={TUI_YELLOW,TUI_MAGENTA,TUI_BLUE,TUI_GREEN,TUI_CY
 static const char *const AIR_NAME[]={"PRE","SYNC","LEN","DATA","CRC"};
 static const uint8_t AIR_RAINBOW[]={TUI_RED,TUI_YELLOW,TUI_GREEN,TUI_CYAN,TUI_BLUE,TUI_MAGENTA};
 static EXT_RAM_BSS_ATTR rec_air_t air_view;
+/* The signal runs through lanes, one under the other, and a finger carries
+   them: what is drawn starts at lane air_first. */
+static struct {
+    uint32_t seq;
+    int first,lanes,rows,zoom;
+    bool touched;               /* a finger or a key has it: it no longer follows the send */
+    tui_rect glass,strip;
+    ls_drag_scroll_t drag;
+} air_at;
+static const char *const AIR_ZOOM[]={"1X","2X","4X","ALL"};
+static void air_lane(int to)
+{
+    const int last=air_at.lanes>air_at.rows?air_at.lanes-air_at.rows:0;
+    air_at.first=to>last?last:to<0?0:to;
+    air_at.touched=true;
+}
+static void air_zoom_next(void)
+{
+    const int at=air_at.first,was=air_at.lanes;
+    air_at.zoom=(air_at.zoom+1)%4;
+    /* About the same moment stays at the top; the next frame clamps it. */
+    static const uint8_t TIMES[]={1,2,4,1};
+    const int from=TIMES[(air_at.zoom+3)%4],to=TIMES[air_at.zoom];
+    air_at.first=air_at.zoom==3 || !was?0:at*to/from;
+    air_at.touched=true;
+}
 
 static unsigned air_field(const rec_air_t *v,unsigned b)
 {
@@ -4178,74 +4943,184 @@ static unsigned air_repeat(const rec_air_t *v,uint32_t elapsed)
     return i;
 }
 
+/* What the signal does from t0 to t1: bit 0 off or the lower tone, bit 1 on or
+   the upper one. The walk only goes forward; start another to go back. */
+typedef struct { unsigned edge; uint64_t at; } air_walk_t;
+static bool air_is_packet(const rec_air_t *v){return v->kind==REC_AIR_PACKET && v->baud;}
+static unsigned air_units(const rec_air_t *v)
+{
+    return air_is_packet(v)?v->pre_bits+v->sync_bits+8u*v->nbytes:v->sampled?v->nedges:0;
+}
+static unsigned air_levels(const rec_air_t *v,air_walk_t *w,uint64_t t0,uint64_t t1)
+{
+    const uint64_t dur=v->dur_us?v->dur_us:1;
+    unsigned got=0;
+    if(t1<=t0)t1=t0+1;
+    if(t0>=dur)return 0;
+    const unsigned units=air_units(v);
+    if(units) {
+        const bool packet=air_is_packet(v);
+        unsigned i=(unsigned)(t0*units/dur),end=(unsigned)((t1*units-1)/dur);
+        if(end>=units)end=units-1;
+        for(;i<=end && got!=3;i++)got|=(packet?air_bit(v,i):v->edge[i]>0)?2:1;
+        return got;
+    }
+    while(w->edge<v->nedges && w->at+pulse_us(v->edge[w->edge])<=t0)w->at+=pulse_us(v->edge[w->edge++]);
+    uint64_t at=w->at;
+    for(unsigned i=w->edge;i<v->nedges && at<t1 && got!=3;i++) {
+        got|=v->edge[i]>0?2:1;
+        at+=pulse_us(v->edge[i]);
+    }
+    return got;
+}
+/* A pulse's width under it, a packet's bit under each: where there is room. */
+static void air_labels(tui_surface *sf,tui_rect r,const rec_air_t *v,int lane,int y,uint64_t cell_ns,uint32_t elapsed)
+{
+    char text[12];
+    const uint64_t lane_ns=cell_ns*(unsigned)r.w,from=lane_ns*(unsigned)lane;
+    const unsigned units=air_units(v);
+    const bool packet=air_is_packet(v);
+    if(units && !packet)return;
+    uint64_t at=0;
+    for(unsigned i=0;i<(packet?units:v->nedges);i++) {
+        const uint64_t us=packet?0:pulse_us(v->edge[i]);
+        const uint64_t a=packet?(uint64_t)i*v->dur_us*1000/units:at*1000;
+        const uint64_t b=packet?(uint64_t)(i+1)*v->dur_us*1000/units:(at+us)*1000;
+        at+=us;
+        if(b<=from)continue;
+        if(a>=from+lane_ns)break;
+        const int x0=a<=from?0:(int)((a-from+cell_ns/2)/cell_ns);
+        int x1=(int)((b-from+cell_ns/2)/cell_ns);
+        if(x1>r.w)x1=r.w;
+        const bool high=packet?air_bit(v,i):v->edge[i]>0;
+        if(packet)snprintf(text,sizeof(text),"%d",high);
+        else snprintf(text,sizeof(text),"%lu",(unsigned long)us);
+        const int n=(int)strlen(text);
+        if(x1-x0<n+(packet?0:1))continue;
+        const uint8_t ink=a>=(uint64_t)elapsed*1000?LS_ATTR_DIM:
+                          packet?signal_ink(AIR_HUE[air_field(v,i)]):high?TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK):LS_ATTR_DIM;
+        tui_put_str(sf,r,r.x+x0+(x1-x0-n)/2,y,text,ink);
+    }
+}
+/* One run of the signal as a square wave in dots, two across a cell, in the
+   rainbow or a packet's field inks. What has not gone out yet is grey. */
+static void air_dots(tui_surface *sf,tui_rect r,const rec_air_t *v,uint32_t elapsed,uint64_t from_ns,uint64_t cell_ns,int turn)
+{
+    const uint32_t dur=v->dur_us?v->dur_us:1;
+    const bool packet=air_is_packet(v);
+    const unsigned units=air_units(v);
+    air_walk_t walk={0};
+    unsigned was=from_ns>=1000?air_levels(v,&walk,from_ns/1000-1,from_ns/1000):0;
+    for(int x=0;x<r.w;x++) {
+        const uint64_t ns=from_ns+(unsigned)x*cell_ns,t=ns/1000;
+        if(t>=dur)break;
+        uint8_t dot[2];
+        for(unsigned k=0;k<2;k++) {
+            const unsigned got=air_levels(v,&walk,(ns+k*cell_ns/2)/1000,(ns+(k+1)*cell_ns/2)/1000);
+            dot[k]=(uint8_t)(got && was && was!=3 && got!=was?3:got);   /* a change between two dots has its upright too */
+            was=got;
+        }
+        const uint8_t hue=packet?AIR_HUE[air_field(v,(unsigned)(t*units/dur))]:AIR_RAINBOW[(x*6/r.w+turn)%6];
+        for(int y=0;y<r.h;y++) {
+            const int bits=subghz_wave_cell(dot[0],dot[1],y,r.h);
+            if(bits)ls_braille_put(sf,r,r.x+x,r.y+y,(int16_t)(0x2800+bits),t<elapsed?signal_ink(hue):LS_ATTR_DIM);
+        }
+    }
+}
+static void air_wave(tui_surface *sf,tui_rect r,const rec_air_t *v,uint32_t elapsed,uint64_t cell_ns,int lane_h)
+{
+    const int words=lane_h>=6?2:lane_h>=4?1:0;
+    for(int k=0;k<air_at.rows && air_at.first+k<air_at.lanes;k++) {
+        const int lane=air_at.first+k,top=r.y+k*lane_h;
+        air_dots(sf,tui_rect_make(r.x,top,r.w,lane_h-words),v,elapsed,cell_ns*(unsigned)r.w*(unsigned)lane,cell_ns,lane);
+        if(words)air_labels(sf,r,v,lane,top+lane_h-words,cell_ns,elapsed);
+    }
+}
+/* All of it in two rows, and under it which part is above. */
+static void air_overview(tui_surface *sf,tui_rect r,const rec_air_t *v,uint32_t elapsed,uint64_t cell_ns)
+{
+    const uint32_t dur=v->dur_us?v->dur_us:1;
+    const int rows=r.h-2;
+    if(rows>0)air_dots(sf,tui_rect_make(r.x,r.y,r.w,rows),v,elapsed,0,(uint64_t)dur*1000/(unsigned)r.w+1,0);
+    const uint64_t lane_ns=cell_ns*(unsigned)r.w;
+    const int axis=r.y+rows;
+    int a=(int)(lane_ns*(unsigned)air_at.first*r.w/1000/dur),b=(int)(lane_ns*(unsigned)(air_at.first+air_at.rows)*r.w/1000/dur);
+    if(b>r.w)b=r.w;
+    if(a>=b)a=b>0?b-1:0;
+    const bool all=air_at.lanes<=air_at.rows;
+    for(int x=0;x<r.w;x++) {
+        const bool in=!all && x>=a && x<b;
+        tui_put_char(sf,r,r.x+x,axis,in?x==a?'[':x==b-1?']':'=':'-',in?signal_ink(TUI_YELLOW):LS_ATTR_DIM);
+    }
+    air_chip(sf,r,r.x+(int)((uint64_t)elapsed*(r.w-1)/dur),axis,"^",TUI_YELLOW);
+    char right[24],mid[24];
+    snprintf(right,sizeof(right),"%.2f ms",dur/1000.);
+    put_lr(sf,r,axis+1,"0 ms",right,signal_ink(TUI_CYAN),signal_ink(TUI_CYAN));
+    if(all)snprintf(mid,sizeof(mid),"%.2f",dur/2000.);
+    else snprintf(mid,sizeof(mid),"%.1f - %.1f",lane_ns*(unsigned)air_at.first/1e6,
+                  lane_ns*(unsigned)(air_at.first+air_at.rows)/1e6>dur/1000.?dur/1000.:lane_ns*(unsigned)(air_at.first+air_at.rows)/1e6);
+    air_chip(sf,r,r.x+(r.w-(int)strlen(mid))/2,axis+1,mid,all?TUI_CYAN:TUI_YELLOW);
+}
+
 static void air_ribbon(tui_surface *sf,tui_rect r,const rec_air_t *v,uint32_t elapsed,unsigned repeat)
 {
     char line[112],right[48];
-    const bool packet=v->kind==REC_AIR_PACKET && v->baud;
+    const bool packet=air_is_packet(v);
     const uint32_t dur=v->dur_us?v->dur_us:1;
-    const uint32_t units=packet?v->pre_bits+v->sync_bits+8u*v->nbytes:dur;
-    const int cursor=(int)((uint64_t)elapsed*(r.w-1)/dur);
     snprintf(line,sizeof(line)," %s %.4f MHz ",v->tx?"TX":"RX",v->freq_hz/1e6);
     air_chip(sf,r,r.x,r.y,line,v->tx?TUI_RED:TUI_GREEN);
     if(v->tx)snprintf(right,sizeof(right)," %d dBm  %u/%u ",v->dbm,repeat,v->repeats?v->repeats:1);
     else snprintf(right,sizeof(right)," %s ",packet?"PACKET":v->kind==REC_AIR_OOK?"OOK":"2-FSK");
     air_chip(sf,r,r.x+r.w-(int)strlen(right),r.y,right,TUI_CYAN);
 
-    int y=r.y+2;
+    int y=r.y+(r.h>=18?2:1);
     if(packet)snprintf(line,sizeof(line),"%lu bd / +/-%.1f kHz / %.2f ms",
                        (unsigned long)v->baud,v->dev_hz/1000.,dur/1000.);
     else snprintf(line,sizeof(line),"%s / %lu pulses / %.2f ms",v->kind==REC_AIR_OOK?"OOK":"2-FSK",
                   (unsigned long)(v->pulses?v->pulses:v->nedges),dur/1000.);
-    air_chip(sf,r,r.x,y++,line,TUI_CYAN);
+    tui_put_str(sf,r,r.x,y++,line,signal_ink(TUI_CYAN));
     if(!packet) {
         snprintf(line,sizeof(line),"Shortest %lu us / longest %lu us",
                  (unsigned long)v->shortest_us,(unsigned long)v->longest_us);
-        air_chip(sf,r,r.x,y++,line,TUI_MAGENTA);
+        tui_put_str(sf,r,r.x,y++,line,signal_ink(TUI_MAGENTA));
     }
-    if(r.h>=15) {
-        snprintf(line,sizeof(line),"%s / %s",packet?"1":"HIGH",packet?"0":"LOW");
-        put_lr(sf,r,y++,line,NULL,signal_ink(TUI_CYAN),LS_ATTR_DIM);
-    }
-
     const int field_rows=packet?2+(v->nbytes*3+r.w-1)/r.w:0;
-    const int plot_h=r.h-(y-r.y)-field_rows-3;
-    if(plot_h>=3)y++;
-    const int lane_h=plot_h>=7?(plot_h-1)/2:plot_h>=4?2:1;
-    const int plot=y;
-    const int axis=plot+2*lane_h+1;
-    tui_rect glass=tui_rect_make(r.x,plot,r.w,2*lane_h+1);
-    ls_fill_dither(sf,glass,LS_DITHER_LIGHT,TUI_BLUE);
-    unsigned edge=0;
-    uint64_t edge_end=0;
-    for(int x=0;x<r.w;x++) {
-        const uint64_t t=(uint64_t)x*dur/r.w;
-        const unsigned bit=(unsigned)((uint64_t)x*units/r.w);
-        const bool active=t<elapsed;
-        const uint8_t hue=packet?AIR_HUE[air_field(v,bit)]:AIR_RAINBOW[x*6/r.w];
-        const uint8_t ink=TUI_ATTR(hue|TUI_BRIGHT,TUI_BLACK);
-        tui_put_char(sf,r,r.x+x,plot+lane_h,active?LS_TUI_SHADE_75:'.',active?ink:LS_ATTR_DIM);
-        if(!active)continue;
-        bool high;
-        if(packet)high=air_bit(v,bit);
-        else if(v->sampled)high=v->edge[(uint64_t)t*v->nedges/dur]>0;
-        else {
-            while(edge<v->nedges && t>=edge_end) {
-                const int32_t e=v->edge[edge++];
-                edge_end+=e<0?-(int64_t)e:e;
-            }
-            high=edge && v->edge[edge-1]>0;
-        }
-        const int row=high?plot:plot+lane_h+1;
-        for(int i=0;i<lane_h;i++)tui_put_char(sf,r,r.x+x,row+i,LS_TUI_SHADE_75,ink);
-    }
-    for(int i=0;i<r.w;i++)tui_put_char(sf,r,r.x+i,axis,'-',LS_ATTR_DIM);
-    air_chip(sf,r,r.x+cursor,axis,"^",TUI_YELLOW);
-    snprintf(right,sizeof(right),"%.2f ms",dur/1000.);
-    snprintf(line,sizeof(line),"%.2f",dur/2000.);
-    put_lr(sf,r,axis+1,"0 ms",right,signal_ink(TUI_CYAN),signal_ink(TUI_CYAN));
-    air_chip(sf,r,r.x+(r.w-(int)strlen(line))/2,axis+1,line,TUI_CYAN);
+    const int room=r.y+r.h-y-field_rows;
+    const int strip=room>=14?5:room>=8?3:2;
+    if(room>=18)y++;
+    const int h=r.y+r.h-y-field_rows-strip-(room>=14);
+    air_at.glass=air_at.strip=tui_rect_make(0,0,0,0);
+    if(h<2)return;
+    air_at.glass=tui_rect_make(r.x,y,r.w,h);
+    air_at.rows=h/8>0?h/8:1;
+    const int lane_h=h/air_at.rows;
+    if(air_at.seq!=v->seq){air_at.seq=v->seq;air_at.first=air_at.zoom=0;air_at.touched=false;}
 
-    if(packet)air_fields(sf,tui_rect_make(r.x,axis+2,r.w,r.y+r.h-axis-2),axis+2,v);
+    /* 1X is two cells for the shortest pulse, and at most eight screens. */
+    const unsigned units=air_units(v);
+    uint32_t least=units?dur/units:v->shortest_us;
+    if(!least)least=1;
+    const uint64_t all=((uint64_t)dur*1000+(unsigned)(r.w*air_at.rows)-1)/(unsigned)(r.w*air_at.rows);
+    uint64_t cell=(uint64_t)least*500;
+    if(cell<all/8)cell=all/8;
+    if(cell>all || air_at.zoom==3)cell=all;
+    if(air_at.zoom==1 || air_at.zoom==2)cell/=air_at.zoom==1?2:4;
+    if(!cell)cell=1;
+    const uint64_t lane_ns=cell*(unsigned)r.w;
+    air_at.lanes=(int)(((uint64_t)dur*1000+lane_ns-1)/lane_ns);
+    if(!air_at.touched)          /* it follows the send, and is at its start again once sent */
+        air_at.first=elapsed<dur?(int)((uint64_t)elapsed*1000/lane_ns)/air_at.rows*air_at.rows:0;
+    const int last=air_at.lanes>air_at.rows?air_at.lanes-air_at.rows:0;
+    if(ls_drag_scroll(&air_at.drag,air_at.glass,lane_h,&air_at.first,air_at.lanes,air_at.rows))air_at.touched=true;
+    if(air_at.first>last)air_at.first=last;
+    if(air_at.first<0)air_at.first=0;
+    air_wave(sf,air_at.glass,v,elapsed,cell,lane_h);
+    air_at.strip=tui_rect_make(r.x,y+h+(room>=14),r.w,strip);
+    air_overview(sf,air_at.strip,v,elapsed,cell);
+    if(packet) {
+        const int fy=air_at.strip.y+strip;
+        air_fields(sf,tui_rect_make(r.x,fy,r.w,r.y+r.h-fy),fy,v);
+    }
 }
 
 /* The acknowledgement comes from the worker, never from the progress clock. */
@@ -4258,7 +5133,9 @@ static bool air_panel(tui_surface *sf,tui_rect body,bool tx)
     if(!tx && !have)return false;
     air_visible=true;
     page_box(sf,body,failed?"NOT SENT":"ON THE AIR",failed?TUI_RED:tx?TUI_MAGENTA:TUI_CYAN);
-    tui_rect in=tui_rect_make(body.x+2,body.y+1,body.w-4,body.h-5);
+    const int kh=body.h>=32?4:body.h>=18?3:2;
+    tui_rect in=tui_rect_make(body.x+2,body.y+1,body.w-4,body.h-3-kh);
+    air_at.glass=air_at.strip=tui_rect_make(0,0,0,0);
     char line[160];
     const uint32_t elapsed=have?air_elapsed(&air_view,!pending):0;
     const unsigned repeat=have?air_repeat(&air_view,elapsed):0;
@@ -4280,12 +5157,22 @@ static bool air_panel(tui_surface *sf,tui_rect body,bool tx)
         else if(pending)snprintf(line,sizeof(line),"PREPARING");
         else if(have)snprintf(line,sizeof(line),"SENT x%u at %d dBm",repeat,air_view.dbm);
         else snprintf(line,sizeof(line),"%s",tx_result);
-        air_chip(sf,body,in.x,body.y+body.h-4,line,pending?TUI_YELLOW:TUI_GREEN);
+        air_chip(sf,body,in.x,body.y+body.h-2-kh,line,pending?TUI_YELLOW:TUI_GREEN);
     }
-    const ls_btn_t dismiss={"DISMISS","SPACE",' ',false,false};
-    ls_btn_bar_radio(sf, tui_rect_make(in.x,body.y+body.h-3,in.w,2), &dismiss, 1, -1, LS_BTN_SLOT_QUICK,
+    const ls_btn_t under[]={{"DISMISS",kh>2?"SPACE":NULL,' ',false,false},{"ZOOM",kh>2?AIR_ZOOM[air_at.zoom]:NULL,'z',air_at.zoom!=0,false}};
+    ls_btn_bar_radio(sf, tui_rect_make(in.x,body.y+body.h-1-kh,in.w,kh), under, have && !failed?2:1, -1, LS_BTN_SLOT_QUICK,
                      LS_BTN_RADIO_RAISED, 1, NULL);
     return true;
+}
+
+#include "subghz_remotes_ui.h"
+static void rem_leave(sg_page_t to)
+{
+    if(page==PG_REMOTE) {
+        rem_stop();rem_save();rem_moving=-1;
+        if(to!=PG_SAVED){rem_path[0]=0;rem_edit=false;}
+    }
+    if(to==PG_REMOTES){rem_path[0]=0;rem_cursor=rem_free=false;rem_scan();}
 }
 
 /* ------------------------------------------------------------------ READ */
@@ -4317,7 +5204,7 @@ static void capture_age(const rec_watch_event_t *e,char *out,size_t n)
     const uint64_t age=now>e->last_ms?(now-e->last_ms)/1000:0;
     if(e->last_boot!=s.boot_id)snprintf(out,n,"earlier boot");
     else if(age<60)snprintf(out,n,"just now");
-    else if(age<3600)snprintf(out,n,"%lu min ago",(unsigned long)(age/60));
+    else if(age<3600)snprintf(out,n,ls_tui_is_square()?"%lum ago":"%lu min ago",(unsigned long)(age/60));
     else snprintf(out,n,"%lu h ago",(unsigned long)(age/3600));
 }
 /* LS-1247: one capture's two lines, as READ and SAVED list it. Line 1 is the
@@ -4435,14 +5322,15 @@ static void live_trace(tui_surface *sf,tui_rect r,bool running,bool raw)
 /* How tall the trace is on a page this tall, its label row included. */
 /* A square face's rows are a finger high: two of words, one with the burst. */
 static int square_row(int rows,int n){const int h=n>0?rows/n:3;return h<3?3:h>7?7:h;}
-static int list_row_height(tui_rect body){return ls_tui_is_square()?3: body.h>=29 && body.w<body.h*2?4:2;}
+/* Never under three cells: two are 34 px, less than a finger. */
+static int list_row_height(tui_rect body){return !ls_tui_is_square() && body.h>=29 && body.w<body.h*2?4:3;}
 /* Room for the burst itself: beside the words on a wide list, under them on a tall one. */
 static bool wave_beside(tui_rect l){return l.w>=80;}
 static int capture_height(tui_rect l,int n)
 {
     if(ls_tui_is_square())return square_row(l.h,n);
-    const int least=wave_beside(l)?2:4,h=n>0?l.h/n:least;
-    if(least==4 && l.h<27)return 2;
+    const int least=wave_beside(l)?3:4,h=n>0?l.h/n:least;
+    if(least==4 && l.h<27)return 3;
     return h<least?least:h>7?7:h;
 }
 /* One capture as READ and SAVED list it. */
@@ -4489,12 +5377,13 @@ static void draw_read(tui_surface *sf,tui_rect a,const rec_hub_status_t *rx,
        change is to the whole of READ, not to one number on it. */
     const uint8_t learned=ls_fresh_level(&learned_flash,1500);
     page_box(sf,body,panel_title,learned>=128?TUI_GREEN:TUI_CYAN);
-    ls_motion_busy(sf,body,s.exporting || sending || (s.enabled && rx->receiver_streaming));
     char line[110];
     snprintf(line,sizeof(line),"%.3f MHz %s",rec_get_freq()/1e6,read_mode());
     const int at=body.x+body.w-(int)strlen(line)-3;
+    /* The frequency and the busy rail share this corner. */
     if(!ls_tui_is_square() && at>body.x+2+(int)strlen(panel_title))
         tui_put_str(sf,body,at,body.y,line,signal_ink(TUI_CYAN));
+    else ls_motion_busy(sf,body,s.exporting || sending || (s.enabled && rx->receiver_streaming));
     if(cc_source && cc->raw_overflows) {
         snprintf(line,sizeof(line),"CC buffer overflows %lu",(unsigned long)cc->raw_overflows);
         tui_put_str(sf,content,body.x+2,body.y+1,line,ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
@@ -4708,14 +5597,15 @@ static void draw_menu_square(tui_surface *sf,tui_rect a)
     snprintf(line,sizeof(line),rec_mine?"armed":saved_files==1?"1 recording":"%d recordings",saved_files);
     home_key(sf,tui_rect_make(a.x,ky,a.w,6),2,1,1,"RECORD",w16?NULL:line,rec_mine);
     snprintf(line,sizeof(line),saved_new?"NEW":"%d",saved_total());
-    static const char *const NAME[]={"SAVED","ANALYZER","RADIO","SETTINGS"};
-    static const uint8_t PLACE[]={2,3,MENU_N,4};
-    char analyzer[16],tx[16];
+    static const char *const NAME[]={"SAVED","REMOTES","ANALYZE","RADIO","SETUP"};
+    static const uint8_t PLACE[]={2,6,3,MENU_N,4};
+    char analyzer[16],tx[16],remotes[16];
+    snprintf(remotes,sizeof(remotes),"%d",rem_listed);
     snprintf(analyzer,sizeof(analyzer),"%.0f MHz",w16?915.0:rec_get_freq()/1e6);
-    snprintf(tx,sizeof(tx),"TX %s",TX_STEP_NAME(tx_step));
-    const char *const now[]={line,rec_watch_scan_busy()?"SWEEPING":analyzer,w16?"W16":source_name(),w16?"NO SEND":tx};
-    for(int i=0;i<4;i++)
-        home_key(sf,tui_rect_make(a.x,ky+6,a.w,4),4,i,PLACE[i],NAME[i],now[i],false);
+    snprintf(tx,sizeof(tx),"%s",TX_STEP_NAME(tx_step));
+    const char *const now[]={line,remotes,rec_watch_scan_busy()?"SWEEPING":analyzer,w16?"W16":source_name(),w16?"NO SEND":tx};
+    for(int i=0;i<5;i++)
+        home_key(sf,tui_rect_make(a.x,ky+6,a.w,4),5,i,PLACE[i],NAME[i],now[i],false);
 }
 
 
@@ -5098,83 +5988,15 @@ static void draw_band(tui_surface *sf,tui_rect a)
 
 /* ----------------------------------------------------------------- SAVED */
 
-static void draw_saved(tui_surface *sf,tui_rect a)
+/* The tap target at the end of a row, as wide as a thumb: OPEN, SEND, RENAME,
+   MOVE, DELETE and the rest. */
+static void more_key(tui_surface *sf,tui_rect row,int w,uint8_t hue,const char *face,bool lit)
 {
-    const int total=saved_total();
-    if(saved_sel>=total)saved_sel=total?total-1:0;
-    ls_btn_t side[4];int ns=0;
-    if(saved_after.path[0])side[ns++]=(ls_btn_t){"NEWEST","[",'[',false,false};
-    if(saved_truncated)side[ns++]=(ls_btn_t){"OLDER","]",']',false,false};
-    if(host_files)side[ns++]=(ls_btn_t){"FILES","BROWSE",'g',false,false};
-    side[ns++]=settings_key(TX_STEP_NAME(tx_step));
-    const ls_btn_t send={"SEND","T",'t',false,!total || tx_busy()};
-    /* A square face sends from the card a tap opens: here it would not say what. */
-    page_keys(sf,&a,"MENU",side,ns,ls_tui_is_square()?NULL:&send,false);
-    tui_rect body=body_of(a);
-    page_body=body;
-    if(air_panel(sf,body,true)){saved_list.h=0;return;}
-    page_box(sf,body,"SAVED",TUI_YELLOW);
-    saved_list=tui_rect_make(body.x+2,body.y+1,body.w-4,body.h-2);
-    if(!total) {
-        if(ls_tui_is_square()) {
-            tui_put_str(sf,saved_list,saved_list.x+(saved_list.w-13)/2,saved_list.y+6,"Nothing saved",LS_ATTR_DIM);
-            mid_key(sf,tui_rect_make(saved_list.x+(saved_list.w-23)/2,saved_list.y+8,23,3),0,"LISTEN",'w',TUI_GREEN);
-            hint_line(sf,a,feedback,LS_ATTR_DIM);
-            return;
-        }
-        tui_put_str(sf,saved_list,saved_list.x,saved_list.y,"Nothing saved",LS_ATTR_DIM);
-        hint_line(sf,a,feedback[0]?feedback:"",LS_ATTR_DIM);
-        return;
-    }
-    /* A heading where the kind changes, with room for a thumb on each row. */
-    saved_row_h=saved_files?list_row_height(body):capture_height(tui_rect_make(saved_list.x,saved_list.y,saved_list.w,saved_list.h-1),total);
-    const int rows=saved_list.h/saved_row_h;
-    const int nvis=rows>1?rows-1:1;
-    if(total>nvis && ls_drag_scroll(&saved_drag,saved_list,saved_row_h,&saved_first,total,nvis))saved_free=true;
-    if(!saved_free) {
-        if(saved_sel<saved_first)saved_first=saved_sel;
-        if(saved_sel>=saved_first+nvis)saved_first=saved_sel-nvis+1;
-    }
-    if(saved_first>total-nvis)saved_first=total-nvis;
-    if(saved_first<0)saved_first=0;
-    int y=saved_list.y;
-    for(int i=saved_first;i<total && y+saved_row_h<=saved_list.y+saved_list.h;i++) {
-        if(i==saved_first || i==s.count) {
-            const char *head=i<s.count?ls_tui_is_square()?"CAUGHT":"CAUGHT - this boot and the archive":
-                             saved_after.path[0]?"OLDER FILES":"FILES ON THE CARD";
-            tui_put_str(sf,saved_list,saved_list.x,y,head,ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
-            y++;
-            if(y+saved_row_h>saved_list.y+saved_list.h)break;
-        }
-        if(i<s.count) {
-            capture_row(sf,tui_rect_make(saved_list.x,y,saved_list.w,saved_row_h),i<ord_n?ord[i]:i,i==saved_sel,false);
-        } else {
-            char top[112],top_r[24],low[64],low_r[16];
-            const saved_file_t *f=&saved_file[i-s.count];
-            if(i==saved_sel && !ls_tui_is_square())ls_fill_dither(sf,tui_rect_make(saved_list.x,y,saved_list.w,saved_row_h),LS_DITHER_LIGHT,TUI_CYAN);
-            file_row(f,top,sizeof(top),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
-            const char *mod=!strcmp(f->mod,"FSK")?"2-FSK":f->mod[0]?f->mod:!strcmp(f->proto,"LR2021_IQ")?"I/Q":"SUB";
-            const tui_rect row=signal_row(sf,saved_list,y+1,mod,i==saved_sel);
-            put_lr(sf,saved_list,y,top,top_r,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
-            put_lr(sf,row,y+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
-        }
-        y+=saved_row_h;
-    }
-    hint_line(sf,a,feedback,LS_ATTR_DIM);
+    const int h=row.h>4?4:row.h;
+    const tui_rect k=tui_rect_make(row.x+row.w-w+1,row.y,w-1,h>3?h-1:h);
+    ls_key_paint(sf,k,face,NULL,hue,lit,"widget",0);
 }
-
-/* Which entry a tap in the list landed on, by redrawing the same walk. */
-static int saved_hit(int y)
-{
-    const int total=saved_total();
-    int row=saved_list.y;
-    for(int i=saved_first;i<total && row+saved_row_h<=saved_list.y+saved_list.h;i++) {
-        if(i==saved_first || i==s.count){row++;if(row+saved_row_h>saved_list.y+saved_list.h)break;}
-        if(y>=row && y<row+saved_row_h)return i;
-        row+=saved_row_h;
-    }
-    return -1;
-}
+#include "subghz_library_ui.h"
 
 /* ---------------------------------------------------------------- DETAIL */
 
@@ -5368,6 +6190,54 @@ static int pulse_pick(int x,int y,const int32_t *edges,int n)
 }
 
 /* Returns the row under the last one. On/off keying has no rate, deviation or sync word to name. */
+static void key_words(char *bits,size_t bn,char *key,size_t kn)
+{
+    snprintf(bits,bn,"%u",player_key.bits);
+    if(!player_key.has_key){snprintf(key,kn,"--");return;}
+    key[0]=0;
+    const int bytes=player_key.bits>56?8:player_key.bits?(player_key.bits+7)/8:8;
+    for(int i=bytes-1;i>=0;i--){const size_t l=strlen(key);snprintf(key+l,kn-l,i?"%02X ":"%02X",(unsigned)(player_key.key>>(8*i)&0xff));}
+}
+/* A key file with no pulses to show: what it holds, and why it stays here. */
+static void draw_key_card(tui_surface *sf,tui_rect in,uint32_t hz)
+{
+    const sgk_class_t cls=(sgk_class_t)player_key.cls;
+    char bits[8],key[32];
+    key_words(bits,sizeof(bits),key,sizeof(key));
+    const int hh=in.h>=17?5:3;
+    int y=in.y+(in.h>=32?in.h/8:0);
+    frequency_hero(sf,tui_rect_make(in.x,y,in.w,hh),hz);
+    y+=hh+(in.h>=24);
+    const uint8_t hue=cls==SGK_ROLLING?TUI_RED:TUI_YELLOW;
+    const int x=signal_badge(sf,in,in.x,y,player_key.proto,TUI_YELLOW);
+    signal_badge(sf,in,x,y,cls==SGK_ROLLING?"ROLLING CODE":cls==SGK_FIXED?"FIXED CODE":"KEY FILE",hue);
+    y+=2;
+    static const char *const LABEL[]={"BITS","KEY"};
+    const char *const value[]={bits,key};
+    for(int i=0;i<2 && y<in.y+in.h;i++,y++) {
+        air_chip(sf,in,in.x,y,LABEL[i],TUI_CYAN);
+        tui_put_str(sf,in,in.x+7,y,value[i],TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
+    }
+    y++;
+    /* A closed lock: this one does not open anything from here. */
+    static const char *const LOCK[]={"   .------.   ","  /  .--.  \\  ","  | |    | |  ",".-'-'----'-'-.","|     ()     |","|     ||     |","'------------'"};
+    const int art=(int)(sizeof(LOCK)/sizeof(LOCK[0]));
+    tui_put_str(sf,in,in.x,y,player_why,signal_ink(TUI_RED));
+    y+=2;
+    const int room=in.y+in.h-y;
+    if(room>=art)for(int i=0;i<art;i++)tui_put_str(sf,in,in.x+(in.w-14)/2,y+(room-art)/2+i,LOCK[i],signal_ink(hue));
+}
+/* FAVOURITE, in the corner of the file's card. */
+static tui_rect star_hit;
+static void star_key(tui_surface *sf,tui_rect body,const char *path)
+{
+    sgl_file_t f;
+    star_hit=tui_rect_make(0,0,0,0);
+    if(!lib_entry(path,&f,NULL))return;
+    const bool on=(f.flags&SGF_FAV)!=0;
+    star_hit=tui_rect_make(body.x+body.w-6,body.y,6,3);
+    ls_key_paint(sf,star_hit,on?"\\*/":"*",NULL,TUI_YELLOW,on,"widget",0);
+}
 static int card_facts(tui_surface *sf,tui_rect r,const signal_card_t *v)
 {
     const bool fsk=strcmp(v->mod,"OOK")!=0;
@@ -5592,9 +6462,10 @@ static void draw_player(tui_surface *sf,tui_rect a)
     int n,pick;
     const int dbm=ls_rec_player_view(&file,&edges,&n,&pick);
     const char *sender=ls_rec_player_on_cc()?"CC1101":ls_rsel_name(LS_RSEL_LORA);
-    const int saved=saved_find(path);
+    sgl_file_t known;
+    const bool saved=lib_entry(path,&known,NULL);
     char power[16],title[180],when[24]="";
-    if(saved>=0 && card.info)saved_date(&saved_file[saved],when,sizeof(when));
+    if(saved && card.info){static EXT_RAM_BSS_ATTR saved_file_t d;d.mtime=(long)known.mtime;saved_date(&d,when,sizeof(when));}
     snprintf(power,sizeof(power),"%+d dBm",dbm);
     const ls_btn_t side[]={{"SAVED",NULL,'e',true,false},{"RENAME","N",'N',false,sending},{"INFO","I",'I',false,false}};
     const ls_btn_t info[]={{"DELETE","X",'X',false,sending},settings_key("TX")};
@@ -5615,18 +6486,33 @@ static void draw_player(tui_surface *sf,tui_rect a)
         n=128;
         if(pick>=n)ls_rec_player_select(pick=n-1);
     }
+    char key_says[64]="";
+    if(player_key.proto[0]){char bits[8],key[32];key_words(bits,sizeof(bits),key,sizeof(key));snprintf(key_says,sizeof(key_says),"%s %s  %s",player_key.proto,bits,key);}
     const signal_card_t v={
-        .mod=iq?"I/Q":subghz_file_is_ook(file)?"OOK":"2-FSK",.identity=iq?n?"PULSES":"":file->protocol,
+        .mod=iq?"I/Q":file->cc_ook || strstr(file->preset,"Ook")?"OOK":"2-FSK",.identity=iq?n?"PULSES":"":player_key.proto[0]?key_says:file->protocol,
         .preset=file->preset[0]?file->preset:"--",.radio=iq?player_iq_radio:"--",.time=when[0]?when:"--",.path=path,
         .hz=file->freq_hz,.baud=baud,.dev=dev,.sync=file->sync_word,.span=file->span_us,
         .samples=file->iq_samples,.pulse=edges,.edges=iq?n:file->edges_total,.preview=n,.pick=n && pick<n?pick:-1};
-    if(card.info)card_facts(sf,in,&v);
+    const bool keyed=player_key.proto[0]!=0;
+    if(card.info) {
+        tui_rect f=in;
+        if(keyed) {
+            char bits[8],key[32],line[80];
+            key_words(bits,sizeof(bits),key,sizeof(key));
+            snprintf(line,sizeof(line),"%s  %s bit",player_key.proto,bits);
+            put_lr(sf,f,f.y,line,key,signal_ink(player_key.cls==SGK_ROLLING?TUI_RED:TUI_YELLOW),TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
+            f.y+=2;f.h-=2;
+        }
+        card_facts(sf,f,&v);
+    } else if(keyed && !file->edges_total)draw_key_card(sf,in,file->freq_hz);
     else {
         draw_signal_card(sf,in,&v);
         char route[40];
         snprintf(route,sizeof(route),"TX RADIO  %s",sender);
-        put_lr(sf,in,in.y+in.h-1,"",route,LS_ATTR_DIM,signal_ink(TUI_CYAN));
+        if(player_why[0])put_lr(sf,in,in.y+in.h-1,player_why,"",signal_ink(TUI_RED),LS_ATTR_DIM);
+        else put_lr(sf,in,in.y+in.h-1,"",route,LS_ATTR_DIM,signal_ink(TUI_CYAN));
     }
+    if(!card.info)star_key(sf,body,path);
     hint_line(sf,a,feedback,LS_ATTR_DIM);
 }
 
@@ -5677,13 +6563,16 @@ static void expert_load(void)
     const int band=(int)((v>>7)&15u);
     if(band>0 && band<=SCAN_AT_N)analyzer_band=band-1;
     rec_watch_set_replay_clean((v>>11)&1u);
-    air_mode=(v>>12)&1u;
+    air_mode=v&(1u<<12)?AIR_BOTH:v&(1u<<13)?AIR_OFF:AIR_SEND;
+    lib_tiles=!(v&(1u<<14));
+    lib_q.sort=(uint8_t)((v>>15)&7u)%SGS_COUNT;
 }
 static void expert_save(void)
 {
     const unsigned v=((unsigned)tx_step&7u)|(inspector?0u:8u)|(tx_resume?0u:16u)|
                      (((unsigned)learn_window&3u)<<5)|(((unsigned)(analyzer_band+1)&15u)<<7)|
-                     (rec_watch_replay_clean()?1u<<11:0u)|(air_mode?1u<<12:0u);
+                     (rec_watch_replay_clean()?1u<<11:0u)|(air_mode==AIR_BOTH?1u<<12:air_mode==AIR_OFF?1u<<13:0u)|
+                     (lib_tiles?0u:1u<<14)|((unsigned)lib_q.sort<<15);
     if((int)v!=settings_get_subghz_expert())settings_set_subghz_expert((int)v);
 }
 #define SETTING_ROWS 9
@@ -5767,13 +6656,16 @@ static int o_mod(const ls_opt_t *o)
 static void o_mod_set(const ls_opt_t *o,int v)
 {
     (void)o;
+    if(!watch_change_begin())return;
+    bool applied=true;
     if(rec_watch_source()==REC_SOURCE_RTL) {
-        rec_disarm();
+        rec_disarm_only();
         rec_set_mod(v==1?REC_MOD_FSK:REC_MOD_OOK);
     } else if(mod_lr()) {
-        if(!rec_watch_set_lr_fsk(v!=MOD_OOK))return;
-        if(v!=MOD_OOK)(void)rec_watch_set_lr_raw(v==MOD_FSK_RAW);
-    } else return;
+        applied=rec_watch_set_lr_fsk(v!=MOD_OOK) && (v==MOD_OOK || rec_watch_set_lr_raw(v==MOD_FSK_RAW));
+    } else applied=false;
+    watch_change_end(applied);
+    if(!applied)return;
     snprintf(feedback,sizeof(feedback),"Listening as %s",mod_name());
 }
 static const char *o_mod_why(const ls_opt_t *o)
@@ -5782,7 +6674,6 @@ static const char *o_mod_why(const ls_opt_t *o)
     if(rec_watch_source()==REC_SOURCE_CC1101)return "The CC1101 captures OOK";
     if(rec_watch_source()==REC_SOURCE_SX1262 && !mod_lr())
         return "SX1262: 2-FSK packets; rate + sync in Capture setup";
-    if(rec_watch_enabled())return "Stop listening first";
     if(rec_mine)return "Stop RECORD first";
     return NULL;
 }
@@ -5834,9 +6725,9 @@ static const char *const RESUME_NAMES[]={"STAY STOPPED","KEEP LISTENING"};
 static int o_resume(const ls_opt_t *o){(void)o;return tx_resume?1:0;}
 static void o_resume_set(const ls_opt_t *o,int v){(void)o;tx_resume=v!=0;expert_save();}
 /* LR2021 SEND of a 2-FSK recording: as heard, or the decoded packets clean. */
-static const char *const TX_VIEW_NAMES[]={"TRACE","AIR"};
+static const char *const TX_VIEW_NAMES[]={"TRACE","RAINBOW","TX + READ"};
 static int o_tx_view(const ls_opt_t *o){(void)o;return air_mode;}
-static void o_tx_view_set(const ls_opt_t *o,int v){(void)o;air_mode=v!=0;expert_save();}
+static void o_tx_view_set(const ls_opt_t *o,int v){(void)o;air_mode=(uint8_t)(v<0?0:v>AIR_BOTH?AIR_BOTH:v);if(air_mode!=AIR_BOTH)air_rx_open=false;expert_save();}
 
 static const char *const RCLEAN_NAMES[]={"AS RECORDED","CLEAN PACKET"};
 /* The SX1262 has no I/Q input: a 2-FSK recording goes as a packet when it holds one. */
@@ -5915,7 +6806,7 @@ static const ls_opt_t OPT_SUBGHZ[]={
      .set=o_resume_set},
     {.label="Replay as",.kind=LS_OPT_CYCLE,.names=RCLEAN_NAMES,.n=2,.get=o_rclean,
      .set=o_rclean_set,.why_not=o_rclean_why},
-    {.label="Send view",.kind=LS_OPT_CYCLE,.names=TX_VIEW_NAMES,.n=2,.get=o_tx_view,.set=o_tx_view_set,.step=1},
+    {.label="Send view",.kind=LS_OPT_CYCLE,.names=TX_VIEW_NAMES,.n=3,.get=o_tx_view,.set=o_tx_view_set,.step=1},
     /* READ: how it listens, and LEARN, which sets that from a transmitter. */
     {.label="Modulation",.kind=LS_OPT_CYCLE,.names=MOD_SDR_NAMES,.n=2,.get=o_mod,
      .set=o_mod_set,.why_not=o_mod_why},
@@ -5983,7 +6874,7 @@ static uint8_t page_opt_mask(void)
     case PG_READ:   return OP_READ;
     case PG_RAW: case PG_RECORD: return OP_RAW;
     case PG_BAND:   return OP_BAND;
-    case PG_SAVED: case PG_DETAIL: case PG_PLAYER: return OP_SEND;
+    case PG_SAVED: case PG_IMPORT: case PG_DETAIL: case PG_PLAYER: case PG_REMOTES: case PG_REMOTE: return OP_SEND;
     default:        return 0xFF;
     }
 }
@@ -5993,7 +6884,7 @@ static const char *page_opt_name(void)
     case PG_READ:   return "READ";
     case PG_RAW: case PG_RECORD: return "RECORD RAW";
     case PG_BAND:   return "ANALYZER";
-    case PG_SAVED: case PG_DETAIL: case PG_PLAYER: return "SEND";
+    case PG_SAVED: case PG_IMPORT: case PG_DETAIL: case PG_PLAYER: case PG_REMOTES: case PG_REMOTE: return "SEND";
     default:        return "SUB-GHZ";
     }
 }
@@ -6042,11 +6933,11 @@ int ls_scr_subghz_option_row(const char *label)
 static bool key(ls_tk_t k,char ch);
 void ls_scr_subghz_show(int which)
 {
-    if(which==0){air_tx_open=false;subghz_card_open(&card,0);detail_from=PG_SAVED;go(PG_PLAYER);}
+    if(which==0){memset(&player_key,0,sizeof(player_key));player_why[0]=0;air_tx_open=false;subghz_card_open(&card,0);detail_from=PG_SAVED;ls_rec_player_set_power(tx_step);go(PG_PLAYER);}
     else if(which==1)go(PG_BAND);
     else if(which==6){go(PG_BAND);if(!rec_watch_scan_busy())(void)key(LS_TK_CHAR,'n');}        /* SWEEP's key: sweeping at once */
     else if(which==2)go(PG_RECORD);
-    else if(which==4)go(PG_READ);       /* HOME's SUB-GHZ folder: READ    */
+    else if(which==4){go(PG_READ);read_listen();}   /* HOME's SUB-GHZ folder: READ    */
     else if(which==5)go(PG_RAW);        /* and RECORD RAW                 */
     else go(PG_SAVED);
 }
@@ -6090,8 +6981,9 @@ static void desk_fill(int which,ls_dui_menu_t *m)
         ls_dui_menu_item(m,"All places",NULL,LS_DF_CMD+0,page==PG_MENU?LS_DUI_CHECK:0);
         ls_dui_menu_rule(m);
         static const char *const KEYS[MENU_N]={"1","2","3","4","5"};
-        for(int i=0;i<MENU_N-1;i++)
+        for(int i=0;i<5;i++)
             ls_dui_menu_item(m,MENU[i].name,KEYS[i],'1'+i,page==MENU[i].to?LS_DUI_CHECK:0);
+        ls_dui_menu_item(m,MENU[6].name,"8",'8',page==PG_REMOTES || page==PG_REMOTE?LS_DUI_CHECK:0);
         ls_dui_menu_rule(m);
         ls_dui_menu_item(m,"Back","Esc",LS_DF_KEY(LS_TK_ESC),page==PG_MENU?LS_DUI_OFF:0);
     } else {
@@ -6116,6 +7008,24 @@ static void draw(tui_surface *sf, tui_rect area)
 
 static void draw_content(tui_surface *sf,tui_rect a)
 {
+    if(watch_pending) {
+        if(!watch_set(true)) {
+            ls_radio_borrow_leave(LS_BORROW_READ);
+            watch_change_end(false);
+            snprintf(feedback,sizeof(feedback),"%s","Receiver would not start");
+        } else if(!watch_pending)watch_before.active=false;
+    }
+    if(catch_pending) {
+        const ls_borrow_result_t state=ls_radio_borrow(LS_RADIO_ENDPOINT_RTL_USB,LS_BORROW_CATCH,LS_BORROW_DIRECT);
+        if(state!=LS_BORROW_PENDING) {
+            catch_pending=false;
+            if(state==LS_BORROW_READY){ls_catch_toggle();catch_borrowed=true;}
+            else {catch_return();snprintf(feedback,sizeof(feedback),"%s","RTL-SDR unavailable");}
+        }
+    } else if(catch_borrowed && !ls_catch_running()) {
+        catch_borrowed=false;
+        catch_return();
+    }
     if(burst.active){burst_draw(sf,a);return;}
     air_visible=false;
     if(a.w<24 || a.h<17) {ls_panel_notice(sf,a,NULL,"Enlarge the pane","");return;}
@@ -6134,7 +7044,10 @@ static void draw_content(tui_surface *sf,tui_rect a)
         if(!watch_mine)snprintf(feedback,sizeof(feedback),LS_KEYS("Receiver stopped - W to retry", "Receiver stopped: WATCH tries again"));
     }
     saved_poll();
+    lib_poll();
     file_load_poll();
+    org_poll();
+    if(page==PG_REMOTE)rem_pump();
     static uint32_t scan_generation,learn_generation;
     static bool was_sweeping;
     const bool sweeping=rec_watch_scan_busy();
@@ -6154,10 +7067,26 @@ static void draw_content(tui_surface *sf,tui_rect a)
     if(listen_in && (s.ready || esp_timer_get_time()-listen_in_since>LISTEN_IN_US)) {
         const uint32_t hz=listen_in;listen_in=0;listen_in_since=0;
         bool mode_ok=true;
-        if(listen_in_fsk>=0 && rec_watch_source()==REC_SOURCE_SX1262 &&
+        if(listen_in_radio!=LS_RSEL_NONE && listen_in_radio!=source_radio()) {
+            const rec_source_t wanted=rec_source_of_radio(listen_in_radio);
+            const rec_source_t current=rec_watch_source();
+            const uint32_t old_hz=rec_get_freq();
+            mode_ok=wanted<REC_SOURCE_COUNT && !rec_mine && !rec_watch_iq_status(NULL,0) &&
+                    (!rec_watch_enabled() || watch_set(false)) && rec_watch_select_source(wanted);
+            if(mode_ok) {
+                if(tune_radio==LS_RSEL_NONE){tune_old_source=current;tune_old_hz=old_hz;}
+                tune_radio=listen_in_radio;
+            }
+        }
+        if(mode_ok && listen_in_fsk>=0 && rec_watch_source()==REC_SOURCE_RTL) {
+            const int mod=listen_in_fsk?REC_MOD_FSK:REC_MOD_OOK;
+            if(rec_get_mod()!=mod) {
+                mode_ok=!rec_watch_enabled() || watch_set(false);
+                if(mode_ok)rec_set_mod(mod);
+            }
+        } else if(mode_ok && listen_in_fsk>=0 && rec_watch_source()==REC_SOURCE_SX1262 &&
            lr_wf_available() && rec_watch_lr_fsk()!=(listen_in_fsk==1)) {
-            if(rec_watch_enabled())watch_set(false);
-            mode_ok=rec_watch_set_lr_fsk(listen_in_fsk==1);
+            mode_ok=(!rec_watch_enabled() || watch_set(false)) && rec_watch_set_lr_fsk(listen_in_fsk==1);
         }
         /* A receiver that would not stop keeps the old mode: listening on it
            would not be the entry's. */
@@ -6168,10 +7097,17 @@ static void draw_content(tui_surface *sf,tui_rect a)
        radio - unless the runtime already started it, which it does when
        READ's radio is the one that swept. */
     const bool on_before=s.enabled;
+    if(read_when_ready) {
+        if(page!=PG_READ)read_when_ready=false;
+        else if(s.ready)read_listen();
+    }
     if(listen_pending && !sweeping) {
         const uint32_t hz=listen_pending;
         listen_pending=0;
-        if(!rec_watch_enabled()) {
+        if(tune_only_pending) {
+            tune_only_pending=false;
+            tune_here(hz);
+        } else if(!rec_watch_enabled()) {
             if(rec_get_freq()!=hz)rec_set_freq(hz);
             if(!watch_set(true)) {
                 const char *why=rec_watch_error();
@@ -6221,7 +7157,7 @@ static void draw_content(tui_surface *sf,tui_rect a)
         (page==PG_READ || page==PG_RAW || page==PG_RECORD)) {
         const uint32_t id=newest_capture();
         if (subghz_card_arrived(&card,s.received,id)) {
-            if(page==PG_READ && air_mode && rec_watch_air(false,NULL))air_rx_open=true;
+            if(page==PG_READ && air_mode==AIR_BOTH && rec_watch_air(false,NULL))air_rx_open=true;
             else show_capture(id,page);
         }
     }
@@ -6244,7 +7180,7 @@ static void draw_content(tui_surface *sf,tui_rect a)
     switch(page) {
     case PG_MENU:
         if(ls_tui_is_square())snprintf(hint_text,sizeof(hint_text),"f frequency  l learn  n sweep%s",host_files?"  g files":"");
-        else snprintf(hint_text,sizeof(hint_text),"1 read  2 record raw  3 saved  4 analyzer  5 settings  6 last%s",host_files?"  G files":"");
+        else snprintf(hint_text,sizeof(hint_text),"1 read  2 record raw  3 saved  4 analyzer  5 settings  6 last  8 remotes%s",host_files?"  G files":"");
         break;
     case PG_READ:
         snprintf(hint_text,sizeof(hint_text),"W listen  D read raw  F frequency  ENTER open  ESC back");
@@ -6257,6 +7193,15 @@ static void draw_content(tui_surface *sf,tui_rect a)
         break;
     case PG_SAVED:
         snprintf(hint_text,sizeof(hint_text),"T send  ENTER open%s  ESC back",host_files?"  G files":"");
+        break;
+    case PG_IMPORT:
+        snprintf(hint_text,sizeof(hint_text),"ENTER open  ESC back");
+        break;
+    case PG_REMOTES:
+        snprintf(hint_text,sizeof(hint_text),"ENTER open  > more  N new  ESC menu");
+        break;
+    case PG_REMOTE:
+        snprintf(hint_text,sizeof(hint_text),rem_edit?"ENTER change  N add key  L layout  E done":"ENTER send  E edit  ESC back");
         break;
     case PG_DETAIL:
         snprintf(hint_text,sizeof(hint_text),"T send  E save  N rename  I info  ESC back");
@@ -6276,9 +7221,12 @@ static void draw_content(tui_surface *sf,tui_rect a)
     case PG_RAW:      draw_raw(sf,a); break;
     case PG_BAND:     draw_band(sf,a); break;
     case PG_SAVED:    draw_saved(sf,a); break;
+    case PG_IMPORT:   draw_import(sf,a); break;
     case PG_DETAIL:   draw_detail(sf,a); break;
     case PG_PLAYER:   draw_player(sf,a); break;
     case PG_RECORD:   draw_record(sf,a); break;
+    case PG_REMOTES:  draw_remotes(sf,a); break;
+    case PG_REMOTE:   draw_remote(sf,a); break;
     }
     /* A page change sweeps a shaded column across the new body, so the
        change is seen whichever way it came - a tap, a key, LISTEN HERE -
@@ -6311,6 +7259,9 @@ static bool go_back(void)
 #if !LS_LR_EDITION_BUILD
     if(page==PG_BAND && band_catch){ls_catch_stop();band_catch=false;feedback[0]=0;return true;}
 #endif
+    if(page==PG_SAVED && saved_up())return true;
+    if(page==PG_IMPORT && imp_up())return true;
+    if(page==PG_REMOTE && rem_up())return true;
     go(page_parent(page));
     return true;
 }
@@ -6355,15 +7306,21 @@ static bool key(ls_tk_t k,char ch)
 #endif
     if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
     /* 1 to 5 are the menu's items, from anywhere. */
-    if(k==LS_TK_CHAR && ch>='1' && ch<'1'+MENU_N) {
+    if(k==LS_TK_CHAR && ch=='8'){menu_open(6);return true;}
+    if(k==LS_TK_CHAR && ch>='1' && ch<='6') {
         menu_open(ch-'1');
         return true;
+    }
+    if(air_visible && air_at.glass.w>0) {
+        if(k==LS_TK_LEFT || k==LS_TK_RIGHT){air_lane(air_at.first+(k==LS_TK_LEFT?-air_at.rows:air_at.rows));return true;}
+        if(k==LS_TK_UP || k==LS_TK_DOWN){air_lane(air_at.first+(k==LS_TK_UP?-1:1));return true;}
+        if(k==LS_TK_CHAR && ch=='z'){air_zoom_next();return true;}
     }
     if(air_visible && k!=LS_TK_NONE) {
         if(page==PG_READ)air_rx_open=false;
         else air_tx_open=false;
         air_visible=false;
-        if(!back_key(k,ch) && !(k==LS_TK_CHAR && ch=='t' && page!=PG_READ))return true;
+        if(!back_key(k,ch) && !(k==LS_TK_CHAR && strchr("t+=-",ch) && page!=PG_READ))return true;
     }
     if(back_key(k,ch))return go_back();
     if(pulse_window.page && k==LS_TK_CHAR && (ch=='<' || ch=='>') && !card.info &&
@@ -6394,8 +7351,10 @@ static bool key(ls_tk_t k,char ch)
             if(r==1){tx_step=ls_rec_player_power();expert_save();return true;}
         }
     }
+    if((page==PG_REMOTES || page==PG_REMOTE) && !(k==LS_TK_ENTER && button_focus>=0) && rem_keys(k)){button_focus=-1;return true;}
     /* A focused button first, so ENTER on BACK goes back. LEFT and RIGHT
        walk the keys, except in the player, where they walk the pulses. */
+    if(page==PG_SAVED && (k==LS_TK_LEFT || k==LS_TK_RIGHT) && button_focus<0 && saved_key(k,0))return true;
     if(page!=PG_MENU && (k==LS_TK_TAB ||
        (page!=PG_PLAYER && (k==LS_TK_LEFT || k==LS_TK_RIGHT))))
         return !bar_hidden && ls_btn_navigate(k,&button_slot,&button_focus,low_key!=0);
@@ -6421,9 +7380,10 @@ static bool key(ls_tk_t k,char ch)
         if(k==LS_TK_ENTER){if(saved_files)file_open(raw_sel);else action('d');return true;}
         break;
     case PG_SAVED:
-        if(k==LS_TK_UP){saved_free=false;if(saved_sel)saved_sel--;return true;}
-        if(k==LS_TK_DOWN){saved_free=false;if(saved_sel+1<saved_total())saved_sel++;return true;}
-        if(k==LS_TK_ENTER){action('O');return true;}
+        if(saved_key(k,ch))return true;
+        break;
+    case PG_IMPORT:
+        if(imp_key(k))return true;
         break;
     case PG_BAND:
         if(det_pager.w>0 && k==LS_TK_CHAR && (ch=='<' || ch=='>')){det_page(ch=='>');return true;}
@@ -6450,7 +7410,7 @@ static bool key(ls_tk_t k,char ch)
     /* The letter printed on a key of this page wins over the shared shortcut
        with the same letter - on the analyzer, W is BAND, not START. An exact
        letter first. */
-    if(low_key==ch){action(low_key);return true;}
+    if(low_key==ch || (low_key>='A' && low_key<='Z' && low_key+'a'-'A'==ch)){action(low_key);return true;}
     for(int i=0;i<bar_n;i++)
         if(bar_keys[i]==ch){action(bar_keys[i]);return true;}
     for(int i=0;i<bar_n;i++) {
@@ -6498,6 +7458,14 @@ static bool touch(int x,int y)
             if(menu_hit[i].w>0 && tui_rect_contains(menu_hit[i],x,y)){menu_open(i);return true;}
         return true;
     }
+    if(air_visible && air_at.glass.w>0) {
+        if(ls_drag_scroll_tap_is_lift(&air_at.drag))return true;
+        if(ls_btn_hit_slot(x,y,LS_BTN_SLOT_QUICK)==1 || tui_rect_contains(air_at.glass,x,y)){air_zoom_next();return true;}
+        if(tui_rect_contains(air_at.strip,x,y)) {
+            air_lane((x-air_at.strip.x)*air_at.lanes/air_at.strip.w-air_at.rows/2);
+            return true;
+        }
+    }
     const bool dismiss=air_visible;
     if(dismiss) {
         if(page==PG_READ)air_rx_open=false;
@@ -6527,8 +7495,15 @@ static bool touch(int x,int y)
        recorder's chip to its full view. */
     if(rec_chip_hit.w>0 && tui_rect_contains(rec_chip_hit,x,y)){go(PG_RECORD);return true;}
     if(page!=PG_BAND && det_hit.w>0 && tui_rect_contains(det_hit,x,y)){go(PG_BAND);return true;}
+    if(page==PG_REMOTES || page==PG_REMOTE)return rem_touch(x,y);
     switch(page) {
     case PG_PLAYER:
+        if(!card.info && star_hit.w>0 && tui_rect_contains(star_hit,x,y)) {
+            sgl_file_t f;
+            uint16_t id;
+            if(lib_entry(ls_rec_player_path(),&f,&id)){sgl_favourite(id,!(f.flags&SGF_FAV));lib_kick();}
+            return true;
+        }
         if(pulse_hit.w>0 && tui_rect_contains(pulse_hit,x,y)) {
             const subghz_file_t *file;
             const int32_t *edges;
@@ -6550,13 +7525,9 @@ static bool touch(int x,int y)
         }
         return true;
     case PG_SAVED:
-        if(tui_rect_contains(saved_list,x,y)) {
-            if(ls_drag_scroll_tap_is_lift(&saved_drag))return true;   /* the end of a drag, not a choice */
-            const int i=saved_hit(y);
-            /* A tap opens it, as OK does on a Flipper. */
-            if(i>=0){saved_free=false;saved_sel=i;action('O');}
-        }
-        return true;
+        return saved_touch(x,y);
+    case PG_IMPORT:
+        return imp_touch(x,y);
     case PG_BAND:
 #if !LS_LR_EDITION_BUILD
         if(band_catch) {
@@ -6587,8 +7558,9 @@ static bool touch(int x,int y)
             sweep_hits=true;det_free=false;feedback[0]=0;
             return true;
         }
+        if(ls_open_key_hit(x,y)){band_enter();return true;}
         if(det_row_n && tui_rect_contains(det_rows,x,y)) {
-            if(ls_drag_scroll_tap_is_lift(&det_drag))return true;   /* the end of a drag, not a choice */
+            if(ls_slide_pick_tap_is_lift(&det_drag))return true;   /* the end of a drag, not a choice */
             const int i=(y-det_rows.y)/det_row_h;
             if(i>=0 && i<det_row_n){det_sel=det_first+i;det_free=false;detection_open(det_row_hz[i]);}
             return true;
@@ -6632,6 +7604,10 @@ static bool swipe(int dx,int dy,int col,int row)
 {
     if (ls_rf_aux_swipe(&gain_owner,row)) return true;
     (void)dy;(void)col;(void)row;
+    if(dx && air_visible && air_at.glass.w>0) {       /* through the signal, a screen at a time */
+        air_lane(air_at.first+(dx<0?air_at.rows:-air_at.rows));
+        return true;
+    }
     if(!dx || rec_mine || tx_busy())return false;
     const int d=dx<0?1:-1;
     if(page==PG_DETAIL && !card.info) {
@@ -6642,19 +7618,30 @@ static bool swipe(int dx,int dy,int col,int row)
         return false;
     }
     if(page==PG_PLAYER && !card.info && card_return<0) {
+        if(detail_from==PG_SAVED) {                     /* through the list it was opened from */
+            uint16_t id;
+            sgl_file_t f;
+            char path[SGL_PATH];
+            if(!lib_entry(ls_rec_player_path(),&f,&id))return false;
+            for(int i=lib_v.folders;i<lib_v.n;i++)if(lib_v.id[i]==id) {
+                if(i+d>=lib_v.folders && i+d<lib_v.n && lib_file_path(lib_v.id[i+d],path,sizeof(path))){saved_sel=saved_base()+i+d;file_show(path,PG_SAVED);}
+                return true;
+            }
+            return false;
+        }
         const int i=saved_find(ls_rec_player_path());
         if(i<0)return false;
         if(i+d>=0 && i+d<saved_files)file_show(saved_file[i+d].path,detail_from);
         return true;
     }
-    static const uint8_t RING[]={PG_MENU,PG_READ,PG_RAW,PG_SAVED,PG_BAND};
+    static const uint8_t RING[]={PG_MENU,PG_READ,PG_RAW,PG_SAVED,PG_BAND,PG_REMOTES};
     for(int i=0;i<(int)sizeof(RING);i++)if(RING[i]==(uint8_t)page) {
         if(i+d>=0 && i+d<(int)sizeof(RING))go((sg_page_t)RING[i+d]);
         return true;
     }
     return false;
 }
-const ls_tui_screen_t ls_scr_subghz={.radio="REC",.name="SUB-GHZ",.swipe=swipe,.hint=hint_text,.enter=enter,.leave=leave,.draw=draw,.key=key,.touch=touch};
+const ls_tui_screen_t ls_scr_subghz={.name="SUB-GHZ",.swipe=swipe,.hint=hint_text,.enter=enter,.leave=leave,.draw=draw,.key=key,.touch=touch};
 
 /* Before the module leaves memory (ls_mod.c). */
 bool ls_subghz_release(void);
@@ -6662,6 +7649,15 @@ bool ls_subghz_release(void)
 {
     burst_leave();
     if (ls_rec_player_busy()) return false;     /* a replay reports back into it */
+    if (atomic_load(&org_state) == -1) return false;    /* files being moved or deleted */
+    if (sgi_busy() || atomic_load(&lib_run)) {  /* an import, or the task's last step */
+        lib_leave();
+        return false;
+    }
+    sgi_close();sgl_close();
+    sgl_view_free(&lib_v);
+    heap_caps_free(org_path);org_path=NULL;org_room=0;
+    rec_watch_set_expander(NULL);
     ls_rsel_track(LS_RSEL_SUBGHZ_READ, NULL);
     return true;
 }

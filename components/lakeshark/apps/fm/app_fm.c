@@ -602,8 +602,22 @@ static uint32_t fm_mode_landing_freq(uint32_t explicit_hz, uint32_t scan_tune)
     return FM.mode == FM_MODE_AIS ? s_ais_hz : f >= LS_HF_MIN_HZ ? f : fm_mode_default_freq(FM.mode);
 }
 
+static uint32_t s_entry_tone_hz;
+static uint16_t s_entry_tone;
+
+void lakeshark_fm_receive_tone(uint32_t hz, uint16_t tone)
+{
+    fm_rx_plan_publish_begin();
+    s_entry_tone_hz = hz;
+    s_entry_tone = tone;
+    if (FM.freq_hz == hz) FM.tone_required = tone;
+    fm_rx_plan_publish_end();
+}
+
 static void fm_load_tone(uint32_t hz)
 {
+    if (s_entry_tone_hz == hz) { FM.tone_required = s_entry_tone; return; }
+    s_entry_tone_hz = 0;
     FM.tone_required = 0;
     int zone = scan_engine_get_zone();
     for (int i = 0; i < scan_channels_count(); ++i) {
@@ -1069,13 +1083,15 @@ static bool fm_sx_fitted(void) { return LS_BOARD_DEVIATION && ls_lora_fitted() =
 static bool fm_lr_wanted(void)
 {
     const ls_rsel_job_t job = fm_radio_job();
+    const ls_rsel_radio_t selected = ls_rsel_receiver_choice(job);
+    if (selected != ls_rsel_saved(job)) return false;
     /* The whole AM family included: plain AM on fm_lr_demod_am, the rest on
        hf_demod (fm_lr_hf_demod). */
     if (!(fm_sx_fitted() ? fm_sx_supported(FM.freq_hz, FM.mode) :
           ls_lora_chip() == LS_LORA_CHIP_LR20XX && fm_lr_supported(FM.freq_hz, FM.mode))) return false;
     return
         ((FM.mode == FM_MODE_WFM && fm_wfm_lr_preferred()) ||
-         ls_rsel_saved(job) == LS_RSEL_LORA || !ls_rsel_sdr_endpoint(job));
+         selected == LS_RSEL_LORA || !ls_rsel_sdr_endpoint(job));
 }
 static void fm_lr_step(void)
 {
@@ -1938,6 +1954,7 @@ LS_COLD bool lakeshark_fm_set_freq(uint32_t hz)
                  s_frequency_lock_hz / 1e6, hz / 1e6);
         fm_rx_plan_publish_end();return false;
     }
+    s_entry_tone_hz = 0;
     fm_load_tone(hz);
     FM.freq_hz = hz;
     ls_iq_control_request_tune(&s_radio_control, hz, false);

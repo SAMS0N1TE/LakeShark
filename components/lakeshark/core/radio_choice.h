@@ -63,6 +63,11 @@ uint64_t ls_rsel_pack(uint64_t packed, int job, int radio);     /* -1 clears */
 /* The radio saved for a job, or LS_RSEL_NONE. RAM only: safe from any task,
    including one whose stack is in PSRAM. */
 ls_rsel_radio_t ls_rsel_saved(ls_rsel_job_t job);
+#ifdef ESP_PLATFORM
+ls_rsel_radio_t ls_rsel_receiver_choice(ls_rsel_job_t job);
+#else
+static inline ls_rsel_radio_t ls_rsel_receiver_choice(ls_rsel_job_t job) { return ls_rsel_saved(job); }
+#endif
 
 /* The IQ endpoint a receiver doing `job` should ask ls_radio_acquire for:
    the saved SDR when it is plugged in, otherwise the RTL-SDR and then the

@@ -478,6 +478,7 @@ bool rec_watch_request_replay_file(const char *path,int dbm)
     sim_air_send(0,dbm);
     snprintf(file_replay_result,sizeof(file_replay_result),"Replay queued");return true;
 }
+void rec_watch_set_expander(rec_expand_fn fn) {(void)fn;}
 bool rec_watch_replay_status(char *out,size_t len)
 {
     if(sim_air_end && esp_timer_get_time()>=sim_air_end) {
@@ -533,5 +534,17 @@ bool rec_watch_iq_status(char *out,size_t len){if(out && len)snprintf(out,len,"%
 void rec_watch_sim_iq_done(const char *result){sim_iq_busy=false;snprintf(sim_iq_result,sizeof(sim_iq_result),"%s",result);}
 bool rec_watch_iq_packet(char *out,size_t len){if(out && len)out[0]=0;return false;}
 
+bool rec_watch_request_export_to(uint32_t id,const char *name,const char *dir)
+{
+    char path[200];
+    if(!id || !name || !dir)return false;
+    snprintf(path,sizeof(path),"%s/%s.sub",dir,name);
+    FILE *f=fopen(path,"w");
+    if(!f){strcpy(state.export_status,"Export refused: no such folder");return true;}
+    fputs("Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\nPreset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\n"
+          "RAW_Data: 400 -1200 1200 -400 400 -1200 1200 -400 400 -1200 1200 -6000\n",f);
+    fclose(f);
+    strcpy(state.export_status,"Saved");return true;
+}
 bool rec_watch_request_named_export(uint32_t id,const char *name)
 {(void)name;return rec_watch_request_export(id);}

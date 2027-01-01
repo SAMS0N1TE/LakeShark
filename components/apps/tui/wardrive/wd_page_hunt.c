@@ -450,6 +450,17 @@ enum { H_TAB, H_GROUP, H_TGT, H_VEH, H_VMEM, H_MODE, H_TEST, H_BACK, H_UP, H_DOW
 typedef struct { tui_rect r; uint8_t what; int16_t a, b; } hit_t;
 static EXT_RAM_BSS_ATTR hit_t s_hit[96];
 static int s_nhit;
+static ls_slide_pick_t s_slide;             /* a finger held on whichever list is up */
+/* The hit under that finger among rows of uneven height; *step as in ls_slide_lines. */
+static const hit_t *slid(tui_rect r, int *step)
+{
+    int y;
+    *step = 0;
+    if (!ls_slide_lines(&s_slide, r, &y, step)) return NULL;
+    for (int i = 0; i < s_nhit; i++)
+        if (s_hit[i].what != H_TAB && y >= s_hit[i].r.y && y < s_hit[i].r.y + s_hit[i].r.h && y >= r.y) return &s_hit[i];
+    return NULL;
+}
 static void hit_add(tui_rect r, int what, int a, int b)
 {
     if (s_nhit < (int)(sizeof(s_hit) / sizeof(s_hit[0]))) s_hit[s_nhit++] = (hit_t){ r, (uint8_t)what, (int16_t)a, (int16_t)b };
@@ -595,7 +606,7 @@ static int s_tab;               /* 0 targets, 1 vehicles, 2 alerts */
 static bool s_wide;             /* landscape: the HUNT plate a column at the left */
 enum { V_GROUPS, V_TARGETS, V_DETAIL };
 static int s_view;
-static int s_gsel, s_tsel, s_ttop, s_vsel, s_vtop, s_asel, s_atop;
+static int s_gsel, s_tsel, s_ttop, s_vsel, s_msel, s_vtop, s_asel, s_atop;
 static int s_cls = -1;          /* the tag TARGETS is showing */
 static EXT_RAM_BSS_ATTR int s_ord[TGT_MAX], s_nord;
 
@@ -767,6 +778,7 @@ static void groups(tui_surface *sf, tui_rect r, uint32_t now)
     if (!n) { empty_state(sf, r); return; }
     if (s_gsel >= n) s_gsel = n - 1;
     if (r.w < 40 || r.h < 8) return;
+    if (s_wide || n * 3 + (n < NCLS) > r.h - 5) ls_open_key(sf, &r, "OPEN", TUI_RED);
     const tui_rect c = tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 2);     /* as ls_plate returns it */
     const int x0 = c.x, top_y = c.y + 3, bottom = c.y + c.h, avail = bottom - top_y;
     const int none = n < NCLS ? 2 : 0;
@@ -774,7 +786,8 @@ static void groups(tui_surface *sf, tui_rect r, uint32_t now)
     const int rh = n * airy - 1 + none <= avail ? airy : tight;      /* air first; RECENT only in what is left */
     int fit = (avail - none + (rh == airy ? 1 : 0)) / rh;
     if (fit < 1) fit = 1;
-    const int top = s_gsel >= fit ? s_gsel - fit + 1 : 0;
+    static int top;
+    (void)ls_slide_view(&s_slide, tui_rect_make(r.x, top_y, r.w, fit * rh), rh, &top, n, fit, &s_gsel);
     char t[160], u[40];
     if (n > fit) snprintf(u, sizeof(u), "%d-%d OF %d", top + 1, top + fit < n ? top + fit : n, n);
     ls_plate(sf, r, r, TUI_RED, "BY TAG", n > fit ? u : NULL, TUI_WHITE);
@@ -855,6 +868,7 @@ static void targets(tui_surface *sf, tui_rect r, uint32_t now)
     const int k = s_cls;
     char t[96], u[40], w[24];
     if (r.w < 40 || r.h < 8) return;
+    if (s_nord * 3 - 1 > r.h - 5) ls_open_key(sf, &r, "OPEN", CLS[k].hue);
     const tui_rect c = tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 2);
     const int top_y = c.y + 3, avail = c.y + c.h - top_y;
     const int rh = s_nord * 3 - 1 <= avail ? 3 : 2;
@@ -862,8 +876,7 @@ static void targets(tui_surface *sf, tui_rect r, uint32_t now)
     if (fit < 1) fit = 1;
     if (s_tsel >= s_nord) s_tsel = s_nord - 1;
     if (s_tsel < 0) s_tsel = 0;
-    if (s_tsel < s_ttop) s_ttop = s_tsel;
-    if (s_tsel >= s_ttop + fit) s_ttop = s_tsel - fit + 1;
+    (void)ls_slide_view(&s_slide, tui_rect_make(r.x, top_y, r.w, fit * rh), rh, &s_ttop, s_nord, fit, &s_tsel);
     if (s_nord > fit) snprintf(u, sizeof(u), "%d-%d OF %d", s_ttop + 1, s_ttop + fit < s_nord ? s_ttop + fit : s_nord, s_nord);
     else {                              /* all of them: the plate only as tall as they are */
         const int h = 2 + 3 + s_nord * rh - (rh == 3 ? 1 : 0) + 1;
@@ -1097,6 +1110,8 @@ static void vehicles(tui_surface *sf, tui_rect r, uint32_t now)
     }
     int all = 2 + 5;                    /* the plate only as tall as they are when all fit */
     for (int v = 0; v < nv; v++) all += 5 + V[v].n;
+    if (all + 4 < r.h) r.h = all + 4;
+    ls_open_key(sf, &r, "OPEN", TUI_CYAN);
     if (all < r.h) r.h = all;
     const tui_rect c = ls_plate(sf, r, r, TUI_CYAN, "VEHICLES", NULL, 0);
     convoy(sf, c, c.y + 2);
@@ -1127,7 +1142,7 @@ static void vehicles(tui_surface *sf, tui_rect r, uint32_t now)
             const bool ml = g->idx >= 0 && now - g->last_ms < 60000;
             put(sf, c, c.x + 1, y, wd_kind_tag(g->kind), DIM);
             snprintf(t, sizeof(t), "%.*s", nz(c.w - 21), g->label);
-            put(sf, c, c.x + 6, y, t, LIT(tags_hue(g->tags)));
+            put(sf, c, c.x + 6, y, t, sel && m == s_msel ? SOLID(hue) : LIT(tags_hue(g->tags)));
             if (g->idx >= 0) {
                 level(sf, c, c.x + c.w - 13, y, 8, ml ? g->last : -100, hue);
                 snprintf(t, sizeof(t), "%4d", ml ? g->last : g->rssi);
@@ -1138,6 +1153,10 @@ static void vehicles(tui_surface *sf, tui_rect r, uint32_t now)
         }
         y++;
     }
+    int step;
+    const hit_t *h = slid(tui_rect_make(r.x, c.y + 5, r.w, bottom - c.y - 5), &step);
+    if (h) { s_vsel = h->a; s_msel = h->what == H_VMEM ? h->b : 0; }
+    if (step && s_vsel + step >= 0 && s_vsel + step < nv) { s_vsel += step; s_msel = 0; }
 }
 
 /* ------------------------------------------------------------ ALERTS */
@@ -1230,6 +1249,10 @@ static void alerts(tui_surface *sf, tui_rect r)
         hit_add(tui_rect_make(r.x, y, r.w, rhc), H_MODE, k, s_mode[k]);
         y += rhc;
     }
+    int step;
+    const hit_t *h = slid(tui_rect_make(r.x, top_y, r.w, avail), &step);
+    if (h) s_asel = h->a;
+    if (step && s_asel + step >= 0 && s_asel + step < NCLS) s_asel += step;
 }
 
 static void test_alert(int c)
@@ -1251,7 +1274,6 @@ static void set_mode(int c, int m)
    a line, a finger dragged up or down carries the list. */
 
 static square_bar_t s_sq_bar;
-static ls_drag_scroll_t s_sq_drag;
 static int s_sq_top;
 
 static void sq_head(tui_surface *sf, tui_rect r, uint32_t now)
@@ -1291,14 +1313,15 @@ static void sq_head(tui_surface *sf, tui_rect r, uint32_t now)
 }
 
 /* The lines of a list: `n` of them, two rows each. Answers the first one. */
-static int sq_scroll(tui_surface *sf, tui_rect r, int n, uint8_t hue)
+static int sq_scroll(tui_surface *sf, tui_rect r, int n, uint8_t hue, int *sel)
 {
     char t[24];
     const int fit = (r.h - 2) / 2;
-    (void)ls_drag_scroll(&s_sq_drag, tui_rect_make(r.x, r.y + 1, r.w, r.h - 2), 2, &s_sq_top, n, fit);
-    if (s_sq_top > n - fit) s_sq_top = n - fit;
-    if (s_sq_top < 0) s_sq_top = 0;
+    if (*sel >= n) *sel = n - 1;
+    (void)ls_slide_view(&s_slide, tui_rect_make(r.x, r.y + 1, r.w, fit * 2), 2, &s_sq_top, n, fit, sel);
     if (n > fit) { snprintf(t, sizeof(t), "%d-%d of %d", s_sq_top + 1, s_sq_top + fit, n); square_edge(sf, r, r.y, true, t, LIT(hue)); }
+    for (int y = r.y + 1 + (*sel - s_sq_top) * 2, j = 0; j < 2 && *sel >= s_sq_top && *sel < s_sq_top + fit; j++)
+        tui_put_char(sf, r, r.x + 1, y + j, LS_TUI_BLOCK_FULL, TEXT);
     return s_sq_top;
 }
 
@@ -1307,6 +1330,7 @@ static void sq_groups(tui_surface *sf, tui_rect r, uint32_t now)
     char t[64], u[24];
     int list[NCLS];
     const int n = group_list(list);
+    if (n) ls_open_key(sf, &r, "OPEN", TUI_YELLOW);
     ls_rframe(sf, r, r, '-', LIT(TUI_YELLOW));
     if (!n) {
         snprintf(t, sizeof(t), "%d kinds of maker and model known", s_nsig);
@@ -1317,7 +1341,7 @@ static void sq_groups(tui_surface *sf, tui_rect r, uint32_t now)
         return;
     }
     square_edge(sf, r, r.y, false, "BY KIND", LIT(TUI_YELLOW));
-    const int top = sq_scroll(sf, r, n, TUI_YELLOW);
+    const int top = sq_scroll(sf, r, n, TUI_YELLOW, &s_gsel);
     for (int i = top, y = r.y + 1; i < n && y + 1 < r.y + r.h - 1; i++, y += 2) {
         const int k = list[i];
         const grp_t *g = &G[k];
@@ -1342,14 +1366,15 @@ static void sq_targets(tui_surface *sf, tui_rect r, uint32_t now)
 {
     char t[64], u[24];
     order_targets();
-    if (s_nord * 2 + 12 <= r.h) {       /* a few: where they are, under them */
+    if (s_nord * 2 + 17 <= r.h) {       /* a few: where they are, under them */
         sq_head(sf, tui_rect_make(r.x, r.y + r.h - 11, r.w, 11), now);
-        r.h -= 10;
+        r.h -= 11;
     }
+    ls_open_key(sf, &r, "OPEN", CLS[s_cls].hue);
     ls_rframe(sf, r, r, '-', LIT(CLS[s_cls].hue));
     snprintf(t, sizeof(t), "%s %d", CLS[s_cls].word, s_nord);
     square_edge(sf, r, r.y, false, t, LIT(CLS[s_cls].hue));
-    const int top = sq_scroll(sf, r, s_nord, CLS[s_cls].hue);
+    const int top = sq_scroll(sf, r, s_nord, CLS[s_cls].hue, &s_tsel);
     for (int i = top, y = r.y + 1; i < s_nord && y + 1 < r.y + r.h - 1; i++, y += 2) {
         const tgt_t *g = &T[s_ord[i]];
         const bool live = now - g->last_ms < 60000;
@@ -1497,11 +1522,11 @@ static bool key(ls_tk_t k, char ch, uint32_t now)
         return false;
     }
     if (s_tab == 1) {
-        if (dy) { s_vsel += dy; if (s_vsel < 0) s_vsel = 0; if (s_vsel >= nv) s_vsel = nv > 0 ? nv - 1 : 0; return true; }
+        if (dy) { s_msel = 0; s_vsel += dy; if (s_vsel < 0) s_vsel = 0; if (s_vsel >= nv) s_vsel = nv > 0 ? nv - 1 : 0; return true; }
         if (k == LS_TK_LEFT || k == LS_TK_RIGHT) { tab(s_tab + (k == LS_TK_LEFT ? -1 : 1)); return true; }
         if (k == LS_TK_ENTER && s_vsel < nv && V[s_vsel].n) {
             tab(0);
-            open_detail(&VM[s_vsel][0]);
+            open_detail(&VM[s_vsel][s_msel < V[s_vsel].n ? s_msel : 0]);
             s_cls = C_VEHICLE;
             return true;
         }
@@ -1531,7 +1556,13 @@ static bool touch(int x, int y, uint32_t now)
     if (ls_tui_is_square()) {
         const char c = square_bar_hit(&s_sq_bar, x, y);
         if (c) { tab(c == 't' ? 0 : c == 'v' ? 1 : 2); if (c == 't') { s_view = V_GROUPS; d_on = false; } return true; }
-        if (ls_drag_scroll_tap_is_lift(&s_sq_drag)) return true;
+    }
+    if (ls_slide_pick_tap_is_lift(&s_slide)) return true;
+    if (ls_open_key_hit(x, y)) {
+        const bool groups = s_tab == 0 && s_view == V_GROUPS;
+        (void)key(LS_TK_ENTER, 0, now);
+        if (groups && ls_tui_is_square()) { s_sq_top = 0; order_targets(); if (s_nord == 1) open_detail(&T[s_ord[0]]); }
+        return true;
     }
     for (int i = 0; i < s_nhit; i++) {
         const hit_t *h = &s_hit[i];
@@ -1543,7 +1574,7 @@ static bool touch(int x, int y, uint32_t now)
             if (ls_tui_is_square()) { order_targets(); if (s_nord == 1) open_detail(&T[s_ord[0]]); }
             return true;
         case H_TGT: s_tsel = h->a; open_detail(&T[h->b]); return true;
-        case H_VEH: s_vsel = h->a; return true;
+        case H_VEH: s_vsel = h->a; s_msel = 0; return true;
         case H_VMEM: if (VM[h->a][h->b].idx >= 0) { tab(0); open_detail(&VM[h->a][h->b]); s_cls = C_VEHICLE; } return true;
         case H_MODE: s_asel = h->a; set_mode(h->a, h->b); return true;
         case H_TEST: s_asel = h->a; test_alert(h->a); return true;

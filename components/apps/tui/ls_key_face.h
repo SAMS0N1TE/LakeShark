@@ -37,8 +37,7 @@ static inline int ls_key_trim_above(tui_surface *sf, tui_rect a)
     return first;
 }
 
-/* On the upright TFT the lens reaches below the title. Lay out the
-   whole control block below it so the centre label stays readable. */
+/* For a banner laid over a page: all of it below the lens of the upright TFT. */
 static inline tui_rect ls_key_clear_camera(tui_rect area)
 {
     tui_rect hole;
@@ -49,6 +48,47 @@ static inline tui_rect ls_key_clear_camera(tui_rect area)
     }
     return area;
 }
+
+/* How a row of n keys gets past a lens in the upright glass. Keys whose words
+   miss it stay as they are. Where the keys are tall enough, *down is how many
+   rows lower every key writes its words, which clears the lens. Otherwise the
+   answer is how many keys go left of it, and the rest go right. text[] is how
+   wide each key's words are. */
+static inline int ls_lens_keys(tui_rect row, int n, const int *text, int lines, int *down)
+{
+    tui_rect h;
+    *down=0;
+    if (n<1 || !ls_tui_cutout(&h) || h.y>=row.y+row.h || h.y+h.h<=row.y ||
+        h.x<=row.x || h.x+h.w>=row.x+row.w) return 0;
+    const int top=row.y+(row.h-lines)/2, under=h.y+h.h;
+    if (top>=under) return 0;
+    bool hit=false;
+    for (int i=0; i<n && !hit; i++) {
+        const int room=row.w/n-3, wide=text[i]<room ? text[i] : room;
+        const int x=row.x+((2*i+1)*row.w/n-wide)/2;
+        hit=x<h.x+h.w && x+wide>h.x;
+    }
+    if (!hit) return 0;
+    if (under+lines<row.y+row.h) { *down=under-top; return 0; }
+    const int nl=(n+1)/2;
+    return n>1 && (h.x-1-row.x)/nl>=5 && (row.x+row.w-h.x-h.w-1)/(n-nl)>=5 ? nl : 0;
+}
+/* The part of the row on key *i's side of the lens. *n and *i become the keys
+   there and the key's place among them. */
+static inline tui_rect ls_lens_side(tui_rect row, int left, int *n, int *i)
+{
+    tui_rect h;
+    if (!left || !ls_tui_cutout(&h)) return row;
+    if (*i<left) { *n=left; row.w=h.x-1-row.x; }
+    else {
+        const int x=h.x+h.w+1;
+        *i-=left; *n-=left;
+        row.w-=x-row.x; row.x=x;
+    }
+    return row;
+}
+/* Rows lower the next keys write their words (ls_lens_keys' *down). */
+static int ls_key_down;
 
 /* In landscape, reserve the lens columns only for panes that cross it.
    Navigation above and below the lens still uses the full width. */
@@ -135,8 +175,21 @@ static inline void ls_key_paint_frame(tui_surface *sf, tui_rect r, const char *l
 #endif
     if (a>capacity) a=capacity;
     if (b>capacity) b=capacity;
-    const int dx=left+(pixels-a*cw)/2, dx2=left+(pixels-b*cw)/2;
-    const int y=r.y+(r.h-1-two)/2, x=r.x+dx/cw, x2=r.x+dx2/cw;
+    int dx=left+(pixels-a*cw)/2, dx2=left+(pixels-b*cw)/2;
+    const int y=r.y+(r.h-1-two)/2+ls_key_down;
+    /* Words that would stand under the lens go beside it, in the wider part
+       of the key that takes them. */
+    tui_rect lens;
+    if (ls_tui_cutout(&lens) && y<lens.y+lens.h && y+two>=lens.y) {
+        const int wide=a>b ? a : b, from=r.x+(a>b ? dx : dx2)/cw, end=lens.x+lens.w;
+        const int lw=lens.x-r.x-1, rw=r.x+r.w-1-end;
+        if (from<end && from+wide>lens.x && (lw>=wide || rw>=wide)) {
+            const int at=rw>=lw ? end-r.x : 1, room=rw>=lw ? rw : lw;
+            dx=(at+(room-a)/2)*cw;
+            dx2=(at+(room-b)/2)*cw;
+        }
+    }
+    const int x=r.x+dx/cw, x2=r.x+dx2/cw;
     const uint8_t attr=TUI_ATTR(hue,0);
     tui_fill(sf,r,' ',attr);
     tui_box(sf,r,NULL,attr);

@@ -716,6 +716,10 @@ static void quiet(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_swee
     else snprintf(t,sizeof(t),"%.34s",!st->requested?"receiver stopped":st->status[0]?st->status:"BLE starting / waiting");
     centre(sf,a,box.x+1,box.w-2,yy,t,VALUE);
 }
+static ls_slide_pick_t list_drag;
+static unsigned list_top;
+static bool pick_shown;
+static void slide_to(int row);
 static void draw_list(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_sweep_status_t *st,bool fix,int64_t now) {
     if(!count && !st->owner_nearby) {
         if(!st->reader.seen_us || now-st->reader.seen_us>=LS_SWEEP_LIST_US) quiet(sf,a,c,y,st,now);
@@ -730,8 +734,11 @@ static void draw_list(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_
     static const char *const sections[]={"WITH YOU","NEW","PASSING"};
     unsigned in[3]={0};bool alarm=false;
     for(unsigned i=0;i<count;i++) {unsigned s=ls_sweep_section(&view[i],now,fix);in[s]++;if(s==SW_WITH_YOU && ls_sweep_alarm(&view[i],fix)) alarm=true;}
-    /* A page starts at the selected rank when the list cannot fit. */
+    /* A page starts at the selected rank when the list cannot fit, and stays
+       while that one is on it. */
     unsigned start=0;if(selected && pick>3) start=pick-3;
+    if(selected && pick_shown && list_top<=pick) start=list_top;
+    const int top_y=y;
     int bottom=a.y+a.h;
     /* Breathing room between sections only when everything fits; a page
        that cannot show it all keeps its last line for the count. */
@@ -739,6 +746,7 @@ static void draw_list(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_
     for(unsigned i=start;i<count;i++) need+=c->wide || ls_sweep_section(&view[i],now,fix)==SW_PASSING?1:2;
     int gap=need+2<=bottom-y?1:0;
     bool paged=start>0 || need>bottom-y;
+    pick_shown=false;
     if(paged) bottom--;
     if(st->owner_nearby) bottom--;
     for(unsigned section=0;section<3 && y<bottom;section++) {
@@ -749,9 +757,16 @@ static void draw_list(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_
             if(y+need>bottom) {y=bottom;break;}
             int used=draw_row(sf,a,c,d,y,now,fix,section,d->serial==selected && !owner_selected);
             for(int r=0;r<used;r++) if(y+r-a.y>=0 && y+r-a.y<128) row_device[y+r-a.y]=(int)i;
+            if(i==pick) pick_shown=true;
             list_shown++;y+=used;
         }
         if(section<2) y+=gap;
+    }
+    list_top=start;
+    int line,step;
+    if(y>top_y && ls_slide_lines(&list_drag,tui_rect_make(c->x,top_y,c->w,y-top_y),&line,&step)) {
+        slide_to(line);pick_shown=true;
+        if(step<0?start>0:step>0 && start+list_shown<count) list_top=start+step;
     }
     if(st->owner_nearby) {
         if(y>bottom) y=bottom;
@@ -934,20 +949,26 @@ static bool room_air[2];                        /* any sender at all was heard t
 static int room_pass=1;                         /* how often both sides are listened to */
 #define ROOM_PASSES 4
 #define ROOM_NEED (LAP_ROOM_QUIET*room_pass)      /* seconds a side, for all passes so far */
-static int64_t room_us;
+static int64_t room_us,room_since;
 typedef struct { uint8_t side,half,cat; int8_t dbm; } room_dot_t;   /* one reading, half seconds into its side */
 #define ROOM_DOTS 1024
 static EXT_RAM_BSS_ATTR room_dot_t room_dot[ROOM_DOTS];
 static int room_dots;
 static bool room_done(void) {return room_s[0]>=ROOM_NEED && room_s[1]>=ROOM_NEED;}
-static void room_clear(void) {room_pass=1;room_n=0;room_dots=0;room_side=-1;room_first=0;room_s[0]=room_s[1]=0;room_air[0]=room_air[1]=false;}
+static void room_pause(void) {
+    if(room_side>=0)ls_sweep_temporary(false);
+    room_side=-1;
+}
+static void show_view(sweep_view_t view) {if(view!=VIEW_ROOM)room_pause();screen_view=view;}
+static void room_clear(void) {room_pause();room_pass=1;room_n=0;room_dots=0;room_first=0;room_s[0]=room_s[1]=0;room_air[0]=room_air[1]=false;}
 static void room_step(const ls_sweep_status_t *st,int64_t now) {
     const int64_t dt=now-room_us;room_us=now;
     if(room_side<0 || !st->running) return;
-    if(st->last_advert_us && now-st->last_advert_us<2000000) room_air[room_side]=true;
+    if(st->last_advert_us>=room_since && now-st->last_advert_us<2000000) room_air[room_side]=true;
     if(dt>0 && dt<2000000) room_s[room_side]+=dt/1e6f;     /* a gap: nobody was looking */
     for(unsigned i=0;i<count;i++) {
         const ls_sweep_device_t *d=&view[i];int k=0;
+        if(d->seen_us<room_since)continue;
         while(k<room_n && (memcmp(room[k].mac,d->mac,6) || room[k].radio!=d->radio || room[k].type!=d->address_type)) k++;
         if(k==room_n) {
             if(room_n==ROOM_CAP) continue;
@@ -960,13 +981,13 @@ static void room_step(const ls_sweep_status_t *st,int64_t now) {
         if(room_dots<ROOM_DOTS && room_s[room_side]<ROOM_NEED)
             room_dot[room_dots++]=(room_dot_t){(uint8_t)room_side,(uint8_t)(room_s[room_side]*2),(uint8_t)(room[k].cat<SW_CATS?room[k].cat:0),(int8_t)(d->rssi<-127?-127:d->rssi)};
     }
-    if(room_s[room_side]>=ROOM_NEED) room_side=-1;          /* the walk to the other side is on neither */
+    if(room_s[room_side]>=ROOM_NEED) room_pause();         /* the walk to the other side is on neither */
 }
 static void room_on(int side) {
-    ls_sweep_status_t st;ls_sweep_status(&st,esp_timer_get_time());
     if(room_s[side]>=ROOM_NEED) return;
-    if(!st.requested) ls_sweep_start(true);
-    room_side=room_side==side?-1:side;
+    if(room_side==side){room_pause();return;}
+    room_since=room_us=esp_timer_get_time();room_side=side;
+    ls_sweep_temporary(true);
 }
 /* What the key of a side does now, on the grid and on the square. */
 static const char *room_word(int side,bool caps) {
@@ -1119,7 +1140,7 @@ static void draw_room(tui_surface *sf,tui_rect a,const ls_sweep_status_t *st) {
    top and the contacts under it; a tap on one hunts it, a swipe sideways
    there goes to the next. */
 static int sq_first;
-static ls_drag_scroll_t sq_drag;
+static ls_slide_pick_t sq_drag;
 static tui_rect sq_list,sq_key_at[4];
 static char sq_key_ch[4];
 
@@ -1295,6 +1316,13 @@ static void sq_row(tui_surface *sf,tui_rect a,int y,const ls_sweep_device_t *d,i
     if(badge) str(sf,a,r-22,y,10," WITH YOU ",ALERT);
     strip(sf,a,r-12,y+1,d,now,hue);
 }
+static void choose(void);
+/* A finger moving over the rows: the contact drawn on this line. */
+static void slide_to(int row) {
+    const int r=row-list_area.y,d=r>=0 && r<128?row_device[r]:-1;
+    if(d<0) return;
+    owner_selected=false;pick=(unsigned)d;choose();
+}
 static void sq_live(tui_surface *sf,tui_rect a,const ls_sweep_settings_t *s,const ls_sweep_status_t *st,bool fix,int64_t now) {
     static const char *const SECT[]={"WITH YOU","NEW","PASSING"};
     char t[64],ago[16];
@@ -1315,6 +1343,7 @@ static void sq_live(tui_surface *sf,tui_rect a,const ls_sweep_settings_t *s,cons
         snprintf(t,sizeof(t),"TAG READER %.2f MHz  %u channels  %lds",st->reader.hz/1e6,st->reader.channels,(long)((now-st->reader.seen_us)/1000000));
         str(sf,l,l.x,l.y,l.w,t,INK(TUI_YELLOW|TUI_BRIGHT));l.y++;l.h--;
     }
+    if(count) ls_open_key(sf,&l,"HUNT",TUI_GREEN);
     if(st->owner_nearby) {
         snprintf(t,sizeof(t),"%u tag%s near their own phone",st->owner_nearby,st->owner_nearby==1?"":"s");
         l.h--;str(sf,a,l.x,l.y+l.h,l.w,t,NOTE);
@@ -1334,8 +1363,8 @@ static void sq_live(tui_surface *sf,tui_rect a,const ls_sweep_settings_t *s,cons
         cols_t c=layout(a);c.x=a.x;c.w=a.w;
         if(l.h>=13) band_box(sf,a,&c,l.y+3,st->running);
     }
-    const int fits=(l.h-1)/2;
-    ls_drag_scroll(&sq_drag,l,2,&sq_first,total,fits);
+    const int fits=(l.h-(in[0]>0)-(in[1]>0)-(in[2]>0))/2;
+    int near=0;bool rolled;const bool picking=ls_slide_pick(&sq_drag,l,2,&sq_first,total,fits,&near,&rolled);
     if(sq_first>total-fits) sq_first=total>fits?total-fits:0;
     int y=l.y;unsigned last=3;
     for(int i=sq_first;i<total && y+2<=l.y+l.h;i++) {
@@ -1349,8 +1378,15 @@ static void sq_live(tui_surface *sf,tui_rect a,const ls_sweep_settings_t *s,cons
             y++;last=sec;
         }
         sq_row(sf,l,y,d,now,fix,sec);
-        for(int k=0;k<2;k++) if(y+k-a.y>=0 && y+k-a.y<128) row_device[y+k-a.y]=sq_order[i];
+        for(int k=0;k<2;k++) {
+            if(y+k-a.y>=0 && y+k-a.y<128) row_device[y+k-a.y]=sq_order[i];
+            if(!owner_selected && d->serial==selected) tui_put_char(sf,l,l.x,y+k,LS_TUI_BLOCK_FULL,VALUE);
+        }
         y+=2;
+    }
+    if(picking && y>l.y) {              /* the contact the finger is on, whatever heads are between */
+        int sc,sr,c,r;ls_tui_touch_held(&sc,&sr,&c,&r);
+        slide_to(r<l.y?l.y:r>=y?y-1:r);
     }
     /* rows nobody needs: the strongest contact's last minute */
     if(total && l.y+l.h-y>=3) {
@@ -1559,7 +1595,7 @@ static void draw(tui_surface *sf,tui_rect a) {
 #if defined(LSSIM_AIR)
     if(!wide_active && getenv("LSSIM_C6_WIDE"))wide_choose(1);
 #endif
-    if(wide_active){wide_draw(sf,a);return;}
+    if(wide_active){room_pause();wide_draw(sf,a);return;}
 #endif
 
     int64_t now=esp_timer_get_time();ls_sweep_settings_t s;ls_sweep_status_t st;
@@ -1575,7 +1611,7 @@ static void draw(tui_surface *sf,tui_rect a) {
     }
     for(unsigned i=0;i<count;i++) if(view[i].serial==selected) {pick=i;found=true;break;}
     if(!found) {selected=0;pick=0;owner_selected=false;if(screen_view==VIEW_HUNT) screen_view=VIEW_LIST;if(s.hunt) ls_sweep_hunt(NULL,0,0);}
-    session_step(&st,now);room_step(&st,now);
+    session_step(&st,now);if(screen_view==VIEW_ROOM)room_step(&st,now);
     if(a.w<26 || a.h<18) {ls_panel_notice(sf,a,NULL,LS_TEXT(t_ls_sweep_ui_more_screen_space_needed, "More screen space needed"),"Use a smaller font");return;}
 #if LS_TUI_HAS_COMPACT
     if(ls_dui_desk() && a.w>=60) {desk_draw(sf,a,&s,&st,now);ls_df_end(sf);return;}
@@ -1692,16 +1728,16 @@ static bool key(ls_tk_t k,char c) {
         if(c=='w' && air.no_module) {(void)ls_scr_subghz_open(ls_tui_is_square()?6:1);return true;}
         if(c=='x') {ls_sweep_settings_t s;ls_sweep_settings_get(&s);s.filter=(uint8_t)((s.filter+1)%6);ls_sweep_settings_set(&s);sq_first=0;return true;}
     }
-    if(c=='r' || c=='R') {screen_view=screen_view==VIEW_ROOM?VIEW_LIST:VIEW_ROOM;ls_sweep_hunt(NULL,0,0);return true;}
+    if(c=='r' || c=='R') {show_view(screen_view==VIEW_ROOM?VIEW_LIST:VIEW_ROOM);ls_sweep_hunt(NULL,0,0);return true;}
     if(screen_view==VIEW_ROOM) {
-        if(k==LS_TK_ESC) {screen_view=VIEW_LIST;return true;}
+        if(k==LS_TK_ESC) {show_view(VIEW_LIST);return true;}
         if(c=='1' || c=='2') {room_on(c=='1'?LAP_ROOM_OUT:LAP_ROOM_IN);return true;}
         if((c=='a' || c=='A') && room_done() && room_pass<ROOM_PASSES) {room_pass++;room_side=-1;return true;}
         if(c=='c' || c=='C') {room_clear();return true;}
         if(k==LS_TK_UP || k==LS_TK_DOWN) {room_first+=k==LS_TK_UP?-2:2;if(room_first<0) room_first=0;return true;}
     }
     if(c=='m' || c=='M') {ls_sweep_settings_t s;ls_sweep_settings_get(&s);s.alerts_muted=!s.alerts_muted;ls_sweep_settings_set(&s);return true;}
-    if(c=='v' || c=='V') {screen_view=picked()?(screen_view==VIEW_LIST?VIEW_HUNT:VIEW_LIST):VIEW_LIST;ls_sweep_device_t *d=owner_selected?&near_target:count?&view[pick]:NULL;ls_sweep_hunt(screen_view==VIEW_HUNT && d?d->mac:NULL,d?d->radio:0,d?d->address_type:0);return true;}
+    if(c=='v' || c=='V') {show_view(picked()?(screen_view==VIEW_LIST?VIEW_HUNT:VIEW_LIST):VIEW_LIST);ls_sweep_device_t *d=owner_selected?&near_target:count?&view[pick]:NULL;ls_sweep_hunt(screen_view==VIEW_HUNT && d?d->mac:NULL,d?d->radio:0,d?d->address_type:0);return true;}
     if(c=='b' || c=='B') {slow=!slow;return true;}
     if(c=='f' || c=='F') {if(picked()) {ls_sweep_device_t *d=owner_selected?&near_target:&view[pick];ls_sweep_find_target(d->mac,d->radio,d->match.label);}return true;}
     if(c=='s' || c=='S') {ls_sweep_status_t s;ls_sweep_status(&s,esp_timer_get_time());ls_sweep_start(!s.requested);return true;}
@@ -1732,9 +1768,13 @@ static bool touch(int x,int y) {
             if(sq_key_ch[i]=='N') {square_radios(LS_RSEL_LABS);return true;}
             return key(LS_TK_CHAR,sq_key_ch[i]);
         }
+        if(ls_open_key_hit(x,y) && count) {
+            if(!selected) {owner_selected=false;pick=sq_order[0];}
+            show_view(VIEW_HUNT);choose();return true;
+        }
         const int r=y-list_area.y;
-        if(!tui_rect_contains(sq_list,x,y) || r<0 || r>=128 || row_device[r]<0 || ls_drag_scroll_tap_is_lift(&sq_drag)) return false;
-        owner_selected=false;pick=(unsigned)row_device[r];screen_view=VIEW_HUNT;choose();return true;
+        if(!tui_rect_contains(sq_list,x,y) || r<0 || r>=128 || row_device[r]<0 || ls_slide_pick_tap_is_lift(&sq_drag)) return false;
+        owner_selected=false;pick=(unsigned)row_device[r];show_view(VIEW_HUNT);choose();return true;
     }
     if(again_key && ls_btn_hit_slot(x,y,LS_BTN_SLOT_WATERFALL)==0) return key(LS_TK_CHAR,'a');
     {const int b=ls_btn_hit(x,y);if(b>=0 && b<6) {if(!key_at[b]) {ls_opt_open(&ctx);return true;}return key(LS_TK_CHAR,key_at[b]);}}
@@ -1743,13 +1783,18 @@ static bool touch(int x,int y) {
 #endif
     if(screen_view==VIEW_HUNT && y==mode_row) return key(LS_TK_CHAR,'b');
     int row=y-list_area.y;
+    if(screen_view==VIEW_LIST && ls_slide_pick_tap_is_lift(&list_drag)) return true;
     if(screen_view==VIEW_LIST && x>=list_area.x && x<list_area.x+list_area.w && row>=0 && row<128 && row_device[row]!=-1) {
         if(row_device[row]==-2) {if(ls_sweep_nearby_target(&near_target,esp_timer_get_time())) {owner_selected=true;selected=UINT32_MAX;}}
         else {owner_selected=false;pick=row_device[row];choose();}return true;
     }return false;
 }
-const ls_tui_screen_t ls_scr_sweep={
+static void leave(void) {
+    room_pause();
 #if CONFIG_LS_C6_SDR || defined(LSSIM_AIR)
-    .leave=wide_end,
+    wide_end();
 #endif
+}
+const ls_tui_screen_t ls_scr_sweep={
+    .leave=leave,
     .name="SWEEP",.hint="S Start/stop  Up/Down H Select  V List/Hunt  F Find  R Room  A Again  M Mute  B Fast/Slow  O Options",.draw=draw,.key=key,.touch=touch,.swipe=swipe};

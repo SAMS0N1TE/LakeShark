@@ -10,6 +10,7 @@
 
 #include "../ls_tui_ui.h"
 #include "../ls_plate.h"
+#include "../ls_drag_scroll.h"
 
 #define XA(c) TUI_ATTR((c), TUI_BLACK)
 #define XB(c) TUI_ATTR((uint8_t)((c) | TUI_BRIGHT), TUI_BLACK)
@@ -89,9 +90,10 @@ void xk_scope_end(tui_surface *sf, const xk_scope_t *s, uint8_t hue);
 void xk_scope_mark(tui_surface *sf, const xk_scope_t *s, double bearing, double metres, char mark, const char *name, uint8_t at);
 
 /* ---- a list ---- */
-typedef struct { int sel, first, count, rowh, rows; tui_rect hit, up, down; } xk_list_t;
-/* Fit `count` rows of `rowh` into r, keeping two rows for the pager keys when they do not all fit. */
-void xk_list_fit(tui_surface *sf, xk_list_t *l, tui_rect r, int count, int rowh, uint8_t hue);
+typedef struct { int sel, first, count, rowh, rows; tui_rect hit, up, down; ls_slide_pick_t slide; } xk_list_t;
+/* Fit `count` rows of `rowh` into r, keeping two rows for the pager keys when they do not all fit.
+   True when a held finger chose `sel` this frame. */
+bool xk_list_fit(tui_surface *sf, xk_list_t *l, tui_rect r, int count, int rowh, uint8_t hue);
 /* The rect of the i'th entry, false when it is not on this page. */
 bool xk_list_row(const xk_list_t *l, int i, tui_rect *out);
 /* After an entry is drawn: turns the picked one into a solid band. */

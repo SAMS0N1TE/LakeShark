@@ -574,22 +574,48 @@ static bool hole_gap(int row, int n, int *g0, int *g1)
     return true;
 }
 
-/* The page: what the status row and the tabs leave, clear of a camera in the
-   glass. Drawing, taps and HOME's preview share it. An upright page begins
-   below the lens. With the lens at either side, the opposite edge is inset
-   equally. A desk window has no lens. */
+/* Pages whose first rows, or whose side, hold a picture or a table with no
+   room beside the lens. They stay clear of it: upright they begin below it,
+   sideways its own edge gives way. */
+static bool page_keeps_clear(bool wide)
+{
+    static const char *const UPRIGHT[] = { "STORE", "LINK", "BRIDGE", "XLATE", "SWEEP", "DIGI", "MIX-RF", "PINS" };
+    static const char *const SIDEWAYS[] = { "MUSIC", "RTL_TCP", "FREQS", "LAKE TV", "SET" };
+    const char *const *list = wide ? SIDEWAYS : UPRIGHT;
+    const int n = wide ? (int)(sizeof(SIDEWAYS) / sizeof(SIDEWAYS[0])) : (int)(sizeof(UPRIGHT) / sizeof(UPRIGHT[0]));
+    const char *name = s_count && s_screens[s_current] ? s_screens[s_current]->name : NULL;
+    for (int i = 0; name && i < n; i++) if (!strcmp(name, list[i])) return true;
+    return false;
+}
+
+/* Where a sheet, a keypad or a banner goes over the page: with the lens at a
+   side its keys keep both edges equally clear, and centred on the glass. */
+static tui_rect over_area(int cols, tui_rect page)
+{
+    tui_rect h;
+    if (s_view_w > 0 || !ls_tui_cutout(&h) || (h.x != 0 && h.x + h.w != cols)) return page;
+    page.x = h.w;
+    page.w = cols - 2 * h.w;
+    return page;
+}
+
+/* The page: everything the status row and the tabs leave. Drawing, taps and
+   HOME's preview share it. Words and keys pass either side of a camera in the
+   glass (ls_tui_cutout_runaround, ls_lens_keys). A desk window has no lens. */
 static tui_rect page_area(int cols, int rows)
 {
     const int y = status_rows() + tab_rows();
     tui_rect area = tui_rect_make(0, y, cols, rows - y), hole;
     if (s_view_w > 0 || !ls_tui_cutout(&hole) || hole.y + hole.h <= y) return area;
-    if (hole.y <= y) {
-        area.y = hole.y + hole.h;
-        area.h = rows - area.y;
-    } else if (hole.x == 0 || hole.x + hole.w == cols) {
-        area.x = hole.w;
-        area.w = cols - 2 * hole.w;
-    }
+    const bool left = hole.x == 0, right = hole.x + hole.w == cols;
+    /* An installed app keeps the centred canvas it was made for. */
+    if ((left || right) && s_count && s_screens[s_current] && s_screens[s_current]->name &&
+        !strcmp(s_screens[s_current]->name, "APP")) return over_area(cols, area);
+    /* Lines begin at the left edge, so a lens there has the page begin beside it. */
+    if (!left && !page_keeps_clear(right)) return area;
+    if (left) area.x = hole.w;
+    if (left || right) area.w = cols - hole.w;
+    else if (hole.y <= y) { area.y = hole.y + hole.h; area.h = rows - area.y; }
     return area;
 }
 
@@ -1123,8 +1149,9 @@ void ls_tui_router_draw(tui_surface *sf)
     /* Lay out the app and its overlays in the same unobstructed rectangle.
        Masking after draw can erase part of a label or its touch target. */
     if (has_hole) area = page_area(cols, rows);
+    const tui_rect over = has_hole ? over_area(cols, area) : area;
     const bool panel=ls_picker_active() && !ls_tui_compact() && area.h>=14;
-    tui_rect list=area;
+    tui_rect list=over;
     if (panel) {
         const int h=(area.y+area.h)/2;   /* the lower half of the glass */
         list.y+=area.h-h;
@@ -1136,6 +1163,14 @@ void ls_tui_router_draw(tui_surface *sf)
     if (panel) ls_tui_touch_limit(0);
 
     if (s_help_open) draw_help(sf, cols, rows);
+    /* No page shows at the ends of what goes over it. */
+    if (over.w < area.w && (ls_picker_active() || ls_numpad_active() || ls_keyboard_active())) {
+        int from = ls_picker_active() ? ls_picker_tray_top() : area.y;
+        if (from < 0) from = ls_numpad_active() || ls_keyboard_active() ? area.y : list.y;
+        const tui_rect rest = tui_rect_make(0, from, cols, area.y + area.h - from);
+        tui_fill(sf, tui_rect_make(0, rest.y, over.x, rest.h), ' ', TUI_DEFAULT_ATTR);
+        tui_fill(sf, tui_rect_make(over.x + over.w, rest.y, cols - over.x - over.w, rest.h), ' ', TUI_DEFAULT_ATTR);
+    }
     /* After the screen, which is what an OPTIONS row reads its value from,
        and before the overlays, one of which it may open again. */
     ls_opt_poll();
@@ -1143,12 +1178,12 @@ void ls_tui_router_draw(tui_surface *sf)
        over the chrome: the tab strip stays readable so it is obvious which
        app is being tuned, and the status row keeps saying what the radio is
        doing while a new frequency is typed into it. */
-    if (ls_numpad_active()) ls_numpad_draw(sf, area);
+    if (ls_numpad_active()) ls_numpad_draw(sf, over);
     /* The text keyboard, over the screen's own area for the same
        reasons as the number pad: the tab strip stays readable so it is
        obvious which app is being typed into, and the status row keeps
        saying what the radios are doing while a message is written. */
-    if (ls_keyboard_active()) ls_keyboard_draw(sf, area);
+    if (ls_keyboard_active()) ls_keyboard_draw(sf, over);
     /* The place list, over the screen's own area for the same
        reason: the tab strip stays readable so it is obvious which app is
        being driven, and the status row keeps saying what the radios are
@@ -1170,7 +1205,7 @@ void ls_tui_router_draw(tui_surface *sf)
     /* The banner over everything, including the overlays: a message
        that arrives while somebody is typing one is still a message, and the
        overlays are the screens people spend the longest on. */
-    if (area.h > 0) ls_notify_draw(sf, area);
+    if (area.h > 0) ls_notify_draw(sf, over);
     pocket_draw(sf, cols, area);
     TRANS_LOCK();
     if (s_trans_active >= 0) s_trans_body = true;
@@ -1472,6 +1507,7 @@ LS_COLD bool ls_tui_router_drag(int x0, int y0, int x1, int y1)
     /* four cells across or three down, and clearly one way */
     const bool across = ax >= 4 * cw && ax * 2 > ay * 3, down = ay >= 3 * ch && ay * 2 > ax * 3;
     if (!across && !down) return false;
+    if (ls_slide_pick_lately()) return true;    /* the finger was choosing in a list */
     const bool took = s->swipe(across ? dx / cw : 0, down ? dy / ch : 0, x0 / cw, y0 / ch);
     if (took && s_tap_cb) s_tap_cb();
     return took;

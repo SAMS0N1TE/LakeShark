@@ -8,6 +8,10 @@
    carrier is on: the capture opened on noise with a stuck floor. The first
    4 floor time constants (2 ms) only learn the floor. */
 #define FLOOR_WARM  (4u << FLOOR_SHIFT)
+/* No remote holds its carrier for 31 of 32 samples of half a second. A floor
+   learned from a stream that had not started yet sat under the noise, and all
+   of the noise was carrier with a stray dip in it: nothing was heard again. */
+#define HELD_WINDOW (500000u / REC_LR_OOK_US_PER_SAMPLE)
 
 void rec_lr_ook_reset(rec_lr_ook_t *s)
 {
@@ -73,17 +77,20 @@ void rec_lr_ook_feed(rec_lr_ook_t *s, const uint8_t *iq, size_t bytes,
         const int32_t on = s->floor * 4, off = s->floor * 2;
         s->carrier = s->carrier ? mag > off : mag > on;
         if (s->capturing && mag > s->peak) s->peak = mag;
-
-        if (s->carrier == s->level) {
-            s->run++;
-            /* Half a second of unbroken carrier is a station, not a remote:
-               learn it as the floor and stop treating it as a pulse. */
-            if (s->level && s->run >= 500000u / REC_LR_OOK_US_PER_SAMPLE) {
+        if (s->carrier) s->held++;
+        if (++s->seen >= HELD_WINDOW) {
+            const bool stuck = s->held > HELD_WINDOW - HELD_WINDOW / 32;
+            s->seen = s->held = 0;
+            if (stuck) {
                 s->floor_acc = mag << FLOOR_SHIFT;
-                s->floor = mag;
+                s->warm = 0;
                 rec_lr_ook_reset(s);
                 continue;
             }
+        }
+
+        if (s->carrier == s->level) {
+            s->run++;
             if (s->capturing && !s->level && s->run >= gap_run) {
                 finish(s, emit, ctx);
                 s->run = 0;

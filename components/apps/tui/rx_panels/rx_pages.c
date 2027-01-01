@@ -239,10 +239,13 @@ void rx_pages_list(rx_pages_t *v, const rx_pages_src_t *src, tui_surface *sf, tu
        the "scrolling messages as they get cut" half of the report. */
     if (v->sel < 0) v->sel = 0;
     if (v->sel > count - 1) v->sel = count - 1;
-    if (v->sel < v->top) v->top = v->sel;
-    if (v->sel >= v->top + rows) v->top = v->sel - rows + 1;
-    if (v->top > count - rows) v->top = count - rows;
-    if (v->top < 0) v->top = 0;
+    if (rh > 1) {
+        if (v->sel < v->top) v->top = v->sel;
+        if (v->sel >= v->top + rows) v->top = v->sel - rows + 1;
+        if (v->top > count - rows) v->top = count - rows;
+        if (v->top < 0) v->top = 0;
+    } else if (ls_slide_view(&v->drag, tui_rect_make(area.x, area.y + 1, area.w, rows), 1, &v->top, count, rows, &v->sel))
+        rx_pages_remember(v, src);
 
     for (int r = 0; r < rows; r++) {
         const int i = v->top + r;
@@ -424,7 +427,7 @@ void rx_pages_square(rx_pages_t *v, const rx_pages_src_t *src, const rx_tape_t *
     }
     v->list = tui_rect_make(r.x, r.y + 1, r.w, r.h - 1);
     v->rows = v->list.h / SQ_ROW;
-    ls_drag_scroll(&v->drag, v->list, SQ_ROW, &v->top, count, v->rows);
+    ls_drag_scroll(&v->drag.drag, v->list, SQ_ROW, &v->top, count, v->rows);
     if (v->top > count - v->rows) v->top = count - v->rows;
     if (v->top < 0) v->top = 0;
     const int used = count < v->rows ? count * SQ_ROW : v->list.h;
@@ -483,7 +486,7 @@ static bool sq_touch(rx_pages_t *v, const rx_pages_src_t *src, int col, int row)
     }
     if (!tui_rect_contains(v->list, col, row)) return false;
     const int i = v->top + (row - v->list.y) / SQ_ROW;
-    if (ls_drag_scroll_tap_is_lift(&v->drag) || i >= v->top + v->rows || i >= src->count()) return true;
+    if (ls_slide_pick_tap_is_lift(&v->drag) || i >= v->top + v->rows || i >= src->count()) return true;
     v->sel = i;
     v->missing = false;
     v->open = true;
@@ -531,6 +534,7 @@ bool rx_pages_touch(rx_pages_t *v, const rx_pages_src_t *src, int col, int row)
        back. */
     if (v->list.h > 0 && row > v->list.y && row < v->list.y + v->list.h - 1 &&
         col >= v->list.x && col < v->list.x + v->list.w) {
+        if (ls_slide_pick_tap_is_lift(&v->drag)) return true;
         const int i = rx_pages_at_row(v, v->list, row);
         if (i >= 0 && i < src->count()) {
             if (i == v->sel) v->open = true;

@@ -1,4 +1,5 @@
 #include "lap_sig_private.h"
+#include <stdlib.h>
 
 size_t lap_sig_ws_need(uint32_t pairs)
 {
@@ -214,6 +215,149 @@ void lap_sig_smooth_ask(const int8_t *iq, uint32_t n, uint32_t noise_sq, unsigne
         if (j < radius) continue;
         const int32_t mean = sum / (int32_t)width;
         v[j - radius] = mean <= gate ? LAP_SIG_NOISE : (int16_t)mean;
+    }
+}
+
+lap_sig_leak_t lap_sig_leak_init(const lap_sig_params_t *p, float rate)
+{
+    lap_sig_leak_t l = {0};
+    l.radius = (unsigned)fminf(8.0f, fmaxf(1.0f, p->sps / 6.0f));
+    l.pause = (unsigned)fminf(65535.0f, 1.5f * p->sps);
+    l.gate = (int)lap_sig_isqrt(p->noise_sq);
+    if (rate > 0.0f && fabsf(p->offset_hz) < 0.5f * rate)
+        l.turn = (uint32_t)(int32_t)(p->offset_hz / rate * 65536.0f * 32768.0f) * 2u;
+    return l;
+}
+
+/* The value at pair l->next, over the slicing center in a mark and under it in
+   a space. A stretch is taken to open with a mark. If its first step turns the
+   wrong way it opened with a space: *swapped says to turn over what went before. */
+int16_t lap_sig_leak_next(const int8_t *iq, uint32_t n, const lap_sig_params_t *p, lap_sig_leak_t *l,
+                          bool *swapped, int *error)
+{
+    const unsigned r = l->radius, width = 2u * r + 1u;
+    *swapped = false;
+    *error = 0;
+    for (uint32_t j = l->next ? l->next + r : 0; j <= l->next + r; ++j) {
+        const unsigned slot = j % width;
+        int16_t re = 0, im = 0;
+        uint16_t size = 0;
+        if (j < n) {
+            const int8_t *q = iq + 2u * (size_t)j;
+            const uint32_t at = p->leak_times * ((uint32_t)lap_sig_angle(q[0], q[1]) * 65536u - j * l->turn);
+            const int ax = abs(q[0]), ay = abs(q[1]);
+            size = (uint16_t)(ax > ay ? ax + 3 * ay / 8 : ay + 3 * ax / 8);
+            if (size) {
+                re = lap_sig_sin_q15(at + 0x40000000u);
+                im = lap_sig_sin_q15(at);
+            }
+        }
+        l->sum_re += re - l->re[slot];
+        l->sum_im += im - l->im[slot];
+        l->sum_size += size - l->size[slot];
+        l->re[slot] = re;
+        l->im[slot] = im;
+        l->size[slot] = size;
+    }
+    ++l->next;
+    const int a = l->sum_re / 16, b = l->sum_im / 16, least = (int)width * 1126;    /* 0.55 of all in step */
+    if (l->sum_size <= l->gate * (int)width || a * a + b * b < least * least) {
+        /* A receiver that levels is deaf for a moment after a mark: that is space. */
+        if (l->active && ++l->dip <= l->pause) {
+            l->mark += l->drift;
+            l->space += l->drift;
+            return (int16_t)(p->center - abs(p->leak) / 16);
+        }
+        l->active = false;
+        return LAP_SIG_NOISE;
+    }
+    l->dip = 0;
+    const uint32_t at = (uint32_t)lap_sig_angle(a, b) * 65536u;
+    if (!l->active) {
+        l->active = true;
+        l->jumped = false;
+        l->mark = at;
+        l->space = at + (uint32_t)p->leak * 65536u;
+        l->drift = l->lost = 0;
+    }
+    l->mark += l->drift;
+    l->space += l->drift;
+    const int whole = abs(p->leak), bound = whole < 10400 ? whole * 7 / 10 : 7280;
+    int on = (int16_t)((at - l->mark) >> 16), off = (int16_t)((at - l->space) >> 16);
+    /* The leak runs on through the marks and is always where it was. A mark can
+       come up some way off the others, so halfway is a mark still. */
+    int near = 2 * abs(on) <= 3 * abs(off) ? on : off;
+    if (abs(near) > bound) {
+        if (!l->jumped && ++l->lost > width) {
+            /* Neither a mark nor a space from here: the mark is this one. */
+            l->mark = at;
+            l->space = at + (uint32_t)p->leak * 65536u;
+            l->jumped = *swapped = true;
+            on = near = 0;
+            off = -p->leak;
+        }
+    } else {
+        l->lost = 0;
+        l->jumped |= near == off && whole < 26400;
+        if (near == on) l->mark += (uint32_t)(near * 2048);
+        else if (4 * abs(near) < whole) l->space += (uint32_t)(near * 2048);
+        l->drift += (uint32_t)near;
+    }
+    *error = near;
+    const int value = p->center + (3 * abs(off) - 2 * abs(on)) / 16;
+    return (int16_t)(value > 32767 ? 32767 : value < -32767 ? -32767 : value);
+}
+
+static void lap_sig_turn_over(int16_t *v, uint32_t from, uint32_t to, int center)
+{
+    for (uint32_t i = from; i < to; ++i) {
+        int value = 2 * center - v[i];
+        v[i] = (int16_t)(value > 32767 ? 32767 : value < -32767 ? -32767 : value);
+    }
+}
+
+void lap_sig_leak_values(const int8_t *iq, uint32_t n, const lap_sig_params_t *p, float rate, int16_t *v)
+{
+    lap_sig_leak_t l = lap_sig_leak_init(p, rate);
+    uint32_t start = 0, error[2] = {0}, count[2] = {0};
+    for (uint32_t i = 0; i <= n; ++i) {
+        bool swapped = false;
+        int e = 0;
+        v[i < n ? i : n - 1] = i < n ? lap_sig_leak_next(iq, n, p, &l, &swapped, &e) : v[n - 1];
+        if (i < n && v[i] != LAP_SIG_NOISE) {
+            if (swapped) lap_sig_turn_over(v, start, i - l.lost + 1, p->center);
+            const unsigned k = v[i] > p->center;
+            if (abs(e) < 7280) { error[k] += (uint32_t)abs(e); ++count[k]; }
+            continue;
+        }
+        /* The pause began where it went quiet. */
+        const uint32_t dip = i < n && l.dip ? l.dip - 1 : l.dip;
+        for (uint32_t k = i; k > start && i - k < dip; --k) v[k - 1] = LAP_SIG_NOISE;
+        /* Nearly opposite phases do not say which is which: the mark is the steadier. */
+        if (abs(p->leak) >= 26400 && count[0] >= 32 && count[1] >= 32 &&
+            error[1] / count[1] * 4u > error[0] / count[0] * 5u)
+            lap_sig_turn_over(v, start, i, p->center);
+        start = i + 1;
+        error[0] = error[1] = count[0] = count[1] = 0;
+    }
+    /* The carrier left at either end of a stretch, or through a long pause, is no
+       bit. Nor is the noise it dies away into, which can look like a short mark. */
+    const float pause = p->pause_symbols ? (float)p->pause_symbols * p->sps : 0.0f;
+    lap_sig_runs_t runs = {0, 0, 0, -1, -1};
+    uint32_t from = 0, space = 0, end;
+    int state, before = -1;
+    while (lap_sig_run_next(&runs, v, n, p, &state, &end)) {
+        const bool last = runs.state < 0 || end == n;
+        if (state == 1 && (before < 0 || last) && (float)(end - from) < 0.4f * p->sps) {
+            for (uint32_t i = before == 0 ? space : from; i < end; ++i) v[i] = LAP_SIG_NOISE;
+            state = -1;
+        } else if (state == 0 && (before < 0 || last || (pause > 0.0f && (float)(end - from) > pause))) {
+            for (uint32_t i = from; i < end; ++i) v[i] = LAP_SIG_NOISE;
+            state = -1;
+        }
+        before = state;
+        space = from;
+        from = end;
     }
 }
 
@@ -438,6 +582,8 @@ int lap_sig_demod(const int8_t *iq, uint32_t pairs, uint32_t rate_hz, const lap_
             unsigned radius = lap_sig_fsk_radius(p->sps, p->deviation_hz, rate_hz);
             lap_sig_prepare_fsk(iq, pairs, rate_hz, p, v, radius, ws->buf);
         }
+    } else if (lap_sig_amplitude(p->mod) && p->leak) {
+        lap_sig_leak_values(iq, pairs, p, (float)rate_hz, v);
     } else if (lap_sig_amplitude(p->mod) && lap_sig_ask_radius(p)) {
         lap_sig_smooth_ask(iq, pairs, p->noise_sq, lap_sig_ask_radius(p), v);
     } else lap_sig_demod_values_at_rate(iq, pairs, p, (float)rate_hz, v);
@@ -492,6 +638,9 @@ int lap_sig_trace(const int8_t *iq, uint32_t first, uint32_t last, int kind, con
     uint32_t len = last - first, cursor = 0;
     int16_t psk = LAP_SIG_NOISE;
     lap_sig_costas_t loop = lap_sig_costas_init(p, p ? p->sps * p->baud : 0.0f);
+    const bool leaky = p && kind == LAP_SIG_TRACE_DEMOD && lap_sig_amplitude(p->mod) && p->leak;
+    lap_sig_leak_t leak = {0};
+    if (leaky) leak = lap_sig_leak_init(p, p->sps * p->baud);
     for (int col = 0; col < cols; ++col) {
         uint32_t a = first + (uint32_t)((uint64_t)len * (unsigned)col / (unsigned)cols);
         uint32_t b = first + (uint32_t)((uint64_t)len * (unsigned)(col + 1) / (unsigned)cols);
@@ -503,6 +652,12 @@ int lap_sig_trace(const int8_t *iq, uint32_t first, uint32_t last, int kind, con
             if (kind == LAP_SIG_TRACE_ENV) val = lap_sig_envelope(power);
             else if (kind == LAP_SIG_TRACE_FREQ)
                 val = power <= (p ? p->noise_sq : 0) ? LAP_SIG_NOISE : lap_sig_frequency(iq, i);
+            else if (leaky) {
+                bool swapped;
+                int error;
+                while (cursor <= i) { psk = lap_sig_leak_next(iq, last, p, &leak, &swapped, &error); ++cursor; }
+                val = psk;
+            }
             else if (p->mod == LAP_SIG_PSK) {
                 while (cursor <= i) psk = lap_sig_demod_one(iq, cursor++, p, &loop);
                 val = psk;

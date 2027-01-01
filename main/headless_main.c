@@ -79,6 +79,7 @@
 #include "adsb_demo.h"
 #include "tui/ls_map.h"
 /**/
+#include "usb_chan_guard.h"
 #include "radio_health.h"
 #include "radio_frontend.h"
 #include "rtlsdr_dev.h"
@@ -779,6 +780,7 @@ static int cmd_rtl(int argc, char **argv)
     char rh[160];
     radio_health_report(LS_RADIO_ENDPOINT_RTL_USB, rh, sizeof(rh));
     printf("%s\n", rh);
+    if (ls_usb_late_errors()) printf("usb late errors=%lu\n", (unsigned long)ls_usb_late_errors());
     if (argc < 2) printf("usage: rtl [reset|detach]\n");
     return 0;
 }
@@ -1203,6 +1205,17 @@ typedef enum { DEFER_NONE = 0, DEFER_SDR_RESET, DEFER_C6_RESET,
    that was already the right one. */
 static volatile int s_radio_want    = -1;   /* index into s_modes, -1 park */
 static volatile int s_radio_applied = -2;   /* -2: nothing answered yet    */
+static volatile int s_radio_loan = -2;      /* -2: use the ordinary request */
+
+bool ls_radio_borrow_tick(void) __attribute__((weak));
+void ls_radio_borrow_receiver_changed(void) __attribute__((weak));
+
+void ls_tui_radio_borrow_mode(const char *mode, bool active)
+{
+    int want = active ? -1 : -2;
+    if (active && mode) (void)hl_mode_index_by_name(mode, &want);
+    s_radio_loan = want;
+}
 
 #define DEFER_STACK_WORDS (3072 / sizeof(StackType_t))
 static StackType_t   s_defer_stack[DEFER_STACK_WORDS] __attribute__((aligned(16)));
@@ -1215,6 +1228,7 @@ static void console_retry_start(void);
 
 static int radio_effective_want(void)
 {
+    if (s_radio_loan != -2) return s_radio_loan;
     int rec=-1;
     (void)hl_mode_index_by_name("REC",&rec);
     return rec_watch_receiver_want_source(s_radio_want,rec,rec_watch_enabled(),rec_watch_source());
@@ -1230,6 +1244,7 @@ bool ls_wf_source_finish_close(void) __attribute__((weak));
 static bool radio_reconcile(bool wf_closing)
 {
     const int want = radio_effective_want();
+    if (s_radio_loan != -2 && ls_lora_is_transmitting()) return true;
     if (want == s_radio_applied) return false;
     if (want >= 0 && (wf_closing || (cell_monitor_receiver_closing && cell_monitor_receiver_closing()) ||
                      (ls_music_close_pending && ls_music_close_pending()))) return true;
@@ -1289,7 +1304,8 @@ static void defer_task(void *arg)
 
         if (ls_music_service) ls_music_service(esp_timer_get_time());
         const bool wf_closing = ls_wf_source_finish_close && ls_wf_source_finish_close();
-        receiver_pending = radio_reconcile(wf_closing) || wf_closing;
+        const bool borrowing = ls_radio_borrow_tick && ls_radio_borrow_tick();
+        receiver_pending = radio_reconcile(wf_closing) || wf_closing || borrowing;
         ls_bootlog_tick();
         ls_chandb_board_tick();
         if (atomic_exchange(&s_console_retry, false)) {
@@ -1366,7 +1382,8 @@ void ls_tui_radio_want(const char *mode_name)
                           "mode this build has", mode_name);
         }
     }
-    if (want == s_radio_want && want >= 0) return;
+    if (want >= 0 && ls_radio_borrow_receiver_changed) ls_radio_borrow_receiver_changed();
+    if (want == s_radio_want && want >= 0 && s_radio_loan == -2) return;
     if (want < 0 || want != s_radio_want) ls_lora_tx_cancel_request();
     s_radio_want = want;
     defer_post(DEFER_RADIO_WANT);
@@ -1381,7 +1398,7 @@ void ls_tui_radio_screen(bool radio_app)
     bool readers = survey && screen && !strcmp(screen, "SWEEP");
     ls_sweep_reader_foreground(readers);
     /* Survey screens borrow short slices without selecting a receiver mode. */
-    ls_mesh_radio_bg_allow(s_bench || radio_app || readers || ls_drone_watch_borrows(screen, ls_lora_caps()) ||
+    ls_mesh_radio_bg_allow(s_bench || radio_app || readers || (screen && !strcmp(screen, "SUB-GHZ")) || ls_drone_watch_borrows(screen, ls_lora_caps()) ||
                            (cell_lr_borrows && cell_lr_borrows(screen)));
 }
 

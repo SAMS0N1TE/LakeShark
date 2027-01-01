@@ -14,6 +14,7 @@ extern bool ls_drone_video_holds(void) __attribute__((weak));
 #include "ls_compass_art.h"
 #include "ls_dist.h"
 #include "ls_slide.h"
+#include "ls_drag_scroll.h"
 #include "../../../app-sdk/lib/lap_sky.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
@@ -424,15 +425,19 @@ static void compass_text(char *s,size_t n) {
         snprintf(s,n,"%s",why);
     }
 }
+static ls_slide_pick_t slide;
+static int start;
 static void list(tui_surface *sf,tui_rect a,int64_t now) {
+    ls_open_key(sf,&a,"DETAILS",TUI_GREEN);
     list_area=a;
     rows=a.h/2; if(rows<1) rows=1;
-    const int start=pick/rows*rows;
+    if(ls_slide_view(&slide,a,2,&start,count,rows,&pick)) selected_serial=view[order[pick]].serial;
     for(int o=start;o<count && o<start+rows;o++) {
         const int i=order[o]; const ls_rid_drone_t *d=&view[i]; const sky_t *k=&sky[i];
         const int y=a.y+(o-start)*2; const bool mine=o==pick,old=now-d->last_us>10000000LL;
         char s[80],x[24],l[4]={' ',letter(d),' ',0};
         put(sf,a,a.x,y,l,TUI_ATTR(TUI_BLACK,hue(d)&7));
+        if(mine) put(sf,a,a.x+3,y,">",WHITE);
         put(sf,a,a.x+4,y,d->uas_id[0]?d->uas_id:ls_tr("Awaiting ID"),mine?WHITE:old?LS_ATTR_DIM:INK(hue(d)));
         if(isfinite(k->m)) { measure(x,sizeof(x),k->m); snprintf(s,sizeof(s),"%s %s",x,ls_brg_point(k->deg)); } else snprintf(s,sizeof(s),"%d dBm",d->rssi);
         put_right(sf,a,y,s,mine?WHITE:LS_ATTR_DIM);
@@ -583,10 +588,12 @@ bool ls_rid_touch_body(int x,int y) {
         return true;
     }
     if(tui_rect_contains(sky_area,x,y)) { plan_shown=!plan_shown; return true; }
+    if(ls_open_key_hit(x,y)) { open_detail(); return true; }
+    if(ls_slide_pick_tap_is_lift(&slide)) return true;
     if(x<list_area.x || x>=list_area.x+list_area.w || y<list_area.y || y>=list_area.y+list_area.h) return false;
     /* Empty and not listening: the box says "Tap here to receive". */
     if(!count) { if(receiver()!=LS_RID_RX_LISTENING) receive_start(NULL); return true; }
-    const int i=pick/rows*rows+(y-list_area.y)/2;
+    const int i=start+(y-list_area.y)/2;
     /* The picked one again opens all it says. */
     if(i<count) { if(i==pick) open_detail(); else { pick=i; selected_serial=view[order[pick]].serial; } }
     return true;

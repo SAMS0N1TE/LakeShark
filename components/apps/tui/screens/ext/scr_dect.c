@@ -28,6 +28,7 @@
 #include "freertos/task.h"
 
 #include "../../ls_tui_ui.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_braille.h"
 #include "../../ls_dect_watch.h"
 #include "../../ls_fieldkit.h"
@@ -73,6 +74,8 @@ static const fk_tab_t TAB[PG_N] = { { "BASES", "((o))", TUI_GREEN }, { "AIR", "|
 static int s_page;
 static tui_rect s_tab[PG_N], s_list, s_cols;
 static int s_top, s_fit, s_col_x0, s_col_pitch;
+static ls_slide_pick_t s_drag;
+static bool s_slid;                     /* chosen by a finger that is still down */
 static bool s_across;                   /* the carriers run down the page, the slots across */
 
 #ifndef LS_DECT_ROOT
@@ -371,15 +374,16 @@ static void state_text(const ls_dect_base_t *b, char *t, size_t n)
     snprintf(t, n, "CALL %s", fk_span((b->pp_ms - b->pp_first_ms) / 1000, g, sizeof(g)));
 }
 
+static void base_step(int by);
 static void bases(tui_surface *sf, tui_rect a)
 {
     char t[64], g[16];
     const tui_rect in = fk_glass(sf, a, s_w.more ? " HEARD, AND MORE THAN FIT " : " HEARD ");
     s_fit = in.h / 2;
     s_list = tui_rect_make(in.x, in.y, in.w, s_fit * 2);
-    if (s_top > s_w.nbase - s_fit) s_top = s_w.nbase - s_fit;
-    if (s_top < 0) s_top = 0;
-    const int on = picked();
+    int on = picked();
+    if (ls_slide_view(&s_drag, s_list, 2, &s_top, s_w.nbase, s_fit, &on)) { s_slid = true; s_pick = s_w.base[on].rfpi; }
+    else if (s_slid && !s_drag.drag.held) { s_slid = false; base_step(0); }     /* the radio goes to it once */
     for (int r = 0; r < s_fit && s_top + r < s_w.nbase; r++) {
         const ls_dect_base_t *b = &s_w.base[s_top + r];
         const tui_rect q = tui_rect_make(in.x, in.y + r * 2, in.w, 2);
@@ -891,6 +895,7 @@ static bool touch(int col, int row)
     if (b >= 0 && b < (int)strlen(s_keys)) { if (s_keys[b] == 'o') ls_opt_open(&CTX); else key(LS_TK_CHAR, s_keys[b]); return true; }
     const int t = fk_tab_at(s_tab, PG_N, col, row);
     if (t >= 0) { page(t); return true; }
+    if (ls_slide_pick_tap_is_lift(&s_drag)) return true;
     if (tui_rect_contains(s_list, col, row)) {
         const int i = s_top + (row - s_list.y) / 2;
         if (i < s_w.nbase) base_step(i - picked());

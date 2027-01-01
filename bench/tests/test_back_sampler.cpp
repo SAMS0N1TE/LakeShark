@@ -211,5 +211,19 @@ int main()
     sample(path, glass, true, true, false, 5, 240, 40000);
     sample(path, glass, false, true, true, 45, 240, 50000);
     assert(sample(path, glass, false, false, false, 45, 240, 60000) == LS_BACK_PASS);
+    /* The T-Display's wider zone: a quick thumb first seen 50 px in goes back,
+       a finger at rest there is a key's, and one that scrolls is the page's. */
+    const auto fine = [&](bool first, bool down, int x, int y, int64_t us) {
+        return ls_back_path_zone(&path, LS_BACK_EDGE_FINE, first, down, true, false, x, y, us);
+    };
+    assert(fine(true, true, 50, 600, 10000) == LS_BACK_HOLD);
+    assert(fine(false, true, 120, 610, 20000) == LS_BACK_HOLD);
+    assert(fine(false, false, 120, 610, 30000) == LS_BACK_ACCEPT);
+    assert(fine(true, true, 50, 600, 10000) == LS_BACK_HOLD);
+    assert(fine(false, true, 51, 600, 200000) == LS_BACK_HOLD);
+    assert(fine(false, true, 51, 600, 320000) == LS_BACK_GIVE);
+    assert(fine(true, true, 50, 600, 10000) == LS_BACK_HOLD);
+    assert(fine(false, true, 52, 640, 40000) == LS_BACK_GIVE);
+    assert(fine(true, true, 56, 600, 10000) == LS_BACK_PASS);
     puts("20 stalled edges: 16 kept, 4 dropped. Back survived saturation and flushed pending taps.");
 }

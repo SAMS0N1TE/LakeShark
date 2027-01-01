@@ -62,6 +62,34 @@ static int fsk_prefix(const rec_watch_record_t *r, uint32_t hz, const int32_t *p
     }
     return n < r->event.edges ? 1 : 2;
 }
+/* The same frame three times in a row: a remote, whatever its code is.
+   Ranked by a decoded 24-bit code alone, a 12-bit CAME remote was noise, and
+   every press of one was lost once sixteen decoded codes held the catalog.
+   Frames end at spaces of about the longest one's length, and noise does not
+   say eight edges or more three times over. */
+static bool says_it_thrice(const int32_t *p, int n)
+{
+    uint32_t gap = 0;
+    for (int i = 0; i < n; i++) if (p[i] < 0 && magnitude(p[i]) > gap) gap = magnitude(p[i]);
+    if (gap < 3000) return false;
+    int from = 0, length = 0, alike = 0;
+    for (int i = 0; i < n; i++) {
+        if (p[i] > 0 || magnitude(p[i]) < gap - gap / 4) continue;
+        const int len = i - from;               /* the gap itself is not compared */
+        bool same = len >= 8 && len == length;
+        for (int k = 0; same && k < len; k++) {
+            const int32_t now = p[from + k], was = p[from + k - len - 1];
+            const uint32_t a = magnitude(now), b = magnitude(was);
+            const uint32_t tolerance = b / 8 < 30 ? 30 : b / 8;
+            same = (now < 0) == (was < 0) && (a > b ? a - b : b - a) <= tolerance;
+        }
+        alike = same ? alike + 1 : 0;
+        if (alike == 2) return true;
+        length = len;
+        from = i + 1;
+    }
+    return false;
+}
 int rec_watch_observe(rec_watch_catalog_t *c, uint32_t hz,
     const int32_t *p, int n, uint32_t boot, uint64_t ms,
     int peak, int reason, bool *novel)
@@ -121,7 +149,7 @@ int rec_watch_observe_mod(rec_watch_catalog_t *c, rec_source_t source, uint32_t 
     /* A demodulated capture is a packet whose sync word matched: as
        qualified as a decoded OOK24 frame. Ranked as noise, it could never
        take a slot from a full catalog and every FSK packet was lost. */
-    int incoming_rank=(mod && mod->bitrate) || rec_decode_ook24(p,n,&incoming)?3:1;
+    int incoming_rank=(mod && mod->bitrate) || rec_decode_ook24(p,n,&incoming) || says_it_thrice(p,n)?3:1;
     int slot = -1, slot_rank=99, slot_class=99;
     for (int i = 0; i < REC_WATCH_SLOTS; i++) {
         const int prefix = c->record[i].event.source == source ?
@@ -141,7 +169,8 @@ int rec_watch_observe_mod(rec_watch_catalog_t *c, rec_source_t source, uint32_t 
         rec_ook24_t decoded;
         int rank=!candidate->event.id?0:
             candidate->event.bitrate ||
-            rec_decode_ook24(candidate->pulse,candidate->event.edges,&decoded)?3:
+            rec_decode_ook24(candidate->pulse,candidate->event.edges,&decoded) ||
+            says_it_thrice(candidate->pulse,candidate->event.edges)?3:
             candidate->event.count>1?2:1;
         /* Which source it belongs to, as a tiebreaker only - an empty slot
            first, then one this source already owns, then anyone's.

@@ -9,7 +9,7 @@ add_test(NAME test_r82_gain COMMAND test_r82_gain)
 
 add_executable(test_character_mix_helpers tests/test_character_mix_helpers.c
     ../components/apps/tui/ls_tui_ui.c ../components/apps/tui/ls_glyph.c ../components/apps/tui/ls_icons.c
-    ../components/apps/tui/tuilib/tui_core.c ../components/apps/tui/ls_i18n.c)
+    ../components/apps/tui/tuilib/tui_core.c ../components/apps/tui/ls_i18n.c shims/ls_touch_none.c)
 target_include_directories(test_character_mix_helpers PRIVATE
     shims ../components/apps/tui ../components/apps ../components/lakeshark)
 target_compile_options(test_character_mix_helpers PRIVATE -ffunction-sections -fdata-sections)
@@ -168,6 +168,7 @@ set(LS_TUI_APP_SRCS
     ${FW}/bench/shims/ls_mixrf_sim.c
     ${FW}/components/lakeshark/apps/rec/rec_scope.c
     ${APP}/subghz/subghz_file.c
+    ${APP}/subghz/subghz_remote.c
     ${APP}/rec/rec_ook24.c
     ${FW}/components/apps/tui/ls_compass.c
     ${FW}/components/apps/tui/ls_app.c
@@ -938,7 +939,8 @@ ls_add_test(test_tui_waterfall_claim
     ${FW}/components/apps/tui/ls_tui_ui.c
     ${FW}/components/apps/tui/ls_icons.c
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
-    ${FW}/bench/shims/tui_hw_stubs.c)
+    ${FW}/bench/shims/tui_hw_stubs.c
+    ${FW}/bench/shims/ls_touch_held_none.c)
 target_include_directories(test_tui_waterfall_claim PRIVATE
     ${LS_TUI_APP_INCLUDES})
 
@@ -950,7 +952,8 @@ ls_add_test(test_falls_display
     ${FW}/components/apps/tui/ls_icons.c
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
     ${FW}/components/apps/tui/ls_theme.c
-    ${FW}/bench/shims/tui_hw_stubs.c)
+    ${FW}/bench/shims/tui_hw_stubs.c
+    ${FW}/bench/shims/ls_touch_held_none.c)
 target_include_directories(test_falls_display PRIVATE
     ${LS_TUI_APP_INCLUDES})
 
@@ -964,7 +967,8 @@ ls_add_test(test_tui_waterfall_scale
     ${FW}/components/apps/tui/ls_icons.c
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
     ${FW}/components/apps/tui/ls_theme.c
-    ${FW}/bench/shims/tui_hw_stubs.c)
+    ${FW}/bench/shims/tui_hw_stubs.c
+    ${FW}/bench/shims/ls_touch_held_none.c)
 target_include_directories(test_tui_waterfall_scale PRIVATE
     ${LS_TUI_APP_INCLUDES})
 
@@ -975,7 +979,8 @@ ls_add_test(test_tui_waterfall_stall
     ${FW}/components/apps/tui/ls_tui_ui.c
     ${FW}/components/apps/tui/ls_icons.c
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
-    ${FW}/bench/shims/tui_hw_stubs.c)
+    ${FW}/bench/shims/tui_hw_stubs.c
+    ${FW}/bench/shims/ls_touch_held_none.c)
 target_include_directories(test_tui_waterfall_stall PRIVATE
     ${LS_TUI_APP_INCLUDES})
 ls_add_test(test_wf_span_mark
@@ -986,7 +991,8 @@ ls_add_test(test_wf_span_mark
     ${FW}/components/apps/tui/ls_icons.c
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
     ${FW}/components/apps/tui/ls_theme.c
-    ${FW}/bench/shims/tui_hw_stubs.c)
+    ${FW}/bench/shims/tui_hw_stubs.c
+    ${FW}/bench/shims/ls_touch_held_none.c)
 target_include_directories(test_wf_span_mark PRIVATE
     ${LS_TUI_APP_INCLUDES})
 foreach(wf_test test_falls_display test_tui_waterfall_claim test_tui_waterfall_scale test_tui_waterfall_stall test_wf_span_mark)
@@ -1151,12 +1157,14 @@ ls_add_test(test_tui_keyboard
     ${FW}/components/apps/tui/ls_tui_ui.c
     ${FW}/components/apps/tui/ls_icons.c
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
-    ${FW}/bench/shims/tui_hw_stubs.c)
+    ${FW}/bench/shims/tui_hw_stubs.c
+    ${FW}/bench/shims/ls_touch_held_none.c)
 target_include_directories(test_tui_keyboard PRIVATE ${LS_TUI_APP_INCLUDES})
 
 ls_add_test(test_tui_wireless
     ${FW}/components/apps/tui/ls_compass_art.c
     ${FW}/components/apps/tui/ls_deskui.c ${FW}/bench/shims/tui_desk_input_stubs.c   # its desk menu bar (ls_desk_appbar.h)
+    ${FW}/bench/shims/ls_touch_held_none.c
     ${FW}/components/apps/tui/screens/ext/scr_wireless.c
     ${FW}/components/apps/tui/ls_link_view.c ${FW}/components/apps/tui/ls_rterm_log.c ${FW}/components/apps/tui/ls_ble_heard.c
     ${FW}/components/apps/tui/ls_ble_names.c
@@ -1173,6 +1181,12 @@ ls_add_test(test_tui_wireless
 target_include_directories(test_tui_wireless PRIVATE ${LS_TUI_APP_INCLUDES})
 target_sources(test_tui_wireless PRIVATE ${FW}/app-sdk/lib/lap_ids_fmt.c)
 
+ls_add_test(test_slide_pick
+    ${FW}/components/apps/tui/ls_tui_ui.c
+    ${FW}/components/apps/tui/ls_icons.c
+    ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c)
+target_include_directories(test_slide_pick PRIVATE ${LS_TUI_APP_INCLUDES})
+
 ls_add_test(test_tui_quick
     ${FW}/components/apps/tui/ls_quick.c
     ${FW}/components/apps/tui/ls_action.c
@@ -1180,7 +1194,8 @@ ls_add_test(test_tui_quick
     ${FW}/components/apps/tui/ls_tui_ui.c
     ${FW}/components/apps/tui/ls_icons.c
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
-    ${FW}/bench/shims/tui_hw_stubs.c)
+    ${FW}/bench/shims/tui_hw_stubs.c
+    ${FW}/bench/shims/ls_touch_held_none.c)
 target_include_directories(test_tui_quick PRIVATE ${LS_TUI_APP_INCLUDES})
 
 ls_add_test(test_ls_registry
@@ -1476,7 +1491,7 @@ target_sources(lssim PRIVATE ${FW}/components/lakeshark/core/ls_time.c
     ${FW}/components/lakeshark/dsp/lr_iq_spectrum.c
     ${FW}/components/lakeshark/dsp/ls_floor.c
     ${FW}/components/lakeshark/dsp/spectrum.c)
-target_compile_definitions(lssim PRIVATE LS_TIME_HOST=1 LS_DIGI_ROOT="sdcard/lakeshark" LS_DRONES_ROOT="sdcard/lakeshark" LS_ADSB_LOG_DIR="sdcard/adsb" NFC_DIR="sdcard/nfc")
+target_compile_definitions(lssim PRIVATE LS_TIME_HOST=1 LS_DIGI_ROOT="sdcard/lakeshark" LS_DRONES_ROOT="sdcard/lakeshark" LS_ADSB_LOG_DIR="sdcard/adsb" NFC_DIR="sdcard/nfc" SUBGHZ_CARD="sdcard")
 target_link_libraries(lssim m music_decode_host)
 target_link_options(lssim PRIVATE -Wl,--wrap=tui_put_str)     # LSSIM_CLIPPED
 target_link_options(lssim PRIVATE -Wl,-Map=$<TARGET_FILE_DIR:lssim>/lssim.map)   # tools/mod_unload_check.py
@@ -1691,7 +1706,8 @@ target_include_directories(test_tui_touch PRIVATE
 ls_add_test(test_tui_button_centre
     ${FW}/components/apps/tui/ls_tui_ui.c
     ${FW}/components/apps/tui/ls_icons.c
-    ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c)
+    ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
+    ${FW}/bench/shims/ls_touch_none.c)
 target_include_directories(test_tui_button_centre PRIVATE
     ${LS_TUI_APP_INCLUDES})
 
@@ -2206,12 +2222,16 @@ ls_add_test(test_fm_rx_worker
 ls_add_test(test_flex ${APP}/fm/flex.c fixtures/flex_gen.c)
 ls_add_test(test_rec_storage_label ${APP}/rec/rec_storage_label.c)
 ls_add_test(test_rec_unique_name ${APP}/rec/rec_unique_name.c)
+add_executable(test_radio_borrow tests/test_radio_borrow.c ${FW}/components/apps/tui/ls_radio_borrow.c)
+target_include_directories(test_radio_borrow PRIVATE ${LS_TUI_APP_INCLUDES} ${APP}/rec ${APP}/subghz)
+target_compile_definitions(test_radio_borrow PRIVATE LS_RADIO_BORROW_TEST)
+add_test(NAME test_radio_borrow COMMAND test_radio_borrow)
 ls_add_test(test_files_safety ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
     ${FW}/components/apps/tui/ls_tui_ui.c ${FW}/components/apps/tui/ls_icons.c shims/ls_app_none.c shims/ls_hub_host.c
     ${FW}/components/lakeshark/core/ls_tz.c
     ${FW}/components/apps/tui/screens/ext/files_look.c)
 target_include_directories(test_files_safety BEFORE PRIVATE
-    ${FW}/bench/tests/files_shims ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark)
+    ${FW}/bench/tests/files_shims ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark ${APP}/rec)
 target_compile_options(test_files_safety PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(test_files_safety PRIVATE -Wl,--gc-sections)
 
@@ -2541,7 +2561,8 @@ ls_add_test(test_wf_trace
     ${FW}/components/apps/tui/ls_font_mono_24.c
     ${FW}/components/apps/tui/ls_font_mono_16.c
     ${FW}/components/apps/tui/ls_font_mono_14.c
-    ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c)
+    ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
+    ${FW}/bench/shims/ls_touch_held_none.c)
 target_include_directories(test_wf_trace PRIVATE ${LS_TUI_APP_INCLUDES})
 
 ls_add_test(test_tray_present
@@ -2679,6 +2700,18 @@ ls_add_test(test_dmr_fec ${DMR_CORE_SRCS})
 ls_add_test(test_dmr_calls ${DMR_WATCH_SRCS})
 ls_add_test(test_subghz_nrz ${APP}/subghz/subghz_nrz.c)
 ls_add_test(test_subghz_card)
+ls_add_test(test_subghz_remote ${APP}/subghz/subghz_remote.c)
+target_include_directories(test_subghz_remote PRIVATE ${APP}/subghz)
+ls_add_test(test_subghz_keys ${FW}/components/apps/tui/subghz_keys.c
+    ${APP}/subghz/subghz_file.c ${APP}/subghz/subghz_pwm.c ${FW}/app-sdk/lib/lap_press.c)
+target_include_directories(test_subghz_keys PRIVATE ${APP}/subghz ${FW}/components/apps/tui ${FW}/app-sdk/lib)
+ls_add_test(test_subghz_lib ${FW}/components/apps/tui/subghz_lib.c ${FW}/components/apps/tui/subghz_keys.c
+    ${APP}/subghz/subghz_file.c)
+target_include_directories(test_subghz_lib PRIVATE ${APP}/subghz ${FW}/components/apps/tui)
+ls_add_test(test_subghz_import ${FW}/components/apps/tui/subghz_import.c
+    ${FW}/components/apps/tui/subghz_lib.c ${FW}/components/apps/tui/subghz_keys.c
+    ${APP}/subghz/subghz_file.c vendor/miniz/miniz_tinfl.c)
+target_include_directories(test_subghz_import PRIVATE vendor/miniz ${APP}/subghz ${FW}/components/apps/tui)
 ls_add_test(test_subghz_file ${APP}/subghz/subghz_file.c)
 target_include_directories(test_subghz_file PRIVATE ${APP}/subghz)
 target_compile_definitions(test_subghz_file PRIVATE
@@ -3034,6 +3067,8 @@ ls_add_test(test_hackrf_radio
     ${FW}/components/lakeshark/radio/hackrf_radio.c)
 ls_add_test(test_hackrf_decim
     ${FW}/components/lakeshark/radio/hackrf_radio.c)
+ls_add_test(test_usb_chan_guard)
+target_include_directories(test_usb_chan_guard PRIVATE ${FW}/components/lakeshark/radio)
 ls_add_test(test_usb_descriptors)
 target_include_directories(test_usb_descriptors PRIVATE ${FW}/components/lakeshark/board)
 ls_add_test(test_imu_pose_policy)
@@ -3493,6 +3528,20 @@ foreach(exp_host test_experiments test_exp_air test_exp_heard test_exp_lr433)
 endforeach()
 foreach(player_host test_tui_screens test_tui_render_dump lssim)
     target_sources(${player_host} PRIVATE ${APP}/rec/rec_lr_iq.c ${APP}/rec/rec_lr_ook.c ${APP}/rec/rec_sidecar.c)
+endforeach()
+# SUB-GHZ's library of .sub files. It writes an index beside them, so each test
+# has a card of its own in the build directory and never the drive's /sdcard.
+foreach(subghz_host test_tui_screens test_tui_render_dump lssim)
+    target_sources(${subghz_host} PRIVATE ${FW}/components/apps/tui/subghz_keys.c ${FW}/components/apps/tui/subghz_lib.c
+        ${FW}/components/apps/tui/subghz_import.c vendor/miniz/miniz_tinfl.c)
+    target_include_directories(${subghz_host} PRIVATE vendor/miniz)
+endforeach()
+target_compile_definitions(test_tui_screens PRIVATE SUBGHZ_CARD="sg_card_screens")
+target_compile_definitions(test_tui_render_dump PRIVATE SUBGHZ_CARD="sg_card_dump")
+# DECT, Zigbee and the LoRa sniffer save their settings: not on the drive's card either.
+foreach(saver_host test_tui_screens test_tui_render_dump)
+    target_compile_definitions(${saver_host} PRIVATE LS_DECT_ROOT="sdcard/lakeshark" LS_ZB_ROOT="sdcard/lakeshark"
+        LS_SNIFF_ROOT="sdcard/lakeshark")
 endforeach()
 
 add_executable(subdecode tools/subdecode.c ${APP}/subghz/subghz_pwm.c ${APP}/subghz/subghz_nrz.c)
@@ -4171,6 +4220,7 @@ target_include_directories(test_adsb_rx PRIVATE
 ls_add_test(test_subghz_runtime tests/subghz_runtime/radio_fake.c
     ${APP}/rec/rec_lr_iq.c ${APP}/rec/rec_sidecar.c
     ${APP}/subghz/subghz_file.c
+    ${APP}/subghz/subghz_remote.c
     ${APP}/rec/rec_ook24.c ${APP}/rec/rec_watch.c ${APP}/rec/rec_lr_ook.c ${APP}/rec/rec_scope.c ${FW}/components/lakeshark/radio/ls_fsk_capture.c
     ${APP}/rec/rec_ism.c ${APP}/rec/rec_fsk.c ${FW}/components/apps/tui/experiments/lr433_dec.c
     ${FW}/components/lakeshark/dsp/fsk_packet.c ${FW}/components/lakeshark/radio/ls_sub_fsk.c
@@ -4302,6 +4352,7 @@ add_executable(test_radio_release tests/test_radio_release.c tests/radio_release
     ${MESH_HOST_ED}
     ${APP}/rec/rec_lr_iq.c ${APP}/rec/rec_sidecar.c
     ${APP}/subghz/subghz_file.c
+    ${APP}/subghz/subghz_remote.c
     ${APP}/rec/rec_ook24.c ${APP}/rec/rec_watch.c ${APP}/rec/rec_lr_ook.c ${APP}/rec/rec_scope.c ${FW}/components/lakeshark/radio/ls_fsk_capture.c
     ${APP}/rec/rec_ism.c ${APP}/rec/rec_fsk.c ${FW}/components/apps/tui/experiments/lr433_dec.c
     ${FW}/components/lakeshark/dsp/fsk_packet.c ${FW}/components/lakeshark/radio/ls_sub_fsk.c
@@ -4338,7 +4389,8 @@ ls_add_test(test_map_place_search
     ${FW}/components/apps/tui/ls_tui_ui.c
     ${FW}/components/apps/tui/ls_icons.c
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
-    ${FW}/bench/shims/tui_hw_stubs.c)
+    ${FW}/bench/shims/tui_hw_stubs.c
+    ${FW}/bench/shims/ls_touch_held_none.c)
 target_include_directories(test_map_place_search PRIVATE ${LS_TUI_APP_INCLUDES} ${CARTO}/include)
 target_compile_definitions(test_map_place_search PRIVATE LS_CARTOCORE_HOST=1)
 target_compile_options(test_map_place_search PRIVATE -ffunction-sections -fdata-sections)
@@ -6112,6 +6164,13 @@ set_target_properties(test_lap_sig PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
 target_compile_options(test_lap_sig PRIVATE -Wall -Wextra -Werror -Wdouble-promotion)
 target_link_libraries(test_lap_sig PRIVATE $<$<NOT:$<BOOL:${WIN32}>>:m>)
 add_test(NAME test_lap_sig COMMAND test_lap_sig)
+
+# DISSECT projects: the project file, names, the sliding finger, and card work cut at every step.
+add_executable(test_ds_proj tests/test_ds_proj.c
+  ${FW}/app-sdk/apps/dissect/ds_proj.c ${FW}/app-sdk/apps/dissect/ds_store.c)
+target_include_directories(test_ds_proj PRIVATE ${FW}/app-sdk/apps/dissect ${FW}/app-sdk/lib ${FW}/app-sdk/include)
+target_compile_options(test_ds_proj PRIVATE -Wall -Wextra)
+add_test(NAME test_ds_proj COMMAND test_ds_proj)
 
 ls_add_test(test_atemos)
 ls_add_test(test_ls_uls)

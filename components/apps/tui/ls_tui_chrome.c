@@ -265,6 +265,94 @@ static bool clear_rows(tui_surface *sf, int r0, int r1, int clear, int from,
     return true;
 }
 
+/* One row's words either side of a hole in the middle of it. The phrase that
+   runs into the hole goes to the right of it, or to the left, or parts at a
+   word. What stands further out gives way while there is blank to spare. A rule
+   runs on behind the hole, and a key or a picture is a wall. */
+typedef struct { int16_t x, n, gap; } flow_word_t;
+
+static bool flow_cell(const tui_cell *c)
+{
+    return !(c->face & TUI_FACE) && (is_text(c->ch) || (c->ch == ' ' && (c->attr >> 4)));
+}
+
+static void flow_row(tui_surface *sf, int r, int x0, int x1)
+{
+    tui_cell *row = at(sf, 0, r);
+    int lo = x0, hi = x1;                      /* the words' own span, wall to wall */
+    while (lo > 0 && (flow_cell(&row[lo - 1]) || (row[lo - 1].ch == ' ' && !(row[lo - 1].face & TUI_FACE)))) lo--;
+    while (hi < sf->w && (flow_cell(&row[hi]) || (row[hi].ch == ' ' && !(row[hi].face & TUI_FACE)))) hi++;
+    const bool side = x0 <= 0 || x1 >= sf->w;  /* its border runs on behind the lens */
+    for (int c = x0; c < x1; c++) {
+        if ((row[c].face & TUI_FACE) || (!flow_cell(&row[c]) && row[c].ch != ' ' && !(side && is_line(row[c].ch)))) return;
+        if (is_line(row[c].ch)) {
+            if (x0 <= 0) lo = c + 1;
+            else if (hi > c) hi = c;
+        }
+    }
+
+    flow_word_t w[MAX_RUNS];
+    int n = 0;
+    for (int c = lo; c < hi; c++) {
+        if (!flow_cell(&row[c])) continue;
+        const int from = c;
+        while (c + 1 < hi && flow_cell(&row[c + 1])) c++;
+        if (n == MAX_RUNS) return;
+        w[n] = (flow_word_t){ (int16_t)from, (int16_t)(c + 1 - from), (int16_t)(n ? from - w[n - 1].x - w[n - 1].n : 99) };
+        n++;
+    }
+    int hit = 0;
+    while (hit < n && w[hit].x + w[hit].n <= x0) hit++;
+    if (hit == n || w[hit].x >= x1) return;
+    bool rule = true;                          /* a run of one sign is a line, not a word */
+    for (int c = w[hit].x; c < w[hit].x + w[hit].n && rule; c++)
+        rule = row[c].ch == row[w[hit].x].ch && (row[c].ch == '-' || row[c].ch == '=' || row[c].ch == '.' || row[c].ch == '~');
+    if (rule) return;
+
+    int first = hit, last = hit;               /* its phrase */
+    while (first > 0 && w[first].gap == 1) first--;
+    while (last + 1 < n && w[last + 1].gap == 1) last++;
+    int16_t to[MAX_RUNS];
+    for (int way = 0; way < 4; way++) {
+        const bool right = way != 1 && way != 3;
+        const int from = way == 0 ? first : way == 1 ? last : hit;
+        for (int i = 0; i < n; i++) to[i] = w[i].x;
+        if (right) {
+            int edge = x1 + 1;
+            for (int i = from; i < n; i++) {
+                if (to[i] < edge) to[i] = (int16_t)edge;
+                edge = to[i] + w[i].n + (i + 1 < n && w[i + 1].gap == 1 ? 1 : 2);
+            }
+            if (to[n - 1] + w[n - 1].n > hi) continue;
+        } else {
+            int edge = x0 - 1;
+            for (int i = from; i >= 0; i--) {
+                if (to[i] + w[i].n > edge) to[i] = (int16_t)(edge - w[i].n);
+                edge = to[i] - (w[i].gap == 1 ? 1 : 2);
+            }
+            if (to[0] < lo) continue;
+            /* the rest of a parted phrase goes right */
+            edge = x1 + 1;
+            for (int i = from + 1; i < n; i++) {
+                if (to[i] < edge) to[i] = (int16_t)edge;
+                edge = to[i] + w[i].n + (i + 1 < n && w[i + 1].gap == 1 ? 1 : 2);
+            }
+            if (from + 1 < n && to[n - 1] + w[n - 1].n > hi) continue;
+        }
+        /* Right movers from the far end, left movers from the near one. */
+        for (int k = 0; k < 2 * n; k++) {
+            const int i = k < n ? n - 1 - k : k - n, d = to[i] - w[i].x;
+            if (k < n ? d <= 0 : d >= 0) continue;
+            for (int j = 0; j < w[i].n; j++) {
+                const int c = d > 0 ? w[i].x + w[i].n - 1 - j : w[i].x + j;
+                row[c + d] = row[c];
+                row[c] = (tui_cell){ .ch = ' ', .attr = TUI_ATTR(TUI_WHITE, TUI_BLACK) };
+            }
+        }
+        return;
+    }
+}
+
 void ls_tui_cutout_runaround(tui_surface *sf, tui_rect hole)
 {
     if (!sf || !sf->back || hole.w <= 0 || hole.h <= 0) return;
@@ -274,6 +362,9 @@ void ls_tui_cutout_runaround(tui_surface *sf, tui_rect hole)
     const int dir = right ? -1 : 1;                      /* inward */
     const int outer = right ? W - 1 : 0;
     const int inner = right ? hole.x : hole.x + hole.w - 1;  /* inward hole edge */
+
+    if (!right && !left && top < 2)
+        for (int r = top > 1 ? top : 1; r <= bot && r < H; r++) flow_row(sf, r, hole.x, hole.x + hole.w);
 
     if (right != left && top >= 1 && bot + 1 < H) {
         /* A border straight through the hole; the innermost if several. */
@@ -315,6 +406,9 @@ void ls_tui_cutout_runaround(tui_surface *sf, tui_rect hole)
                 clear_rows(sf, top, bot, inner + dir, outer, dir, true);
         }
     }
+
+    if (right != left)
+        for (int r = top; r <= bot && r < H; r++) flow_row(sf, r, hole.x, hole.x + hole.w);
 
     /* Whatever is still under the hole keeps its ground and loses its ink. */
     for (int r = top; r <= bot && r < H; r++)

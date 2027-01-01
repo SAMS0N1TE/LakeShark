@@ -421,6 +421,19 @@ static void choose(int index)
     ls_picker_key(LS_TK_ENTER, 0);
 }
 
+LS_CASE(a_picker_for_an_independent_source_leaves_the_other_app_saved)
+{
+    fresh(true, true, 2);
+    ls_rsel_set(LS_RSEL_SUBGHZ_READ, LS_RSEL_LORA);
+    s_done_calls = 0;
+    ls_rsel_open_current(LS_RSEL_SUBGHZ_READ, LS_RSEL_SDR_RTL, on_done, 0);
+    draw_picker();
+    LS_CHECK(row_says("RTL-SDR", "selected"));
+    choose(row_for(LS_RSEL_SDR_HACKRF));
+    LS_EQ_INT(s_done_calls, 1);
+    LS_EQ_INT(ls_rsel_saved(LS_RSEL_SUBGHZ_READ), LS_RSEL_LORA);
+}
+
 LS_CASE(the_picker_lists_every_radio_with_its_state)
 {
     fresh(true, false, 1);

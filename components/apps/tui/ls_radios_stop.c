@@ -37,8 +37,9 @@ void cell_monitor_stop(void) __attribute__((weak));
 void cell_iq_stop(void) __attribute__((weak));
 void ls_dfs_stop_slot(int slot) __attribute__((weak));
 void ls_rfs_stop(void) __attribute__((weak));
+void rtltcp_stop(void) __attribute__((weak));
 
-typedef enum { ST_NONE, ST_MODE, ST_WATCH, ST_REC, ST_CATCH, ST_DRONES, ST_CELL, ST_CELL_IQ, ST_SERVICE, ST_FIND, ST_SURVEY } stop_kind_t;
+typedef enum { ST_NONE, ST_MODE, ST_WATCH, ST_REC, ST_CATCH, ST_DRONES, ST_CELL, ST_CELL_IQ, ST_SERVICE, ST_FIND, ST_SURVEY, ST_TCP } stop_kind_t;
 static stop_kind_t stop_kind(const char *owner, const char **app)
 {
     static const struct { const char *prefix, *app; stop_kind_t kind; } OWNERS[] = {
@@ -53,6 +54,7 @@ static stop_kind_t stop_kind(const char *owner, const char **app)
            every radio app (owner report 11-28), and STOP only paused it, so
            it was taken straight back. "compass-df" is the old shared name. */
         { "compass", "COMPASS FIND", ST_FIND }, { "fox-hunt", "FOX HUNT", ST_FIND }, { "rfsurvey", "RF SURVEY", ST_SURVEY },
+        { "rtltcp", "RTL_TCP", ST_TCP },
     };
     if (!owner || !owner[0]) return ST_NONE;
     for (size_t i = 0; i < sizeof(OWNERS) / sizeof(OWNERS[0]); i++) {
@@ -84,6 +86,7 @@ bool ls_radios_stop(const char *owner, const char **app)
     case ST_SERVICE: return ls_lap_service_request_stop(s_svc.id);
     case ST_FIND:    if (!ls_dfs_stop_slot) return false; ls_dfs_stop_slot(0); ls_dfs_stop_slot(1); return true;
     case ST_SURVEY:  if (!ls_rfs_stop) return false; ls_rfs_stop(); return true;
+    case ST_TCP:     if (!rtltcp_stop) return false; rtltcp_stop(); return true;
     default:         return false;
     }
 }

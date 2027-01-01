@@ -83,6 +83,12 @@ static struct { ls_wf_src_t src; ls_wf_view_t view; uint32_t lo, hi; int data; }
 
 static bool c6(void) { return s_data < 0 && ls_wf_source_get() == LS_WF_SRC_C6; }
 
+/* A receiver FALLS lent no dongle to runs where its own setting says, also before the first samples. */
+static bool on_lora(ls_rsel_job_t job, const char *who, bool streams)
+{
+    return streams || (!ls_wf_source_sdr_lent() && ls_rsel_sdr_held_by(who) == LS_RSEL_NONE && ls_rsel_effective(job) == LS_RSEL_LORA);
+}
+
 /* What the screen is showing, as a radio: a data view's radio, the LoRa
    chip, or the SDR a receiver holds. The C6 is not one of the list's. */
 static ls_rsel_radio_t in_use(void)
@@ -91,8 +97,8 @@ static ls_rsel_radio_t in_use(void)
     switch (ls_wf_source_get()) {
     case LS_WF_SRC_C6:   return LS_RSEL_NONE;
     case LS_WF_SRC_LORA: return LS_RSEL_LORA;
-    case LS_WF_SRC_P25:  return ls_rsel_effective(LS_RSEL_P25);
-    case LS_WF_SRC_FM:   return ls_rsel_effective(LS_RSEL_FM);
+    case LS_WF_SRC_P25:  return on_lora(LS_RSEL_P25, "p25", P25.lr_iq_active) ? LS_RSEL_LORA : s_sdr;
+    case LS_WF_SRC_FM:   return on_lora(LS_RSEL_FM, "fm", FM.lr_iq_active) ? LS_RSEL_LORA : s_sdr;
     default: break;
     }
     ls_rsel_radio_t r = ls_rsel_sdr_held_by("fm");
@@ -299,8 +305,9 @@ static const fm_mode_t MODES[] = {
 };
 #define MODE_COUNT ((int)(sizeof(MODES) / sizeof(MODES[0])))
 
-static bool pick(ls_wf_src_t src)
+static bool pick_on(ls_wf_src_t src, ls_rsel_radio_t sdr)
 {
+    ls_wf_source_sdr(src == LS_WF_SRC_FM || src == LS_WF_SRC_P25 ? sdr : LS_RSEL_NONE);
     const char *no = ls_wf_source_blocked(src);
     char t[80];
     if (no || !ls_wf_source_start(src)) {
@@ -313,6 +320,8 @@ static bool pick(ls_wf_src_t src)
     s_data = -1;
     return true;
 }
+
+static bool pick(ls_wf_src_t src) { return pick_on(src, s_sdr); }
 
 static ls_rsel_job_t fm_job_of(fm_mode_t m)
 {
@@ -343,8 +352,9 @@ static void mode_picked(int i)
         flash(t);
         return;
     }
-    if (ls_rsel_effective(job) != radio) ls_rsel_set(job, radio);
-    if (now != want && !pick(want)) return;
+    /* On the LoRa chip's I/Q the next receiver stays there, by its own choice: that is no dongle to lend. */
+    if (now != want && radio == LS_RSEL_LORA && ls_rsel_effective(job) != LS_RSEL_LORA) ls_rsel_set(job, LS_RSEL_LORA);
+    if (now != want && !pick_on(want, radio == LS_RSEL_LORA ? LS_RSEL_NONE : s_sdr)) return;
     if (want == LS_WF_SRC_FM) { set_mode(i); ls_wf_source_listen(); }
 }
 
@@ -368,21 +378,12 @@ static void open_mode_picker(void)
     ls_picker_add("P25", src == LS_WF_SRC_P25 ? "selected" : "");
 }
 
-/* The receiver an SDR's spectrum comes from: P25 when it is the one
-   running, otherwise FM. The chosen dongle becomes that receiver's own
-   choice too, and a receiver holding the other one starts again on this. */
+/* P25 when it is already on this dongle, otherwise FM. */
 static void pick_sdr(ls_rsel_radio_t radio)
 {
-    const char *claimed = ls_tui_radio_claimed();
-    const bool p25 = claimed && !strcmp(claimed, "P25");
-    const ls_rsel_job_t job = p25 ? LS_RSEL_P25 : fm_job_of(FM.mode);
-    const ls_wf_src_t src = p25 ? LS_WF_SRC_P25 : LS_WF_SRC_FM;
-    if (s_data < 0 && ls_wf_source_get() == src && ls_rsel_sdr_held_by(p25 ? "p25" : "fm") == radio) return;
+    const ls_wf_src_t src = ls_rsel_sdr_held_by("p25") == radio ? LS_WF_SRC_P25 : LS_WF_SRC_FM;
     s_sdr = radio;
-    ls_rsel_set(job, radio);
-    const ls_rsel_radio_t held = ls_rsel_sdr_held_by(p25 ? "p25" : "fm");
     pick(src);
-    if (held != LS_RSEL_NONE && held != radio) ls_rsel_restart_sdr();
 }
 
 static void picked(ls_rsel_radio_t radio)
@@ -967,8 +968,11 @@ static void keep_marker(void)
     ls_freq_t e;
     memset(&e, 0, sizeof(e));
     e.hz = hz;
-    const int m = ls_freq_mode_parse(mode_face());
-    e.mode = (uint8_t)(m >= 0 ? m : hz > 1766000000u ? LS_FM_LORA : LS_FM_NFM);
+    const ls_wf_src_t src = ls_wf_source_get();
+    const int m = ls_wf_source_wide_sdr() ? LS_FM_UNKNOWN :
+        ls_freq_mode_parse(src == LS_WF_SRC_FM && FM.mode == FM_MODE_AM ?
+                                    fm_hf_demod_label(fm_hf_get()->demod) : mode_face());
+    e.mode = (uint8_t)(m >= 0 ? m : LS_FM_UNKNOWN);
     e.lat_e5 = e.lon_e5 = LS_FREQ_NOWHERE;
     ls_gps_get(&s_gps);
     if (s_gps.fix) {
@@ -1408,11 +1412,7 @@ static void draw(tui_surface *sf, tui_rect area)
     const int split = ls_wf_cfg()->split_pct;
     const int limit = square ? (split > 25 ? 4 : 8) : ls_tui_is_wide() ? (split > 50 ? 4 : 8) : split <= 50 ? 20 : 12;
     ls_rf_begin(&tray, area, s_data < 0 && !s_pad, limit);
-    tui_rect face = area, hole;
-    if (!desk && ls_tui_cutout(&hole) && !ls_tui_is_wide() && hole.y + hole.h > face.y) {
-        face.h -= hole.y + hole.h - face.y;
-        face.y = hole.y + hole.h;
-    }
+    tui_rect face = area;
     if (tray.enabled) face.h--;
 
     if (s_pad && square) { draw_pad(sf, face); return; }
@@ -1471,18 +1471,20 @@ static void enter(void)
     if (saved == LS_RSEL_SDR_RTL || saved == LS_RSEL_SDR_HACKRF) s_sdr = saved;
     if (back) {                          /* as it was before the mark was opened elsewhere */
         if (s_left.data >= 0) { ls_wf_source_select(LS_WF_SRC_AUTO); show_data(s_left.data); return; }
+        if (s_left.src == LS_WF_SRC_FM || s_left.src == LS_WF_SRC_P25) ls_wf_source_sdr(s_sdr);
         if (ls_wf_source_start(s_left.src) && s_left.hi > s_left.lo)
             ls_wf_source_set_view(s_left.src, s_left.view, s_left.lo, s_left.hi, NULL);
         return;
     }
     s_c6_agreed = false;
-    /* The radio chosen last time, without starting a receiver: an SDR
-       follows whichever receiver is running, and starting one stays a
-       choice made here. */
     const int data = data_of(saved);
-    if (saved == LS_RSEL_LORA && !ls_wf_source_blocked(LS_WF_SRC_LORA)) ls_wf_source_select(LS_WF_SRC_LORA);
-    else ls_wf_source_select(LS_WF_SRC_AUTO);
+    /* A W16 on the bus answers for the LoRa choice where no chip is fitted. */
+    const ls_rsel_radio_t radio = saved == LS_RSEL_LORA && ls_wf_source_w16() ? saved : ls_rsel_resolved(LS_RSEL_WATERFALL);
+    ls_wf_source_select(LS_WF_SRC_AUTO);
     if (data >= 0) show_data(data);
+    else if (saved == LS_RSEL_NONE && ls_wf_source_get() != LS_WF_SRC_AUTO) { }   /* never chosen here: what runs is what shows */
+    else if ((radio == LS_RSEL_SDR_RTL || radio == LS_RSEL_SDR_HACKRF) && !ls_rsel_absent(radio)) pick_sdr(radio);
+    else if (radio == LS_RSEL_LORA && !ls_wf_source_blocked(LS_WF_SRC_LORA)) ls_wf_source_select(LS_WF_SRC_LORA);
 #ifdef LSSIM_AIR
     if (getenv("LSSIM_C6_WIDE") && !strcmp(getenv("LSSIM_C6_WIDE"), "1")) c6_answer(0);
 #endif

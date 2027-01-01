@@ -186,7 +186,7 @@ static void around(tui_surface *sf, tui_rect r, int count, void (*get)(int, ls_s
 }
 
 void ls_sq_list_draw(ls_sq_list_t *l, tui_surface *sf, tui_rect r, const char *title, const char *state, uint8_t hue,
-                     int count, void (*get)(int i, ls_sq_row_t *out), const char *empty)
+                     int count, void (*get)(int i, ls_sq_row_t *out), const char *empty, int *sel)
 {
     ls_sq_row_t w;
     double rim = 0;
@@ -225,6 +225,7 @@ void ls_sq_list_draw(ls_sq_list_t *l, tui_surface *sf, tui_rect r, const char *t
         tui_put_str(sf, sky, x, sky.y + 8, t, TUI_ATTR(TUI_CYAN, TUI_BLACK));
         r.y += 9; r.h -= 9;
     }
+    if (sel && count) ls_open_key(sf, &r, l->open ? l->open : "OPEN", hue);
     l->list = r;
     static EXT_RAM_BSS_ATTR char wrap[4][48];
     /* Few entries get as many rows as their words take, no more. */
@@ -238,12 +239,13 @@ void ls_sq_list_draw(ls_sq_list_t *l, tui_surface *sf, tui_rect r, const char *t
     l->rows = r.h / l->h;
     const int used = count < l->rows ? count * l->h : r.h;
     l->free = tui_rect_make(r.x, r.y + used, r.w, r.h - used);
-    ls_drag_scroll(&l->drag, r, l->h, &l->top, count, l->rows);
-    if (l->top > count - l->rows) l->top = count - l->rows;
-    if (l->top < 0) l->top = 0;
+    l->sel = sel ? *sel : -1;
+    (void)ls_slide_view(&l->drag, r, l->h, &l->top, count, l->rows, &l->sel);
+    if (sel) *sel = l->sel;
     for (int i = 0; i < l->rows && l->top + i < count; i++) {
         const int y = r.y + l->h * i;
         get(l->top + i, &w);
+        for (int k = 0; k < l->h && l->top + i == l->sel; k++) tui_put_char(sf, r, r.x, y + k, LS_TUI_BLOCK_FULL, bright(TUI_WHITE));
         tui_put_str(sf, r, r.x + 1, y, w.name, bright(w.hue));
         tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(w.right), y, w.right, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
         const int all = ls_wrap_text(w.line, ww, (char *)wrap, sizeof(wrap[0]), l->h), lines = all < l->h ? all : l->h - 1;
@@ -260,7 +262,8 @@ void ls_sq_list_draw(ls_sq_list_t *l, tui_surface *sf, tui_rect r, const char *t
 
 int ls_sq_list_hit(const ls_sq_list_t *l, int col, int row)
 {
-    if (!tui_rect_contains(l->list, col, row) || ls_drag_scroll_tap_is_lift(&l->drag)) return -1;
+    if (l->count && ls_open_key_hit(col, row)) return l->sel;
+    if (!tui_rect_contains(l->list, col, row) || ls_slide_pick_tap_is_lift(&l->drag)) return -1;
     const int i = (row - l->list.y) / (l->h > 0 ? l->h : 2);
     return i < l->rows && l->top + i < l->count ? l->top + i : -1;
 }

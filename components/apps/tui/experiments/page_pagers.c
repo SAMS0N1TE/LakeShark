@@ -199,7 +199,7 @@ XP_PART busiest(tui_surface *sf, tui_rect r, int pick)
     }
     s_list.sel = -1;
     for (int i = 0; i < s_ranked; i++) if (s_rank[i] == pick) s_list.sel = i;
-    xk_list_fit(sf, &s_list, in, s_ranked, 1, TUI_YELLOW);
+    if (xk_list_fit(sf, &s_list, in, s_ranked, 1, TUI_YELLOW)) s_pick = C[s_rank[s_list.sel]].hz;
     const int64_t now = esp_timer_get_time();
     for (int i = 0; i < s_ranked; i++) {
         tui_rect row;

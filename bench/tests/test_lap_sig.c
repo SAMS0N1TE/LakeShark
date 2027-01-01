@@ -797,6 +797,75 @@ static void test_swinging_remote(const char *name, unsigned frames)
     CHECK(found == frames);
 }
 
+/* 24 bits of a code as 1:3 and 3:1 pulses of 350 us, as boards kept them off
+   the air. Sent by another board a metre away, its leftover carrier fills the
+   spaces: a one-bit receiver brings that up to the strength of the marks and
+   only the phase tells them apart, each mark coming up either way round. A
+   linear one has it 12 to 20 dB down. And sent by something that does switch
+   off. All of it is on/off keying. */
+static void test_keyed_capture(const char *name, unsigned rate, float floor, uint32_t code, unsigned frames)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", LAP_SIG_FIXTURES, name);
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    if (!f) return;
+    uint32_t n = (uint32_t)(fread(iq, 1, sizeof(iq), f) / 2);
+    fclose(f);
+    uint8_t want[97];
+    for (unsigned i = 0; i < 24; ++i) put_bits(want + 4 * i, code >> (23 - i) & 1u ? 0xEu : 0x8u, 4);
+    want[96] = 1;
+    lap_sig_params_t p;
+    int r = lap_sig_estimate_floor(iq, n, rate, floor, &ws, &p);
+    lap_sig_msgs_t m = {rows, 0, COUNT(rows), decoded, 0, COUNT(decoded), bit_pair};
+    unsigned found = 0;
+    if (r == LAP_SIG_OK && lap_sig_demod(iq, n, rate, &p, &ws, &m) > 0)
+        for (unsigned k = 0; k < m.nmsg; ++k)
+            found += rows[k].nbits == 97 && !memcmp(decoded + rows[k].first_bit, want, 97);
+    printf("%s: type %u baud %.1f frames %u\n", name, p.mod, (double)p.baud, found);
+    CHECK(r == LAP_SIG_OK && p.mod == LAP_SIG_OOK && fabsf(p.baud - 2857.0f) < 30.0f);
+    CHECK(found == frames);
+}
+
+/* What was sent is known and the receiver is overloaded: the slicing for that
+   clock is found, and a clock that is not there is not. */
+static void test_known_clock(void)
+{
+    const uint32_t lead = 2500, n = 2u * lead + 6u * 128u * 175u / 2u;
+    float loop[2] = {0.0f, 0.0f}, phase = 1.0f;
+    uint8_t want[97];
+    uint32_t seed = 11;
+    for (unsigned i = 0; i < 24; ++i) put_bits(want + 4 * i, 0xA5C3F0u >> (23 - i) & 1u ? 0xEu : 0x8u, 4);
+    want[96] = 1;
+    for (uint32_t i = 0; i < n; ++i) {
+        const bool on = i >= lead && i < n - lead;
+        const uint32_t chip = on ? (i - lead) * 2u / 175u % 128u : 127u;
+        /* Marks 10 times over the top, the leftover carrier 20 dB under them. */
+        const float size = tanhf(!on ? 0.0f : chip < 97 && want[chip] ? 10.0f : 1.0f) * 90.0f;
+        phase -= 2.0f * LAP_SIG_PI * 198.0f / 250000.0f;
+        const float x[2] = {size * cosf(phase), size * sinf(phase)};
+        for (unsigned k = 0; k < 2; ++k) {
+            loop[k] += (x[k] - loop[k]) / 250.0f;
+            iq[2u * i + k] = quantize(x[k] - 0.5f * loop[k] + 1.5f * uniform(&seed));
+        }
+    }
+    lap_sig_params_t p = {.mod = LAP_SIG_OOK, .sps = 250000.0f / 2860.0f, .baud = 2860.0f, .bits_per_symbol = 1, .pause_symbols = 8};
+    CHECK(lap_sig_estimate_known(iq, n, 250000, 0.4f, &ws, &p) == LAP_SIG_OK);
+    CHECK(p.mod == LAP_SIG_OOK && fabsf(p.baud - 2857.1f) < 6.0f);
+    lap_sig_msgs_t m = {rows, 0, COUNT(rows), decoded, 0, COUNT(decoded), bit_pair};
+    CHECK(lap_sig_demod(iq, n, 250000, &p, &ws, &m) > 0);
+    unsigned found = 0;
+    for (unsigned k = 0; k < m.nmsg; ++k)
+        found += rows[k].nbits >= 97 && !memcmp(decoded + rows[k].first_bit, want, 97);
+    printf("known clock, overloaded: baud %.1f frames %u\n", (double)p.baud, found);
+    CHECK(found == 6);
+    p.sps = 250000.0f / 2400.0f;
+    p.baud = 2400.0f;
+    CHECK(lap_sig_estimate_known(iq, n, 250000, 0.4f, &ws, &p) == LAP_SIG_EUNSURE && fabsf(p.baud - 2400.0f) < 0.1f);
+    p.sps = 0.0f;
+    CHECK(lap_sig_estimate_known(iq, n, 250000, 0.4f, &ws, &p) == LAP_SIG_EINVAL);
+}
+
 /* Two tones with quiet either side: the quiet is not on/off keying. The
    noise is bell-shaped, like a receiver's: its peaks look like short pulses. */
 static void test_fsk_between_silence(void)
@@ -826,6 +895,130 @@ static void test_fsk_between_silence(void)
     }
     printf("FSK between silence: %u of 8\n", good);
     CHECK(good >= 7);
+}
+
+/* The same signal through three kinds of receiver. One that keeps only signs
+   (SX1262) leaves half the strength and a ringing phase in the spaces. One that
+   levels its I/Q (LR2021) brings them up to 6 dB under the marks within 90 us.
+   A linear one (RTL-SDR) leaves them quiet. */
+enum { RX_SIGNS, RX_LEVELLED, RX_LINEAR, RX_KINDS };
+enum { AIR_REMOTE, AIR_BPSK, AIR_FSK, AIR_CARRIER, AIR_LEAKY, AIR_KINDS };
+enum { REMOTE_BITS = 32, REMOTE_UNITS = 4 * REMOTE_BITS + 1, REMOTE_GAP = 17 };
+
+static float bell(uint32_t *seed)
+{
+    float x = 0.0f;
+    for (unsigned k = 0; k < 6; ++k) x += uniform(seed);
+    return x * 0.7071f;
+}
+
+static uint32_t receive(unsigned rx, unsigned air, float snr_db, const uint8_t *unit, uint32_t seed,
+                        uint32_t *rate, float *floor_power, uint32_t *noise_given)
+{
+    const unsigned out_rate = rx == RX_SIGNS ? 125000u : 250000u, sub = rx == RX_SIGNS ? 8 : 2;
+    const float dt = 1.0f / (float)(out_rate * sub);
+    const uint32_t lead = out_rate / 100u, on = out_rate / 2500u * (2u * REMOTE_UNITS + REMOTE_GAP), pairs = lead + on + out_rate / 80u;
+    const float strong = powf(10.0f, snr_db / 20.0f) * 1.414f;
+    /* Filtered noise is not white any more: what it leaves in a space turns
+       over now and then, as a reversal would. */
+    const float pole = expf(-2.0f * LAP_SIG_PI * 75000.0f * dt), fresh = sqrtf(1.0f - pole * pole);
+    const float follow = 1.0f - expf(-1.0f / (22e-6f * (float)out_rate));
+    float phase = 0.4f, nre = 0.0f, nim = 0.0f, gain = 0.0f;
+    float sum[2] = {0.0f, 0.0f}, count[2] = {0.0f, 0.0f};
+    /* A sender that does not switch off: 25 dB under, at a phase of its own,
+       and every mark comes up either way round. */
+    const float leak = air == AIR_LEAKY ? strong * 0.056f : 0.0f, apart = 1.0f + 0.35f * (float)(seed % 4u);
+    bool was = false;
+    float way = 1.0f;
+    for (uint32_t i = 0; i < pairs; ++i) {
+        float re = 0.0f, im = 0.0f;
+        bool mark = false;
+        for (unsigned k = 0; k < sub; ++k) {
+            const float t = ((float)i - (float)lead + (float)k / (float)sub) / (float)out_rate;
+            bool keyed = i >= lead && i < lead + on;
+            float hz = 10700.0f, sign = 1.0f;
+            const bool sending = keyed && (uint32_t)(t * 2500.0f) % (REMOTE_UNITS + REMOTE_GAP) < REMOTE_UNITS;
+            if (air == AIR_REMOTE || air == AIR_LEAKY) keyed = keyed && unit[(uint32_t)(t * 2500.0f) % (REMOTE_UNITS + REMOTE_GAP)];
+            if (air == AIR_BPSK && keyed) sign = frame[(uint32_t)(t * 5000.0f) % FRAME] ? 1.0f : -1.0f;
+            if (air == AIR_FSK && keyed) hz += frame[(uint32_t)(t * 2400.0f) % FRAME] ? 15000.0f : -15000.0f;
+            phase = fmodf(phase + 2.0f * LAP_SIG_PI * hz * dt, 2.0f * LAP_SIG_PI);
+            nre = pole * nre + fresh * bell(&seed);
+            nim = pole * nim + fresh * bell(&seed);
+            if (air == AIR_LEAKY && keyed && !was) way = uniform(&seed) < 0.0f ? -1.0f : 1.0f;
+            was = keyed;
+            const float a = keyed ? strong * sign * way : sending ? leak : 0.0f, turned = keyed ? phase : phase + apart;
+            const float x = a * cosf(turned) + nre, y = a * sinf(turned) + nim;
+            re += rx == RX_SIGNS ? (x > 0.0f ? 1.0f : -1.0f) : x;
+            im += rx == RX_SIGNS ? (y > 0.0f ? 1.0f : -1.0f) : y;
+            mark = keyed;
+        }
+        float scale = (rx == RX_SIGNS ? 24.0f : 1.0f) / (float)sub;
+        if (rx == RX_LEVELLED) {
+            const float want = mark ? 45.0f / strong : 15.0f;
+            gain = gain > 0.0f ? gain * powf(want / gain, follow) : want;
+            scale *= gain;
+        } else if (rx == RX_LINEAR) scale *= 90.0f / strong < 2.0f ? 90.0f / strong : 2.0f;
+        iq[2u * i] = quantize(re * scale);
+        iq[2u * i + 1u] = quantize(im * scale);
+        const unsigned side = i >= lead && i < lead + on && ((air != AIR_REMOTE && air != AIR_LEAKY) || mark);
+        if (!side && i >= lead) continue;
+        sum[side] += (float)(iq[2u * i] * iq[2u * i] + iq[2u * i + 1u] * iq[2u * i + 1u]);
+        count[side] += 1.0f;
+    }
+    /* What DISSECT hands over: the air before the burst, and for one that
+       barely stands out of it a level between the two. */
+    const float level = sum[1] / count[1];
+    *floor_power = sum[0] / count[0];
+    *noise_given = level >= 2.0f * *floor_power && level < 16.0f * *floor_power ? (uint32_t)sqrtf(*floor_power * level) : 0;
+    *rate = out_rate;
+    return pairs;
+}
+
+/* A light remote as an RTL-SDR read it: 32 bits of 400 us on and 1200 off or the
+   other way round, a closing pulse, 10.7 kHz off, and the frame sent again. */
+static void test_receivers(void)
+{
+    static const char *const rx_name[] = {"signs", "levelled", "linear"};
+    static const char *const air_name[] = {"remote", "BPSK 5000", "FSK 2400", "carrier", "leaky remote"};
+    static const float snr[] = {20.0f, 30.0f, 40.0f};
+    enum { EACH = 4, ALL = EACH * COUNT(snr) };
+    uint8_t unit[REMOTE_UNITS + REMOTE_GAP] = {0};
+    uint32_t code = 0xb3a5c70eu;
+    for (unsigned b = 0; b < REMOTE_BITS; ++b)
+        for (unsigned k = 0; k < 4; ++k)
+            unit[4u * b + k] = k == 0 || (k < 3 && (code >> (REMOTE_BITS - 1u - b) & 1u));
+    unit[REMOTE_UNITS - 1] = 1;
+    make_frame(frame, FRAME, 0x5a71u);
+    for (unsigned rx = 0; rx < RX_KINDS; ++rx) for (unsigned air = 0; air < AIR_KINDS; ++air) {
+        unsigned named[6] = {0}, right = 0, read = 0;
+        for (unsigned trial = 0; trial < ALL; ++trial) {
+            static const float bauds[] = {2500.0f, 5000.0f, 2400.0f, 0.0f, 2500.0f};
+            uint32_t rate, given;
+            float floor_power;
+            const uint32_t n = receive(rx, air, snr[trial / EACH], unit, 7919u * (trial + 1u), &rate, &floor_power, &given);
+            lap_sig_params_t p;
+            const int r = lap_sig_estimate_level(iq, n, rate, floor_power, given, &ws, &p);
+            if (r != LAP_SIG_OK || p.mod > LAP_SIG_CHIRP) { ++named[0]; continue; }
+            ++named[p.mod];
+            right += fabsf(p.baud - bauds[air]) < 0.01f * bauds[air];
+            if (air != AIR_REMOTE && air != AIR_LEAKY) continue;
+            lap_sig_msgs_t m = message_buffer();
+            CHECK(lap_sig_demod(iq, n, rate, &p, &ws, &m) > 0);
+            unsigned frames = 0;
+            for (unsigned k = 0; k < m.nmsg; ++k)
+                frames += rows[k].nbits == REMOTE_UNITS && !memcmp(decoded + rows[k].first_bit, unit, REMOTE_UNITS);
+            read += frames == 2;
+        }
+        printf("%s, %s: none %u OOK %u ASK %u FSK %u PSK %u, rate %u, frames %u of %u\n", rx_name[rx], air_name[air],
+               named[0], named[LAP_SIG_OOK], named[LAP_SIG_ASK], named[LAP_SIG_FSK], named[LAP_SIG_PSK], right, read, ALL);
+        if (air == AIR_REMOTE) CHECK(named[LAP_SIG_OOK] == ALL && right == ALL && read == ALL);
+        /* A one-bit receiver loses it where the leak is a few dB over the noise. */
+        if (air == AIR_LEAKY) CHECK(named[LAP_SIG_OOK] >= (rx == RX_LINEAR ? ALL : rx == RX_SIGNS ? 7u : 10u));
+        if (air == AIR_LEAKY && rx == RX_LINEAR) CHECK(right == ALL && read == ALL);
+        if (air == AIR_BPSK) CHECK(named[LAP_SIG_PSK] == ALL && right == ALL);
+        if (air == AIR_FSK) CHECK(named[LAP_SIG_FSK] == ALL && right == ALL);
+        if (air == AIR_CARRIER) CHECK(named[LAP_SIG_PSK] == 0 && named[LAP_SIG_OOK] == 0);
+    }
 }
 
 /* A long capture measured in slices: the same answer as in one go, also when
@@ -879,7 +1072,15 @@ int main(int argc, char **argv)
     test_uneven_capture("cc1101-fsk-ch1-t1-weak.iq");
     test_swinging_remote("ook-remote-swing-short.iq", 1);
     test_swinging_remote("ook-remote-swing-long.iq", 2);
+    test_keyed_capture("ook-signs-leak-a.iq", 125000, 14.94f, 0xA5C3F0u, 3);
+    test_keyed_capture("ook-signs-leak-b.iq", 125000, 14.94f, 0xA5C3F0u, 3);
+    test_keyed_capture("ook-signs-leak-c.iq", 125000, 14.94f, 0xA5C3F0u, 3);
+    test_keyed_capture("ook-signs-off.iq", 125000, 14.94f, 0xA5C3F0u, 2);
+    test_keyed_capture("ook-linear-tail.iq", 250000, 0.43f, 0xA5C3E1u, 2);
+    test_keyed_capture("ook-linear-off.iq", 250000, 0.51f, 0xA5C3F0u, 5);
+    test_known_clock();
     test_fsk_between_silence();
+    test_receivers();
     if (argc > 1) test_rtl_file(argv[1]);
     test_continuous();
     test_chirps();

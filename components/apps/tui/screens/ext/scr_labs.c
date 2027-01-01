@@ -169,6 +169,7 @@ static const char *rec_face(void)
 /* Pages are newest first. Keys and touch walk the selection; the complete
    selected message wraps below the list. */
 static int s_page_sel, s_page_top;
+static ls_slide_pick_t s_sq_drag;
 static tui_rect s_page_hit, s_page_nav;
 static void page_move(int delta)
 {
@@ -195,11 +196,9 @@ static void pages_list(tui_surface *sf, tui_rect r)
     int rows = r.h - text_rows - 1 - nav_h;
     if (rows > count) rows = count;
     if (rows < 1) rows = 1;
-    int top = s_page_sel - rows + 1;
-    if (top < 0) top = 0;
-
-    s_page_top = top;
     s_page_hit = tui_rect_make(r.x, r.y, r.w, rows);
+    (void)ls_slide_view(&s_sq_drag, s_page_hit, 1, &s_page_top, count, rows, &s_page_sel);
+    const int top = s_page_top;
     s_page_nav = tui_rect_make(r.x, r.y + rows, r.w, nav_h);
     for (int i = 0; i < 2; i++) {
         const bool live = i ? s_page_sel < count - 1 : s_page_sel > 0;
@@ -1430,7 +1429,6 @@ static void deck_missing(tui_surface *sf, tui_rect r)
 /* ---------------------------------------------------------- the square face -- */
 static square_bar_t s_sq_bar;
 static tui_rect s_sq_head, s_sq_list, s_sq_none;
-static ls_drag_scroll_t s_sq_drag;
 #define SQ_INK(h) TUI_ATTR((h) | TUI_BRIGHT, TUI_BLACK)
 #define SQ_WHITE  TUI_ATTR(TUI_WHITE, TUI_BLACK)
 
@@ -1630,9 +1628,8 @@ static void packets_body(tui_surface *sf, tui_rect area)
     const tui_rect box = tui_rect_make(area.x, area.y, area.w, list_rows + 2);
     ls_panel_box(sf, box, line, fsk ? TUI_GREEN : TUI_CYAN);
     if (s_plog_sel >= s_plog_n) s_plog_sel = s_plog_n - 1;
-    if (s_plog_sel < s_plog_top) s_plog_top = s_plog_sel;
-    if (s_plog_sel >= s_plog_top + list_rows) s_plog_top = s_plog_sel - list_rows + 1;
     s_plog_hit = tui_rect_make(box.x + 1, box.y + 1, box.w - 2, list_rows);
+    (void)ls_slide_view(&s_sq_drag, s_plog_hit, 1, &s_plog_top, s_plog_n, list_rows, &s_plog_sel);
     for (int i = 0; i < list_rows && s_plog_top + i < s_plog_n; i++) {
         const plog_t *p = plog_at(s_plog_top + i);
         const bool on = s_plog_top + i == s_plog_sel;
@@ -1732,16 +1729,17 @@ static void sq_packet_page(tui_surface *sf, tui_rect r, uint8_t hue)
 static void sq_list(tui_surface *sf, tui_rect r, uint8_t hue)
 {
     const bool pages = s.mode == LS_LAB_POCSAG;
-    const int n = pages ? s.page_log_count : s_plog_n, rows = pages ? 3 : 2, seen = (r.h - 2) / rows;
+    const int n = pages ? s.page_log_count : s_plog_n, rows = pages ? 3 : 2;
+    if (!pages) ls_open_key(sf, &r, "OPEN", hue);
+    const int seen = (r.h - 2) / rows;
     const int64_t now = esp_timer_get_time();
     char line[96], t[12];
     ls_panel_box(sf, r, NULL, hue);
     snprintf(line, sizeof(line), pages ? "%lu PAGES" : "%lu CAUGHT", (unsigned long)(pages ? s.pages : (uint32_t)n));
     square_edge(sf, r, r.y, false, line, SQ_INK(hue));
     s_sq_list = tui_rect_make(r.x + 1, r.y + 1, r.w - 2, seen * rows);
-    ls_drag_scroll(&s_sq_drag, s_sq_list, rows, &s_sq_top, n, seen);
-    if (s_sq_top > n - seen) s_sq_top = n - seen;
-    if (s_sq_top < 0) s_sq_top = 0;
+    int none = 0;
+    (void)ls_slide_view(&s_sq_drag, s_sq_list, rows, &s_sq_top, n, seen, pages ? &none : &s_plog_sel);
     if (n > seen) { snprintf(line, sizeof(line), "%d-%d of %d", s_sq_top + 1, s_sq_top + seen, n); square_edge(sf, r, r.y, true, line, SQ_WHITE); }
     for (int i = 0; i < seen && s_sq_top + i < n; i++) {
         const int y = s_sq_list.y + i * rows, x = s_sq_list.x + 1;
@@ -1756,6 +1754,7 @@ static void sq_list(tui_surface *sf, tui_rect r, uint8_t hue)
             continue;
         }
         const plog_t *p = plog_at(s_sq_top + i);
+        for (int k = 0; k < 2 && s_sq_top + i == s_plog_sel; k++) tui_put_char(sf, r, x - 1, y + k, LS_TUI_BLOCK_FULL, SQ_WHITE);
         const uint8_t at = SQ_INK(p->rssi >= -80 ? TUI_YELLOW : p->rssi >= -110 ? TUI_GREEN : TUI_CYAN);
         const int lit = (int)((p->rssi + 140) / 110 * 20 + .5f);
         for (int k = 0; k < lit && k < 20; k++) tui_put_char(sf, r, x + k, y, '=', at);
@@ -1864,7 +1863,8 @@ static bool sq_touch(int col, int row)
     if (c == 'N') { square_radios(LS_RSEL_LABS); return true; }
     if (c) { key(LS_TK_CHAR, c); return true; }
     if (s_sq_packet) { s_sq_packet = false; return true; }
-    if (s.mode != LS_LAB_POCSAG && tui_rect_contains(s_sq_list, col, row) && !ls_drag_scroll_tap_is_lift(&s_sq_drag)) {
+    if (ls_open_key_hit(col, row)) { s_sq_packet = s_plog_n > 0; return true; }
+    if (s.mode != LS_LAB_POCSAG && tui_rect_contains(s_sq_list, col, row) && !ls_slide_pick_tap_is_lift(&s_sq_drag)) {
         const int i = s_sq_top + (row - s_sq_list.y) / 2;
         if (i < s_plog_n) { s_plog_sel = i; s_sq_packet = true; }
     }
@@ -2101,6 +2101,7 @@ static bool touch(int col, int row) {
     if (s_full_compass) { if(i==0)expand_compass(false);else if(i==1)s_show_signal=!s_show_signal;else if(i==2)action(5);else if(i==3){expand_compass(false);switch_action(5);}return true; }
     if (col>=s_expand_hit.x && col<s_expand_hit.x+s_expand_hit.w &&
         row>=s_expand_hit.y && row<s_expand_hit.y+s_expand_hit.h) { expand_compass(true);return true; }
+    if (ls_slide_pick_tap_is_lift(&s_sq_drag)) return true;
     if (s.mode == LS_LAB_POCSAG) {
         if (col >= s_page_hit.x && col < s_page_hit.x + s_page_hit.w &&
             row >= s_page_hit.y && row < s_page_hit.y + s_page_hit.h) {

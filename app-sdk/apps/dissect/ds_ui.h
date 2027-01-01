@@ -8,7 +8,11 @@
 
 /* Saved with the core's settings (ds_ui_prefs). */
 enum { UI_LAYOUT_AUTO = 0, UI_LAYOUT_HAND, UI_LAYOUT_DESK };
-enum { PG_LISTEN = 0, PG_SIGNAL, PG_BITS, PG_SEND, PG_COUNT };
+enum { PG_LISTEN = 0, PG_SIGNAL, PG_BITS, PG_SEND, PG_FILES, PG_COUNT };
+
+typedef struct { int x, y, w, h; } ds_box_t;
+bool ds_in(const ds_box_t *b, int col, int row);
+
 typedef struct {
     uint8_t magic;              /* UI_PREFS_MAGIC when filled */
     uint8_t layout;             /* UI_LAYOUT_* */
@@ -18,6 +22,7 @@ typedef struct {
     uint8_t page;               /* handheld page */
     uint8_t wf;                 /* DS_WF_*: waterfalls in pixels or colour dots */
     uint8_t live;               /* UI_LIVE_*: what the listening pane shows */
+    uint8_t sort;               /* PJ_BY_*: FILES */
 } ui_prefs_t;
 enum { UI_LIVE_WATERFALL = 0, UI_LIVE_SPECTRUM };
 #define UI_PREFS_MAGIC 0xD5
@@ -57,6 +62,10 @@ void ui_type_field_value(int f);    /* SEND: a new value for edit field f */
 void ui_pick_coding(int p);
 void ui_pick_modulation(int c);
 void ui_type_baud(int c);
+/* A text box or a yes-or-no question; done gets the answer, and nothing when
+   it is turned away. */
+void ui_ask(const char *prompt, const char *now, int max, void (*done)(const char *text));
+void ui_confirm(const char *question, void (*yes)(void));
 bool ui_modal(void);            /* a list, keypad, text box or OPTIONS is up */
 void ui_status_line(int x, int y, int w);   /* the core's note, with its way out */
 int  ui_trigger_lift(void);     /* tenths of a dB AUTO TRIGGER has added, 0 none */

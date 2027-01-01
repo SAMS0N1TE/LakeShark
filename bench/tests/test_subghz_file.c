@@ -495,3 +495,17 @@ LS_CASE(packet_file_policy_does_not_apply_a_cc1101_band_table)
     LS_CHECK(subghz_tx_radio_refusal(500000000,30));
     LS_CHECK(subghz_tx_radio_refusal(0,0));
 }
+
+LS_CASE(a_custom_ook_preset_is_sent_as_ook)
+{
+    static const char *const T = "Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\n"
+        "Preset: FuriHalSubGhzPresetCustom\nCustom_preset_module: CC1101\n"
+        "Custom_preset_data: 02 0D 03 07 08 32 0B 06 %s 00 00 00 C0 00 00 00 00 00 00\n"
+        "Protocol: RAW\nRAW_Data: 400 -400 400 -400 400 -400 400 -400\n";
+    char t[512];
+    subghz_file_t f; int32_t e[16];
+    snprintf(t,sizeof(t),T,"12 30"); feed(&f,t,e,16);
+    LS_CHECK(!f.invalid && subghz_file_is_ook(&f) && !subghz_file_is_fsk(&f) && !subghz_file_is_cc_fsk(&f));
+    snprintf(t,sizeof(t),T,"12 10"); feed(&f,t,e,16);               /* GFSK */
+    LS_CHECK(!subghz_file_is_ook(&f) && !subghz_file_is_fsk(&f));
+}

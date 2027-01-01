@@ -39,6 +39,7 @@ uint32_t s_tune_freq_hz = 851012500;
 #include "apps/fm/fm_mode_label.h"
 #include "apps/fm/aprs_store.h"
 #include "apps/fm/same_store.h"
+#include <dirent.h>
 #include "screens/main/fm_aprs_view.h"
 #include "ls_action.h"
 #include "ls_follow.h"
@@ -487,6 +488,10 @@ int ls_wf_source_limits(ls_wf_src_t src, uint32_t (*lohi)[2], int max) { (void)s
 void ls_wf_source_listen(void) { }
 void ls_wf_source_c6_register(const ls_wf_c6_ops_t *ops) { (void)ops; }
 bool ls_wf_source_w16(void) { return false; }
+void ls_wf_source_sdr(ls_rsel_radio_t radio) { (void)radio; }
+bool ls_wf_source_wide_sdr(void) { return false; }
+bool ls_wf_source_sdr_lent(void) { return false; }
+bool ls_rfs_borrow_dfs(unsigned who, bool take) { (void)who; (void)take; return true; }
 const char *ls_wf_source_progress(void) { return NULL; }
 ls_wf_idle_t ls_wf_source_idle(void) { return LS_WF_IDLE_WAITING; }
 const char *ls_wf_source_idle_reason(void) { return "Waiting for the first spectrum row"; }
@@ -5448,6 +5453,14 @@ LS_CASE(scan_rail_separates_saved_channels_from_frequency_steps)
     ls_radio_panel_touch(&panel,&view,x,y);
     LS_CHECK(!scan_engine_active());
 }
+/* READ off its menu listens at once; these cases start from a page that does not. */
+static bool read_page(const ls_tui_screen_t *scr)
+{
+    if(!scr->key(LS_TK_CHAR,'1'))return false;
+    LS_CHECK(rec_watch_enabled());
+    fresh();scr->draw(&g_sf,tui_rect_make(1,2,46,63));      /* a key belongs to the page that is drawn */
+    return !rec_watch_enabled() || scr->key(LS_TK_CHAR,'w');
+}
 
 /* The band presets are a raster as much as a range. A band scan steps from its
    start, so a start that is not a multiple of the step puts every channel off
@@ -5520,7 +5533,7 @@ static void subghz_menu(void)
 static void subghz_home(void)
 {
     subghz_menu();
-    ls_scr_subghz.key(LS_TK_CHAR,'1');
+    read_page(&ls_scr_subghz);
 }
 static void subghz_draw(tui_rect pane){fresh();grid_for(pane);ls_scr_subghz.draw(&g_sf,pane);}
 /* A page change sweeps a column across the new page for twelve frames;
@@ -5659,7 +5672,7 @@ LS_CASE(subghz_learn_runs_on_read_and_applies_with_an_undo)
 {
     rec_watch_enable(false);rec_watch_select_source(REC_SOURCE_SX1262);
     ls_scr_subghz.enter();
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     tui_rect pane={1,2,46,63};int x,y;
     const rec_fsk_mod_t was={4800,25000,0x2DD42DD4u,32,59};
     rec_watch_fsk_set(&was);
@@ -5726,7 +5739,7 @@ LS_CASE(subghz_learn_that_hears_nothing_says_so_and_changes_nothing)
 {
     rec_watch_enable(false);rec_watch_select_source(REC_SOURCE_SX1262);
     ls_scr_subghz.enter();
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     tui_rect pane={1,2,96,35};int x,y;
     rec_fsk_mod_t before;rec_watch_fsk_get(&before);
     subghz_draw(pane);
@@ -5760,7 +5773,7 @@ LS_CASE(subghz_learn_that_hears_nothing_says_so_and_changes_nothing)
     /* On a receiver that cannot demodulate FSK, L says which one to pick,
        and the row in SETTINGS says why it is greyed. */
     rec_watch_select_source(REC_SOURCE_RTL);ls_scr_subghz.enter();
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     subghz_draw(pane);
     LS_CHECK(!find_text("LEARN",&x,&y));
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'l'));
@@ -5786,7 +5799,7 @@ LS_CASE(subghz_leaving_during_learn_stops_it_and_the_receiver_stays_off)
 {
     rec_watch_enable(false);rec_watch_select_source(REC_SOURCE_SX1262);
     ls_scr_subghz.enter();
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     tui_rect pane={1,2,46,63};
     subghz_draw(pane);
     /* Staying on READ: stopped by L, the receiver it paused comes back. */
@@ -5806,7 +5819,7 @@ LS_CASE(subghz_leaving_during_learn_stops_it_and_the_receiver_stays_off)
     LS_CHECK(!ls_scr_subghz_holds_radio());
     /* BACK to the menu is leaving READ too. */
     ls_scr_subghz.enter();
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));subghz_draw(pane);
+    LS_CHECK(read_page(&ls_scr_subghz));subghz_draw(pane);
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));LS_CHECK(rec_watch_enabled());
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'l'));
     LS_CHECK(rec_watch_learn_busy());LS_CHECK(!rec_watch_enabled());
@@ -5816,7 +5829,7 @@ LS_CASE(subghz_leaving_during_learn_stops_it_and_the_receiver_stays_off)
     LS_CHECK(!rec_watch_learn_busy());LS_CHECK(!rec_watch_enabled());
     LS_CHECK(!ls_scr_subghz_holds_radio());
     /* The stop takes a while: the receiver is still off when it ends. */
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));subghz_draw(pane);
+    LS_CHECK(read_page(&ls_scr_subghz));subghz_draw(pane);
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));LS_CHECK(rec_watch_enabled());
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'l'));
     LS_CHECK(rec_watch_learn_busy());LS_CHECK(!rec_watch_enabled());
@@ -5829,7 +5842,7 @@ LS_CASE(subghz_leaving_during_learn_stops_it_and_the_receiver_stays_off)
     /* Re-entry after that starts nothing by itself. */
     ls_scr_subghz.enter();subghz_draw(pane);subghz_draw(pane);
     LS_CHECK(!rec_watch_enabled());
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));subghz_draw(pane);subghz_draw(pane);
+    LS_CHECK(read_page(&ls_scr_subghz));subghz_draw(pane);subghz_draw(pane);
     LS_CHECK(!rec_watch_enabled());
     /* A LEARN started with the receiver off leaves it off. */
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'l'));LS_CHECK(rec_watch_learn_busy());
@@ -5847,7 +5860,7 @@ LS_CASE(subghz_frequency_picker_keeps_read_listening_until_back)
     const uint32_t old=rec_get_freq();
     ls_scr_subghz.enter();
     tui_rect pane={1,2,46,63};
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     subghz_draw(pane);
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));
     LS_CHECK(rec_watch_enabled());
@@ -5894,7 +5907,7 @@ LS_CASE(subghz_refused_iq_record_keeps_watch)
     rec_watch_enable(false);
     /* From READ with its receiver on: D is RECORD RAW's key, so READ is
        left and its receiver stopped; the refusal is said there. */
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     subghz_draw(pane);
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));LS_CHECK(rec_watch_enabled());
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'d'));
@@ -5974,7 +5987,7 @@ LS_CASE(subghz_every_page_has_back_and_esc_returns_to_the_menu)
         LS_CHECK_MSG(find_text("MENU",&x,&y),"page %c: BACK does not say where to",c);
         LS_CHECK_MSG(!find_text("RADIO",&x,&y),"page %c has a RADIO key",c);
         LS_CHECK_MSG(!find_text("OPTIONS",&x,&y),"page %c has an OPTIONS key",c);
-        LS_CHECK_MSG(ls_btn_count_slot(LS_BTN_SLOT_SCREEN)<=(c<='2'?4:3),"page %c: %d keys in its top row",c,
+        LS_CHECK_MSG(ls_btn_count_slot(LS_BTN_SLOT_SCREEN)<=(c<='3'?4:3),"page %c: %d keys in its top row",c,
                      ls_btn_count_slot(LS_BTN_SLOT_SCREEN));
         /* SETTINGS, over the page it was asked from. */
         LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'o'));
@@ -6726,7 +6739,7 @@ LS_CASE(subghz_record_raw_arms_on_its_page_and_lands_in_saved)
     ls_scr_subghz.leave();
     rec_watch_select_source(REC_SOURCE_SX1262);
     ls_scr_subghz.enter();
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     subghz_draw(pane);
     LS_CHECK(!find_text("RECORD",&x,&y));
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'d'));
@@ -6759,7 +6772,7 @@ LS_CASE(subghz_lr2021_learns_from_settings_and_records_iq_on_record_raw)
     static const char *const READ_KEY[]={"BACK","FREQUENCY","START"};
     static const char *const RAW_KEY[]={"BACK","FREQUENCY","RECORD","NEXT BURST"};
     for(unsigned p=0;p<2;p++) {
-        LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+        LS_CHECK(read_page(&ls_scr_subghz));
         subghz_settle(panes[p]);
         for(unsigned i=0;i<sizeof(READ_KEY)/sizeof(READ_KEY[0]);i++)
             LS_CHECK_MSG(find_text(READ_KEY[i],&x,&y),"%dx%d READ has no %s",panes[p].w,panes[p].h,READ_KEY[i]);
@@ -6778,7 +6791,7 @@ LS_CASE(subghz_lr2021_learns_from_settings_and_records_iq_on_record_raw)
         ls_opt_close();ls_picker_close();
     }
     /* LEARN from its row, on READ's SETTINGS. */
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     subghz_settle(panes[0]);
     rec_watch_sim_learn_pending(true);
     LS_CHECK(subghz_setting("LEARN a remote",panes[0],&x,&y));
@@ -6848,7 +6861,7 @@ LS_CASE(subghz_send_is_one_press_at_the_power_on_its_face)
     rec_watch_enable(false);rec_watch_select_source(REC_SOURCE_SX1262);
     ls_scr_subghz.enter();
     tui_rect pane={1,2,46,63};subghz_draw(pane);
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     /* From BENCH, whatever power an earlier case left. */
     for(int i=0;i<SUBGHZ_TX_STEPS;i++){ls_scr_subghz.key(LS_TK_CHAR,'-');subghz_draw(pane);}
     subghz_draw(pane);
@@ -6930,7 +6943,7 @@ LS_CASE(subghz_air_option_keeps_read_until_dismissed)
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'5'));
     LS_CHECK(ls_picker_active());
     picker_find("Send view");
-    LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
+    LS_CHECK(ls_picker_key(LS_TK_RIGHT,0));
     LS_CHECK(settings_get_subghz_expert()&(1<<12));
     LS_CHECK(ls_picker_key(LS_TK_ESC,0));
 
@@ -6960,7 +6973,7 @@ LS_CASE(subghz_air_option_keeps_read_until_dismissed)
     LS_CHECK(ls_picker_key(LS_TK_LEFT,0));
     LS_CHECK(!(settings_get_subghz_expert()&(1<<12)));
     LS_CHECK(ls_picker_key(LS_TK_ESC,0));
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     subghz_draw(pane);
     LS_CHECK(!find_text("ON THE AIR",&x,&y));
     LS_EQ_INT(escaped(pane),0);
@@ -6972,7 +6985,7 @@ LS_CASE(subghz_capture_page_sends_now_and_info_opens_power)
     rec_watch_enable(false);rec_watch_select_source(REC_SOURCE_SX1262);
     ls_scr_subghz.enter();
     tui_rect pane={1,2,46,63};subghz_draw(pane);
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     for(int i=0;i<SUBGHZ_TX_STEPS;i++){ls_scr_subghz.key(LS_TK_CHAR,'-');subghz_draw(pane);}
     LS_CHECK(ls_scr_subghz.key(LS_TK_DOWN,0));
     LS_CHECK(ls_scr_subghz.key(LS_TK_DOWN,0));
@@ -7212,7 +7225,7 @@ LS_CASE(subghz_read_draws_a_live_braille_trace_while_listening)
     for(unsigned p=0;p<2;p++) {
         subghz_menu();
         subghz_draw(PANE[p]);
-        LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+        LS_CHECK(read_page(&ls_scr_subghz));
         LS_EQ_INT(ls_scr_subghz_page(),1);
         LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));
         LS_CHECK(rec_watch_enabled());
@@ -7245,7 +7258,7 @@ LS_CASE(subghz_no_page_has_more_than_four_controls_beside_back)
     static const tui_rect PANE[]={{0,6,52,64},{0,2,118,27},{1,2,46,63}};
     /* Each page as it opens, and again with its job running. */
     static const struct { const char *name,*keys,*must; } PAGE[]={
-        {"READ","1","START"},{"READ listening","1w","STOP"},
+        {"READ","1","STOP"},{"READ stopped","1w","START"},
         {"RECORD RAW","2","RECORD"},{"RECORD RAW armed","2d","STOP"},
         {"SAVED","3","SAVED"},
         {"ANALYZER","4","START"},{"ANALYZER sweeping","4n","STOP"},
@@ -7365,7 +7378,7 @@ LS_CASE(subghz_leaving_a_page_stops_what_it_started)
     /* READ: START listens, BACK stops. */
     subghz_menu();
     subghz_draw(SG_PORTRAIT);
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     subghz_draw(SG_PORTRAIT);
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));
     subghz_draw(SG_PORTRAIT);
@@ -7387,7 +7400,7 @@ LS_CASE(subghz_leaving_a_page_stops_what_it_started)
     LS_CHECK_MSG(!rec_watch_enabled(),"BACK from READ left the receiver on");
     LS_CHECK(!ls_scr_subghz_holds_radio());
     /* Another page's key from READ stops READ's receiver too. */
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));
     LS_CHECK(rec_watch_enabled());
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'3'));
@@ -7414,7 +7427,7 @@ LS_CASE(subghz_leaving_a_page_stops_what_it_started)
     LS_CHECK_MSG(!ls_scr_subghz_holds_radio(),"BACK from RECORD RAW left it armed");
     LS_CHECK(!rec_active());
     /* Leaving the app is leaving every page. */
-    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_subghz));
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));
     LS_CHECK(rec_watch_enabled());
     ls_scr_subghz.leave();
@@ -7460,7 +7473,7 @@ LS_CASE(subghz_saved_file_opens_to_send_rename_delete)
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'3'));
     subghz_draw(SG_PORTRAIT);
     int x,y;
-    LS_CHECK(find_text("garage.sub",&x,&y));
+    LS_CHECK(find_text("garage",&x,&y));
     /* A tap opens it. */
     LS_CHECK(ls_scr_subghz.touch(x,y));
     subghz_settle(SG_PORTRAIT);
@@ -7496,7 +7509,7 @@ LS_CASE(subghz_saved_file_opens_to_send_rename_delete)
     subghz_draw(SG_PORTRAIT);
     LS_CHECK(find_text("DELETE",&x,&y));
     LS_CHECK(ls_scr_subghz.touch(x,y));
-    LS_CHECK(ls_picker_key(LS_TK_UP,0));
+    picker_find("DELETE");
     LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
     LS_CHECK_MSG(stat(to,&st)!=0,"DELETE left the file on the card");
     subghz_draw(SG_PORTRAIT);
@@ -7586,7 +7599,7 @@ LS_CASE(subghz_caught_rows_say_frequency_what_and_when)
     LS_CHECK(find_text("433.920 MHz  repeating OOK burst",&x,&y));
     LS_CHECK(find_text("433.920 MHz  repeating FSK burst",&x,&y));
     LS_CHECK(find_text("heard 20x",&x,&y));
-    LS_CHECK(find_text("this boot, 4 min ago",&x,&y));
+    LS_CHECK(find_text("4 min ago",&x,&y));
     LS_CHECK(find_text("this boot, just now",&x,&y));
     LS_CHECK_MSG(find_text("earlier boot",&x,&y),"a capture from before a restart does not say so");
     LS_CHECK(!find_text("[RX]",&x,&y) && !find_text("[SD]",&x,&y));
@@ -7596,7 +7609,7 @@ LS_CASE(subghz_caught_rows_say_frequency_what_and_when)
     rec_watch_sim_event_heard(0,true,now_ms-4*60000);
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'3'));
     subghz_settle(SG_PORTRAIT);
-    LS_CHECK(find_text("this boot, 4 min ago",&x,&y));
+    LS_CHECK(find_text("4 min ago",&x,&y));
     LS_CHECK(find_text("433.920 MHz  OOK24 A53C19",&x,&y));
     LS_CHECK(!find_text("edges  ",&x,&y));
     ls_scr_subghz.leave();
@@ -7698,6 +7711,17 @@ LS_CASE(subghz_file_row_date_comes_from_the_name_stamp)
     unlink(path);rmdir(dir);
 }
 
+/* The list walked down with the cursor until a text is on the page. */
+static bool sg_until(const char *text,int *x,int *y)
+{
+    for(int i=0;i<60;i++) {
+        if(find_text(text,x,y))return true;
+        ls_scr_subghz.key(LS_TK_DOWN,0);
+        subghz_draw(SG_PORTRAIT);
+    }
+    return false;
+}
+
 LS_CASE(subghz_file_rows_say_frequency_type_date_and_size)
 {
     char dir[96],iq[200],garage[200],broken[200],longname[200];
@@ -7738,13 +7762,240 @@ LS_CASE(subghz_file_rows_say_frequency_type_date_and_size)
     subghz_menu();
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'3'));
     subghz_settle(SG_PORTRAIT);
-    LS_CHECK(find_text("915.000 MHz  I/Q",&x,&y));
+    LS_CHECK(find_text("TILES",&x,&y));                 /* a tile has the facts and the day */
+    LS_CHECK(sg_until("garage",&x,&y));
+    LS_CHECK(find_text_below("garage","433.920 MHz",&x,&y));
+    LS_CHECK(find_text("Nov 24",&x,&y));
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'v'));        /* a row has the time too */
+    subghz_settle(SG_PORTRAIT);
+    LS_CHECK(find_text("ROWS",&x,&y));
+    LS_CHECK(sg_until("915.000 MHz",&x,&y));
     LS_CHECK(!find_text("LR2021 I/Q",&x,&y));
-    LS_CHECK(find_text("433.920 MHz  OOK  garage",&x,&y));
+    LS_CHECK(find_text("garage",&x,&y));
+    LS_CHECK(find_text_below("garage","[ OOK ]",&x,&y));
+    LS_CHECK(find_text_below("garage","433.920 MHz",&x,&y));
     LS_CHECK(find_text("Nov 24 2:10p",&x,&y));
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'v'));
     ls_scr_subghz.leave();
     s_rec_dir="/sdcard/rec";
     unlink(iq);unlink(garage);unlink(broken);unlink(longname);rmdir(dir);
+}
+
+/* ---- the library: a card of its own, sg_card_screens (bench/CMakeLists.txt) */
+#define SGC "sg_card_screens"
+#define SG_RAW "Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: %lu\n" \
+               "Preset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\nRAW_Data: %d -300 300 -900 900 -300 300 -9000\n"
+#define SG_KEY "Filetype: Flipper SubGhz Key File\nVersion: 1\nFrequency: 433920000\n" \
+               "Preset: FuriHalSubGhzPresetOok650Async\nProtocol: %s\nBit: %d\nKey: %s\n%s"
+static void sg_wipe(const char *dir)
+{
+    DIR *d=opendir(dir);
+    if(!d)return;
+    char p[600];
+    for(struct dirent *e;(e=readdir(d))!=NULL;) {
+        if(!strcmp(e->d_name,".") || !strcmp(e->d_name,".."))continue;
+        struct stat st;
+        snprintf(p,sizeof(p),"%s/%.200s",dir,e->d_name);
+        if(!stat(p,&st) && S_ISDIR(st.st_mode))sg_wipe(p);
+        else unlink(p);
+    }
+    closedir(d);
+    ls_test_rmdir(dir);
+}
+/* A file and the folders it is in. */
+static void sg_put(const char *path,const char *text)
+{
+    char p[300];
+    snprintf(p,sizeof(p),"%s",path);
+    for(char *c=strchr(p,'/');c;c=strchr(c+1,'/')){*c=0;ls_test_mkdir(p);*c='/';}
+    LS_CHECK_MSG(sg_write_sub(path,text,1795529400),"%s",path);
+}
+static bool sg_there(const char *path){struct stat st;return !stat(path,&st);}
+static void sg_tap(const char *text)
+{
+    int x,y;
+    LS_CHECK_MSG(sg_until(text,&x,&y),"no \"%s\" on the page",text);
+    LS_CHECK_MSG(ls_scr_subghz.touch(x,y),"\"%s\" takes no tap",text);
+    subghz_settle(SG_PORTRAIT);
+}
+static void sg_type(const char *text)
+{
+    LS_CHECK(ls_keyboard_active());
+    for(int i=0;i<40;i++)ls_keyboard_key(LS_TK_BACKSPACE,0);
+    for(;*text;text++)ls_keyboard_key(LS_TK_CHAR,*text);
+    ls_keyboard_key(LS_TK_ENTER,0);
+    subghz_settle(SG_PORTRAIT);
+}
+static void sg_library(void)
+{
+    char t[500];
+    int seed=300;
+    ls_scr_subghz.leave();
+    sg_wipe(SGC);
+    static const char *const RAW[]={"Garage doors/Front/left.sub","Garage doors/Front/right.sub","Garage doors/spare.sub","Ceiling fan/high.sub"};
+    for(size_t i=0;i<sizeof(RAW)/sizeof(RAW[0]);i++) {
+        char p[200];
+        snprintf(p,sizeof(p),SGC "/subghz/%s",RAW[i]);
+        snprintf(t,sizeof(t),SG_RAW,i==3?315000000ul:433920000ul,seed++);
+        sg_put(p,t);
+    }
+    snprintf(t,sizeof(t),SG_KEY,"Princeton",24,"00 00 00 00 00 95 D5 D4","TE: 400\n");
+    sg_put(SGC "/subghz/Ceiling fan/light.sub",t);
+    snprintf(t,sizeof(t),SG_KEY,"KeeLoq",64,"C2 8F A9 B1 35 CC 12 34","");
+    sg_put(SGC "/subghz/Ceiling fan/roller.sub",t);
+    s_rec_dir=SGC "/none";
+    subghz_menu();
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'3'));
+    subghz_settle(SG_PORTRAIT);
+}
+static void sg_library_end(void)
+{
+    ls_scr_subghz.leave();
+    s_rec_dir="/sdcard/rec";
+    sg_wipe(SGC);
+}
+
+LS_CASE(subghz_library_opens_folders_by_tile_row_and_path)
+{
+    sg_library();
+    int x,y;
+    LS_CHECK(find_text("SAVED / 6 SIGNALS",&x,&y));
+    LS_CHECK(find_text("FAVOURITES",&x,&y) && find_text("RECENTLY SENT",&x,&y) && find_text("IMPORT",&x,&y));
+    LS_CHECK(sg_until("Garage doors",&x,&y));
+    LS_CHECK(find_text("3 signals",&x,&y));             /* what its folders hold counts */
+    sg_tap("Garage doors");
+    LS_CHECK(find_text("spare",&x,&y) && find_text("2 signals",&x,&y));
+    sg_tap("Front");
+    LS_CHECK(find_text("left",&x,&y) && find_text("right",&x,&y) && !find_text("spare",&x,&y));
+    /* One level up by its name on the path, all the way by SAVED. */
+    sg_tap("Garage doors");
+    LS_CHECK(find_text("spare",&x,&y));
+    sg_tap("Front");
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'b'));                     /* BACK is one level as well */
+    subghz_settle(SG_PORTRAIT);
+    LS_CHECK(find_text("spare",&x,&y));
+    sg_tap("TILES");
+    LS_CHECK(find_text("ROWS",&x,&y) && find_text("[ OOK ]",&x,&y) && find_text("Front",&x,&y));
+    sg_tap("ROWS");
+    LS_CHECK(find_text("TILES",&x,&y));
+    sg_library_end();
+}
+
+LS_CASE(subghz_library_searches_sorts_and_filters)
+{
+    sg_library();
+    int x,y;
+    sg_tap("SEARCH");
+    sg_type("fan");
+    LS_CHECK(find_text("3 FOUND",&x,&y));               /* the folder's name finds what is in it */
+    LS_CHECK(find_text("Ceiling fan",&x,&y));
+    LS_CHECK(!find_text("spare",&x,&y));
+    sg_tap("SEARCH");
+    sg_type("315");
+    LS_CHECK(find_text("1 FOUND",&x,&y) && find_text("high",&x,&y));
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'b'));                     /* out of the search, still on SAVED */
+    subghz_settle(SG_PORTRAIT);
+    LS_CHECK(find_text("SAVED / 6 SIGNALS",&x,&y));
+    sg_tap("Ceiling fan");
+    sg_tap("ORDER");
+    LS_CHECK(ls_picker_active());
+    picker_find("NAME");
+    LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
+    subghz_settle(SG_PORTRAIT);
+    int hx,hy,rx,ry;
+    LS_CHECK(find_text("high",&hx,&hy) && find_text("roller",&rx,&ry) && hy<ry);
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'s'));
+    picker_find("NEWEST");
+    LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
+    sg_library_end();
+}
+
+LS_CASE(subghz_key_files_open_with_their_facts_and_rolling_code_stays_put)
+{
+    sg_library();
+    int x,y;
+    sg_tap("Ceiling fan");
+    LS_CHECK(find_text("Princeton 24 bit",&x,&y) && find_text("ROLLING CODE",&x,&y));
+    sg_tap("light");
+    LS_CHECK(find_text("Princeton",&x,&y) && find_text("95 D5 D4",&x,&y));
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'b'));
+    subghz_settle(SG_PORTRAIT);
+    /* Two marks in a row: still an OOK recording, and the page says why it stays. */
+    sg_put(SGC "/subghz/Ceiling fan/torn.sub","Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\n"
+           "Preset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\nRAW_Data: 300 -300 300 900 -900 300 -300 300 -9000\n");
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'b'));
+    subghz_settle(SG_PORTRAIT);
+    sg_tap("Ceiling fan");
+    LS_CHECK(find_text("damaged",&x,&y));
+    sg_tap("torn");
+    LS_CHECK(find_text("[ OOK ]",&x,&y) && find_text("Malformed",&x,&y));
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'b'));
+    subghz_settle(SG_PORTRAIT);
+    sg_tap("roller");
+    LS_CHECK(find_text("KeeLoq",&x,&y) && find_text("Rolling code",&x,&y));
+    /* SEND by key or by finger starts nothing. */
+    ls_scr_subghz.key(LS_TK_CHAR,'t');
+    subghz_settle(SG_PORTRAIT);
+    LS_CHECK(!find_text("Sending",&x,&y) && !find_text("BUSY",&x,&y));
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'b'));
+    sg_library_end();
+}
+
+LS_CASE(subghz_library_moves_and_deletes_what_is_marked)
+{
+    sg_library();
+    int x,y;
+    sg_tap("Garage doors");
+    sg_tap("Front");
+    sg_tap("SELECT");
+    sg_tap("left");
+    LS_CHECK(find_text("[x]",&x,&y));
+    sg_tap("MOVE");
+    LS_CHECK(ls_picker_active());
+    picker_find("SAVED");
+    ls_picker_key(LS_TK_ENTER,0);
+    subghz_settle(SG_PORTRAIT);
+    LS_CHECK(!sg_there(SGC "/subghz/Garage doors/Front/left.sub"));
+    LS_CHECK(sg_there(SGC "/subghz/left.sub"));
+    LS_CHECK(find_text("right",&x,&y) && !find_text("left",&x,&y));
+    sg_tap("SELECT");
+    sg_tap("right");
+    sg_tap("DELETE");
+    LS_CHECK(ls_picker_active());
+    LS_CHECK(sg_there(SGC "/subghz/Garage doors/Front/right.sub"));
+    picker_find("DELETE");
+    ls_picker_key(LS_TK_ENTER,0);
+    subghz_settle(SG_PORTRAIT);
+    LS_CHECK(!sg_there(SGC "/subghz/Garage doors/Front/right.sub"));
+    LS_CHECK(find_text("This folder is empty",&x,&y));
+    sg_library_end();
+}
+
+LS_CASE(subghz_import_takes_in_a_folder_of_the_card)
+{
+    char t[500];
+    sg_library();
+    for(int i=0;i<5;i++) {
+        char p[200];
+        snprintf(p,sizeof(p),SGC "/Repo/Gates/Set %d/g%d.sub",i%2,i);
+        snprintf(t,sizeof(t),SG_RAW,433920000ul,500+i);
+        sg_put(p,t);
+    }
+    int x,y;
+    sg_tap("IMPORT");
+    LS_CHECK(find_text("SD CARD",&x,&y) && find_text("Repo",&x,&y));
+    sg_tap("Repo");
+    LS_CHECK(find_text("Gates",&x,&y));
+    ls_scr_subghz.key(LS_TK_CHAR,'I');subghz_settle(SG_PORTRAIT);
+    LS_CHECK(find_text("IMPORT / READY",&x,&y));
+    LS_CHECK(find_text("5 signals",&x,&y) && find_text("Can be sent here",&x,&y) && find_text("BY FREQUENCY",&x,&y));
+    LS_CHECK(sg_there(SGC "/Repo/Gates/Set 0/g0.sub"));  /* a look changes nothing */
+    sg_tap("START");
+    LS_CHECK(find_text("IMPORT / DONE",&x,&y));
+    LS_CHECK(sg_there(SGC "/subghz/Gates/Set 0/g0.sub") && sg_there(SGC "/subghz/Gates/Set 1/g3.sub"));
+    sg_tap("OPEN");
+    LS_CHECK(find_text("Gates",&x,&y) && find_text("Set 1",&x,&y) && find_text("3 signals",&x,&y));
+    sg_library_end();
 }
 
 /* "Can't scroll on the raw list": RAW's files follow a finger drag, as READ's
@@ -7796,7 +8047,7 @@ LS_CASE(rec_and_subghz_share_sources_and_preserve_rtl_frequency)
        page that names the receiver. */
     int x,y;LS_CHECK(find_text("RECORD RAW",&x,&y));
     LS_CHECK(!find_text("RADIO",&x,&y));
-    LS_CHECK(ls_scr_rec.key(LS_TK_CHAR,'1'));
+    LS_CHECK(read_page(&ls_scr_rec));
     fresh();ls_scr_rec.draw(&g_sf,pane);
     LS_CHECK(find_text("RTL-SDR OOK",&x,&y));
     /* RADIO opens the list every app has, in the same order everywhere, so
@@ -8606,9 +8857,21 @@ LS_CASE(fm_waterfall_arrows_select_space_commits)
 void rec_watch_sim_file_done(const char *result);
 int rec_watch_sim_file_count(void);
 int rec_watch_sim_file_dbm(void);
+static void subghz_send_view(int n)
+{
+    ls_scr_subghz.enter();
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'5'));
+    picker_choose("Send view",n);
+    ls_opt_close();ls_picker_close();
+    ls_scr_subghz.leave();
+}
 LS_CASE(record_fsk_raw_replay_uses_cc1101_power_and_requires_play)
 {
     apps_once();rec_watch_enable(false);rec_watch_sim_file_done("");
+    /* A file is sent at the power SUB-GHZ is set to: start at the lowest. */
+    ls_scr_subghz.enter();read_page(&ls_scr_subghz);
+    for(int i=0;i<SUBGHZ_TX_STEPS;i++)ls_scr_subghz.key(LS_TK_CHAR,'-');
+    ls_scr_subghz.leave();
     subghz_file_t f; subghz_file_begin(&f);
     int32_t edges[6];
     const char *lines[]={"Filetype: Flipper SubGhz RAW File","Frequency: 433420000",
@@ -8639,6 +8902,7 @@ LS_CASE(record_replay_loads_without_tx_and_waits_for_real_completion)
 {
     int64_t old_time=esp_timer_get_time();ls_shim_time_set(1000000);
     apps_once();rec_watch_enable(false);
+    subghz_send_view(0);          /* TRACE: the pulses stay while it is sent */
     subghz_file_t f={.freq_hz=433920000,.filetype_ok=true,.edges=6,.edges_total=6,.span_us=1800};
     strcpy(f.protocol,"RAW");strcpy(f.preset,"FuriHalSubGhzPresetOok650Async");
     int32_t edges[]={300,-300,300,-300,300,-300};
@@ -8698,7 +8962,7 @@ LS_CASE(record_replay_loads_without_tx_and_waits_for_real_completion)
     }
     LS_CHECK(high && low);
     f.invalid=true;LS_CHECK(!ls_scr_rec_replay_file("/sdcard/bad.sub",&f,edges));
-    ls_scr_subghz.key(LS_TK_TAB,0);ls_scr_subghz.leave();ls_shim_time_set(old_time);
+    ls_scr_subghz.key(LS_TK_TAB,0);ls_scr_subghz.leave();subghz_send_view(1);ls_shim_time_set(old_time);
 }
 
 /* ---- UPDATE ---------------------------------------------------------------- */
@@ -9034,6 +9298,7 @@ LS_CASE(falls_p25_lr2021_names_the_radio_and_explains_missing_spectrum)
     ls_rsel_set(LS_RSEL_WATERFALL, LS_RSEL_SDR_RTL);
     ls_test_radio_claimed = "P25";
     ls_scr_falls.enter();
+    ls_wf_source_select(LS_WF_SRC_AUTO);      /* P25 has the chip: FALLS cannot take it for itself */
     /* MODE selects P25 through the screen's own start and flash path. */
     ls_scr_falls.key(LS_TK_CHAR, 'e');
     ls_picker_select(6);
@@ -10099,6 +10364,29 @@ LS_CASE(freqs_tune_into_subghz_waits_for_the_receiver_and_sets_the_mode)
     ls_scr_subghz.leave();
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     ls_anim_cancel();
+}
+
+/* READ opened while the captures still come off the card starts by itself
+   once they are in - unless the reader has left the page by then. */
+LS_CASE(subghz_read_listens_once_its_list_is_in)
+{
+    tui_rect pane={1,2,46,63};
+    for(int left=0;left<2;left++) {
+        rec_watch_enable(false);rec_watch_select_source(REC_SOURCE_SX1262);
+        ls_scr_subghz.enter();
+        rec_watch_sim_ready(false);
+        subghz_draw(pane);
+        LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+        subghz_draw(pane);
+        LS_CHECK(!rec_watch_enabled());
+        if(left){LS_CHECK(ls_scr_subghz.key(LS_TK_ESC,0));subghz_draw(pane);}
+        rec_watch_sim_ready(true);
+        subghz_draw(pane);subghz_draw(pane);
+        LS_CHECK(rec_watch_enabled()==!left);
+        ls_scr_subghz.leave();
+        rec_watch_enable(false);
+    }
+    rec_watch_select_source(REC_SOURCE_RTL);
 }
 
 /* The same hand-off with a WATCH that will not stop: the LR2021 cannot

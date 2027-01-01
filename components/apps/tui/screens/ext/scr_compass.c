@@ -20,6 +20,9 @@ static const char gain_owner;
 #include "../../ls_df.h"
 #include "../../ls_df_fit.h"
 #include "../../ls_df_sources.h"
+#include "../../ls_radio_borrow.h"
+#include "../../ls_rfs_run.h"
+#include "radio/radio_endpoint.h"
 #include "../../ls_fox_run.h"
 #include "../../ls_rfsim.h"
 #include "../../ls_df_cal.h"
@@ -756,15 +759,23 @@ static void load_find_settings(void)
 }
 
 /* Start what the operator chose: slot 0 always, slot 1 when set and able. */
+static bool s_find_pending;
 static void find_start(void)
 {
+    s_find_pending = false;
+    if (!ls_rfs_borrow_dfs(2, true)) { s_find_pending = true; return; }
+    const ls_dfs_t usb = s_dfs_source == LS_DFS_RTL || s_dfs_source == LS_DFS_HACKRF ? s_dfs_source :
+        s_cal.phase == LS_DF_CAL_OFF ? s_src2 : LS_DFS_COUNT;
+    if (usb == LS_DFS_RTL || usb == LS_DFS_HACKRF) {
+        const ls_borrow_result_t state = ls_radio_borrow(usb == LS_DFS_RTL ? LS_RADIO_ENDPOINT_RTL_USB :
+            LS_RADIO_ENDPOINT_HACKRF_USB, LS_BORROW_COMPASS, LS_BORROW_DIRECT);
+        if (state == LS_BORROW_PENDING) { s_find_pending = true; return; }
+        if (state == LS_BORROW_BUSY) { s_find_on = false; return; }
+    } else ls_radio_borrow_leave(LS_BORROW_COMPASS);
     /* Levels still queued from the last run were heard pointing somewhere
        else; filed now, they land at this heading and a bin's "latest" keeps
        them up until it is forgotten. */
     { EXT_RAM_BSS_ATTR static ls_dfs_reading_t junk[16]; while (ls_dfs_take(junk, 16) > 0) {} }
-    /* RF SURVEY walks on with its receiver after its screen closes: taking
-       the slot from it here killed the survey when COMPASS was left. */
-    if (ls_dfs_owned_by("rfsurvey")) { s_find_on = false; say("RF SURVEY has it: stop it there to FIND"); return; }
     ls_dfs_set_owner(0, "compass-find"); ls_dfs_set_owner(1, "compass-find");
     s_find_on = !ls_dfs_unavailable(s_dfs_source) && ls_dfs_select_slot(0, s_dfs_source, s_ch[0][0]);
     if (s_find_on) ls_dfs_set_channels(0, s_ch[0], s_nch[0], (uint32_t)OPTV(O_DWELL));
@@ -778,6 +789,9 @@ static void find_start(void)
 static void find_stop(void)
 {
     s_find_on = false;
+    s_find_pending = false;
+    ls_radio_borrow_leave(LS_BORROW_COMPASS);
+    (void)ls_rfs_borrow_dfs(2, false);
     /* Only COMPASS's own receivers. RF SURVEY and FOX HUNT run on the same
        slots, and this runs on every enter, leave and page change: opening
        COMPASS ended a running RF SURVEY (LR bench 11-28). */
@@ -1684,6 +1698,7 @@ static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_CYAN };
 static void draw_content(tui_surface *sf, tui_rect area);
 static void draw(tui_surface *sf, tui_rect area)
 {
+    if (s_find_pending) find_start();
     tui_rect body=ls_rf_aux_begin(area,s_page==P_FIND ? LS_GAIN_FIND : -1,&gain_owner);
     draw_content(sf,body);
     ls_rf_aux_draw(sf,area);
@@ -1737,7 +1752,6 @@ static void draw_content(tui_surface *sf, tui_rect a)
     for (int i = 0; i < P_COUNT; i++) tabs[i] = (ls_btn_t){ PAGE_NAMES[i], NULL, (char)('1' + i), s_page == i, false };
     tabs[P_COUNT] = ls_opt_button(compass_options());
     tabs[P_COUNT + 1] = (ls_btn_t){ "LOOKS", NULL, 'y', false, false };
-    if (!ls_tui_compact()) a=ls_key_clear_camera(a);
     int bar_h = ls_btn_raised_height(a, P_COUNT + 1);
     /* A square gives the pages one row of keys; LOOKS is under OPTIONS. */
     const bool square = !ls_tui_compact() && a.w < 60 && a.h < 40 && bar_h > 4;

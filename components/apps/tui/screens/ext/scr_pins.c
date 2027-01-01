@@ -3,6 +3,7 @@
    and it applies at the next boot. Every value shown is the real table or
    the real part state: nothing here animates on its own. */
 #include "../../ls_tui_screen.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskui.h"
 
@@ -33,6 +34,7 @@ static int     s_stage[LS_PIN_COUNT];
 static uint8_t s_imu;
 static int     s_sel;
 static int     s_top;
+static ls_slide_pick_t s_slide;
 static char    s_typed[4];
 static char    s_msg[72];
 static uint8_t s_msg_attr;
@@ -209,8 +211,8 @@ static void draw_list(tui_surface *sf, tui_rect r)
     s_list = tui_rect_make(r.x + 1, r.y + 2, r.w - 2, r.h - 3);
     s_list_x_val = x + 24;
     const int visible = s_list.h;
-    if (s_sel < s_top) s_top = s_sel;
-    if (s_sel >= s_top + visible) s_top = s_sel - visible + 1;
+    int at = s_sel;
+    if (ls_slide_view(&s_slide, s_list, 1, &s_top, ROWS, visible, &at) && at != s_sel) { commit_typed(); s_sel = at; }
     const char *last_group = "";
     for (int row = 0; row < visible && s_top + row < ROWS; row++) {
         const int i = s_top + row;
@@ -529,7 +531,7 @@ static bool touch(int col, int row)
     if (b >= 0) return activate(b);
     if (row >= s_list.y && row < s_list.y + s_list.h && col >= s_list.x && col < s_list.x + s_list.w) {
         const int i = s_top + (row - s_list.y);
-        if (i < ROWS) {
+        if (i < ROWS && !ls_slide_pick_tap_is_lift(&s_slide)) {
             commit_typed();
             if (i == s_sel && col == s_list_x_val + 4) step(-1);
             else if (i == s_sel && col >= s_list_x_val + 7 && col <= s_list_x_val + 8) step(+1);

@@ -17,6 +17,8 @@
 const ls_app_t *ls_app_at(int i) { (void)i; return NULL; }
 void ls_app_open(int i) { (void)i; }
 void ls_tui_radio_want(const char *id) { (void)id; }
+static bool tcp_stopped;
+void rtltcp_stop(void) { tcp_stopped = true; }
 static bool leased;
 ls_radio_err_t ls_radio_endpoint_get(const char *id, ls_radio_endpoint_info_t *out)
 {
@@ -78,6 +80,8 @@ int main(void)
     lap_rx_config_t c = { 433920000, 250000, LAP_GAIN_AUTO, 0 };
     char t[96];
     const char *app = NULL;
+    assert(ls_radios_who("rtltcp", &app) && !strcmp(app, "RTL_TCP"));
+    assert(ls_radios_stop("rtltcp", &app) && tcp_stopped);
 
     /* nobody yet */
     begin(front, "morse", "MORSE", false);

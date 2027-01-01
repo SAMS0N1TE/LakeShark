@@ -67,4 +67,13 @@ LS_CASE(the_waterfall_reports_each_reason_it_has_nothing_to_draw)
     LS_CHECK_MSG(ls_wf_idle_reason() == NULL,
                  "a fed waterfall still says '%s'",
                  ls_wf_idle_reason() ? ls_wf_idle_reason() : "");
+
+    ls_wf_cfg_t config = *ls_wf_cfg();
+    config.paused = true;
+    ls_wf_cfg_set(&config);
+    ls_wf_claim(LS_WF_OWNER_NONE, NULL);
+    ls_wf_claim(LS_WF_OWNER_P25, "P25");
+    LS_CHECK(ls_wf_cfg()->paused);
+    ls_wf_claim(LS_WF_OWNER_FM, "FM");
+    LS_CHECK(!ls_wf_cfg()->paused);
 }

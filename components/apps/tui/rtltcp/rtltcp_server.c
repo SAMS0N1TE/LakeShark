@@ -26,6 +26,7 @@
 #include "ls_mesh.h"
 #include "radio_endpoint.h"
 #include "../ls_field.h"
+#include "../ls_radio_borrow.h"
 
 void ble_link_receiver(bool *running, bool *scanning, bool *failed);
 bool ble_link_is_connected(void);
@@ -224,6 +225,7 @@ static void client_close(const char *why)
     if (s.session) s.rtl_hz = s.req.hz;
     else if (s.streaming) s.lr_hz = s.req.hz;
     rtl_release();
+    ls_radio_borrow_leave(LS_BORROW_TCP);
     lr_release();
     if (s.client_fd >= 0) {
         ESP_LOGI(TAG, "%s disconnected (%s): %" PRIu64 " bytes sent", s.peer, why, s.sent);
@@ -359,7 +361,14 @@ static void client_open(int fd, const struct sockaddr_in *from)
     rtltcp_resampler_init(&s.rs, RTLTCP_LR_RATE_HZ, RTLTCP_LR_RATE_HZ);
     uint32_t tuner = RTLTCP_TUNER_UNKNOWN, gains = 0;
     if (s.rtl) {
-        const ls_radio_err_t e = rtl_open();
+        ls_borrow_result_t borrowed = LS_BORROW_PENDING;
+        const int64_t until = esp_timer_get_time() + 3000000;
+        while (atomic_load(&s.want) && esp_timer_get_time() < until) {
+            borrowed = ls_radio_borrow(LS_RADIO_ENDPOINT_RTL_USB, LS_BORROW_TCP, LS_BORROW_DIRECT);
+            if (borrowed != LS_BORROW_PENDING) break;
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        const ls_radio_err_t e = borrowed == LS_BORROW_READY && atomic_load(&s.want) ? rtl_open() : LS_RADIO_ERR_BUSY;
         if (e != LS_RADIO_OK) {
             say("RTL-SDR not available: %s", ls_radio_err_name(e));
             client_close("no RTL-SDR");

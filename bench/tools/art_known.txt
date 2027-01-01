@@ -2,16 +2,14 @@
 7edbe8a6d954  app-sdk/apps/ble_explorer/main.c
 be1f817f9c7b  app-sdk/apps/bughunt/bh_watch.c
 fc0c3fc57d32  app-sdk/apps/carrier/main.c
-583548e737fd  app-sdk/apps/dissect/ds_hand.c
-bbe2fbf58d97  app-sdk/apps/gamepad_tester/main.c
+8bea421e9fec  app-sdk/apps/detector/main.c
+d69672288efc  app-sdk/apps/dissect/ds_hand.c
+2066e88ed9ae  app-sdk/apps/gamepad_tester/main.c
 faa6e27fe308  app-sdk/apps/meshlang/main.c
 d70b6a277730  app-sdk/apps/morse/morse.c
 2a75812ce9c3  app-sdk/apps/net_diag/nd_who.c
 a1df1f157dd8  app-sdk/apps/tap/main.c
-c7f2843ca901  app-sdk/apps/tbeam_node/main.c
-351e3377b607  app-sdk/apps/tbeam_node/main.c
 22b1e374d940  app-sdk/apps/tbeam_node/main.c
-9d156787e84f  app-sdk/apps/trains/main.c
 227d2df2c640  app-sdk/apps/wifi_watch/main.c
 5c65bb7ac9a0  app-sdk/templates/3d/main.c
 c39d9e9261cb  app-sdk/templates/blank/main.c
@@ -22,8 +20,8 @@ a19da75e5b7a  app-sdk/templates/map/main.c
 70e4c716b918  app-sdk/templates/radio/main.c
 337145f89cd3  app-sdk/templates/service/main.c
 b0398036b5a7  app-sdk/templates/sky/main.c
-c820da327a26  components/apps/tui/experiments/page_air.c
 cfb08140a4b2  components/apps/tui/experiments/page_air.c
+c820da327a26  components/apps/tui/experiments/page_air.c
 733537f169a9  components/apps/tui/experiments/page_collars.c
 67b02ddd9fcc  components/apps/tui/experiments/page_lr433.c
 0715b10d1807  components/apps/tui/ls_audio_tools.c
@@ -32,11 +30,12 @@ cfb08140a4b2  components/apps/tui/experiments/page_air.c
 64fb2d41bd11  components/apps/tui/screens/ext/scr_falls.c
 396785ff7226  components/apps/tui/screens/ext/scr_journal.c
 d5563691ce45  components/apps/tui/screens/ext/scr_labs.c
-5e4b76ce5e88  components/apps/tui/screens/ext/scr_learn.c  # the 1W antenna stands on the edge of its case
+5e4b76ce5e88  components/apps/tui/screens/ext/scr_learn.c
 3d3f33d70527  components/apps/tui/screens/ext/scr_mixrf.c
 f896e4a3924a  components/apps/tui/screens/ext/scr_routines.c
 fa731ab3a761  components/apps/tui/screens/ext/scr_routines.c
 bf9c3aff8853  components/apps/tui/screens/ext/scr_store.c
+2fde0fe18292  components/apps/tui/screens/ext/scr_subghz.c
 097f12901819  components/apps/tui/screens/ext/scr_terminal.c
 09d3e94b9e59  components/apps/tui/screens/ext/scr_wardrive.c
 6e17ff5ec8bf  components/apps/tui/screens/ext/scr_wireless.c
@@ -44,8 +43,5 @@ bf9c3aff8853  components/apps/tui/screens/ext/scr_store.c
 608442f00f9e  components/apps/tui/wardrive/wd_page_atlas.c
 c4db400511b6  components/apps/tui/wardrive/wd_page_hunt.c
 44c1985aeb87  components/apps/tui/wardrive/wd_page_hunt.c
-636b7a8f4f20  main/ls_module_ui.inc
 35502b5ec61d  main/ls_module_ui.inc
-2066e88ed9ae  app-sdk/apps/gamepad_tester/main.c  # reviewed by the lead
-8bea421e9fec  app-sdk/apps/detector/main.c  # reviewed by the lead
-cdd2c623d922  app-sdk/apps/board_gamepad/main.c  # reviewed by the lead
+636b7a8f4f20  main/ls_module_ui.inc

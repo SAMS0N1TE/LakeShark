@@ -7,6 +7,7 @@
    On boards with runtime wiring (the Nano) the board's own add-on wiring
    (scr_pins.c) is the second page, W. */
 #include "../../ls_tui_screen.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskui.h"
 #include "../../ls_options.h"
@@ -385,6 +386,7 @@ static const char *const KIND[] = {
 /* The selected part's roles as cards a thumb can hit: name, what it is
    for, whether its pin is good; the pin in a filled chip on the right
    with - and + keys either side of the selected one. */
+static ls_slide_pick_t s_slide;
 static void draw_cards(tui_surface *sf, tui_rect r)
 {
     const int grp = group_of(s_sel), first = first_of(grp);
@@ -393,6 +395,12 @@ static void draw_cards(tui_surface *sf, tui_rect r)
     int ch = n ? r.h / n : 1;
     if (ch > 3) ch = 3;
     if (ch < 1) ch = 1;
+    int top = 0, at = s_sel - first;
+    if (ch < 3 && n * ch <= r.h && ls_slide_view(&s_slide, tui_rect_make(r.x, r.y, r.w, n * ch), ch, &top, n, n, &at) && first + at != s_sel) {
+        commit_typed();
+        test_stop();
+        s_sel = first + at;
+    }
     s_ncard = 0;
     s_minus = s_plus = tui_rect_make(0, 0, 0, 0);
     const bool full_keys = !ls_tui_compact() && r.w >= 40;
@@ -1084,6 +1092,7 @@ static bool touch(int col, int row)
     if (col >= s_cards.x && col < s_cards.x + s_cards.w)
         for (int c = 0; c < s_ncard; c++) {
             if (row < s_card[c].y || row >= s_card[c].y + s_card[c].h) continue;
+            if (ls_slide_pick_tap_is_lift(&s_slide)) return true;
             commit_typed();
             if (s_card[c].role != s_sel) { test_stop(); s_sel = s_card[c].role; }
             else if (row < s_minus.y + s_minus.h && col >= s_minus.x && col < s_minus.x + s_minus.w) step(-1);

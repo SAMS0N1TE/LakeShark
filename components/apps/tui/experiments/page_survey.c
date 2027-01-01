@@ -186,7 +186,7 @@ XP_PART plan(tui_surface *sf, tui_rect r, int show)
     const tui_rect in = xk_plate(sf, r, TUI_YELLOW, "THE BANDS, MHz", t, TUI_YELLOW);
     if (in.h < 1) return;
     s_plan.sel = show;
-    xk_list_fit(sf, &s_plan, in, s_n, in.h >= 2 * s_n ? 2 : 1, TUI_YELLOW);
+    if (xk_list_fit(sf, &s_plan, in, s_n, in.h >= 2 * s_n ? 2 : 1, TUI_YELLOW)) s_chunk = s_plan.sel;
     for (int i = 0; i < s_n; i++) {
         tui_rect row;
         if (!xk_list_row(&s_plan, i, &row)) continue;
@@ -223,7 +223,7 @@ XP_PART strongest(tui_surface *sf, tui_rect r)
     const uint32_t hz = picked_hz();
     s_list.sel = -1;
     for (int i = 0; i < V.n_top; i++) if (V.top[i].hz == hz) s_list.sel = i;
-    xk_list_fit(sf, &s_list, in, V.n_top, 1, TUI_GREEN);
+    if (xk_list_fit(sf, &s_list, in, V.n_top, 1, TUI_GREEN)) { s_hz = V.top[s_list.sel].hz; s_chunk = -1; }
     for (int i = 0; i < V.n_top; i++) {
         tui_rect row;
         if (!xk_list_row(&s_list, i, &row)) continue;

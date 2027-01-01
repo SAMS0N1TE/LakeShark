@@ -194,7 +194,7 @@ XP_PART cards(tui_surface *sf, tui_rect r)
     }
     s_list.sel = picked();
     const int rowh = in.h >= 3 * (s_n < 4 ? s_n : 4) ? 3 : 2;
-    xk_list_fit(sf, &s_list, in, s_n, rowh, TUI_GREEN);
+    if (xk_list_fit(sf, &s_list, in, s_n, rowh, TUI_GREEN)) pick(s_list.sel);
     const int64_t now = esp_timer_get_time();
     for (int i = 0; i < s_n; i++) {
         tui_rect row;
@@ -416,6 +416,7 @@ static bool touch(int x, int y)
     for (int i = 0; i < 4; i++) if (s_band[i].w && tui_rect_contains(s_band[i], x, y)) { exp_lr_set_bands(exp_lr_bands() == i + 1 ? 0 : i + 1); return true; }
     for (int i = 0; i < 5; i++) if (s_tile[i].w && tui_rect_contains(s_tile[i], x, y)) { if (field_has(i)) s_field = i; return true; }
     if (s_detail) return false;
+    if (ls_slide_pick_tap_is_lift(&s_list.slide)) return true;
     const int was = picked();
     s_list.sel = was;
     if (!xk_list_touch(&s_list, x, y)) return false;

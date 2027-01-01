@@ -34,24 +34,24 @@ def at(g, text):
     return "%d:%d" % (ln.index(text) - 4 + 2, int(ln[:3]))
 
 
-# Sideways: the maps panel and the globe beside the card list, no pager for a list that fits.
+# Sideways: the maps panel and the globe beside the card list, MANAGE for the chosen region.
 g = grid("land", "-l")
-assert "MAPS READY" in g and "Vermont" in g and " of 5" not in g, g
+assert "MAPS READY" in g and "Vermont" in g and "MANAGE" in g and "1-4 of 5" in g, g
 row = next(ln for ln in g.splitlines() if "MAPS READY" in ln)
 assert "ON THIS CARD" in row, row
 assert "MAPS " in g and "FREE " in g and "[#" in g, g
-print("PASS sideways lists every region beside the maps panel")
+print("PASS sideways the card list stands beside the maps panel")
 
 # A longer list pages with PREV and NEXT taps.
 g = grid("many-land", "-l", **many)
-assert "< PREV" in g and "1-6 of 17" in g and "NEXT >" in g, g
+assert "< PREV" in g and "1-4 of 17" in g and "NEXT >" in g, g
 g = grid("many-next-land", "-l", "-x", at(g, "NEXT >"), **many)
-assert "7-12 of 17" in g and "Place 04" in g, g
+assert "5-8 of 17" in g and "Place 02" in g, g
 g = grid("many", **many)
 assert "of 17" in g, g
 first = next(ln for ln in g.splitlines() if "of 17" in ln)
 g = grid("many-next", "-x", at(g, "NEXT >"), **many)
-assert "17 of 17" in g and first not in g, g
+assert "8-14 of 17" in g and first not in g, g
 print("PASS ON THIS CARD pages by touch")
 
 # A file older than the server's is said in the panel too upright.

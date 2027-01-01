@@ -1,4 +1,5 @@
 #include "ls_pager_view.h"
+#include "ls_drag_scroll.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -39,6 +40,7 @@ static int s_lanes, s_addresses;
 typedef struct { tui_rect r; uint32_t addr; } hit_t;
 EXT_RAM_BSS_ATTR static hit_t s_hit[48];
 static int s_hits;
+static ls_slide_pick_t s_slide;
 static tui_rect s_keys_at, s_list_at;
 
 static uint8_t kind_hue(char t)
@@ -224,7 +226,14 @@ static void draw_lanes(tui_surface *sf, tui_rect r, int64_t now, int64_t span)
     right(sf, r, r.y + ch, rw > 4 ? "N  LAST" : "N", INK(TUI_CYAN));
     const int y0 = r.y + 1 + ch, room = r.y + r.h - y0;
     const int each = s_lanes * 2 <= room ? 2 : 1;
-    for (int i = 0; i < s_lanes && (i + 1) * each <= room; i++) {
+    int top = 0, at = -1;
+    const int fit = room / each < s_lanes ? room / each : s_lanes;
+    if (fit > 0 && ls_slide_view(&s_slide, tui_rect_make(r.x, y0, r.w, fit * each), each, &top, fit, fit, &at)) {
+        if (!s_picked || s_pick != s_lane[at].addr) s_from = 0;
+        s_picked = true;
+        s_pick = s_lane[at].addr;
+    }
+    for (int i = 0; i < fit; i++) {
         const lane_t *l = &s_lane[i];
         const int y = y0 + i * each;
         const bool on = s_picked && s_pick == l->addr;
@@ -472,6 +481,7 @@ bool ls_pager_touch(int col, int row)
     if (!ls_pager_count()) return false;
     const int i = tui_rect_contains(s_keys_at, col, row) || row >= LS_DECK_ROW ? ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL) : -1;
     if (i >= 0 && i < 5) return ls_pager_key(LS_TK_CHAR, "cx/<>"[i]);
+    if (ls_slide_pick_tap_is_lift(&s_slide)) return true;
     for (int h = 0; h < s_hits; h++)
         if (tui_rect_contains(s_hit[h].r, col, row)) { pick(s_hit[h].addr); return true; }
     return s_list_at.h > 0 && tui_rect_contains(s_list_at, col, row);

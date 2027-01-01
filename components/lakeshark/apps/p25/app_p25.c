@@ -140,7 +140,7 @@ LS_COLD void p25_set_split(bool enabled)
 static bool p25_split_wanted(void)
 {
     int override = atomic_load(&s_split_override);
-    return override < 0 ? ls_rsel_saved(LS_RSEL_P25) == LS_RSEL_P25_SPLIT
+    return override < 0 ? ls_rsel_receiver_choice(LS_RSEL_P25) == LS_RSEL_P25_SPLIT
                         : override != 0;
 }
 /* Phase II following. Owned: the follower enabled Phase II and will disable
@@ -1643,7 +1643,7 @@ static bool p25_lora_wanted(void)
         && ls_lora_fitted()!=LS_LORA_CHIP_SX126X
 #endif
     ) return false;
-    if (ls_rsel_saved(LS_RSEL_P25) == LS_RSEL_LORA) return true;
+    if (ls_rsel_receiver_choice(LS_RSEL_P25) == LS_RSEL_LORA) return true;
     return !p25_iq_present();
 }
 
@@ -1695,7 +1695,7 @@ static void p25_split_owner_service(void)
         portEXIT_CRITICAL(&s_split_lock);
     }
     atomic_store(&s_split_control_hz, (uint32_t)hz);
-    int selection = ls_rsel_saved(LS_RSEL_P25);
+    int selection = ls_rsel_receiver_choice(LS_RSEL_P25);
     if (selection != s_split_selection) {
         if (s_split_selection >= 0) atomic_store(&s_split_override, -1);
         s_split_selection = selection;
@@ -2438,7 +2438,7 @@ static void p25_rx_task(void *arg)
            let the top of the loop start the chip. */
         if (s_session && now - last_choice_us > 500000) {
             last_choice_us = now;
-            if (ls_rsel_saved(LS_RSEL_P25) == LS_RSEL_LORA && p25_lora_wanted()) {
+            if (ls_rsel_receiver_choice(LS_RSEL_P25) == LS_RSEL_LORA && p25_lora_wanted()) {
                 sys_log(1, "%s chosen, leaving the SDR", ls_lora_chip_name());
                 p25_iq_capture_receiver(false);
                 (void)ls_radio_iq_stop(s_session);
@@ -2612,7 +2612,7 @@ LS_COLD static void p25_on_enter(void)
     s_split_iq_stopped = false;
     atomic_store(&s_split_control_hz, s_tune_freq_hz);
     s_split_head = s_split_n = s_split_drops = 0;
-    int split_selection = ls_rsel_saved(LS_RSEL_P25);
+    int split_selection = ls_rsel_receiver_choice(LS_RSEL_P25);
     if (s_split_selection >= 0 && s_split_selection != split_selection)
         atomic_store(&s_split_override, -1);
     s_split_selection = split_selection;

@@ -68,7 +68,8 @@ static int s_sel, s_first, s_read_scroll, s_read_rows;
 /* A finger dragged on the list moves the window on its own; the selection
    stays where it was until a key or a tap moves it, and only then does the
    window go back to following it. */
-static ls_drag_scroll_t s_drag, s_read_drag;
+static ls_slide_pick_t s_drag;
+static ls_drag_scroll_t s_read_drag;
 static bool s_free;
 static int button_focus = -1, button_slot;
 /* s_dock is whether the touch keys are wanted; they are shown only while
@@ -1110,7 +1111,7 @@ static void draw_list(tui_surface *sf, tui_rect a)
         for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
             tui_put_str(sf, panel, s_list_area.x, s_list_area.y + 1 + (int)i, lines[i], LS_ATTR_DIM);
     }
-    if (rows > 0 && ls_drag_scroll(&s_drag, s_list_area, per, &s_first, total, rows)) s_free = true;
+    if (rows > 0 && ls_drag_scroll(&s_drag.drag, s_list_area, per, &s_first, total, rows)) s_free = true;
     if (!s_free) {
         if (s_sel < s_first) s_first = s_sel;
         if (rows > 0 && s_sel >= s_first + rows) s_first = s_sel - rows + 1;
@@ -1449,12 +1450,15 @@ static void sq_list(tui_surface *sf, tui_rect a)
     }
     int room = end - a.y - SQ_TAB_ROWS;
     room -= sq_trouble(sf, a, end - 1);
+    tui_rect l = tui_rect_make(a.x, a.y + SQ_TAB_ROWS, a.w, room);
+    ls_open_key(sf, &l, "OPEN", TUI_CYAN);
+    room = l.h;
     bool placed = false;
     for (int i = 0; i < total && !placed; i++) placed = ls_notes_at(visible_index(i), &n) && n.has_place;
     int rows = placed && total * 2 > room - 8 ? (room - 8) / 2 : room / 2;
     if (rows > total) rows = total;
     s_list_area = tui_rect_make(a.x + 1, a.y + SQ_TAB_ROWS, a.w - 2, rows * 2);
-    if (ls_drag_scroll(&s_drag, s_list_area, 2, &s_first, total, rows)) s_free = true;
+    if (ls_slide_list(&s_drag, s_list_area, 2, &s_first, total, rows, &s_sel)) s_free = true;
     if (!s_free) {
         if (s_sel < s_first) s_first = s_sel;
         if (s_sel >= s_first + rows) s_first = s_sel - rows + 1;
@@ -1947,8 +1951,9 @@ static bool sq_touch(int col, int row)
     if (p) { action((int)(p - DO[s_view])); return true; }
     if (row >= LS_DECK_ROW) return false;
     if (s_view == V_LIST) {
+        if (ls_open_key_hit(col, row)) { s_free = false; open_note(visible_index(s_sel)); return true; }
         if (tui_rect_contains(s_list_area, col, row)) {
-            if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
+            if (ls_slide_pick_tap_is_lift(&s_drag)) return true;
             const int r = (row - s_list_area.y) / 2;
             if (r >= s_row_count) return true;
             s_sel = s_row_index[r];
@@ -2086,7 +2091,7 @@ static bool touch(int col, int row)
         return true;
     }
     if (s_view == V_LIST && col >= s_list_area.x && col < s_list_area.x + s_list_area.w && row >= s_list_area.y) {
-        if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
+        if (ls_slide_pick_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
         s_free = false;
         const int r = (row - s_list_area.y) / 3;
         if (r >= 0 && r < s_row_count) {

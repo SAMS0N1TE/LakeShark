@@ -92,6 +92,8 @@ bool ls_rfs_export(const char *path);
 void ls_rfs_clear(void);
 void ls_rfs_view(ls_rfs_view_t *out);
 bool ls_rfs_running(void);
+/* Yield the field receiver slot between worker steps, keeping the survey file open. */
+bool ls_rfs_borrow_dfs(unsigned who, bool take);
 /* Whether the worker should step quickly. */
 bool ls_rfs_busy(void);
 

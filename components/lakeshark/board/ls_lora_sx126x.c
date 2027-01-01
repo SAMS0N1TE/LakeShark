@@ -1204,12 +1204,23 @@ static esp_err_t sx_cw_begin(uint32_t hz, int dbm)
     return err;
 }
 
+#include "sx126x_ook_keyer.inc"
+
 static esp_err_t sx_ook_edges(uint32_t hz,int dbm,const int32_t *edges,size_t count)
 {
     esp_err_t err = sx_cw_setup(hz, dbm);
     if (err != ESP_OK) return err;
     const uint8_t standby = STANDBY_XOSC;
     err = cmd(OP_SET_STANDBY, &standby, 1, NULL, 0);
+    const esp_err_t keyed = err == ESP_OK ? sx_keyer_run(edges, count) : err;
+    if (keyed != ESP_ERR_NOT_SUPPORTED) {
+        const esp_err_t stopped = sx_cw_end();
+        return keyed == ESP_OK ? stopped : keyed;
+    }
+    /* No timer for it on this board: the task keys it. The clock starts once the
+       radio has finished its setup, or the first pulses are rushed to catch up. */
+    ls_lora_set_burst_mode(true);
+    if (!ls_lora_hw_wait_not_busy(20)) err = ESP_ERR_TIMEOUT;
     int64_t until = esp_timer_get_time();
     for (size_t i = 0; i < count && err == ESP_OK; i++) {
         const int32_t us = edges[i];
@@ -1223,6 +1234,7 @@ static esp_err_t sx_ook_edges(uint32_t hz,int dbm,const int32_t *edges,size_t co
         const int64_t left=until-esp_timer_get_time();
         if (left>0) esp_rom_delay_us((uint32_t)left);
     }
+    ls_lora_set_burst_mode(false);
     const esp_err_t stopped = sx_cw_end();
     return err == ESP_OK ? stopped : err;
 }

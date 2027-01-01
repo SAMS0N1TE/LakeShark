@@ -34,7 +34,7 @@ EXT_RAM_BSS_ATTR static struct {
     tui_rect list;
     int64_t rm_until;               /* REMOVE asks twice */
     char rm_id[32];
-    ls_drag_scroll_t drag;
+    ls_slide_pick_t drag;
     char lines[14][72], btn_have[16], btn_all[12];   /* card text and button values */
     char find[20];                  /* only apps with this in them */
     int sort;
@@ -380,7 +380,7 @@ static void draw_list(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
     tui_fill(sf, r, ' ', TUI_DEFAULT_ATTR);
     S.list = r;
     S.rows = r.h / 2 > 0 ? r.h / 2 : 1;
-    if (ls_drag_scroll(&S.drag, r, 2, &S.top, S.nvis, S.rows)) S.free = true;
+    if (ls_slide_list(&S.drag, r, 2, &S.top, S.nvis, S.rows, &S.sel)) S.free = true;
     if (!S.free) {
         if (S.sel < S.top) S.top = S.sel;
         if (S.sel >= S.top + S.rows) S.top = S.sel - S.rows + 1;
@@ -744,9 +744,11 @@ static void sq_shelf(tui_surface *sf, tui_rect a, const ls_store_status_t *st, b
         sq_foot(sf, a, 0, 2, 'a', "UPDATE ALL", t, TUI_YELLOW, st->busy);
         sq_foot(sf, a, 1, 2, 'r', "RELOAD", "the list", TUI_CYAN, false);
     }
-    const tui_rect r = S.list = tui_rect_make(a.x + 1, top, a.w - 2, (end - top) / 2 * 2);
+    tui_rect l = tui_rect_make(a.x, top, a.w, end - top);
+    if (S.nvis) ls_open_key(sf, &l, "OPEN", TUI_GREEN);
+    const tui_rect r = S.list = tui_rect_make(a.x + 1, top, a.w - 2, l.h / 2 * 2);
     S.rows = r.h / 2;
-    if (ls_drag_scroll(&S.drag, r, 2, &S.top, S.nvis, S.rows)) S.free = true;
+    if (ls_slide_list(&S.drag, r, 2, &S.top, S.nvis, S.rows, &S.sel)) S.free = true;
     if (!S.free) {
         if (S.sel < S.top) S.top = S.sel;
         if (S.sel >= S.top + S.rows) S.top = S.sel - S.rows + 1;
@@ -757,14 +759,14 @@ static void sq_shelf(tui_surface *sf, tui_rect a, const ls_store_status_t *st, b
         const ls_lap_info_t *p;
         int n = 0;
         while (ls_lap_at(n)) n++;
-        const int ch = n * 4 <= r.h ? 4 : 2;      /* a card each while they fit */
+        const int ch = 4;
         S.rows = r.h / ch;
-        ls_drag_scroll(&S.drag, r, ch, &S.top, n, S.rows);
+        ls_drag_scroll(&S.drag.drag, r, ch, &S.top, n, S.rows);
         if (S.top > n - S.rows) S.top = n - S.rows;
         if (S.top < 0) S.top = 0;
         for (int k = 0; k < S.rows && (p = ls_lap_at(S.top + k)); k++) {
-            const int y = r.y + k * ch, in = ch > 2;
-            if (in) ls_rframe(sf, r, tui_rect_make(r.x, y, r.w - 1, ch), '-', SQ_BRIGHT(TUI_CYAN));
+            const int y = r.y + k * ch, in = 1;
+            ls_rframe(sf, r, tui_rect_make(r.x, y, r.w - 1, ch), '-', SQ_BRIGHT(TUI_CYAN));
             tui_put_str(sf, r, r.x + 2, y + in, p->manifest.name, SQ_BRIGHT(TUI_WHITE));
             tui_put_str(sf, r, r.x + 2, y + in + 1, p->manifest.sub, SQ_INK(TUI_CYAN));
             tui_put_str(sf, r, r.x + r.w - 3 - (int)strlen(p->manifest.version), y + in, p->manifest.version, SQ_INK(TUI_WHITE));
@@ -987,6 +989,7 @@ static bool key(ls_tk_t k, char ch)
 
 static bool sq_touch(int col, int row)
 {
+    if (ls_open_key_hit(col, row)) { S.page = S.nvis > 0; S.rm_until = 0; return true; }
     const int b = ls_btn_hit(col, row);
     char what = b >= 0 && b < 4 ? "rafs"[b] : 0;
     for (int i = 0; i < 2 && !what; i++) if (tui_rect_contains(s_sq_key[i], col, row)) what = s_sq_do[i];
@@ -1018,7 +1021,7 @@ static bool swipe(int dx, int dy, int col, int row)
 
 static bool touch(int col, int row)
 {
-    if (ls_drag_scroll_tap_is_lift(&S.drag)) return true;
+    if (ls_slide_pick_tap_is_lift(&S.drag)) return true;
     if (ls_tui_is_square()) return sq_touch(col, row);
 #if LS_TUI_HAS_COMPACT
     if (s_desk) {

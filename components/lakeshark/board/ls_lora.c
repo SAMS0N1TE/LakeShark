@@ -29,6 +29,7 @@
 #include "esp_idf_version.h"
 #if CONFIG_IDF_TARGET_ESP32P4
 #include "hal/spi_ll.h"
+#include "hal/gpio_ll.h"
 #endif
 #endif
 
@@ -423,6 +424,15 @@ void IRAM_ATTR ls_lora_hw_stream_write(uint32_t first, uint32_t second, unsigned
     hw->cmd.usr = 1;
 #else
     (void)first; (void)second; (void)bytes;
+#endif
+}
+
+bool IRAM_ATTR ls_lora_hw_stream_busy(void)
+{
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
+    return gpio_ll_get_level(&GPIO, BUSY_PIN) != 0;
+#else
+    return false;
 #endif
 }
 

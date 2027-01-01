@@ -86,6 +86,7 @@ EXT_RAM_BSS_ATTR static struct {
     ls_dfs_reading_t q[QUEUE];
     int qhead, qn;
 } s;
+static EXT_RAM_BSS_ATTR slot_t s_suspended[LS_DFS_SLOTS];
 
 /* Worker-only. The radios themselves: two slots never share one, which
    ls_dfs_conflict makes sure of, so one of each is enough. */
@@ -370,6 +371,34 @@ bool ls_dfs_owned_by(const char *prefix)
         yes |= s.slot[k].active && !strncmp(s.slot[k].owner, prefix, strlen(prefix));
     unlock();
     return yes;
+}
+
+void ls_dfs_suspend_owner(const char *owner)
+{
+    lock();
+    for (int k = 0; k < LS_DFS_SLOTS; k++) {
+        slot_t *slot = &s.slot[k];
+        if (!slot->active || strcmp(slot->owner, owner)) continue;
+        if (!s_suspended[k].active) s_suspended[k] = *slot;
+        slot->active = false;
+        slot->retune = true;
+    }
+    unlock();
+    wireless_refresh();
+}
+
+void ls_dfs_restore_owner(bool resume)
+{
+    lock();
+    for (int k = 0; k < LS_DFS_SLOTS; k++) {
+        if (resume && s_suspended[k].active && !s.slot[k].active) {
+            s.slot[k] = s_suspended[k];
+            s.slot[k].retune = true;
+        }
+        s_suspended[k].active = false;
+    }
+    unlock();
+    wireless_refresh();
 }
 
 void ls_dfs_stop_slot(int k)

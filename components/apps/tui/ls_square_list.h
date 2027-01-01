@@ -21,7 +21,8 @@ int ls_sq_keys_hit(tui_rect r, const ls_sq_key_t *k, int n, int col, int row);
 
 /* Everything a decoder heard, two rows each under a finger, newest first. With
    positions the page opens with where they are: north up, us in the middle,
-   the rim the farthest one, beside a count of each kind. */
+   the rim the farthest one, beside a count of each kind. A finger held on the
+   list moves *sel, and a key under it opens that one; NULL: only to be read. */
 typedef struct {
     char name[24], right[24], line[160];
     const char *kind;
@@ -30,14 +31,15 @@ typedef struct {
 } ls_sq_row_t;
 typedef struct { const char *k; uint8_t hue; char v[48]; } ls_sq_kv_t;
 typedef struct {
-    ls_drag_scroll_t drag;
-    int top, rows, count, h;      /* h: cells a row, more while there are few */
+    ls_slide_pick_t drag;
+    const char *open;             /* what OPEN is called here, NULL for OPEN */
+    int sel, top, rows, count, h;      /* h: cells a row, more while there are few */
     tui_rect list, bar, free;     /* free: the rows with nothing in them */
     ls_sq_key_t key[3];
 } ls_sq_list_t;
 void ls_sq_list_draw(ls_sq_list_t *l, tui_surface *sf, tui_rect r, const char *title, const char *state, uint8_t hue,
-                     int count, void (*get)(int i, ls_sq_row_t *out), const char *empty);
-/* The row under a tap, or -1. */
+                     int count, void (*get)(int i, ls_sq_row_t *out), const char *empty, int *sel);
+/* The row under a tap, the one chosen for a tap on OPEN, or -1. */
 int ls_sq_list_hit(const ls_sq_list_t *l, int col, int row);
 /* One of them: its facts, its words, and NEWER / LIST / OLDER, which
    ls_sq_open_hit answers with -1, 0 and 1; anything else is 2. */

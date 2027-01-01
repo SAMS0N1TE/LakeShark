@@ -630,7 +630,7 @@ static bool touch(int col, int row)
 static EXT_RAM_BSS_ATTR struct {
     subghz_file_t file;
     int32_t edges[LS_TX_UNLOCKED_BUILD ? 65536 : 8192];
-    char path[160];
+    char path[REC_REPLAY_PATH];
     int n, selected, power;
     bool loaded, waiting;
 } player;
@@ -792,9 +792,13 @@ static void recorder_leave(void)
 }
 bool ls_rec_player_load(const char *path,const subghz_file_t *f,const int32_t *edges)
 {
+    return f && (subghz_file_is_ook(f) || subghz_file_is_cc_fsk(f) || subghz_file_is_fsk(f) || subghz_file_is_iq(f)) &&
+           ls_rec_player_show(path,f,edges);
+}
+bool ls_rec_player_show(const char *path,const subghz_file_t *f,const int32_t *edges)
+{
     replay_poll();
-    if(player.waiting || !path || strlen(path)>=sizeof(player.path) || !f || !edges ||
-       (!subghz_file_is_ook(f) && !subghz_file_is_cc_fsk(f) && !subghz_file_is_fsk(f) && !subghz_file_is_iq(f)))return false;
+    if(player.waiting || !path || strlen(path)>=sizeof(player.path) || !f || !edges)return false;
     snprintf(player.path,sizeof(player.path),"%s",path);player.file=*f;
     player.n=f->edges;
     player.selected=0;player.power=0;

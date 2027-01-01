@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include "ls_key_face.h"
 
 #include "ls_braille.h"
 #include "ls_calls.h"
@@ -71,9 +72,19 @@ void fk_value(tui_surface *sf, tui_rect c, int x, int y, const char *label, cons
 
 void fk_tabs(tui_surface *sf, tui_rect r, const fk_tab_t *t, int n, int on, tui_rect *hit)
 {
-    const int w = r.w / n;
+    const tui_rect row = r;
+    const bool two = r.h >= 4 && t[0].art;
+    int text[8], down = 0, left = 0;
+    for (int i = 0; i < n && i < 8; i++) {
+        const int a = (int)strlen(t[i].name), b = two && t[i].art ? (int)strlen(t[i].art) : 0;
+        text[i] = (a > b ? a : b) + 2;
+    }
+    if (n <= 8) left = ls_lens_keys(row, n, text, two ? 2 : 1, &down);
     for (int i = 0; i < n; i++) {
-        const int x = r.x + i * w, bw = i == n - 1 ? r.x + r.w - x : w - 1;
+        int count = n, at = i;
+        r = ls_lens_side(row, left, &count, &at);
+        const int w = r.w / count;
+        const int x = r.x + at * w, bw = at == count - 1 ? r.x + r.w - x : w - 1;
         const bool lit = i == on;
         const uint8_t edge = lit ? FK_B(t[i].hue) : FK_A(t[i].hue);
         const char rule = lit ? '=' : '-';
@@ -89,11 +100,11 @@ void fk_tabs(tui_surface *sf, tui_rect r, const fk_tab_t *t, int n, int on, tui_
         tui_fill(sf, tui_rect_make(x + 1, r.y + 1, bw - 2, r.h - 2), lit ? ' ' : LS_TUI_SHADE_25,
                  lit ? TUI_ATTR(TUI_BLACK, t[i].hue) : FK_A(t[i].hue));
         char b[24];
-        const bool two = r.h >= 4 && t[i].art;
-        const int ly = r.y + 1 + (r.h - 2 - (two ? 2 : 1)) / 2;
+        const int ly = r.y + 1 + (r.h - 2 - (two ? 2 : 1)) / 2 + down;
         int k = snprintf(b, sizeof(b), " %s ", t[i].name);
+        if (k > bw) k = snprintf(b, sizeof(b), "%.*s", bw - 2, t[i].name);
         tui_put_str(sf, r, x + (bw - k) / 2, ly, b, FK_B(TUI_WHITE));
-        if (two) { k = snprintf(b, sizeof(b), " %s ", t[i].art); tui_put_str(sf, r, x + (bw - k) / 2, ly + 1, b, FK_B(t[i].hue)); }
+        if (two && t[i].art) { k = snprintf(b, sizeof(b), " %s ", t[i].art); tui_put_str(sf, r, x + (bw - k) / 2, ly + 1, b, FK_B(t[i].hue)); }
     }
 }
 int fk_tab_at(const tui_rect *hit, int n, int col, int row)

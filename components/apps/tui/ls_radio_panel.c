@@ -1662,11 +1662,12 @@ static void sq_scan(ls_radio_panel_t *p, const ls_radio_view_t *v, tui_surface *
     if (rows) {
         if (zone < 0) snprintf(t, sizeof(t), "%d saved", p->count);
         else snprintf(t, sizeof(t), "%d saved, zone %d", p->count, zone);
-        ls_sq_list_draw(&s_sq, sf, a, t, state, TUI_BLUE, p->count, sq_chan, "");
+        s_sq.open = "TUNE";
+        ls_sq_list_draw(&s_sq, sf, a, t, state, TUI_BLUE, p->count, sq_chan, "", &p->selected);
         return;
     }
     snprintf(t, sizeof(t), "%s", ls_tr(list && (active || !n) ? active ? "the list" : "no saved channels" : "the band"));
-    ls_sq_list_draw(&s_sq, sf, tui_rect_make(a.x, a.y, a.w, 1), t, state, list ? TUI_BLUE : TUI_YELLOW, 0, sq_chan, "");
+    ls_sq_list_draw(&s_sq, sf, tui_rect_make(a.x, a.y, a.w, 1), t, state, list ? TUI_BLUE : TUI_YELLOW, 0, sq_chan, "", NULL);
     if (own) tui_put_str(sf, a, a.x + 1, a.y + 1, p->notice, amber);
     const uint32_t hz = v->receiver.effective_center_known ? (uint32_t)v->receiver.effective_center_hz : v->frequency;
     snprintf(t, sizeof(t), "%lu.%04lu", (unsigned long)(hz / 1000000), (unsigned long)(hz % 1000000 / 100));
@@ -1688,7 +1689,7 @@ static void sq_scan(ls_radio_panel_t *p, const ls_radio_view_t *v, tui_surface *
     if (rest.h <= 0) return;
     if (active && list && p->count > 1) {
         /* What it goes to next, in its order. */
-        ls_sq_list_draw(&s_sq, sf, rest, ls_tr("next"), NULL, TUI_CYAN, p->count - 1, sq_chan, "");
+        ls_sq_list_draw(&s_sq, sf, rest, ls_tr("next"), NULL, TUI_CYAN, p->count - 1, sq_chan, "", NULL);
         s_sq.list = tui_rect_make(0, -1, 0, 0);
     } else if (active) trace_draw(sf, rest, rest.x + 1, rest.y, rest.w - 2, rest.h, v->gate);
     else {
@@ -1729,7 +1730,6 @@ static char sq_scan_touch(ls_radio_panel_t *p, const ls_radio_view_t *v, int x, 
 
 void ls_radio_panel_draw(ls_radio_panel_t *p, const ls_radio_view_t *v, tui_surface *sf, tui_rect a)
 {
-    a = ls_key_clear_camera(a);
     ls_radio_view_t actual = *v;
     if (scan_engine_active() && scan_engine_mixed()) {
         const scan_channel_t *c = scan_channel_get(scan_engine_candidate());

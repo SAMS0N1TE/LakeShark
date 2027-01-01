@@ -47,10 +47,10 @@ add_compile_options(
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-deprecated-enum-enum-conversion")
 
-set(LS_PRODUCT_VERSION "3.7.1")
+set(LS_PRODUCT_VERSION "3.7.2")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/ls_build_identity.cmake")
 set(PROJECT_VER "${LS_PRODUCT_VERSION}")
-set(LS_PROJECT_VERSION "3.7.1")
+set(LS_PROJECT_VERSION "3.7.2")
 project(lakeshark VERSION ${LS_PROJECT_VERSION})
 
 # IDF 5.5 ships FatFs with exFAT off. 64 GB and larger cards come formatted
@@ -314,6 +314,13 @@ endif()
 # the two Bluetooth guards of main/ were in no image from 2.20.0 on. So either the callers name the
 # guard, as here, or the file that defines the function stays out (ls_hci_cmd, ls_ecdsa below).
 # bench/tools/wrap_check.py refuses anything else before the link.
+if(NOT CONFIG_LS_LR2021_ONLY)
+    # An error on a dongle's stream restarted the board: components/lakeshark/radio/usb_chan_guard.h
+    idf_component_get_property(ls_usb_lib usb COMPONENT_LIB)
+    idf_component_get_property(ls_usb_dir usb COMPONENT_DIR)
+    set_property(SOURCE "${ls_usb_dir}/hcd_dwc.c" TARGET_DIRECTORY ${ls_usb_lib} APPEND PROPERTY
+        COMPILE_DEFINITIONS usb_dwc_hal_chan_decode_intr=ls_usb_chan_decode_intr)
+endif()
 if(CONFIG_LS_BLE_HEAD)
     idf_component_get_property(ls_hosted_dir espressif__esp_hosted COMPONENT_DIR)
     set_property(SOURCE "${ls_hosted_dir}/host/drivers/transport/sdio/sdio_drv.c"

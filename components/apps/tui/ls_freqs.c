@@ -31,7 +31,7 @@
 static const char *const MODES[LS_FM__COUNT] = {
     "NFM", "WFM", "AM", "USB", "LSB", "CW", "P25", "DMR", "NXDN", "TETRA", "DSTAR",
     "YSF", "FSK", "OOK", "LORA", "ADSB", "AIS", "APRS", "POCSAG", "ACARS", "VDL2",
-    "APT", "LRPT", "GPS", "IRIDIUM", "LTE", "SAM", "DSB",
+    "APT", "LRPT", "GPS", "IRIDIUM", "LTE", "SAM", "DSB", "UNKNOWN",
 };
 
 const char *ls_freq_mode_name(int mode)

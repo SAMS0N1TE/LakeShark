@@ -18,6 +18,7 @@
 #include "scan_engine.h"
 #include "lakeshark_backend.h"
 #include "apps/fm/fm_hf.h"
+#include "apps/fm/fm_tone.h"
 #include "ls_haptic.h"
 #include "ls_radio_select.h"
 #include "ls_freq_lora.h"
@@ -28,9 +29,11 @@
 #include "freertos/idf_additions.h"
 #endif
 
+
 /* The two hand-offs that open their own app, after their own checks. */
 bool ls_scr_labs_tune_marker(uint32_t hz);
 bool ls_scr_subghz_listen(uint32_t hz, const char *mode);
+bool ls_scr_subghz_listen_on(uint32_t hz, const char *mode, ls_rsel_radio_t radio);
 
 static bool open_app(const char *id)
 {
@@ -74,7 +77,7 @@ int ls_freqs_hears(const ls_freq_t *e, const char **who)
     return 0;
 }
 
-bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
+bool ls_freqs_tune_on(const ls_freq_t *e, ls_rsel_radio_t radio, char *msg, size_t n)
 {
     const ls_freq_route_t r = ls_freq_route(e->mode, e->hz);
     char mhz[16];
@@ -90,7 +93,8 @@ bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
     /* Before anything moves: a frequency no radio on this board can hear
        would open the app on silence and look like a dead channel. */
     const char *who = NULL;
-    if (!ls_freqs_hears(e, &who)) {
+    if (radio != LS_RSEL_NONE) who = ls_rsel_name(radio);
+    else if (!ls_freqs_hears(e, &who)) {
         snprintf(msg, n, "%s %s: %s", ls_freq_mode_name(e->mode), mhz, who);
         return false;
     }
@@ -112,7 +116,12 @@ bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
             a.v[0].kind = LS_VAL_INT;
             a.v[0].i = (long)e->hz;
             ok = ls_action_call("fm.freq_hz", &a, NULL, LS_CAP_TUNE) == LS_ACT_OK;
-            if (ok) lakeshark_fm_frequency_lock(true);
+            if (ok) {
+#ifdef ESP_PLATFORM
+                if (!strcmp(r.arg, "listen")) lakeshark_fm_receive_tone(e->hz, fm_tone_parse(e->tone));
+#endif
+                lakeshark_fm_frequency_lock(true);
+            }
             else why = "FM tunes 24-1766 MHz";
         }
         break;
@@ -133,7 +142,8 @@ bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
         break;
     case LS_FR_SUBGHZ:
         opens = false;
-        ok = ls_scr_subghz_listen(e->hz, ls_freq_mode_name(e->mode));
+        ok = radio == LS_RSEL_NONE ? ls_scr_subghz_listen(e->hz, ls_freq_mode_name(e->mode)) :
+             ls_scr_subghz_listen_on(e->hz, ls_freq_mode_name(e->mode), radio);
         break;
     case LS_FR_LABS:
         opens = false;
@@ -148,6 +158,11 @@ bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
     else snprintf(msg, n, "%s %s in %s%s%s%s%s", mhz, e->name, app_name(r.app), who ? " on " : "", who ? who : "",
                   r.note ? "; " : "", r.note ? r.note : "");
     return ok;
+}
+
+bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
+{
+    return ls_freqs_tune_on(e, LS_RSEL_NONE, msg, n);
 }
 
 /* ----------------------------------------------------------------- SAVE -- */

@@ -369,7 +369,7 @@ static void draw_square(tui_surface *sf, tui_rect a)
     ls_sq_keys_draw(sf, s_wx_bar, s_wx_key, 3);
     snprintf(b, sizeof(b), "%d %s", n, n == 1 ? "alert" : "alerts");
     ls_sq_list_draw(&s_sq, sf, tui_rect_make(a.x, a.y + 11, a.w, a.h - 11), b, w.alert_open ? "ALERT ON AIR" : NULL,
-                    w.alert_open ? TUI_RED : TUI_YELLOW, n, sq_row, "none heard");
+                    w.alert_open ? TUI_RED : TUI_YELLOW, n, sq_row, "none heard", &selected);
 }
 tui_rect fm_same_free(void) { return s_sq.free; }
 bool fm_same_swipe(int dx)

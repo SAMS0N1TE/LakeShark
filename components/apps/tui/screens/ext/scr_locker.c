@@ -37,7 +37,7 @@
 EXT_RAM_BSS_ATTR static struct {
     int sel, top, rows;
     tui_rect list;
-    ls_drag_scroll_t drag;
+    ls_slide_pick_t drag;
     int64_t next_list;
     char del_name[64];
     char dir[160];                          /* the picker's folder */
@@ -597,7 +597,7 @@ static void draw_list(tui_surface *sf, tui_rect r)
     L.list = r;
     L.rows = r.h / 2 > 0 ? r.h / 2 : 1;
     const int n = count();
-    ls_drag_scroll(&L.drag, r, 2, &L.top, n, L.rows);
+    (void)ls_slide_list(&L.drag, r, 2, &L.top, n, L.rows, &L.sel);
     if (L.sel >= n) L.sel = n - 1;
     if (L.sel < 0) L.sel = 0;
     if (L.sel < L.top) L.top = L.sel;
@@ -750,7 +750,7 @@ static void sq_files(tui_surface *sf, tui_rect r)
     L.rows = r.h / 2 > 0 ? r.h / 2 : 1;
     if (L.sel >= n) L.sel = n - 1;
     if (L.sel < 0) L.sel = 0;
-    ls_drag_scroll(&L.drag, r, 2, &L.top, n, L.rows);
+    (void)ls_slide_list(&L.drag, r, 2, &L.top, n, L.rows, &L.sel);
     if (L.top > n - L.rows) L.top = n - L.rows;
     if (L.top < 0) L.top = 0;
     for (int k = 0; k < L.rows && L.top + k < n; k++) {
@@ -921,7 +921,7 @@ bool ls_locker_page_key(ls_tk_t k, char ch)
 int ls_locker_page_tab(int col, int row) { return sq_tab_hit(s_sq_tab, 2, col, row); }
 bool ls_locker_page_touch(int col, int row)
 {
-    if (ls_drag_scroll_tap_is_lift(&L.drag)) return true;
+    if (ls_slide_pick_tap_is_lift(&L.drag)) return true;
     for (int i = 0; i < 2 && ls_tui_is_square(); i++)
         if (s_sq[i].h > 0 && tui_rect_contains(s_sq[i], col, row)) {
             if (s_sq_do[i] == 'w') ls_app_open_id("link");

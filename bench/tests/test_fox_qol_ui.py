@@ -70,8 +70,7 @@ t = "\n".join(grid("-x", "%d:%d,~3" % (r.index("SET UP") + 2, y)))
 assert "SET UP THE COMPASS" not in t and "WHAT EACH WAY" not in t, t
 print("PASS a compass nobody set up gets a key")
 
-# RF SURVEY holds the SX1262: the scope names it and offers RADIOS.
-key = "RADIOS: STOP RF SURVEY"
+# A simulated survey has no slot, and a physical survey yields its slot.
 def at(rows, word, dx=0, dy=0):
     y, r = next((y, r) for y, r in enumerate(rows) if word in r)
     return "%d:%d,~3" % (r.index(word) + dx, y + dy)
@@ -80,9 +79,9 @@ def at(rows, word, dx=0, dy=0):
 picker = grid("-x", "+r,~3", LSSIM_RFS="live")
 pick_sx = "+r,~3," + at(picker, "SX1262", 4)
 rows = grid("-x", pick_sx, LSSIM_RFS="live")
-has(rows, key)
-has(grid("-l", "-x", "+r,~3,@down,@enter,~3", LSSIM_RFS="live"), key)
-has(grid("-x", pick_sx + "," + at(rows, key, -1, 1), LSSIM_RFS="live")[:1], "RADIOS")
+assert "RADIOS: STOP RF SURVEY" not in has(rows, "SX1262", "WHAT EACH WAY HEARD")
+assert "RADIOS: STOP RF SURVEY" not in has(grid("-x", pick_sx, LSSIM_RFS="rtl"), "SX1262", "WHAT EACH WAY HEARD")
+print("PASS physical and simulated surveys allow a finder to start")
 has(grid("-x", "+r,~3," + at(picker, "RTL-SDR", 4), LSSIM_DFS_HELD="FM"), "RADIOS: STOP FM")
 print("PASS a held receiver gets a RADIOS key")
 t = has(grid("-x", "+x,~2", LSSIM_FOX="20"), "FOX HUNT", "WHAT EACH WAY HEARD")

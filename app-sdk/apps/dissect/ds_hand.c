@@ -1,4 +1,4 @@
-/* DISSECT handheld: four pages a thumb or a keyboard drives.
+/* DISSECT handheld: five pages a thumb or a keyboard drives.
  *
  *   LISTEN  the radio's glass (frequency, spectrum, level against the
  *           trigger, the last minute of bursts) and the captures, newest
@@ -9,12 +9,15 @@
  *           by field, with what stays the same faded.
  *   SEND    one message as field cards to change, the send settings, and
  *           what the second radio heard.
+ *   FILES   the open project: its captures in groups, its protocols, and
+ *           the other projects.
  *
- * Every action is on a key of the bar (its letter on the corner); 1-4 or
+ * Every action is on a key of the bar (its letter on the corner); 1-5 or
  * TAB change page, swipes too; BACK goes up a page and then home. The
  * panes themselves are shared with the desk window (ds_pane.c).
  */
 #include "ds_pane.h"
+#include "ds_files.h"
 #include "lap_tabs.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +45,7 @@ static int finger_zone;                 /* 0 page, 1 trace or its map, 2 table *
 static int16_t finger_last_x;
 static uint32_t finger_up_ms;
 /* the zoom keys under the trace, and the last tap on it */
+static ui_strip_t msg_keys, row_keys;           /* SIGNAL's messages, BITS' rows and fields */
 static ds_box_t zoom_box, act_box, row_box;     /* row_box: BITS, the picked row off the air */
 static uint32_t tap_ms;
 static int tap_col, tap_row;
@@ -50,19 +54,27 @@ static int page(void) { return ui_prefs()->page % PG_COUNT; }
 static void go(int p)
 {
     ui_prefs()->page = (uint8_t)((p + PG_COUNT) % PG_COUNT);
-    lap_scroll_stop(&list.drag);
-    lap_scroll_stop(&table.drag);
+    ui_list_stop(&list.drag);
+    ui_list_stop(&table.drag);
+    ui_list_stop(&msgs.drag);
+    files_leave();
+    ui_tray_close();
     if (ui_prefs()->page == PG_SEND && !ds_editing()) send_edit_row();
 }
 
 /* ---- the frame: tabs, status, keys ---------------------------------------- */
 
 /* Each page has its own colour: its tab, and the accents on its panes. */
-static const char *const tab_name[PG_COUNT] = { "LISTEN", "SIGNAL", "BITS", "SEND" };
-static const char *const tab_icon[PG_COUNT] = { "((o))", "/\\/\\", "01", ">>" };
-static const uint8_t tab_hue[PG_COUNT] = { LAP_GREEN, LAP_CYAN, LAP_MAGENTA, LAP_YELLOW };
+static const char *const tab_name[PG_COUNT] = { "LISTEN", "SIGNAL", "BITS", "SEND", "FILES" };
+static const char *const tab_icon[PG_COUNT] = { "((o))", "/\\/\\", "01", ">>", "[=]" };
+static const uint8_t tab_hue[PG_COUNT] = { LAP_GREEN, LAP_CYAN, LAP_MAGENTA, LAP_YELLOW, LAP_BLUE };
 static int tab_x0, tab_w0;
 static bool shared_tabs;
+/* The square board's own tab strip shows four and folds the rest away; five
+   faces there, in the colours its strip gives them. */
+static bool square;
+static ui_strip_t tab_strip;
+static const uint8_t square_hue[PG_COUNT] = { LAP_CYAN, LAP_YELLOW, LAP_MAGENTA, LAP_BLUE, LAP_GREEN };
 
 uint8_t hand_hue(void) { return tab_hue[page()]; }
 
@@ -103,13 +115,21 @@ static void draw_tabs(void)
 {
     const int pg = page();
     tab_x0 = 0;
+    tab_strip.n = 0;
+    if (square) {
+        tab_h = 4;
+        tab_strip = (ui_strip_t){ { 0, 0, W, tab_h }, PG_COUNT, PG_COUNT, { '1', '2', '3', '4', '5' } };
+        for (int i = 0; i < PG_COUNT; i++) lap_ui_face(0, 0, W, tab_h, PG_COUNT, i, tab_name[i], tab_icon[i], square_hue[i] | LAP_BRIGHT, i == pg);
+        return;
+    }
     shared_tabs = !land && lap_ui_keys_rows(PG_COUNT) > 0;
     if (shared_tabs) {
         char names[PG_COUNT][16];
         lap_btn_t tabs[PG_COUNT] = {0};
         tab_h = 4;
         for (int i = 0; i < PG_COUNT; ++i) {
-            snprintf(names[i], sizeof(names[i]), "%s [%d]", tab_name[i], i + 1);
+            if (W / PG_COUNT >= 13) snprintf(names[i], sizeof(names[i]), "%s [%d]", tab_name[i], i + 1);
+            else snprintf(names[i], sizeof(names[i]), "%s", tab_name[i]);
             tabs[i] = (lap_btn_t){ names[i], key_h >= 4 ? tab_icon[i] : NULL, '1' + i, false, false, false };
         }
         lap_ui_tabs(0, tab_h, tabs, PG_COUNT, pg, hand_hue());
@@ -147,6 +167,7 @@ static void size_keys(void)
 static int tab_hit(int col, int row)
 {
     if (row < 0 || row >= tab_h) return -1;
+    if (square) return ui_strip_hit(&tab_strip, col, row) - '1';
     if (shared_tabs) return lap_ui_tab_hit(col, W, PG_COUNT);
     if (col < tab_x0 || tab_w0 <= 0) return -1;
     const int i = (col - tab_x0) / tab_w0;
@@ -202,13 +223,23 @@ static void build_keys(void)
         set_key(4, "EDIT", NULL, 'e', false, !pr);
         break;
     }
+    case PG_FILES:
+        nkeys = files_bar(keys);
+        keys[nkeys++] = (lap_btn_t)LAP_BTN_OPTIONS;
+        return;
     default: {
         const ds_send_cfg_t *s = ds_send_cfg();
         const ds_radio_t *t = ds_radio(ds_tx_radio());
         const bool busy = send_busy();
         snprintf(kv[0], sizeof(kv[0]), "%s", t ? t->info.name : "no radio");
         if (s->repeat) snprintf(kv[2], sizeof(kv[2]), "x%u", (unsigned)s->repeat);
-        else snprintf(kv[2], sizeof(kv[2]), "as heard");
+        else {
+            uint16_t copies = 0, gap;
+            if (busy) copies = ds_send_status()->repeat;
+            else if (ds_editing()) ds_send_plan(ds_edit_cap(), -1, &copies, &gap);
+            if (copies) snprintf(kv[2], sizeof(kv[2]), "x%u auto", (unsigned)copies);
+            else snprintf(kv[2], sizeof(kv[2]), "as heard");
+        }
         snprintf(kv[3], sizeof(kv[3]), "%d dBm", s->power_dbm);
         set_key(0, busy ? "CANCEL" : "SEND", kv[0], 'n', busy, !ds_editing() || (!busy && ds_send_blocked(ds_edit_cap(), -1)));
         set_key(1, "HEAR", ds_check_radio() < 0 ? "no 2nd" : s->check ? "on" : "off", 'k', s->check && ds_check_radio() >= 0,
@@ -232,13 +263,13 @@ static void page_listen(void)
         const int gw = W * 9 / 20;
         glass = (ds_box_t){ 0, y0, gw, h };
         pane_glass(0, y0, gw, h);
-        pane_captures(&list, gw, y0, W - gw, h, DS_FRAME);
+        pane_captures(&list, gw, y0, W - gw, h, DS_FRAME, false);
     } else {
         const int gh = h * 11 / 20 < 14 ? (h < 14 ? h : 14) : h * 11 / 20;
         glass = (ds_box_t){ 0, y0, W, gh };
         pane_glass(0, y0, W, gh);
-        if (h - gh >= 4) pane_captures(&list, 0, y0 + gh, W, h - gh, DS_FRAME);
-        else list.rows.w = 0;
+        if (h - gh >= 4) pane_captures(&list, 0, y0 + gh, W, h - gh, DS_FRAME, false);
+        else { list.rows.w = list.shape.w = 0; list.keys.n = 0; }
     }
 }
 
@@ -303,6 +334,14 @@ static bool zoom_do(char k)
     }
 }
 
+/* OPEN and EDIT for the picked message. */
+static void draw_msg_keys(int x, int y, int w, int h, int cols)
+{
+    const int p = ui_cap_proto(), r = p >= 0 ? ui_row_of(p, ds_sel(), ui_at.msg < 0 ? 0 : ui_at.msg) : -1;
+    const ui_face_t f[2] = { { "OPEN", NULL, '\r', false, r < 0 }, { "EDIT", NULL, 'e', false, r < 0 } };
+    ui_strip(&msg_keys, x, y, w, h, cols, hand_hue() | LAP_BRIGHT, f, cols);
+}
+
 static void page_signal(void)
 {
     const ds_cap_t *c = ds_cap(ds_sel());
@@ -310,6 +349,7 @@ static void page_signal(void)
     zoom_box.w = act_box.w = 0;
     msgs.n = 0;
     msgs.rows.w = 0;
+    msg_keys.n = 0;
     if (!c) { pane_empty_art(0, y0, W, y1 - y0, 0, "nothing selected", "pick a capture on LISTEN"); return; }
     pane_signal_title(0, y0, W);
     const int rows = y1 - y0 - 1;
@@ -319,10 +359,10 @@ static void page_signal(void)
     const bool tall = !land && rows >= 30;
     const int map_rows = !tall ? 1 : rows >= 40 ? 4 : 3, zoom_h = !tall ? 0 : rows >= 45 ? 5 : 3;
     const int act_h = tall && rows >= 45 ? 5 : 0;
-    const int nm = c->nmsg < 1 ? 1 : c->nmsg > 4 ? 4 : c->nmsg;
+    const int nm = c->nmsg < 1 ? 1 : c->nmsg > 4 ? 4 : c->nmsg, mk = 4;
     int trace_rows, pulse_h = 0;
     if (tall) {
-        const int left = rows - 2 - 2 - map_rows - zoom_h - act_h - est_rows - 1 - nm;
+        const int left = rows - 2 - 2 - map_rows - zoom_h - act_h - est_rows - 1 - nm - mk;
         pulse_h = left * 2 / 5 > 13 ? 13 : left * 2 / 5;
         if (pulse_h < 7) pulse_h = 0;
         trace_rows = left - pulse_h;
@@ -344,8 +384,26 @@ static void page_signal(void)
         if (pulse_h && pane_pulses(c, 0, y1 - pulse_h, W, pulse_h)) y1 -= pulse_h;
         lap_hline(0, r, W, '-', DS_FAINT);
         ds_put(1, r, W - 2, DS_FRAME, " MESSAGES ");
-        pane_messages(&msgs, c, 1, r + 1, W - 2, y1 - r - 1, false);
+        const int room = y1 - r - 1;
+        if (tall) {
+            pane_messages(&msgs, c, 1, r + 1, W - 2, room - mk, false);
+            draw_msg_keys(0, r + 1 + room - mk, W, mk, 2);
+        } else if (room >= 3) {
+            pane_messages(&msgs, c, 1, r + 1, W - 12, room, false);
+            draw_msg_keys(W - 10, r + 1, 10, 3, 1);
+        } else pane_messages(&msgs, c, 1, r + 1, W - 2, room, false);
     }
+}
+
+/* The picked row's OPEN, and what can be done to the picked field. */
+static void draw_row_keys(int p, int y, int h)
+{
+    const bool none = ui_at.field < 0 || ui_at.field >= ds_proto(p)->nfield;
+    const ui_face_t f[4] = {
+        { "OPEN", NULL, '\r', false, ds_proto_rows(p) <= 0 }, { "TYPE", NULL, 'y', false, none },
+        { "NAME", NULL, 'n', false, none }, { "REMOVE", NULL, 'x', false, none },
+    };
+    ui_strip(&row_keys, 0, y, W, h, 4, hand_hue() | LAP_BRIGHT, f, 4);
 }
 
 static void page_bits(void)
@@ -354,6 +412,7 @@ static void page_bits(void)
     table.rows.w = table.bits.w = 0;
     table.band_y = -1;
     row_box.w = 0;
+    row_keys.n = 0;
     if (!ds_proto(p)) {
         const ds_cap_t *c = ds_cap(ds_sel());
         pane_empty_art(0, y0, W, y1 - y0, 1, !c ? "nothing selected" : c->stage < DS_ST_DONE ? "still measuring" : "no bits in this capture",
@@ -362,20 +421,21 @@ static void page_bits(void)
     }
     pane_table_title(0, y0, W);
     /* the table as tall as its rows; what is left shows the picked row's fields */
-    const int avail = y1 - y0 - 2;
+    const int all = y1 - y0 - 2, kh = all < 10 ? 0 : all >= 44 ? 4 : 3, gap = all < 22 ? 0 : 1;
+    const int avail = all - kh;
     const int want = ds_proto_rows(p) + 1;
     const int nf = ds_proto(p)->nfield;
     int th = avail;
     if (avail - want >= 4) th = want;
     else if (avail >= 14 && nf) th = avail - (nf + 1 < avail / 3 ? nf + 1 : avail / 3);
     pane_table(&table, 0, y0 + 1, W, th);
-    if (avail - th >= 3) {
-        const int fy = y0 + 1 + th + 1, fh = avail - th - 1;
+    if (avail - th >= 2 + gap) {
+        const int fy = y0 + 1 + th + gap, fh = avail - th - gap;
         pane_row_fields(0, fy, W, fh);
         /* under the fields, the row as bytes and the text they spell */
         const int used = 1 + (nf ? (nf < fh - 1 ? nf : fh - 1) : 1);
-        int at = fy + used + 1;
-        if (fh - used >= 4) at += pane_row_bytes(0, at, W, fh - used - 1) + 1;
+        int at = fy + used + gap;
+        if (fh - used >= (gap ? 4 : 2)) at += pane_row_bytes(0, at, W, fh - used - gap) + gap;
         /* and under those, the bits that change from row to row */
         const int room = fy + fh - at;
         const int mh = room >= 20 ? room / 2 : room > 14 ? 14 : room;
@@ -384,6 +444,7 @@ static void page_bits(void)
         const int air = fy + fh - at;
         if (air >= 7) { row_box = (ds_box_t){ 0, at, W, air }; pane_row_signal(0, at, W, air); }
     } else pane_row_fields(0, 0, 0, 0);     /* forget the last lines */
+    if (kh) draw_row_keys(p, y1 - 1 - kh, kh);
     pane_field_line(0, y1 - 1, W);
 }
 
@@ -479,6 +540,7 @@ static void follow_finger(void)
         finger_last_x = t.x;
         finger_moved = false;
     }
+    if (ui_picking()) { finger_last_x = t.x; finger_was_down = down; (void)lap_swipe(); return; }    /* the list has it */
     if (down && finger_zone == 1) {
         if (!sig_drag(t.x, t.y)) finger_zone = 0;
         else finger_moved = sig_moved();
@@ -512,6 +574,9 @@ void hand_draw(void)
     W = lap_cols();
     H = lap_rows();
     land = W >= H * 2;
+    int cw = 1, ch = 1;
+    lap_cell_px(&cw, &ch);
+    square = W * cw < H * ch + 2 * ch && H * ch < W * cw + 2 * ch;
     follow_finger();
     build_keys();
     size_keys();
@@ -522,10 +587,12 @@ void hand_draw(void)
     case PG_LISTEN: page_listen(); break;
     case PG_SIGNAL: page_signal(); break;
     case PG_BITS: page_bits(); break;
+    case PG_FILES: files_draw(0, y0, W, y1 - y0, false); break;
     default: page_send(); break;
     }
     ui_status_line(0, H - kr - 1, W);
     lap_ui_keys(0, H - kr, W, kr, keys, nkeys, -1);
+    ui_tray_draw(0, W, H - kr, hand_hue() | LAP_BRIGHT);
 }
 
 /* ---- keys ------------------------------------------------------------------ */
@@ -534,11 +601,12 @@ static bool page_key(char k)
 {
     const int pg = page();
     const int sel = ds_sel();
+    if (pg == PG_FILES && files_key(LAP_KEY_CHAR, k)) return true;
     switch (k) {
     case 'o': ui_options(); return true;
     case 'r': ui_pick_radio(); return true;
     case '*': if (sel >= 0) ds_cap_star(sel, !(ds_cap(sel)->mark & DS_MARK_STAR)); return true;
-    case '1': case '2': case '3': case '4': go(k - '1'); return true;
+    case '1': case '2': case '3': case '4': case '5': go(k - '1'); return true;
     default: break;
     }
     if (pg == PG_LISTEN) {
@@ -581,9 +649,11 @@ static bool page_key(char k)
         case 'n': if (ui_at.field >= 0) ui_name_field(p, ui_at.field); return true;
         case 'x': if (ui_at.field >= 0) { ds_field_remove(p, ui_at.field); ui_at.field = -1; } return true;
         case 'a': ds_proto_ref(p, ui_at.row); return true;
+        case 'y': if (ui_at.field >= 0) ui_field_type(p, ui_at.field); return true;
         default: return false;
         }
     }
+    if (pg == PG_FILES) return false;
     switch (k) {      /* SEND */
     case 'n': send_go(); return true;
     case 'k': if (ds_check_radio() >= 0) ds_send_cfg()->check = !ds_send_cfg()->check; return true;
@@ -600,11 +670,13 @@ static bool page_key(char k)
 bool hand_key(lap_key_t key, char ch)
 {
     const int pg = page();
+    if (ui_tray_key(key, ch)) return true;
     if (key == LAP_KEY_CHAR) return page_key(ch >= 'A' && ch <= 'Z' ? (char)(ch - 'A' + 'a') : ch);
     if (key == LAP_KEY_TAB) { go(pg + 1); return true; }
     if (key == LAP_KEY_F1 || key == LAP_KEY_MENU) { ui_options(); return true; }
     const int bpc = ds_bits_per_cell(ui_prefs()->view);
     switch (pg) {
+    case PG_FILES: return files_key(key, 0);
     case PG_LISTEN:
         if (key == LAP_KEY_UP) { ui_step_cap(+1); return true; }        /* the list is newest first */
         if (key == LAP_KEY_DOWN) { ui_step_cap(-1); return true; }
@@ -653,8 +725,17 @@ bool hand_key(lap_key_t key, char ch)
 
 /* ---- taps ------------------------------------------------------------------ */
 
+/* A message's row in the protocol table, picked there. */
+static void message_row(int m)
+{
+    const int r = ui_row_of(ui_cap_proto(), ds_sel(), m);
+    if (r >= 0) ui_at.row = r;
+}
+
 bool hand_touch(int col, int row)
 {
+    if (ui_picking()) return true;          /* the end of a slide through a list */
+    if (ui_tray_touch(col, row)) return true;
     const int t = tab_hit(col, row);
     if (t >= 0) { go(t); return true; }
     const int k = lap_ui_key_hit(col, row);
@@ -662,6 +743,8 @@ bool hand_touch(int col, int row)
     if (finger_moved && (finger_was_down || lap_millis() - finger_up_ms < 150u)) return true;   /* the end of a drag */
     switch (page()) {
     case PG_LISTEN: {
+        const char lk = pane_captures_key(&list, col, row);
+        if (lk) { if (lk == '\r') go(PG_SIGNAL); return true; }
         if (list.shape.w > 0 && ds_in(&list.shape, col, row)) { go(PG_SIGNAL); return true; }
         const int i = pane_captures_hit(&list, col, row);
         if (i >= 0) {
@@ -701,11 +784,18 @@ bool hand_touch(int col, int row)
             return page_key(act_key[i > 2 ? 2 : i]);
         }
         if (ds_in(&trace.bar, col, row)) return true;   /* sig_grab already brought the window there */
+        const char mk = ui_strip_hit(&msg_keys, col, row);
+        if (mk) {
+            if (mk == ' ') return true;
+            message_row(ui_at.msg < 0 ? 0 : ui_at.msg);
+            if (mk == '\r') go(PG_BITS);
+            else if (send_edit_row()) go(PG_SEND);
+            return true;
+        }
         const int m = pane_messages_hit(&msgs, col, row);
         if (m >= 0) {
             if (m == ui_at.msg) {
-                const int r = ui_row_of(ui_cap_proto(), ds_sel(), m);
-                if (r >= 0) ui_at.row = r;
+                message_row(m);
                 go(PG_BITS);
             } else ui_at.msg = m;
             return true;
@@ -719,6 +809,12 @@ bool hand_touch(int col, int row)
         if (f != -2) {
             if (f >= 0 && f == ui_at.field) ui_field_type(p, f);
             else ui_at.field = f;
+            return true;
+        }
+        const char rk = ui_strip_hit(&row_keys, col, row);
+        if (rk) {
+            if (rk == '\r') { ui_show_row(); go(PG_SIGNAL); }
+            else if (rk != ' ') page_key(rk);
             return true;
         }
         int r;
@@ -740,6 +836,7 @@ bool hand_touch(int col, int row)
         }
         break;
     }
+    case PG_FILES: return files_touch(col, row);
     default:
         for (int i = 0; i < ncards; i++) {
             const card_t *cd = &cards[i];
