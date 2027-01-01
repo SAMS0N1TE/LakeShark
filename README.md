@@ -119,11 +119,15 @@
 
 <p align="center"><sub><sup>1</sup> The SX1262 tunes from 150 MHz, so 2 m APRS needs one of the other two.</sub></p>
 
-<h3 align="center">LS-SL voice</h3>
+<p align="center">
+  <img src="assets/lakeshark-divider.png" alt="" width="900">
+</p>
 
 <p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tdp4/lakeshark-starlight-clear-dark-20261231.png"><img src="docs/screenshots/tdp4/lakeshark-starlight-clear-light-20261231.png" width="40%" alt="LakeShark StarLight"></picture>
 </p>
+
+<h3 align="center">LS-SL voice</h3>
 
 <p align="center">Normal radio voice sits on one channel, so interference or a weak spot can take the whole call down. We built LS-SL (LakeShark StarLight) to talk right through that using the small radio chips already inside LakeShark.</p>
 
@@ -147,6 +151,10 @@
 
 </details>
 
+<p align="center">
+  <img src="assets/lakeshark-divider.png" alt="" width="900">
+</p>
+
 <h3 align="center">SX1262</h3>
 
 <p align="center">A test register in the SX1262 puts the sign bits of I and Q on the MISO and BUSY pins, which the T-Display-P4 already has wired. The ESP32-P4 filters that stream to 125 kS/s for the live waterfall and the decoders, which cover P25 Phase 1, DMR, narrow FM, pagers, AIS, radiosondes, Z-Wave and Wi-SUN between 150 and 960 MHz.</p>
@@ -160,6 +168,10 @@
 </p>
 
 <p align="center"><sub><a href="https://github.com/jeffersonpimenta/sx1262-re">Jefferson Pimenta</a> discovered the I/Q output. Our decoder, transmitter and measurements are in <a href="https://github.com/SAMS0N1TE/SX1262-LS">SX1262-LS</a>, under MIT.</sub></p>
+
+<p align="center">
+  <img src="assets/lakeshark-divider.png" alt="" width="900">
+</p>
 
 <h3 align="center">LR2021</h3>
 
