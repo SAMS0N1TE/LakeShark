@@ -125,6 +125,10 @@
 
 <p align="center">LS-SL hops channels 17 times a second and spreads heavy error correction across those hops, so the other radio can rebuild your voice even when parts of the signal drop out. You can tune in mid-call with caller ID on screen, or set a shared passphrase for private AES-256 calls. Open <b>TALK</b>, pick LS-SL, and hold to talk.</p>
 
+<p align="center">
+  <img src="docs/screenshots/tdp4/motion/ls-sl-waterfall-20261231.gif" width="80%" alt="Waterfall of an LS-SL call hopping over 49 channels" />
+</p>
+
 <details>
 <summary><b>How LS-SL works</b></summary>
 
