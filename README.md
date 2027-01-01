@@ -69,65 +69,6 @@
 
 <p align="center">The <a href="https://terminalbay.com/?m=lakeshark-laketv">LAKE TV station</a> for the LILYGO T-Beam 1W2 and <a href="https://terminalbay.com/?m=lakeshark-w16">LakeShark W16</a> for the Meshnology W16 are out as experimental builds. <a href="docs/devices/dual-lr.md">LakeShark DUAL LR</a> and support for the <a href="docs/devices/m5stack-tab5.md#tab5x">M5Stack Tab5X</a> are still in the works.</p>
 
-<h3 align="center">Works with</h3>
-
-<table align="center">
-  <thead>
-    <tr><th>Add-on</th><th>Use</th><th>Devices</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>RTL-SDR Blog/Nooelec V3/V4</strong></td><td>USB SDR</td><td>All P4 builds</td></tr>
-    <tr><td><strong>HackRF One</strong></td><td>USB SDR (experimental)</td><td>All P4 builds</td></tr>
-    <tr><td><strong>MIX-RF keyboard</strong></td><td>Keys, CC1101, nRF24 and NFC, with a page for each radio</td><td>T-Display-P4</td></tr>
-    <tr><td><strong>Flipper Zero</strong></td><td>Control head (<a href="https://github.com/SAMS0N1TE/LakeShark-Flipper">LakeShark-Flipper app</a>)</td><td>T-Display-P4, headless NANO</td></tr>
-    <tr><td><strong>LakeShark Node</strong></td><td>Bluetooth radio node (NODE app)</td><td>T-Display-P4</td></tr>
-    <tr><td><strong>Meshnology W16</strong></td><td>Bluetooth radio node (NODE app), or a radio desk in the browser (<a href="https://terminalbay.com/?m=lakeshark-w16">W16 node</a>)</td><td>T-Display-P4</td></tr>
-    <tr><td><strong>LAKE TV station</strong></td><td>Your own TV, radio and text channels from a T-Beam 1W2 (<a href="https://terminalbay.com/?m=lakeshark-laketv">build a card</a>)</td><td>LR2021 builds</td></tr>
-  </tbody>
-</table>
-
-<p align="center">
-  <img src="assets/lakeshark-divider.png" alt="" width="900">
-</p>
-
-<h2 align="center">LakeShark Desktop and Studio</h2>
-
-<p align="center"><strong>Run every app in a window on your PC, and write your own in Studio.</strong></p>
-
-<h3 align="center"><a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app</a></h3>
-
-<p align="center">
-  <a href="https://www.waveshare.com/esp32-p4-nano-wifi6-db.htm"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop/esp32-p4-nano-paper-20261101.png">
-    <img src="docs/screenshots/desktop/esp32-p4-nano-ink-20261101.png" width="300" alt="Waveshare ESP32-P4-NANO board">
-  </picture></a>
-</p>
-
-<p align="center">The apps run on a <a href="https://www.waveshare.com/esp32-p4-nano-wifi6-db.htm">Waveshare ESP32-P4-NANO-DB</a> with its own radios and SD card,
-and your PC is its screen, mouse and keyboard over one USB cable. Studio has a simulator too, so you can write and try an app before you own the board.</p>
-
-<p align="center">
-  <img src="docs/screenshots/desktop/desk-p25-20261224.png" width="49%" alt="P25 in a desktop window, receiver health and signal" />
-  <img src="docs/screenshots/desktop/studio-20261101.png" width="49%" alt="LakeShark Studio with an app running in the simulator" />
-</p>
-<p align="center">
-  <img src="docs/screenshots/desktop/music-20261101b.gif" width="49%" alt="MUSIC playing on the desktop, meters and waterfall" />
-  <img src="docs/screenshots/desktop/focus-map-20261224.png" width="49%" alt="Focused mode: MAP alone at the full frame rate" />
-</p>
-<p align="center">
-  <img src="docs/screenshots/desktop/desk-dissect-20261205.png" width="98%" alt="DISSECT listening on 433.92 MHz: captures, envelope and decoded rows" />
-</p>
-
-<p align="center">
-  Each app opens in its own window, and Ctrl+F11 gives one of them the whole screen at twice the frame rate. When your own app works in the simulator, Studio puts it on the board, or you can do the same from a terminal with <code>lsdk</code>. Everything in the app store installs with one click.
-</p>
-
-<p align="center">
-  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.5.3">Get Desktop and Studio 3.5.3</a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app</a>
-</p>
-
 <p align="center">
   <img src="assets/lakeshark-divider.png" alt="" width="900">
 </p>
@@ -211,6 +152,69 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 <p align="center">
   <img src="docs/screenshots/tbeam/clock-minute-flip-20261211.gif" width="48%" alt="T-Beam Node CLOCK: GPS time on split flaps" />
   <img src="docs/screenshots/tbeam/pocsag-board-pages-flip-20261211.gif" width="48%" alt="T-Beam Node POCSAG: pages on a flip board" />
+</p>
+
+<h3 align="center">Works with</h3>
+
+<table align="center">
+  <thead>
+    <tr><th>Add-on</th><th>Use</th><th>Devices</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>RTL-SDR Blog/Nooelec V3/V4</strong></td><td>USB SDR</td><td>All P4 builds</td></tr>
+    <tr><td><strong>HackRF One</strong></td><td>USB SDR (experimental)</td><td>All P4 builds</td></tr>
+    <tr><td><strong>MIX-RF keyboard</strong></td><td>Keys, CC1101, nRF24 and NFC, with a page for each radio</td><td>T-Display-P4</td></tr>
+    <tr><td><strong>Flipper Zero</strong></td><td>Control head (<a href="https://github.com/SAMS0N1TE/LakeShark-Flipper">LakeShark-Flipper app</a>)</td><td>T-Display-P4, headless NANO</td></tr>
+    <tr><td><strong>LakeShark Node</strong></td><td>Bluetooth radio node (NODE app)</td><td>T-Display-P4</td></tr>
+    <tr><td><strong>Meshnology W16</strong></td><td>Bluetooth radio node (NODE app), or a radio desk in the browser (<a href="https://terminalbay.com/?m=lakeshark-w16">W16 node</a>)</td><td>T-Display-P4</td></tr>
+    <tr><td><strong>LAKE TV station</strong></td><td>Your own TV, radio and text channels from a T-Beam 1W2 (<a href="https://terminalbay.com/?m=lakeshark-laketv">build a card</a>)</td><td>LR2021 builds</td></tr>
+  </tbody>
+</table>
+
+<p align="center">
+  <img src="assets/lakeshark-divider.png" alt="" width="900">
+</p>
+
+<h2 align="center">LakeShark Desktop and Studio</h2>
+
+<p align="center"><strong>Run every app in a window on your PC, and write your own in Studio.</strong></p>
+
+<h3 align="center"><a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app</a></h3>
+
+<p align="center">
+  <a href="https://www.waveshare.com/esp32-p4-nano-wifi6-db.htm"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop/esp32-p4-nano-paper-20261101.png">
+    <img src="docs/screenshots/desktop/esp32-p4-nano-ink-20261101.png" width="300" alt="Waveshare ESP32-P4-NANO board">
+  </picture></a>
+</p>
+
+<p align="center">The apps run on a <a href="https://www.waveshare.com/esp32-p4-nano-wifi6-db.htm">Waveshare ESP32-P4-NANO-DB</a> with its own radios and SD card,
+and your PC is its screen, mouse and keyboard over one USB cable. Studio has a simulator too, so you can write and try an app before you own the board.</p>
+
+<p align="center">
+  <img src="docs/screenshots/desktop/desk-p25-20261224.png" width="49%" alt="P25 in a desktop window, receiver health and signal" />
+  <img src="docs/screenshots/desktop/studio-20261101.png" width="49%" alt="LakeShark Studio with an app running in the simulator" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/desktop/music-20261101b.gif" width="49%" alt="MUSIC playing on the desktop, meters and waterfall" />
+  <img src="docs/screenshots/desktop/focus-map-20261224.png" width="49%" alt="Focused mode: MAP alone at the full frame rate" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/desktop/desk-dissect-20261205.png" width="98%" alt="DISSECT listening on 433.92 MHz: captures, envelope and decoded rows" />
+</p>
+
+<p align="center">
+  Each app opens in its own window, and Ctrl+F11 gives one of them the whole screen at twice the frame rate. When your own app works in the simulator, Studio puts it on the board, or you can do the same from a terminal with <code>lsdk</code>. Everything in the app store installs with one click.
+</p>
+
+<p align="center">
+  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.5.3">Get Desktop and Studio 3.5.3</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app</a>
+</p>
+
+<p align="center">
+  <img src="assets/lakeshark-divider.png" alt="" width="900">
 </p>
 
 <h2 align="center">What's New</h2>

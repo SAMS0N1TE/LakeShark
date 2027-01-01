@@ -54,7 +54,7 @@ The TFT board (HI8561, 540 x 1168) runs the same universal image as the AMOLED b
   </thead>
   <tbody>
     <tr><td><strong>LR2021</strong></td><td>P25 voice, FM, ADS-B, pagers, MeshCore and LoRa tools, no dongle</td></tr>
-    <tr><td><strong>SX1262</strong></td><td>MeshCore, LoRa and pagers. Add an RTL-SDR for FM, P25 and ADS-B</td></tr>
+    <tr><td><strong>SX1262</strong></td><td>MeshCore, LoRa, pagers, FM, P25 Phase 1 and DMR. Add an RTL-SDR for ADS-B, AM and HF</td></tr>
   </tbody>
 </table>
 
