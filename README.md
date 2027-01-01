@@ -119,6 +119,12 @@
 
 <p align="center"><sub><sup>1</sup> The SX1262 tunes from 150 MHz in 3.7.1, so 2 m APRS needs one of the other two.</sub></p>
 
+<h3 align="center">LS-SL voice</h3>
+
+<p align="center">LS-SL (LakeShark StarLight) is our own weak-signal voice mode, found in the TALK app. It compresses speech to 700 bit/s with Codec 2 and sends it over a narrow MSK carrier that hops to a new channel every 59 ms. Error correction spans several hops, so a call carries on when some of them are lost to fading or interference.</p>
+
+<p align="center">In simulation it decodes at a signal about 15 dB weaker than our LoRa voice mode needs. Range on the air has not been measured yet. Both radios need LakeShark and TALK, with either an SX1262 or an LR2021.</p>
+
 <h3 align="center">SX1262</h3>
 
 <p align="center">A test register in the SX1262 puts the sign bits of I and Q on the MISO and BUSY pins, which the T-Display-P4 already has wired. The ESP32-P4 filters that stream to 125 kS/s for the live waterfall and the decoders, which cover P25 Phase 1, DMR, narrow FM, pagers, AIS, radiosondes, Z-Wave and Wi-SUN between 150 and 960 MHz.</p>
@@ -126,7 +132,7 @@
 <p align="center">TALK transmits FM, P25, DMR, FLRC, GFSK, LoRa and LS-SL voice from the same chip. Because hard limiting removes the amplitude, AM, SSB and signals wider than 125 kHz need an LR2021 or an RTL-SDR.</p>
 
 <p align="center">
-  <img src="docs/screenshots/tdp4/sx1262-falls-fm-20261231.png" width="32%" alt="FALLS on the SX1262: an FM transmission at 433.92 MHz in the live 125 kHz waterfall" />
+  <img src="docs/screenshots/tdp4/sx1262-falls-smooth-20261231.png" width="32%" alt="FALLS on the SX1262: an FM transmission at 433.92 MHz in the live 125 kHz waterfall" />
   <img src="docs/screenshots/tdp4/sx1262-talk-ls-sl-20261231.png" width="32%" alt="TALK on the SX1262 receiving an LS-SL call" />
   <img src="docs/screenshots/tdp4/sx1262-fm-20261231.png" width="32%" alt="RECEIVER on the SX1262 with a narrow FM signal" />
 </p>
