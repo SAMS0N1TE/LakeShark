@@ -61,7 +61,7 @@
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <a href="https://terminalbay.com/?m=lakeshark&board=corep4x"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/corep4x-paper-20261225.png"><img src="docs/screenshots/devices/corep4x-ink-20261225.png" width="50%" alt="M5Stack CoreP4X"></picture></a>
+      <a href="https://terminalbay.com/?m=lakeshark&board=corep4x"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/corep4x-paper-20261231.png"><img src="docs/screenshots/devices/corep4x-ink-20261231.png" width="50%" alt="M5Stack CoreP4X"></picture></a>
       <br><a href="https://terminalbay.com/?m=lakeshark&board=corep4x"><strong>M5Stack CoreP4X</strong></a><br>3.7.0 stable<br>Wi-Fi needs the add-on.
     </td>
   </tr>
@@ -122,7 +122,7 @@
 <h3 align="center">LS-SL voice</h3>
 
 <p align="center">
-  <img src="docs/screenshots/tdp4/lakeshark-starlight-20261231.png" width="44%" alt="LakeShark StarLight" />
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tdp4/lakeshark-starlight-clear-dark-20261231.png"><img src="docs/screenshots/tdp4/lakeshark-starlight-clear-light-20261231.png" width="40%" alt="LakeShark StarLight"></picture>
 </p>
 
 <p align="center">Normal radio voice sits on one channel, so interference or a weak spot can take the whole call down. We built LS-SL (LakeShark StarLight) to talk right through that using the small radio chips already inside LakeShark.</p>
