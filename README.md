@@ -83,37 +83,37 @@
   </thead>
   <tbody>
     <tr><th colspan="4" align="left">Voice</th></tr>
-    <tr><td>P25 Phase 1, conventional and trunked</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>P25 Phase 2 (experimental)</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>DMR</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>NXDN</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>Narrow FM</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>AM, SSB and CW</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>Broadcast FM</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>Two-way voice with TALK</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><td>P25 Phase 1, conventional and trunked</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>P25 Phase 2 (experimental)</td><td align="center">🟥</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>DMR</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>NXDN</td><td align="center">🟥</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>Narrow FM</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>AM, SSB and CW</td><td align="center">🟥</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>Broadcast FM</td><td align="center">🟥</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>Two-way voice with TALK</td><td align="center">✅</td><td align="center">✅</td><td align="center">🟥</td></tr>
     <tr><th colspan="4" align="left">Data</th></tr>
-    <tr><td>POCSAG and FLEX pagers</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>AIS ships</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>APRS</td><td align="center">✓ <sup>1</sup></td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>Weather alerts (SAME)</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>ADS-B aircraft</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>ACARS</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>Radiosondes (RS41, DFM17)</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
-    <tr><td>FT8, FT4 and WSPR on HF</td><td align="center">–</td><td align="center">–</td><td align="center">✓</td></tr>
+    <tr><td>POCSAG and FLEX pagers</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>AIS ships</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>APRS</td><td align="center">✅ <sup>1</sup></td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>Weather alerts (SAME)</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>ADS-B aircraft</td><td align="center">🟥</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>ACARS</td><td align="center">🟥</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>Radiosondes (RS41, DFM17)</td><td align="center">✅</td><td align="center">✅</td><td align="center">🟥</td></tr>
+    <tr><td>FT8, FT4 and WSPR on HF</td><td align="center">🟥</td><td align="center">🟥</td><td align="center">✅</td></tr>
     <tr><th colspan="4" align="left">Meters, mesh and links</th></tr>
-    <tr><td>Wireless M-Bus meters</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
-    <tr><td>ERT meters</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>Z-Wave and Wi-SUN</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
-    <tr><td>LoRa, MeshCore and Meshtastic</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
-    <tr><td>ZIGBEE</td><td align="center">–</td><td align="center">✓</td><td align="center">–</td></tr>
-    <tr><td>ELRS and Crossfire at 868 and 915 MHz</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
-    <tr><td>DECT base stations</td><td align="center">–</td><td align="center">✓</td><td align="center">–</td></tr>
-    <tr><td>LTE cells</td><td align="center">–</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>LAKE TV</td><td align="center">–</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><td>Wireless M-Bus meters</td><td align="center">✅</td><td align="center">✅</td><td align="center">🟥</td></tr>
+    <tr><td>ERT meters</td><td align="center">🟥</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>Z-Wave and Wi-SUN</td><td align="center">✅</td><td align="center">✅</td><td align="center">🟥</td></tr>
+    <tr><td>LoRa, MeshCore and Meshtastic</td><td align="center">✅</td><td align="center">✅</td><td align="center">🟥</td></tr>
+    <tr><td>ZIGBEE</td><td align="center">🟥</td><td align="center">✅</td><td align="center">🟥</td></tr>
+    <tr><td>ELRS and Crossfire at 868 and 915 MHz</td><td align="center">✅</td><td align="center">✅</td><td align="center">🟥</td></tr>
+    <tr><td>DECT base stations</td><td align="center">🟥</td><td align="center">✅</td><td align="center">🟥</td></tr>
+    <tr><td>LTE cells</td><td align="center">🟥</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>LAKE TV</td><td align="center">🟥</td><td align="center">✅</td><td align="center">🟥</td></tr>
     <tr><th colspan="4" align="left">Tools</th></tr>
-    <tr><td>Live waterfall</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>Raw I/Q capture</td><td align="center">✓</td><td align="center">✓</td><td align="center">✓</td></tr>
-    <tr><td>Sub-GHz replay</td><td align="center">✓</td><td align="center">✓</td><td align="center">–</td></tr>
+    <tr><td>Live waterfall</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>Raw I/Q capture</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
+    <tr><td>Sub-GHz replay</td><td align="center">✅</td><td align="center">✅</td><td align="center">🟥</td></tr>
   </tbody>
 </table>
 
