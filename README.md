@@ -223,11 +223,19 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 
 <h2 align="center">What's New</h2>
 
-**3.7.1** is for the T-Display-P4. TALK, a two-way voice app in STORE, uses the onboard LR2021 or SX1262 for FM, P25, DMR, FLRC, GFSK and LoRa voice. Its experimental LS-SL mode carries 700 bit/s speech on a frequency-hopping MSK carrier, and a shared passphrase encrypts the LS-SL, LoRa, FLRC and GFSK calls with AES-256.
+**3.7.1** ([release notes](https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.7.1))
 
-FALLS takes typed frequencies and named sweep ranges on the LR2021, SX1262 and RTL-SDR. SX1262 boards decode raw I/Q without a dongle, which adds narrow FM, pagers, APRS, AIS, weather alerts, radiosondes, Z-Wave and Wi-SUN. LR2021 boards decode DECT base stations, and METERS reads European Wireless M-Bus. The [release notes](https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.7.1) list the rest, including the known limits.
+- TALK: two-way voice on the onboard LR2021 or SX1262, with AES-256 for LS-SL, LoRa, FLRC and GFSK calls
+- Narrow FM, pagers, AIS and radiosondes on the SX1262 without a dongle
+- Typed frequencies and saved sweep ranges in FALLS
+- DECT on the LR2021 and Wireless M-Bus in METERS
 
-**3.7** runs on the M5Stack CoreP4X for the first time, a pocket board with a square touch screen. Swipe down from the top for volume, brightness and shortcuts. HOME's pages turn with a swipe, and a swipe in from the left edge goes back. You can change or turn off each one in SETTINGS > SCROLL.
+**3.7** ([release notes](https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.7.0))
+
+- Support for the M5Stack CoreP4X
+- Drop-down menu and swipe navigation
+- CELL WATCH and ZIGBEE on the LR2021 without a dongle
+- ROUTINES for rules such as loading a P25 profile when you get home
 
 <p align="center">
   <img src="docs/screenshots/tdp4/top-menu-20261225.png" width="32%" alt="The menu from the top, open over a waterfall in FALLS" />
@@ -235,49 +243,7 @@ FALLS takes typed frequencies and named sweep ranges on the LR2021, SX1262 and R
   <img src="docs/screenshots/tdp4/zigbee-networks-20261225.png" width="32%" alt="ZIGBEE: three networks, and who talks to whom in one of them" />
 </p>
 
-CELL WATCH works on LR2021 boards without a dongle. It searches ten LTE bands in about two minutes and keeps a page for every cell it hears, and WARDRIVE can log cells while you drive. ZIGBEE lists the networks around you and takes each frame apart. FALLS shows 902 to 928 MHz in one picture, and P25 holds a call better on a board with a single LR2021.
-
-ROUTINES runs rules you build by tapping, such as a P25 profile that loads when you get home, and twenty are ready to use. DMR has a page with both time slots, talkgroups and the last calls. MIX-RF has a page for each radio on the T-MixRF keyboard, and all three can work at the same time.
-
-MAP draws faster with less memory, replays the last hours and measures between two taps. LAKE TV goes full screen, upright and sideways, and you can change the antenna while it plays. BAND SURVEY in EXPERIMENTS draws a whole band with its peaks, FREQS puts all your saved frequencies on one ruler, and SETTINGS, STORE and NOTES have a search. UPDATE asks before it replaces an app in slot 2 and can park it on the SD card.
-
-After the update the board fetches its new app parts over Wi-Fi, so leave it connected for about ten minutes. The [release notes](https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.7.0) have the rest.
-
-**3.6** added DMR voice with Basic Privacy and call recording, with a DMR screen drawn like a handheld or mobile radio. LR2021 boards can watch LAKE TV, which is video sent over FLRC. Touch answers faster and typed frequencies tune exactly.
-
-Two experimental pieces came out alongside it. On the [LAKE TV station](https://terminalbay.com/?m=lakeshark-laketv) page you build a card of your own channels and text pages in the browser and put a T-Beam 1W2 on the air with it, while [LakeShark W16](https://terminalbay.com/?m=lakeshark-w16) turns a Meshnology W16 into a radio you run from a desk in the browser.
-
-**3.5.4** fixed SUB-GHZ on boards without an SD card. MAP and SUPREME T. open faster, the screen no longer freezes while an app opens, and updating the C6 radio is safer.
-
-**3.5.3** has screensavers under SETTINGS > DISPLAY, with a start time and a preview. RF Biome blooms fold more smoothly with their vines, and RF Biome apps made in Studio can run as screensavers.
-
-**3.5.2** lets MAP zoom out to a world overview with your markers, aircraft and mesh still in view, and GET COUNTRY in TILES fetches a whole country at once. Full-screen apps fill the display in portrait and landscape. LR2021 receive is steadier, its waterfall shows strong signals in full, and new installs have larger app slots.
-
-**3.5.1** hears meters, pagers and 315 and 433 MHz devices more clearly, and the HackRF is steadier in AIS and RF SURVEY. NODE 1.3 shows live jobs and WATCH alerts. PINS and BLE Explorer were new in this one, along with a globe to browse in TILES.
-
-**3.5** keeps MeshCore and Meshtastic messages in one inbox and their nodes in one table on MAP, with a BRIDGE between the two meshes. RTL_TCP shares a receiver over the network, ACARS reads VDL2, NXDN voice is in, and WHAT IS THAT shows the reasons for its answer. The experimental [LakeShark Node](docs/devices/t-beam-1w2-node.md) for the LILYGO T-Beam 1W2 dates from the same time. It opens apps straight from the SD card, including a split-flap CLOCK, a GPS sky view, LORA SNIFF, SWEEP and POCSAG.
-
-**3.4** is where DISSECT arrived, which takes a radio burst apart, shows its bits and can send it back. RECEIVER does SSB, CW and AM on every radio, HOME has groups and folders, and exFAT cards work.
-
-<details>
-<summary><strong>Earlier releases</strong></summary>
-<br>
-
-**3.3** added PARTY TALK, a walkie-talkie mode, and IDENTIFY, which names a signal. LORA LABS got HUNT and ZIGBEE, DRONES hears ELRS and Crossfire, and PAGERS is in the app store.
-
-**3.2** taught WARDRIVE to log every radio and recognize plate readers, trackers and drones, and PARTY to share where you are and what you find over LoRa. Pocket lock works in every app, SUB-GHZ opens at once, and crash reports say where the crash was. With 3.2.1 the Wi-Fi chip updates itself for packet capture, and Bluetooth names show up in every app.
-
-**3.1** replays your WARDRIVE drives in 3D over the real map. MAP draws faster when zoomed far out, and the LR2021 hears LoRa nodes that are off frequency.
-
-**3.0** moved every T-Display P4 to one firmware and put the [app store](https://terminalbay.com/?m=lakeshark-apps) on the board. FREQS sorts by location, maps cover the world, and LOCKER, CHAT and the lock screen date from here.
-
-**2.20** was the first release with LR2021 on-chip programs, LakeShark Desktop, and the App SDK with Studio.
-
-</details>
-
 <p align="center">
-  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/latest">Latest release notes</a>
-  &nbsp;·&nbsp;
   <a href="https://github.com/SAMS0N1TE/LakeShark/releases">All releases</a>
 </p>
 
