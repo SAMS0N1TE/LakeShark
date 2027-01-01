@@ -121,9 +121,7 @@
 
 <h3 align="center">LS-SL voice</h3>
 
-<p align="center">LS-SL (LakeShark StarLight) is our own weak-signal voice mode, found in the TALK app. It compresses speech to 700 bit/s with Codec 2 and sends it over a narrow MSK carrier that hops to a new channel every 59 ms. Error correction spans several hops, so a call carries on when some of them are lost to fading or interference.</p>
-
-<p align="center">In simulation it decodes at a signal about 15 dB weaker than our LoRa voice mode needs. Range on the air has not been measured yet. Both radios need LakeShark and TALK, with either an SX1262 or an LR2021.</p>
+<p align="center">LS-SL (LakeShark StarLight) is a digital voice mode we designed for weak signals, built into the TALK app. It carries Codec 2 700C speech on a 5.3 kbaud MSK carrier that hops across 49 channels 17 times a second, with a rate 0.18 polar code interleaved over 8 hops. Simulated sensitivity is about 15 dB better than LoRa voice in TALK, and over-the-air range is unmeasured. Both ends need TALK on an SX1262 or LR2021.</p>
 
 <h3 align="center">SX1262</h3>
 
