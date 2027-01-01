@@ -121,7 +121,21 @@
 
 <h3 align="center">LS-SL voice</h3>
 
-<p align="center">LS-SL (LakeShark StarLight) is a digital voice mode we designed for weak signals, built into the TALK app. It carries Codec 2 700C speech on a 5.3 kbaud MSK carrier that hops across 49 channels 17 times a second, with a rate 0.18 polar code interleaved over 8 hops.</p>
+<p align="center">LS-SL (LakeShark StarLight) is our own voice mode for talking from one LakeShark to another over the radio alone, with no phone, repeater or internet in between. It is built to keep speech understandable when the signal is weak, and your own AES-256 key keeps a call private. Open <b>TALK</b>, pick LS-SL, and hold to talk.</p>
+
+<details>
+<summary><b>How LS-SL works</b></summary>
+
+| | |
+|:--|:--|
+| **Speech** | Codec 2 700C |
+| **Carrier** | MSK at 5.3 kbaud, constant envelope |
+| **Hopping** | 49 channels, 17 hops a second |
+| **Error correction** | Rate 0.18 polar code, interleaved over 8 hops, so a call carries on through hops lost to fading or interference |
+| **Encryption** | AES-256 with no extra airtime |
+| **Radios** | SX1262 and LR2021 |
+
+</details>
 
 <h3 align="center">SX1262</h3>
 
